@@ -115,7 +115,7 @@ def main():
     if args.dump:
         print(actual, end="")
     else:
-        expected = (HERE / "raw.json").read_text()
+        expected = (HERE / "raw-f732e8e.json").read_text()
         if actual != expected:
             print("".join(difflib.unified_diff(expected.splitlines(True), actual.splitlines(True))))
             raise SystemExit("Evidence changed; review coverage and diagnostics before updating")

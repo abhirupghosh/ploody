@@ -13,7 +13,7 @@ make crossfile
 
 The replay downloads checksum-pinned GitHub archives into temporary directories.
 It doesn't execute the projects or their tests. A passing replay means the
-observations match [raw.json](raw.json), **including unsupported results**.
+observations match the [current evidence](raw-f732e8e.json), **including unsupported results**.
 To inspect a different built binary without overwriting the evidence:
 
 ```sh
@@ -80,6 +80,15 @@ also matched both earlier dumps byte for byte (same SHA-256 above). Tomli-W
 remained unsupported in all three states, with only the empty initializer
 supported individually. The two starter results were unchanged too.
 
+### Main after the checker integration
+
+On [f732e8e](https://github.com/abhirupghosh/ploody/commit/f732e8ee33677570576a7632a705e73385b026c4)
+all Tomli-W inputs, probes and diagnostics still match the [original dump](raw.json).
+The [new dump](raw-f732e8e.json) differs only in the isolated add-number
+initializer: exit 0, SUPPORTED instead of exit 3, UNSUPPORTED. The project
+still returns no result. Compare with
+`diff -u evidence/crossfile/{raw,raw-f732e8e}.json` in Bash.
+
 ## Selection log
 
 We searched public MIT Python repositories for small calculators, typed
@@ -93,7 +102,8 @@ this is a convenience sample. We retained both earlier starter probes
   1/3 individually (empty initializer only); default argument, f-string,
   print, main guard and assertions.
 - [ephsharp/add-number](https://github.com/ephsharp/add-number/tree/75f792effaedaa5f054a84f856755f29f3151838):
-  0/4; docstring, arithmetic, sys.argv, try/except and fixture methods.
+  0/4 originally, 1/4 on f732e8e (src/add_number/__init__.py only).
+  The remaining files include arithmetic, sys.argv, try/except and fixture methods.
 
 Other source screens, **not measured** (no checker run, not in denominators).
 Links pin the inspected snapshots. Search-result titles alone were not screens.

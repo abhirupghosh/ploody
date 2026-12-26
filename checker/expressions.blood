@@ -29,6 +29,13 @@ fn Context.revealed(c: Context, v: Value) -> str {
     let t = v.typ.clone()
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
     if t.contains(":") { return t.replace(":", ".") }
+    if container_type(t) {
+        if c.diagnostics.cli { return t }
+        for name in ["list", "dict", "int", "str", "bool", "float", "object"] {
+            t = t.replace(name, "builtins.$name")
+        }
+        return t
+    }
     if t == "None" { return t }
     if " int str bool float object ".contains(" $t ") {
         if c.diagnostics.cli { return t }
@@ -198,6 +205,45 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\" for \"$name\"", target, i == 0)
     }
     if constructor { target.clone() } else { sig.result.clone() }
+}
+
+fn scalar_literal(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
+    let atom = l.peek()
+    require(!atom.is_empty())?
+    require(quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None")?
+    let start = l.pos
+    let v = expression(mut l, mut c, 0)?
+    require(l.pos == start + 1)?
+    v
+}
+
+fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsupported } {
+    let mapping = expected.starts_with("dict[")
+    let open = if mapping { "{" } else { "[" }
+    let close = if mapping { "}" } else { "]" }
+    require(l.accept(open))?
+    let prefix = if mapping { "dict[" } else { "list[" }
+    let args = expected[prefix.len()..expected.len() - 1].clone().split(", ")
+    let index: u64 = 0
+    loop {
+        if l.accept(close) { break }
+        let item = scalar_literal(mut l, mut c)?
+        let valid = c.module.subtype(item.typ, args[0])
+        if mapping {
+            require(l.accept(":"))?
+            let value = scalar_literal(mut l, mut c)?
+            if !valid || !c.module.subtype(value.typ, args[1]) {
+                let msg = "Dict entry $index has incompatible type \"${item.typ}\": \"${value.typ}\"; expected \"${args[0]}\": \"${args[1]}\""
+                c.diagnostics.range_error(item.row, item.col, value.end_row, msg, "dict-item")
+            }
+        } else if !valid {
+            let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"${args[0]}\""
+            c.diagnostics.error(item.row, item.col, msg, "list-item")
+        }
+        if l.accept(close) { break }
+        require(l.accept(","))?
+        index = index + 1
+    }
 }
 
 fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {

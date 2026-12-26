@@ -45,6 +45,24 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## Typed container literals
+
+For simple module or checked function variables, use an initialized annotation
+such as `counts: dict[str, int] = {"red": 2}` or `xs: list[float] = [1, 2.5]`.
+Type arguments are unshadowed `bool`, `int`, `float`, `str`, `None` or `object`.
+Items must be single scalar literals. Empty containers, trailing commas and
+later assignments of the same literal shape are supported. Errors identify the
+zero-based list item or dictionary entry (at its key).
+
+Unannotated literals, standalone generic declarations, generic signatures,
+nested containers, comprehensions, unpacking, indexing and mutation are
+unsupported. These checks do not infer container types or widen mutable types.
+To compare the offline cases with mypy 1.20.2 after building:
+
+```sh
+VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
+```
+
 ## Changing the checker
 
 Run **`make boundaries`** before handing off a change (also in `make test`).

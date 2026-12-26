@@ -13,12 +13,6 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     m.aliases.insert(alias.clone(), key.clone())
 }
 
-fn Module.resolve_name(m: Module, name: str) -> str {
-    let parts = name.split(".")
-    if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
-    m.aliases.get(name) ?? name.clone()
-}
-
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     for k in e.bases.keys_view() {
         m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
@@ -92,4 +86,9 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         }
     }
     e
+}
+
+struct Exports {
+    id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
+    functions: Map<str, Signature>, values: Map<str, str>
 }

@@ -1,0 +1,236 @@
+namespace checker
+
+struct Project {
+    roots: Vec<str>, stub_root: str, cli: bool, warn: bool,
+    active: Set<str>, done: Map<str, Exports>,
+    reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
+    has_errors: bool = false, output: str = ""
+}
+
+struct Exports {
+    id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
+    functions: Map<str, Signature>, values: Map<str, str>
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } fails { Unsupported } {
+    std.sys.Fs.exists(path) ?? { fail Unsupported {} }
+}
+
+fn locate(root: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+    let prefix = std.path.join(root, name.replace(".", "/"))
+    for suffix in ["/__init__.pyi", "/__init__.py", ".pyi", ".py"] {
+        let path = "$prefix$suffix"
+        if exists(path)? { return path }
+    }
+    ""
+}
+
+fn dotted(parent: str, child: str) -> str {
+    if parent.is_empty() { return child.clone() }
+    "$parent.$child"
+}
+
+fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
+    let name = first.clone()
+    loop {
+        if !l.accept(".") { break }
+        name = dotted(name, l.name()?)
+    }
+    name
+}
+
+fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported } {
+    let prefix = ""
+    if l.accept(".") {
+        let parts = package_name.split(".")
+        let n = parts.len()
+        require(!package_name.is_empty())?
+        loop {
+            if !l.accept(".") { break }
+            require(n > 1)?
+            n = n - 1
+        }
+        prefix = std.text.join(parts.slice(0, n), ".")
+        if l.peek() == "import" { return prefix }
+    }
+    let first = l.name()?
+    dotted(prefix, l.qualified(first)?)
+}
+
+fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { Unsupported } {
+    let parts = name.split(".")
+    let parent = ""
+    // Only the top-level module chooses a search root. Do not merge packages.
+    let root = for candidate in p.roots {
+        if !locate(candidate, parts[0])?.is_empty() { break candidate.clone() }
+    } else {
+        // Missing parent packages need package-discovery and stub metadata.
+        require(parts.len() == 1)?
+        return false
+    }
+    for part in parts {
+        let id = dotted(parent, part)
+        let path = locate(root, id)?
+        if path.is_empty() { return false }
+        let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
+        if id != name && !package_file { return false }
+        if id == name || !p.active.contains(id) {
+            let package_name = if package_file { id.clone() } else { parent.clone() }
+            p.ensure(id, package_name, path)?
+        }
+        parent = id.clone()
+    }
+    true
+}
+
+struct Import { row: u64, target: str, member: str, alias: str, reexport: bool }
+
+fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
+    let from = l.accept("from")
+    let base = if from { l.import_path(package_name)? } else { "" }
+    require(l.accept("import"))?
+    loop {
+        let first = l.name()?
+        let name = if from { first.clone() } else { l.qualified(first)? }
+        let renamed = l.accept("as")
+        let alias = if renamed { l.name()? } else { name.clone() }
+        let reexport = renamed && alias == name
+        let target = if from { base.clone() } else { name.clone() }
+        let member = if from { name.clone() } else { "" }
+        edges.push(Import { row: l.row, target, member, alias, reexport })
+        if !l.accept(",") { break }
+    }
+    require(l.peek().is_empty())?
+}
+
+fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
+    let target = edge.target.clone()
+    if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
+    if !edge.member.is_empty() && p.active.contains(target) {
+        // A package initializer can import a sibling before it finishes.
+        target = dotted(target, edge.member)
+        require(p.load(target)?)?
+    } else if !p.load(target)? {
+        if target == "typing_extensions" && edge.member == "reveal_type" {
+            m.bind_name(edge.alias, "@reveal")?
+            return
+        }
+        let top = target.split(".")[0].clone()
+        require(!stdlib_module(top))?
+        // External stubs are not ordinary project modules. Do not report them missing.
+        if !p.cli { require(locate(p.stub_root, top)?.is_empty())? }
+        let parts = target.split(".")
+        if parts.len() > 1 {
+            let parent = std.text.join(parts.slice(0, parts.len() - 1), ".")
+            let e = p.done.get(parent) ?? { fail Unsupported {} }
+            if e.names.contains("__getattr__") {
+                let sig = e.functions.get("$parent:__getattr__") ?? { fail Unsupported {} }
+                require(sig.result == "*" && sig.params.len() == 1 && sig.params[0].typ == "str")?
+                m.bind_name(edge.alias, "*")?
+                return
+            }
+        }
+        m.missing_import(edge.row, target)
+        m.bind_name(edge.alias, "*")?
+        return
+    } else if !edge.member.is_empty() {
+        let exports = p.done.get(target) ?? { fail Unsupported {} }
+        if exports.names.contains(edge.member) {
+            if exports.hidden.contains(edge.member) {
+                d.private_access(edge.row, 1, target, edge.member)
+            }
+            m.link(exports)?
+            m.bind(exports, edge.member, edge.alias)?
+            return
+        }
+        target = dotted(target, edge.member)
+        require(p.load(target)?)?
+    }
+    m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
+}
+
+fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+    let previous = p.done.get(id) ?? {
+        p.visit(id, package_name, path)?
+        return
+    }
+    require(std.path.normalize(previous.path) == std.path.normalize(path))?
+}
+
+fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+    require(p.active.len() < 64 && p.active.insert(id.clone()))?
+    p.discovered = p.discovered + 1
+    let order = p.discovered
+    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
+    let m = new_module()
+    m.stub = path.ends_with(".pyi")
+    m.resolved = true
+    let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
+        let relative = std.path.relative(p.roots[0], path)
+        "tmp/$relative"
+    }
+    let module_name = if id.is_empty() { "__main__" } else { id.clone() }
+    let diagnostics = new_diagnostics(display, module_name, p.cli)
+    let body = declarations(src, mut m, mut diagnostics)?
+    let edges = Vec.new<Import>()
+    for stmt in body {
+        let l = stmt.line.clone()
+        if l.peek() == "import" || l.peek() == "from" {
+            imports(mut l, package_name, mut edges)?
+        }
+    }
+    // mypy checks independent dependencies in reverse discovery order.
+    edges.reverse()
+    for edge in edges { p.resolve(edge, mut m, mut diagnostics)? }
+    let c = check_body(m, body, diagnostics, p.warn)?
+    // The first discovered importer owns the help note, not the first dependency printed.
+    if c.diagnostics.missing && (p.note_order == 0 || order < p.note_order) {
+        p.note_order = order
+        p.note_index = p.reports.len()
+    }
+    if c.diagnostics.has_errors { p.has_errors = true }
+    if !id.is_empty() { p.done.insert(id.clone(), c.exports(id, path)?) }
+    p.reports.push(move c.diagnostics)
+    let _ = p.active.remove(id)
+}
+
+struct Entry { root: str, package_name: str, id: str }
+
+fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
+    let root = std.path.parent(path) ?? ""
+    let package_name = ""
+    loop {
+        if root.is_empty() || root == "/" { break }
+        if !exists(std.path.join(root, "__init__.py"))? && !exists(std.path.join(root, "__init__.pyi"))? { break }
+        let part = std.path.file_name(root) ?? { fail Unsupported {} }
+        require(identifier(part))?
+        package_name = if package_name.is_empty() { part.clone() } else { dotted(part, package_name) }
+        root = std.path.parent(root) ?? ""
+    }
+    let file = std.path.file_name(path) ?? { fail Unsupported {} }
+    let suffix: u64 = if file.ends_with(".pyi") { 4 } else { 3 }
+    let stem = file[0..file.len() - suffix].clone()
+    let id = if stem == "__init__" { package_name.clone() } else { dotted(package_name, stem) }
+    Entry { root, package_name, id }
+}
+
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
+    let roots = Vec.new<str>()
+    let entries = Vec.new<Entry>()
+    for path in paths {
+        let info = entry(path)?
+        let tmp = std.path.join(info.root, "tmp")
+        let root = if !cli && exists(tmp)? { tmp.clone() } else { info.root.clone() }
+        if !roots.contains(root) { roots.push(root.clone()) }
+        entries.push(move info)
+    }
+    let stub_root = std.path.join(entries[0].root, "stubs")
+    let p = Project { roots, stub_root, cli, warn, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    for i in 0..paths.len() {
+        let id = if cli { entries[i].id.clone() } else { "" }
+        p.ensure(id, entries[i].package_name, paths[i])?
+    }
+    if p.note_order != 0 { p.reports[p.note_index].show_help = true }
+    for report in p.reports { p.output.push(report.render()) }
+    p
+}

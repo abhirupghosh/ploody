@@ -6,7 +6,7 @@ fn require(ok: bool) fails { Unsupported } {
     if !ok { fail Unsupported {} }
 }
 
-fn run(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unsupported } {
+fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     require(args.len() >= 2)?
     let cli = args[0] == "--cli"
     require(cli || args[0] == "--fixture")?
@@ -18,23 +18,26 @@ fn run(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unsupported } {
             warn = true
             i = i + 1
         } else if args[i] == "--cache-dir" {
-            // A cold, single-file check never reads or writes the cache.
+            // A cold check never reads or writes the cache.
             i = i + 2
         } else { break }
     }
-    require(i + 1 == args.len() && args[i].ends_with(".py"))?
-    let src = std.sys.Fs.read_text(args[i]) ?? { fail Unsupported {} }
-    check_source(src, args[i], cli, warn)?
+    require(cli || i + 1 == args.len())?
+    let paths = args.slice(i, args.len())
+    for path in paths {
+        require(!path.starts_with("-") && (path.ends_with(".py") || path.ends_with(".pyi")))?
+    }
+    check_project(paths, cli, warn)?
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
-    let output = run(args) ?? {
+    let project = run(args) ?? {
         std.sys.Stdio.eprintln("UNSUPPORTED")
         std.sys.Process.exit(3)
         return
     }
     std.sys.Stdio.eprintln("SUPPORTED")
-    std.sys.Stdio.write_out(output)?
-    if !output.is_empty() { std.sys.Process.exit(1) }
+    std.sys.Stdio.write_out(project.output)?
+    if project.has_errors { std.sys.Process.exit(1) }
 }

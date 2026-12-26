@@ -63,6 +63,7 @@ def evaluate(binary, c, mode):
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)
         for name, data in c["files"].items():
+            (cwd / name).parent.mkdir(parents=True, exist_ok=True)
             (cwd / name).write_text(data)
         if mode == "fixture":
             (cwd / "stubs").mkdir()

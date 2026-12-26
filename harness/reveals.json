@@ -1,0 +1,122 @@
+[
+  {
+    "source": "check-statements.test",
+    "name": "testReturnWithoutAValue",
+    "files": {
+      "main.py": "import typing\ndef f() -> 'A':\n    return\ndef g() -> None:\n    return\nclass A:\n    pass"
+    },
+    "fixture": "main:3: error: Return value expected\n",
+    "cli": {
+      "stdout": "main.py:3:5: error: Return value expected  [return-value]\n",
+      "exit": 1
+    }
+  },
+  {
+    "source": "check-optional.test",
+    "name": "testInferOptionalTypeLocallyBound",
+    "files": {
+      "main.py": "x = None\nx = 1\nreveal_type(x)"
+    },
+    "fixture": "main:3: note: Revealed type is \"builtins.int\"\n",
+    "cli": {
+      "stdout": "main.py:3:13: note: Revealed type is \"int\"\n",
+      "exit": 0
+    }
+  },
+  {
+    "source": "check-functions.test",
+    "name": "testRevealTypeOfCallExpressionReturningNoneWorks",
+    "files": {
+      "main.py": "def foo() -> None:\n    pass\n\nreveal_type(foo())"
+    },
+    "fixture": "main:4: note: Revealed type is \"None\"\n",
+    "cli": {
+      "stdout": "main.py:4:13: note: Revealed type is \"None\"\n",
+      "exit": 0
+    }
+  },
+  {
+    "source": "check-inference.test",
+    "name": "testPartiallyInitializedVariableDoesNotEscapeScope1",
+    "files": {
+      "main.py": "def f() -> None:\n    x = None\n    reveal_type(x)\nx = 1"
+    },
+    "fixture": "main:3: note: Revealed type is \"None\"\n",
+    "cli": {
+      "stdout": "main.py:3:17: note: Revealed type is \"None\"\n",
+      "exit": 0
+    }
+  },
+  {
+    "source": "check-expressions.test",
+    "name": "testRevealType",
+    "files": {
+      "main.py": "reveal_type(1)"
+    },
+    "fixture": "main:1: note: Revealed type is \"Literal[1]?\"\n",
+    "cli": {
+      "stdout": "main.py:1:13: note: Revealed type is \"Literal[1]?\"\n",
+      "exit": 0
+    }
+  },
+  {
+    "source": "check-expressions.test",
+    "name": "testUndefinedRevealType",
+    "files": {
+      "main.py": "reveal_type(x)"
+    },
+    "fixture": "main:1: error: Name \"x\" is not defined\nmain:1: note: Revealed type is \"Any\"\n",
+    "cli": {
+      "stdout": "main.py:1:13: error: Name \"x\" is not defined  [name-defined]\nmain.py:1:13: note: Revealed type is \"Any\"\n",
+      "exit": 1
+    }
+  },
+  {
+    "source": "check-expressions.test",
+    "name": "testRevealTypedDef",
+    "files": {
+      "main.py": "def f() -> None:\n    x = 42\n    reveal_type(x)"
+    },
+    "fixture": "main:3: note: Revealed type is \"builtins.int\"\n",
+    "cli": {
+      "stdout": "main.py:3:17: note: Revealed type is \"int\"\n",
+      "exit": 0
+    }
+  },
+  {
+    "source": "check-modules.test",
+    "name": "testImportCycleStability8",
+    "files": {
+      "main.py": "x = 1  # type: str\nreveal_type(x)"
+    },
+    "fixture": "main:1: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\nmain:2: note: Revealed type is \"builtins.str\"\n",
+    "cli": {
+      "stdout": "main.py:1:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\nmain.py:2:13: note: Revealed type is \"str\"\n",
+      "exit": 1
+    }
+  },
+  {
+    "source": "check-newsemanal.test",
+    "name": "testNewAnalyzerFunctionForwardRef",
+    "files": {
+      "main.py": "def f() -> None:\n    x = g(1)\n    reveal_type(x)\n\ndef g(x: str) -> str:\n    return x"
+    },
+    "fixture": "main:2: error: Argument 1 to \"g\" has incompatible type \"int\"; expected \"str\"\nmain:3: note: Revealed type is \"builtins.str\"\n",
+    "cli": {
+      "stdout": "main.py:2:11: error: Argument 1 to \"g\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nmain.py:3:17: note: Revealed type is \"str\"\n",
+      "exit": 1
+    }
+  },
+  {
+    "source": "check-newsemanal.test",
+    "name": "testNewAnalyzerBool",
+    "files": {
+      "main.py": "reveal_type(True)\nreveal_type(False)"
+    },
+    "fixture": "main:1: note: Revealed type is \"Literal[True]?\"\nmain:2: note: Revealed type is \"Literal[False]?\"\n",
+    "cli": {
+      "stdout": "main.py:1:13: note: Revealed type is \"Literal[True]?\"\nmain.py:2:13: note: Revealed type is \"Literal[False]?\"\n",
+      "exit": 0
+    }
+  }
+]

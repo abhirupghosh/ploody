@@ -21,7 +21,8 @@ reduce it until you can point to the construct that triggers it.
 1. Add a failing case in [checker/tests.blood](checker/tests.blood). For a
    diagnostic, assert the exact location, message, code and order. For a new
    rule, test both clean and invalid inputs and a nearby unsupported case.
-2. Follow the input from [the CLI](checker/main.blood) through the
+2. Follow the input from [the CLI](checker/main.blood) through
+   [project resolution](checker/project.blood), the
    [lexer](checker/lexer.blood), [declarations](checker/declarations.blood),
    [expressions](checker/expressions.blood) and [statements](checker/statements.blood).
    Reject unhandled constructs rather than skipping them or returning partial
@@ -48,7 +49,7 @@ run `diff -u score.json replay.json` and find the affected case by name in
 in six controls, separate from the 46 cases in one upstream basic test file.
 
 An exact match requires a positive marker, the right exit status and ordered
-output in **both** modes: `--fixture` (line-only fixture format, Python 3.9
+output (including notes) in **both** modes: `--fixture` (line-only fixture format, Python 3.9
 target) and `--cli` (columns and codes, 3.12 target). Unsupported inputs and
 unverified cache cases earn no credit. Optional `--warn-return-any` and
 `--cache-dir DIR` go before the path; the latter does not enable caching.

@@ -1,9 +1,10 @@
 # ploody
 
-ploody is an **experimental single-file Python type checker** written in
+ploody is an **experimental Python type checker** written in
 [Blood](https://github.com/anomalyco/blood). It reads Python source without
 running it. Try it on small examples; keep mypy as your authority. Even a
-supported result can be wrong. **Project checking is unsupported.**
+supported result can be wrong. It follows some [local imports](#local-imports),
+but does not check arbitrary Python projects.
 
 ## Try a Linux archive
 
@@ -47,7 +48,7 @@ Once built, `./check` needs neither Python nor Blood nor network access.
 
 ## Read a result
 
-Check **one** file at a time. Use `./check` in the source checkout or
+Pass one or more explicit `.py` or `.pyi` files to `--cli`. Use `./check` in the source checkout or
 `./ploody` in the extracted archive. Diagnostics go to stdout
 without a summary. Read the marker on stderr **and** the exit code: empty
 stdout alone does not mean clean.
@@ -69,8 +70,22 @@ done
 | [unsupported.py](examples/unsupported.py) | `UNSUPPORTED` | 3 | No result; check with mypy |
 
 The last example uses `list[int]` and indexing, outside the subset. An unreadable
-file, unknown option or multiple paths can also give exit 3. Check your invocation
+file, unknown option or conflicting module paths can also give exit 3. Check your invocation
 before reporting missing support. There is no syntax-error reporting mode.
+
+**Exit 0 can include notes.** After setting `checker` above, try this in a
+temporary directory:
+
+```sh
+work=$(mktemp -d)
+printf 'x = None\nx = 1\nreveal_type(x)\n' > "$work/main.py"
+"$checker" --cli "$work/main.py"
+echo "exit $?"
+```
+
+Expect a note on line 3 (`Revealed type is "int"`), `SUPPORTED` and exit 0.
+If any dependency is unsupported, the whole check returns exit 3 instead
+of partial diagnostics. Don't count it as clean or as a type error.
 
 ## Reproduce the evidence
 
@@ -78,18 +93,24 @@ Run these independently from the source checkout root after `make demo` (not fro
 
 | Command | Additional requirements | What a successful run confirms |
 | --- | --- | --- |
-| `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 27/46 exact matches and six separate controls |
+| `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 28/46 exact matches and six separate controls |
 | `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): mypy errors go 5 → 1 → 5; ploody supports 0/16 files in every state |
 
 These are **development examples, not blind tests** or estimates of Python
-coverage. The 46 cases come from one basic mypy test file. All 19 misses
-returned unsupported in both modes, including two unverified cache cases.
+coverage. The 46 cases come from one basic mypy test file. Of 18 misses,
+17 returned unsupported in both modes. The remaining case matched the output
+but earned no credit because cache metadata was not verified. Neither cache
+case earns a point.
+
+`make test` also replays [11 selected module cases](harness/modules.json) and
+[10 supplemental inference and reveal cases](harness/reveals.json). These are
+separate regression checks, not scores for entire upstream suites.
 The challenge passes when it reproduces the [recorded unsupported
 results](evidence/raw.json), not when ploody matches mypy.
 
-Neither command measures speed. In the [mypy repository pilot](repository.json),
+Neither command measures speed. In the **original single-file** [mypy repository pilot](repository.json),
 ploody rejected the whole project and [112 of 113 individual roots](coverage.json).
-There is no ploody project timing to rank against mypy. See the
+That run cannot establish a project speedup. See the
 [pilot results](RESULTS.md) for what the [five-line trials](paired.json) measure.
 
 **Want to help?** [Contributing](CONTRIBUTING.md) shows how to inspect a
@@ -112,22 +133,49 @@ the digest. Run `make test` separately before handing off a new revision.
 
 ## What is checked
 
-The lexer tracks indentation and byte positions. A declaration pass records base
+The lexer joins parenthesized and backslash-continued lines while retaining
+physical rows and one-based UTF-8 byte columns. It handles simple per-parameter
+type comments, function signatures on the header or before the first body
+statement, and bare or code-specific inline `# type: ignore`. An ignore can
+suppress a diagnostic within its expression span, not an unsupported construct.
+File-wide ignores, arbitrary type expressions and general syntax recovery are
+not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
+
+A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal single inheritance,
 simple quoted references, simple variable and function type comments, positional
 calls, limited literal inference, assignments and returns. The subset recognizes
 the built-in nominal primitives directly, import typing and from typing import Any;
-there is no general import resolution. A narrow set of non-narrowing guards is
+it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
-one statement per line, simple literals, and no unusual binding or shadowing.
+one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for generics, overloaded or keyword
-calls, most methods, plugins, caches, projects or arbitrary Python.
+calls, most methods, plugins, caches or arbitrary Python.
+
+### Local imports
+
+The checker follows top-level imports using each explicit file’s directory
+in command-line order, walking up through regular packages with `__init__.py` or
+`__init__.pyi`. It checks each dependency once before its importers. Package
+initializers precede modules, and a local stub takes precedence over the
+corresponding implementation. For example, `from .helpers import send as emit`
+and `import pkg.helpers` make signatures available for calls like `emit(1)`
+and `pkg.helpers.send(1)`. It never runs imported Python.
+
+This is a local, acyclic subset: no site-packages, namespace packages, wildcard
+imports or full stub export rules. Stub imports are private unless explicitly
+re-exported with a same-name alias. Missing simple modules produce
+`import-not-found` and a single help note. A dotted import with an unresolved
+parent, an unmodeled standard library import, or a dependency available only
+as an external fixture stub is unsupported rather than assumed missing.
+Unsupported dependencies abort the whole check, with no
+partial diagnostics.
 
 ## Supplemental single-file measurements
 

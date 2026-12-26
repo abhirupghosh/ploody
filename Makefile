@@ -29,6 +29,7 @@ test: build boundaries
 	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check
 	$(PYTHON) harness/test_untyped.py
+	$(PYTHON) harness/test_with.py
 	$(PYTHON) harness/test_containers.py
 	$(PYTHON) harness/test_strings.py
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \

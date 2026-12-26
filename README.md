@@ -87,6 +87,24 @@ To compare the offline cases with mypy 1.20.2 after building:
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
 ```
 
+## Synchronous context managers
+
+One manager per indented `with` is supported, optionally binding a fresh
+simple name. A local or imported class must directly derive from `object`
+and define both `__enter__(self) -> T` (known, non-dynamic T) and
+`__exit__(self, kind: object, value: object, tb: object) -> None`.
+The checker checks the manager expression and the suite in the enclosing
+scope; `as` binds T, not the manager. Suites use the conservative guard
+rules (no returns or new inferred assignments). Use `--check-untyped-defs`
+for unannotated test functions. Unknown managers, async or multiple managers,
+destructuring and exception suppression are unsupported, not skipped.
+
+Replay the bad call and repair against mypy after building:
+
+```sh
+VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
+```
+
 ## Changing the checker
 
 Run **`make boundaries`** before handing off a change (also in `make test`).

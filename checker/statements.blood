@@ -192,6 +192,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
+        } else if l.accept("assert") {
+            try { assertion(mut l, mut c)? } catch {
+                e => fail l.problem(e, "unsupported assertion")
+            }
         } else if l.accept("pass") {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
         } else if l.accept("return") {
@@ -246,8 +250,33 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     c
 }
 
+fn equality_scalar(t: str) -> bool {
+    t == "str" || t == "int" || t == "float"
+}
+
+fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(!c.scope.is_empty() && l.annotation.is_empty())?
+    let depth: u64 = 0
+    while l.accept("(") { depth = depth + 1 }
+    let call = is_call(l)
+    let left = expression(mut l, mut c, depth)?
+    while depth > 0 && l.accept(")") { depth = depth - 1 }
+    if l.accept("==") {
+        let right = expression(mut l, mut c, depth)?
+        require(equality_scalar(left.typ) && equality_scalar(right.typ))?
+    } else {
+        // A predicate call, not a truth test that refines a local binding.
+        require(call && left.typ == "bool")?
+    }
+    for _ in 0..depth { require(l.accept(")"))? }
+    if l.accept(",") {
+        let message = expression(mut l, mut c, 0)?
+        require(!message.void_call)?
+    }
+}
+
 fn is_call(l: Line) -> bool {
-    let i: u64 = 1
+    let i = l.pos + 1
     loop {
         if i >= l.tokens.len() { return false }
         if l.tokens[i].value != "." { return l.tokens[i].value == "(" }

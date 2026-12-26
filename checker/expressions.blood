@@ -157,6 +157,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
     let constructor = c.module.bases.contains(target)
+    if target == "str" && args.len() == 1 && !named {
+        require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?
+        return "str"
+    }
     if name == "int" || name == "str" || name == "bool" || name == "float" {
         if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
     }
@@ -378,6 +382,10 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
         let name = l.qualified(atom)?
+        if name != atom && !c.scope.is_empty() {
+            // A local root hides the imported module, including its exported values.
+            require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
+        }
         let target = c.module.resolve_name(name)
         let owner = c.module.private_members.get(name) ?? ""
         if !owner.is_empty() {

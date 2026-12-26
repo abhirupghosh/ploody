@@ -243,6 +243,13 @@ it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+Checked function bodies accept `assert predicate()` for calls returning
+`bool` and `assert left == right` for `int`, `float` and `str` operands.
+Both operands and the optional message use the ordinary expression checker,
+including nested calls and single-positional-argument `str(value)` conversions.
+This checks types, not whether the assertion will pass. Bare truth tests,
+union comparisons, chained comparisons and narrowing guards are unsupported.
+
 `from __future__ import annotations` is accepted at the start of a module,
 after an optional simple docstring and before ordinary imports or statements.
 With or without the directive, annotations can name later classes or imported

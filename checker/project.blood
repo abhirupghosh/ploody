@@ -155,6 +155,11 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind_name(edge.alias, "@reveal")?
             return
         }
+        if target == "sys" && edge.member.is_empty() {
+            m.bind_name(edge.alias, "@sys")?
+            m.bind_name("${edge.alias}.argv", "@argv")?
+            return
+        }
         let top = target.split(".")[0].clone()
         if stdlib_module(top) { fail Unsupported { reason: "unsupported standard library import $target" } }
         // External stubs are not ordinary project modules. Do not report them missing.

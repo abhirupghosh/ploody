@@ -1,0 +1,137 @@
+{
+  "original": {
+    "files": {
+      "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+      "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+      "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+      "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+    },
+    "mypy": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "project": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": "SUPPORTED\n"
+    },
+    "individual": {
+      "src/add_number/__init__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/__main__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/main.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "tests/test_main.py": {
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n",
+        "explain": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+        }
+      }
+    }
+  },
+  "broken": {
+    "files": {
+      "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+      "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+      "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+      "tests/test_main.py": "0bc16117ca6e49937caea8f8454cae6ea385a631260b741d1390a4f6b806e8ff"
+    },
+    "mypy": {
+      "exit": 1,
+      "stdout": "tests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n",
+      "stderr": ""
+    },
+    "project": {
+      "exit": 1,
+      "stdout": "tests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n",
+      "stderr": "SUPPORTED\n"
+    },
+    "individual": {
+      "src/add_number/__init__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/__main__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/main.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "tests/test_main.py": {
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n",
+        "explain": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+        }
+      }
+    }
+  },
+  "repaired": {
+    "files": {
+      "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+      "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+      "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+      "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+    },
+    "mypy": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "project": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": "SUPPORTED\n"
+    },
+    "individual": {
+      "src/add_number/__init__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/__main__.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "src/add_number/main.py": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "tests/test_main.py": {
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n",
+        "explain": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+        }
+      }
+    }
+  }
+}

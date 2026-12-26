@@ -1,0 +1,1515 @@
+{
+  "versions": {
+    "mypy": "mypy 1.20.2 (compiled: yes)",
+    "dmypy": "dmypy 1.20.2",
+    "ty": "ty 0.0.32"
+  },
+  "python": "3.12.13",
+  "cpu": [
+    0
+  ],
+  "refs": [
+    "d1a9f938343de11f7322151c1f6de25cbb61718b",
+    "4dc334c86d43f83371b194ca91618ed99e0e49ca"
+  ],
+  "binary": "ac1dcc24f590e283c190a5bb0222a6b3ff2671c562ca4200c3ca56a01bb87fa5",
+  "files": [
+    "src/packaging/__init__.py",
+    "src/packaging/_elffile.py",
+    "src/packaging/_manylinux.py",
+    "src/packaging/_musllinux.py",
+    "src/packaging/_parser.py",
+    "src/packaging/_structures.py",
+    "src/packaging/_tokenizer.py",
+    "src/packaging/licenses/__init__.py",
+    "src/packaging/licenses/_spdx.py",
+    "src/packaging/markers.py",
+    "src/packaging/metadata.py",
+    "src/packaging/requirements.py",
+    "src/packaging/specifiers.py",
+    "src/packaging/tags.py",
+    "src/packaging/utils.py",
+    "src/packaging/version.py"
+  ],
+  "checks": {
+    "cold": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\nsrc/packaging/metadata.py:31:5: error: Name \"ExceptionGroup\" already defined (possibly by an import)  [no-redef]\nsrc/packaging/metadata.py:225:24: error: Incompatible types in assignment (expression has type \"Message[str, str] | str | list[Message[str, str] | str] | Any\", variable has type \"str\")  [assignment]\nsrc/packaging/metadata.py:230:27: error: Incompatible types in assignment (expression has type \"Message[str, str] | bytes | Any\", variable has type \"bytes\")  [assignment]\nsrc/packaging/metadata.py:437:13: error: No overload variant of \"get_payload\" of \"Message\" matches argument type \"bool\"  [call-overload]\nsrc/packaging/metadata.py:437:13: note: Possible overload variants:\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[True]) -> None\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[False] = ...) -> Message[str, str] | str | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., decode: Literal[False] = ...) -> Message[str, str] | str | list[Message[str, str] | str] | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., *, decode: Literal[True]) -> Message[str, str] | bytes | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None, decode: Literal[True]) -> Message[str, str] | bytes | Any\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:225:24: error[invalid-assignment] Object of type `Message[str, str] | str | list[Message[str, str] | str] | Any` is not assignable to `str`\nsrc/packaging/metadata.py:230:27: error[invalid-assignment] Object of type `Message[str, str] | bytes | Any` is not assignable to `bytes`\nsrc/packaging/metadata.py:437:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:516:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/metadata.py:779:49: error[invalid-argument-type] Argument to `ExceptionGroup.__init__` is incorrect: Expected `list[Exception]`, found `tuple[Exception, ...] | list[Exception]`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 7 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux",
+          "payload str assignment",
+          "payload bytes assignment"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            437,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            516,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            779,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": [
+          "ExceptionGroup redefinition",
+          "get_payload overload"
+        ]
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": []
+    },
+    "edit": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:439:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:518:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 4 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            439,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            518,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": []
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": []
+    },
+    "revert": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\nsrc/packaging/metadata.py:31:5: error: Name \"ExceptionGroup\" already defined (possibly by an import)  [no-redef]\nsrc/packaging/metadata.py:225:24: error: Incompatible types in assignment (expression has type \"Message[str, str] | str | list[Message[str, str] | str] | Any\", variable has type \"str\")  [assignment]\nsrc/packaging/metadata.py:230:27: error: Incompatible types in assignment (expression has type \"Message[str, str] | bytes | Any\", variable has type \"bytes\")  [assignment]\nsrc/packaging/metadata.py:437:13: error: No overload variant of \"get_payload\" of \"Message\" matches argument type \"bool\"  [call-overload]\nsrc/packaging/metadata.py:437:13: note: Possible overload variants:\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[True]) -> None\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[False] = ...) -> Message[str, str] | str | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., decode: Literal[False] = ...) -> Message[str, str] | str | list[Message[str, str] | str] | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., *, decode: Literal[True]) -> Message[str, str] | bytes | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None, decode: Literal[True]) -> Message[str, str] | bytes | Any\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:225:24: error[invalid-assignment] Object of type `Message[str, str] | str | list[Message[str, str] | str] | Any` is not assignable to `str`\nsrc/packaging/metadata.py:230:27: error[invalid-assignment] Object of type `Message[str, str] | bytes | Any` is not assignable to `bytes`\nsrc/packaging/metadata.py:437:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:516:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/metadata.py:779:49: error[invalid-argument-type] Argument to `ExceptionGroup.__init__` is incorrect: Expected `list[Exception]`, found `tuple[Exception, ...] | list[Exception]`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 7 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux",
+          "payload str assignment",
+          "payload bytes assignment"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            437,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            516,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            779,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": [
+          "ExceptionGroup redefinition",
+          "get_payload overload"
+        ]
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": []
+    }
+  },
+  "median_p95": {
+    "cold": {
+      "dmypy": {
+        "wall_ms": [
+          1396.254,
+          1835.946
+        ],
+        "peak_kib": [
+          108352,
+          108448
+        ],
+        "client_peak_kib": [
+          32836,
+          32964
+        ],
+        "cpu_ms": [
+          1380.0,
+          1810.0
+        ]
+      },
+      "mypy": {
+        "wall_ms": [
+          1376.22,
+          1935.081
+        ],
+        "peak_kib": [
+          105600,
+          105752
+        ],
+        "cpu_ms": [
+          1370.0,
+          1920.0
+        ]
+      }
+    },
+    "edit": {
+      "dmypy": {
+        "wall_ms": [
+          213.194,
+          325.78
+        ],
+        "peak_kib": [
+          110300,
+          110380
+        ],
+        "client_peak_kib": [
+          32836,
+          32840
+        ],
+        "cpu_ms": [
+          200.0,
+          310.0
+        ]
+      },
+      "mypy": {
+        "wall_ms": [
+          332.102,
+          443.64
+        ],
+        "peak_kib": [
+          85076,
+          85096
+        ],
+        "cpu_ms": [
+          320.0,
+          430.0
+        ]
+      }
+    },
+    "revert": {
+      "dmypy": {
+        "wall_ms": [
+          197.738,
+          307.01
+        ],
+        "peak_kib": [
+          112096,
+          112204
+        ],
+        "client_peak_kib": [
+          32836,
+          32840
+        ],
+        "cpu_ms": [
+          190.0,
+          300.0
+        ]
+      },
+      "mypy": {
+        "wall_ms": [
+          331.524,
+          555.332
+        ],
+        "peak_kib": [
+          85324,
+          85344
+        ],
+        "cpu_ms": [
+          320.0,
+          540.0
+        ]
+      }
+    }
+  },
+  "pairs": [
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1471.206,
+          "peak_kib": 108312,
+          "client_peak_kib": 32964,
+          "cpu_ms": 1440.0
+        },
+        "mypy": {
+          "wall_ms": 1397.037,
+          "peak_kib": 105696,
+          "cpu_ms": 1380.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 182.697,
+          "peak_kib": 110256,
+          "client_peak_kib": 32716,
+          "cpu_ms": 170.0
+        },
+        "mypy": {
+          "wall_ms": 343.999,
+          "peak_kib": 85052,
+          "cpu_ms": 320.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 163.698,
+          "peak_kib": 112076,
+          "client_peak_kib": 32712,
+          "cpu_ms": 150.0
+        },
+        "mypy": {
+          "wall_ms": 350.715,
+          "peak_kib": 85344,
+          "cpu_ms": 330.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1243.82,
+          "peak_kib": 105568,
+          "cpu_ms": 1230.0
+        },
+        "dmypy": {
+          "wall_ms": 1379.136,
+          "peak_kib": 108324,
+          "client_peak_kib": 32844,
+          "cpu_ms": 1340.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 299.257,
+          "peak_kib": 85092,
+          "cpu_ms": 280.0
+        },
+        "dmypy": {
+          "wall_ms": 212.638,
+          "peak_kib": 110344,
+          "client_peak_kib": 32836,
+          "cpu_ms": 210.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 295.865,
+          "peak_kib": 85204,
+          "cpu_ms": 290.0
+        },
+        "dmypy": {
+          "wall_ms": 185.943,
+          "peak_kib": 112080,
+          "client_peak_kib": 32712,
+          "cpu_ms": 170.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1273.55,
+          "peak_kib": 108308,
+          "client_peak_kib": 32708,
+          "cpu_ms": 1240.0
+        },
+        "mypy": {
+          "wall_ms": 1134.192,
+          "peak_kib": 105688,
+          "cpu_ms": 1120.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 214.344,
+          "peak_kib": 110252,
+          "client_peak_kib": 32840,
+          "cpu_ms": 200.0
+        },
+        "mypy": {
+          "wall_ms": 309.146,
+          "peak_kib": 85048,
+          "cpu_ms": 290.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 305.296,
+          "peak_kib": 112056,
+          "client_peak_kib": 32840,
+          "cpu_ms": 300.0
+        },
+        "mypy": {
+          "wall_ms": 558.208,
+          "peak_kib": 85212,
+          "cpu_ms": 540.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1935.081,
+          "peak_kib": 105696,
+          "cpu_ms": 1920.0
+        },
+        "dmypy": {
+          "wall_ms": 1386.333,
+          "peak_kib": 108424,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1340.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 309.491,
+          "peak_kib": 85076,
+          "cpu_ms": 290.0
+        },
+        "dmypy": {
+          "wall_ms": 154.979,
+          "peak_kib": 110352,
+          "client_peak_kib": 32712,
+          "cpu_ms": 150.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 293.753,
+          "peak_kib": 85328,
+          "cpu_ms": 280.0
+        },
+        "dmypy": {
+          "wall_ms": 175.075,
+          "peak_kib": 112160,
+          "client_peak_kib": 32712,
+          "cpu_ms": 160.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1164.361,
+          "peak_kib": 108384,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1130.0
+        },
+        "mypy": {
+          "wall_ms": 1376.22,
+          "peak_kib": 105692,
+          "cpu_ms": 1370.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 190.59,
+          "peak_kib": 110308,
+          "client_peak_kib": 32844,
+          "cpu_ms": 180.0
+        },
+        "mypy": {
+          "wall_ms": 296.874,
+          "peak_kib": 85092,
+          "cpu_ms": 280.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 189.57,
+          "peak_kib": 112136,
+          "client_peak_kib": 32840,
+          "cpu_ms": 170.0
+        },
+        "mypy": {
+          "wall_ms": 309.963,
+          "peak_kib": 85196,
+          "cpu_ms": 290.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1275.482,
+          "peak_kib": 105700,
+          "cpu_ms": 1260.0
+        },
+        "dmypy": {
+          "wall_ms": 1275.222,
+          "peak_kib": 108344,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1250.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 277.947,
+          "peak_kib": 85088,
+          "cpu_ms": 270.0
+        },
+        "dmypy": {
+          "wall_ms": 186.207,
+          "peak_kib": 110268,
+          "client_peak_kib": 32836,
+          "cpu_ms": 180.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 356.903,
+          "peak_kib": 85340,
+          "cpu_ms": 350.0
+        },
+        "dmypy": {
+          "wall_ms": 185.197,
+          "peak_kib": 112084,
+          "client_peak_kib": 32840,
+          "cpu_ms": 180.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1371.528,
+          "peak_kib": 108344,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1340.0
+        },
+        "mypy": {
+          "wall_ms": 1160.304,
+          "peak_kib": 105576,
+          "cpu_ms": 1150.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 185.064,
+          "peak_kib": 110276,
+          "client_peak_kib": 32840,
+          "cpu_ms": 170.0
+        },
+        "mypy": {
+          "wall_ms": 332.102,
+          "peak_kib": 84956,
+          "cpu_ms": 320.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 204.904,
+          "peak_kib": 112076,
+          "client_peak_kib": 32836,
+          "cpu_ms": 190.0
+        },
+        "mypy": {
+          "wall_ms": 367.233,
+          "peak_kib": 85320,
+          "cpu_ms": 360.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1469.222,
+          "peak_kib": 105584,
+          "cpu_ms": 1460.0
+        },
+        "dmypy": {
+          "wall_ms": 1497.5,
+          "peak_kib": 108356,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1460.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 405.348,
+          "peak_kib": 85084,
+          "cpu_ms": 390.0
+        },
+        "dmypy": {
+          "wall_ms": 248.95,
+          "peak_kib": 110364,
+          "client_peak_kib": 32840,
+          "cpu_ms": 250.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 316.591,
+          "peak_kib": 85204,
+          "cpu_ms": 310.0
+        },
+        "dmypy": {
+          "wall_ms": 197.852,
+          "peak_kib": 112096,
+          "client_peak_kib": 32708,
+          "cpu_ms": 190.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1856.723,
+          "peak_kib": 108264,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1830.0
+        },
+        "mypy": {
+          "wall_ms": 1884.539,
+          "peak_kib": 105728,
+          "cpu_ms": 1870.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 263.587,
+          "peak_kib": 110208,
+          "client_peak_kib": 32840,
+          "cpu_ms": 250.0
+        },
+        "mypy": {
+          "wall_ms": 421.69,
+          "peak_kib": 84956,
+          "cpu_ms": 410.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 236.671,
+          "peak_kib": 112012,
+          "client_peak_kib": 32840,
+          "cpu_ms": 220.0
+        },
+        "mypy": {
+          "wall_ms": 367.428,
+          "peak_kib": 85296,
+          "cpu_ms": 350.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1401.63,
+          "peak_kib": 105404,
+          "cpu_ms": 1390.0
+        },
+        "dmypy": {
+          "wall_ms": 1371.984,
+          "peak_kib": 108388,
+          "client_peak_kib": 32964,
+          "cpu_ms": 1350.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 359.748,
+          "peak_kib": 85052,
+          "cpu_ms": 340.0
+        },
+        "dmypy": {
+          "wall_ms": 237.773,
+          "peak_kib": 110324,
+          "client_peak_kib": 32708,
+          "cpu_ms": 230.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 320.289,
+          "peak_kib": 85296,
+          "cpu_ms": 310.0
+        },
+        "dmypy": {
+          "wall_ms": 206.635,
+          "peak_kib": 112132,
+          "client_peak_kib": 32836,
+          "cpu_ms": 190.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1443.343,
+          "peak_kib": 108220,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1410.0
+        },
+        "mypy": {
+          "wall_ms": 1442.291,
+          "peak_kib": 105416,
+          "cpu_ms": 1420.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 232.949,
+          "peak_kib": 110152,
+          "client_peak_kib": 32708,
+          "cpu_ms": 220.0
+        },
+        "mypy": {
+          "wall_ms": 307.399,
+          "peak_kib": 85176,
+          "cpu_ms": 290.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 198.879,
+          "peak_kib": 111956,
+          "client_peak_kib": 32836,
+          "cpu_ms": 190.0
+        },
+        "mypy": {
+          "wall_ms": 331.524,
+          "peak_kib": 85324,
+          "cpu_ms": 320.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1327.176,
+          "peak_kib": 105572,
+          "cpu_ms": 1320.0
+        },
+        "dmypy": {
+          "wall_ms": 1363.812,
+          "peak_kib": 108436,
+          "client_peak_kib": 32708,
+          "cpu_ms": 1330.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 383.336,
+          "peak_kib": 85076,
+          "cpu_ms": 370.0
+        },
+        "dmypy": {
+          "wall_ms": 251.22,
+          "peak_kib": 110368,
+          "client_peak_kib": 32712,
+          "cpu_ms": 240.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 433.334,
+          "peak_kib": 85296,
+          "cpu_ms": 420.0
+        },
+        "dmypy": {
+          "wall_ms": 178.265,
+          "peak_kib": 112184,
+          "client_peak_kib": 32836,
+          "cpu_ms": 170.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1445.483,
+          "peak_kib": 108328,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1430.0
+        },
+        "mypy": {
+          "wall_ms": 1248.338,
+          "peak_kib": 105728,
+          "cpu_ms": 1230.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 240.138,
+          "peak_kib": 110272,
+          "client_peak_kib": 32712,
+          "cpu_ms": 230.0
+        },
+        "mypy": {
+          "wall_ms": 289.09,
+          "peak_kib": 85088,
+          "cpu_ms": 280.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 236.257,
+          "peak_kib": 112088,
+          "client_peak_kib": 32840,
+          "cpu_ms": 210.0
+        },
+        "mypy": {
+          "wall_ms": 325.032,
+          "peak_kib": 85296,
+          "cpu_ms": 310.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1237.487,
+          "peak_kib": 105684,
+          "cpu_ms": 1220.0
+        },
+        "dmypy": {
+          "wall_ms": 1416.732,
+          "peak_kib": 108300,
+          "client_peak_kib": 32708,
+          "cpu_ms": 1380.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 427.242,
+          "peak_kib": 84952,
+          "cpu_ms": 420.0
+        },
+        "dmypy": {
+          "wall_ms": 326.806,
+          "peak_kib": 110352,
+          "client_peak_kib": 32840,
+          "cpu_ms": 310.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 367.599,
+          "peak_kib": 85196,
+          "cpu_ms": 350.0
+        },
+        "dmypy": {
+          "wall_ms": 280.323,
+          "peak_kib": 112056,
+          "client_peak_kib": 32840,
+          "cpu_ms": 280.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1667.346,
+          "peak_kib": 108272,
+          "client_peak_kib": 32964,
+          "cpu_ms": 1630.0
+        },
+        "mypy": {
+          "wall_ms": 1606.035,
+          "peak_kib": 105712,
+          "cpu_ms": 1590.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 325.78,
+          "peak_kib": 110212,
+          "client_peak_kib": 32840,
+          "cpu_ms": 310.0
+        },
+        "mypy": {
+          "wall_ms": 398.175,
+          "peak_kib": 84952,
+          "cpu_ms": 380.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 307.01,
+          "peak_kib": 112012,
+          "client_peak_kib": 32712,
+          "cpu_ms": 280.0
+        },
+        "mypy": {
+          "wall_ms": 388.819,
+          "peak_kib": 85324,
+          "cpu_ms": 370.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1484.56,
+          "peak_kib": 105876,
+          "cpu_ms": 1480.0
+        },
+        "dmypy": {
+          "wall_ms": 1767.347,
+          "peak_kib": 108440,
+          "client_peak_kib": 32708,
+          "cpu_ms": 1730.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 516.482,
+          "peak_kib": 85088,
+          "cpu_ms": 510.0
+        },
+        "dmypy": {
+          "wall_ms": 278.269,
+          "peak_kib": 110368,
+          "client_peak_kib": 32840,
+          "cpu_ms": 260.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 555.332,
+          "peak_kib": 85296,
+          "cpu_ms": 540.0
+        },
+        "dmypy": {
+          "wall_ms": 360.703,
+          "peak_kib": 112180,
+          "client_peak_kib": 32840,
+          "cpu_ms": 350.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1835.946,
+          "peak_kib": 108232,
+          "client_peak_kib": 32712,
+          "cpu_ms": 1810.0
+        },
+        "mypy": {
+          "wall_ms": 1394.58,
+          "peak_kib": 105568,
+          "cpu_ms": 1380.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 240.024,
+          "peak_kib": 110160,
+          "client_peak_kib": 32712,
+          "cpu_ms": 230.0
+        },
+        "mypy": {
+          "wall_ms": 443.64,
+          "peak_kib": 84972,
+          "cpu_ms": 430.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 212.644,
+          "peak_kib": 111960,
+          "client_peak_kib": 32836,
+          "cpu_ms": 190.0
+        },
+        "mypy": {
+          "wall_ms": 371.319,
+          "peak_kib": 85324,
+          "cpu_ms": 360.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1428.522,
+          "peak_kib": 105752,
+          "cpu_ms": 1420.0
+        },
+        "dmypy": {
+          "wall_ms": 1368.132,
+          "peak_kib": 108448,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1340.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 381.904,
+          "peak_kib": 85092,
+          "cpu_ms": 370.0
+        },
+        "dmypy": {
+          "wall_ms": 272.81,
+          "peak_kib": 110376,
+          "client_peak_kib": 32712,
+          "cpu_ms": 250.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 385.845,
+          "peak_kib": 85212,
+          "cpu_ms": 370.0
+        },
+        "dmypy": {
+          "wall_ms": 234.393,
+          "peak_kib": 112204,
+          "client_peak_kib": 32708,
+          "cpu_ms": 230.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1406.179,
+          "peak_kib": 108464,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1390.0
+        },
+        "mypy": {
+          "wall_ms": 1055.296,
+          "peak_kib": 105572,
+          "cpu_ms": 1050.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 167.814,
+          "peak_kib": 110472,
+          "client_peak_kib": 32840,
+          "cpu_ms": 140.0
+        },
+        "mypy": {
+          "wall_ms": 267.123,
+          "peak_kib": 85052,
+          "cpu_ms": 260.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 166.677,
+          "peak_kib": 112216,
+          "client_peak_kib": 32844,
+          "cpu_ms": 150.0
+        },
+        "mypy": {
+          "wall_ms": 327.011,
+          "peak_kib": 85324,
+          "cpu_ms": 320.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1123.006,
+          "peak_kib": 105600,
+          "cpu_ms": 1110.0
+        },
+        "dmypy": {
+          "wall_ms": 1220.029,
+          "peak_kib": 108248,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1190.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 314.138,
+          "peak_kib": 85092,
+          "cpu_ms": 300.0
+        },
+        "dmypy": {
+          "wall_ms": 213.194,
+          "peak_kib": 110188,
+          "client_peak_kib": 32832,
+          "cpu_ms": 200.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 310.771,
+          "peak_kib": 85328,
+          "cpu_ms": 300.0
+        },
+        "dmypy": {
+          "wall_ms": 215.569,
+          "peak_kib": 111984,
+          "client_peak_kib": 32840,
+          "cpu_ms": 200.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1613.304,
+          "peak_kib": 108360,
+          "client_peak_kib": 32712,
+          "cpu_ms": 1590.0
+        },
+        "mypy": {
+          "wall_ms": 1484.655,
+          "peak_kib": 105684,
+          "cpu_ms": 1470.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 213.404,
+          "peak_kib": 110300,
+          "client_peak_kib": 32840,
+          "cpu_ms": 200.0
+        },
+        "mypy": {
+          "wall_ms": 401.282,
+          "peak_kib": 85096,
+          "cpu_ms": 390.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 283.34,
+          "peak_kib": 112116,
+          "client_peak_kib": 32840,
+          "cpu_ms": 270.0
+        },
+        "mypy": {
+          "wall_ms": 336.028,
+          "peak_kib": 85324,
+          "cpu_ms": 320.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1397.293,
+          "peak_kib": 105716,
+          "cpu_ms": 1380.0
+        },
+        "dmypy": {
+          "wall_ms": 1434.479,
+          "peak_kib": 108376,
+          "client_peak_kib": 32968,
+          "cpu_ms": 1400.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 336.931,
+          "peak_kib": 85084,
+          "cpu_ms": 320.0
+        },
+        "dmypy": {
+          "wall_ms": 217.435,
+          "peak_kib": 110300,
+          "client_peak_kib": 32840,
+          "cpu_ms": 200.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 359.874,
+          "peak_kib": 85344,
+          "cpu_ms": 350.0
+        },
+        "dmypy": {
+          "wall_ms": 175.825,
+          "peak_kib": 112132,
+          "client_peak_kib": 32840,
+          "cpu_ms": 160.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1505.118,
+          "peak_kib": 108352,
+          "client_peak_kib": 32964,
+          "cpu_ms": 1470.0
+        },
+        "mypy": {
+          "wall_ms": 1763.255,
+          "peak_kib": 105548,
+          "cpu_ms": 1750.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 184.66,
+          "peak_kib": 110292,
+          "client_peak_kib": 32836,
+          "cpu_ms": 170.0
+        },
+        "mypy": {
+          "wall_ms": 399.36,
+          "peak_kib": 84964,
+          "cpu_ms": 390.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 195.966,
+          "peak_kib": 112112,
+          "client_peak_kib": 32708,
+          "cpu_ms": 190.0
+        },
+        "mypy": {
+          "wall_ms": 353.195,
+          "peak_kib": 85328,
+          "cpu_ms": 340.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1273.195,
+          "peak_kib": 105728,
+          "cpu_ms": 1260.0
+        },
+        "dmypy": {
+          "wall_ms": 1396.254,
+          "peak_kib": 108424,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1380.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 302.169,
+          "peak_kib": 84952,
+          "cpu_ms": 290.0
+        },
+        "dmypy": {
+          "wall_ms": 188.707,
+          "peak_kib": 110380,
+          "client_peak_kib": 32840,
+          "cpu_ms": 170.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 272.711,
+          "peak_kib": 85328,
+          "cpu_ms": 260.0
+        },
+        "dmypy": {
+          "wall_ms": 168.136,
+          "peak_kib": 112172,
+          "client_peak_kib": 32832,
+          "cpu_ms": 150.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1120.277,
+          "peak_kib": 108296,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1100.0
+        },
+        "mypy": {
+          "wall_ms": 1251.727,
+          "peak_kib": 105552,
+          "cpu_ms": 1240.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 155.421,
+          "peak_kib": 110244,
+          "client_peak_kib": 32840,
+          "cpu_ms": 140.0
+        },
+        "mypy": {
+          "wall_ms": 370.897,
+          "peak_kib": 84952,
+          "cpu_ms": 360.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 186.939,
+          "peak_kib": 112040,
+          "client_peak_kib": 32840,
+          "cpu_ms": 180.0
+        },
+        "mypy": {
+          "wall_ms": 235.708,
+          "peak_kib": 85212,
+          "cpu_ms": 230.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1281.442,
+          "peak_kib": 105556,
+          "cpu_ms": 1270.0
+        },
+        "dmypy": {
+          "wall_ms": 1222.792,
+          "peak_kib": 108424,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1200.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 327.935,
+          "peak_kib": 85080,
+          "cpu_ms": 320.0
+        },
+        "dmypy": {
+          "wall_ms": 181.088,
+          "peak_kib": 110356,
+          "client_peak_kib": 32840,
+          "cpu_ms": 160.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 253.623,
+          "peak_kib": 85340,
+          "cpu_ms": 240.0
+        },
+        "dmypy": {
+          "wall_ms": 179.712,
+          "peak_kib": 112168,
+          "client_peak_kib": 32712,
+          "cpu_ms": 160.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1470.151,
+          "peak_kib": 108232,
+          "client_peak_kib": 32712,
+          "cpu_ms": 1450.0
+        },
+        "mypy": {
+          "wall_ms": 1947.006,
+          "peak_kib": 105576,
+          "cpu_ms": 1940.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 190.913,
+          "peak_kib": 110180,
+          "client_peak_kib": 32836,
+          "cpu_ms": 180.0
+        },
+        "mypy": {
+          "wall_ms": 328.491,
+          "peak_kib": 85084,
+          "cpu_ms": 310.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 245.26,
+          "peak_kib": 111972,
+          "client_peak_kib": 32836,
+          "cpu_ms": 240.0
+        },
+        "mypy": {
+          "wall_ms": 307.752,
+          "peak_kib": 85324,
+          "cpu_ms": 300.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1269.902,
+          "peak_kib": 105708,
+          "cpu_ms": 1260.0
+        },
+        "dmypy": {
+          "wall_ms": 1692.522,
+          "peak_kib": 108428,
+          "client_peak_kib": 32840,
+          "cpu_ms": 1670.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 418.954,
+          "peak_kib": 85076,
+          "cpu_ms": 410.0
+        },
+        "dmypy": {
+          "wall_ms": 209.801,
+          "peak_kib": 110372,
+          "client_peak_kib": 32712,
+          "cpu_ms": 190.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 315.827,
+          "peak_kib": 85344,
+          "cpu_ms": 300.0
+        },
+        "dmypy": {
+          "wall_ms": 190.909,
+          "peak_kib": 112188,
+          "client_peak_kib": 32836,
+          "cpu_ms": 180.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "dmypy": {
+          "wall_ms": 1152.247,
+          "peak_kib": 108388,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1130.0
+        },
+        "mypy": {
+          "wall_ms": 1209.358,
+          "peak_kib": 105588,
+          "cpu_ms": 1200.0
+        }
+      },
+      "edit": {
+        "dmypy": {
+          "wall_ms": 252.344,
+          "peak_kib": 110320,
+          "client_peak_kib": 32712,
+          "cpu_ms": 230.0
+        },
+        "mypy": {
+          "wall_ms": 289.351,
+          "peak_kib": 85084,
+          "cpu_ms": 270.0
+        }
+      },
+      "revert": {
+        "dmypy": {
+          "wall_ms": 197.738,
+          "peak_kib": 112132,
+          "client_peak_kib": 32836,
+          "cpu_ms": 180.0
+        },
+        "mypy": {
+          "wall_ms": 384.727,
+          "peak_kib": 85324,
+          "cpu_ms": 370.0
+        }
+      }
+    },
+    {
+      "cold": {
+        "mypy": {
+          "wall_ms": 1527.244,
+          "peak_kib": 105592,
+          "cpu_ms": 1510.0
+        },
+        "dmypy": {
+          "wall_ms": 1268.087,
+          "peak_kib": 108408,
+          "client_peak_kib": 32836,
+          "cpu_ms": 1230.0
+        }
+      },
+      "edit": {
+        "mypy": {
+          "wall_ms": 253.224,
+          "peak_kib": 85096,
+          "cpu_ms": 240.0
+        },
+        "dmypy": {
+          "wall_ms": 195.283,
+          "peak_kib": 110336,
+          "client_peak_kib": 32708,
+          "cpu_ms": 190.0
+        }
+      },
+      "revert": {
+        "mypy": {
+          "wall_ms": 273.131,
+          "peak_kib": 85196,
+          "cpu_ms": 260.0
+        },
+        "dmypy": {
+          "wall_ms": 148.391,
+          "peak_kib": 112148,
+          "client_peak_kib": 32840,
+          "cpu_ms": 130.0
+        }
+      }
+    }
+  ]
+}

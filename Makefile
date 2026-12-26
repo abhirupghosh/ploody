@@ -22,6 +22,7 @@ build: $(BLOOD)
 test: build
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	./smoke.sh
+	$(PYTHON) -m unittest discover -s evidence
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
 	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
 	cmp score.json "$$result"; echo "27/46 exact; six controls passed"

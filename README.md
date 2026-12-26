@@ -48,6 +48,10 @@ in mypy. The four disappearing errors are in metadata; the missing
 [replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
 not ploody.
 
+The [four-checker project benchmark](evidence/Project.md) repeats the replay
+with compiled mypy, dmypy, ty and ploody. It separates semantic overlap from
+exact diagnostics and publishes paired costs only for equivalent results.
+
 Start with a failing test for the first unsupported construct in metadata.
 The goal is native project checks matching the reference in all three states,
 including status, locations, codes, messages and notes in order within each

@@ -1,0 +1,61 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import project
+
+
+class ReplayTests(unittest.TestCase):
+    def test_per_file_order_status_and_stderr_are_required(self):
+        error = "a:1:2: error: x  [assignment]\n"
+        note = "a:1:2: note: y\n"
+        other = "b:3:4: error: z  [name-defined]\n"
+        fresh = [1, error + note + other, ""]
+        project.verify([1, other + error + note, ""], fresh, "cross-file")
+        for result in ([1, note + error + other, ""], [0, fresh[1], ""],
+                       [1, fresh[1], "UNSUPPORTED\n"], [1, error + other, ""]):
+            with self.assertRaises(RuntimeError):
+                project.verify(result, fresh, "changed")
+
+    def test_edit_and_revert_have_distinct_mtimes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            times = []
+            for phase, index in project.PHASES.items():
+                project.write(work, {"a": bytes([index]), "b": b""}, phase)
+                self.assertEqual((work / "a").read_bytes(), bytes([index]))
+                times.append((work / "a").stat().st_mtime)
+                self.assertEqual((work / "b").stat().st_mtime, times[0])
+            self.assertEqual(len(set(times)), 3)
+
+    def test_same_line_different_rule_is_not_a_match(self):
+        result = [1, "src/packaging/metadata.py:437:13: error[invalid-argument-type] x\n", ""]
+        overlap = project.semantic_overlap(result, False)
+        self.assertFalse(overlap["shared"])
+        self.assertEqual(len(overlap["only_ty"]), 1)
+        self.assertIn("get_payload overload", overlap["only_mypy"])
+
+    def test_nearest_rank(self):
+        pairs = [{"edit": {"mypy": {"wall_ms": n}}} for n in range(30, 0, -1)]
+        self.assertEqual(project.summary(pairs)["edit"]["mypy"]["wall_ms"], [15, 29])
+
+    def test_published_evidence(self):
+        here = Path(__file__).parent
+        data = json.loads((here / "project.json").read_text())
+        baseline = json.loads((here / "raw.json").read_text())
+        self.assertEqual(data["refs"], baseline["refs"])
+        self.assertEqual(len(data["files"]), 16)
+        self.assertEqual(data["median_p95"], project.summary(data["pairs"]))
+        self.assertEqual(len(data["pairs"]), 30)
+        for phase, index in project.PHASES.items():
+            check = data["checks"][phase]
+            project.verify(check["mypy"], baseline["oracle"][index], phase)
+            self.assertEqual(check["overlap"], project.semantic_overlap(check["ty"], index))
+            self.assertEqual(len(check["overlap"]["shared"]), [3, 1][index])
+            self.assertEqual(check["ploody"], [3, "", "UNSUPPORTED\n"])
+            self.assertFalse(check["supported"])
+            for pair in data["pairs"]:
+                self.assertEqual(set(pair[phase]), {"mypy", "dmypy"})
+                for metrics in pair[phase].values():
+                    self.assertGreater(min(metrics.values()), 0)

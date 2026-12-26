@@ -1,5 +1,31 @@
 namespace checker
 
+test "interpolation looks up fields and yields str, not a literal" {
+    let src = "name = \"root\"\ndef describe(n: int) -> str:\n    return F'{{{name}}}: { n }'\nreveal_type(f\"{name}\")\nbad: int = f\"é{missing} {missing} {other}\"\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:4:13: note: Revealed type is \"str\"\nsample.py:5:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\nsample.py:5:16: error: Name \"missing\" is not defined  [name-defined]\nsample.py:5:36: error: Name \"other\" is not defined  [name-defined]\n"
+    let escaped = "n = 1\ns: str = f'\\'{{unknown}}\\\\\\n{n}'\ns = f\"{missing}\"  # type: ignore[name-defined]\n"
+    assert render_source(escaped, "m.py", true, false)?.is_empty()
+}
+
+test "unsupported interpolations discard earlier diagnostics" {
+    for tail in [
+        "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
+        "f'{n:02}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[0]}'", "f'{n + 1}'",
+        "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}'''",
+        "f'{n}' 'more'", "f'{len}'", "f'{later}'\nlater = 1"
+    ] {
+        let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+    for src in [
+        "s: f'{n}' = 1", "__all__ = [f'{n}']", "def f(s: str = f'{n}') -> None: pass",
+        "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s"
+    ] {
+        let attempt = try render_source("n = 1\n$src", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "optional parameter with a None default and numeric promotion" {
     let src = "from __future__ import annotations\ndef benchmark(\n    compare_to: float | None = None,\n) -> float | None:\n    return compare_to\nbenchmark()\nbenchmark(None)\nbenchmark(1)\nbenchmark(\"bad\")\nreveal_type(benchmark())\n"
     assert render_source(src, "sample.py", true, false)? == "sample.py:9:11: error: Argument 1 to \"benchmark\" has incompatible type \"str\"; expected \"float | None\"  [arg-type]\nsample.py:10:13: note: Revealed type is \"float | None\"\n"

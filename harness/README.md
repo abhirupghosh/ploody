@@ -1,5 +1,7 @@
 # Blood × mypy — independent Linux x86-64 pilot harness
 
+For the separate [8,022-node fixture inventory and native replay](suite/README.md), see the full-suite harness. It is not a CLI or performance score.
+
 Use a trusted standalone binary, not a Python shim. Run `make build` in the parent directory first. The frozen score only needs CPython 3.12's standard library:
 
     python3.12 score.py /absolute/path/to/check > score.json

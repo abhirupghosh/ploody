@@ -176,7 +176,7 @@ leaves stdout empty and prints these two lines to stderr:
 
 ```text
 UNSUPPORTED
-examples/unsupported.py:1:22: unsupported function signature
+examples/unsupported.py:2:17: unexpected trailing tokens
 ```
 
 The second line describes the first failure **in checker order**, not necessarily
@@ -202,7 +202,7 @@ after `make build`. The normal test suite uses fixed expectations offline.
 
 The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
 retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
-does not enable container literals, indexing or generic types. A standalone
+does not enable indexing or generics beyond the typed containers above. A standalone
 unprefixed string can open a module, class or function body. Triple-quoted
 docstrings may span lines and escape quotes or backslashes; triple-quoted
 expressions elsewhere remain unsupported.
@@ -238,11 +238,18 @@ Every possible source type must fit at least one destination member.
 Other unions (including class names, quoted members and type comments),
 union aliases and runtime bitwise OR remain unsupported.
 
+At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
+or `if TYPE_CHECKING:` uses normal project import resolution. The guard must
+come from a preceding `import typing` or `from typing import TYPE_CHECKING`;
+both accept aliases. Shadowed guards, compound conditions, nested suites
+and `else` branches are unsupported. This is static checking, not a check
+that guarded names exist at runtime.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for generics, overloaded
+typing runtime or typeshed. There is no support for user-defined generics, overloaded
 calls, most methods, plugins, caches or arbitrary Python.
 
 ### Local imports

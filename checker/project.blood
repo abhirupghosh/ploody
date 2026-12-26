@@ -64,7 +64,7 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
     true
 }
 
-struct Import { row: u64, target: str, member: str, alias: str, reexport: bool }
+struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool }
 
 fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
     let from = l.accept("from")
@@ -72,7 +72,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
     require(l.accept("import"))?
     if from && l.accept("*") {
         require(l.peek().is_empty())?
-        edges.push(Import { row: l.row, target: base, member: "*", alias: "", reexport: true })
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
         return
     }
     loop {
@@ -83,7 +83,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         let reexport = renamed && alias == name
         let target = if from { base.clone() } else { name.clone() }
         let member = if from { name.clone() } else { "" }
-        edges.push(Import { row: l.row, target, member, alias, reexport })
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
         if !l.accept(",") { break }
     }
     require(l.peek().is_empty())?
@@ -160,7 +160,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let exports = p.done.get(target) ?? { fail Unsupported {} }
         if exports.names.contains(edge.member) {
             if exports.hidden.contains(edge.member) {
-                d.private_access(edge.row, 1, target, edge.member)
+                d.private_access(edge.row, edge.col, target, edge.member)
             }
             m.link(exports)?
             m.bind(exports, edge.member, edge.alias)?
@@ -169,7 +169,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let child = dotted(target, edge.member)
         if !p.load(child)? {
             missing_member(exports, edge.member)?
-            d.error(edge.row, 1, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
+            d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
             m.bind_name(edge.alias, "*")?
             return
         }
@@ -211,6 +211,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let body = try { declarations(src, mut m, mut diagnostics)? } catch {
         e => fail e.context("unsupported declaration")
     }
+    if m.guarded_imports {
+        // A project-local typing module cannot authorize a static-only suite.
+        for root in p.roots { require(locate(root, "typing")?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
+    }
     let edges = Vec.new<Import>()
     for stmt in body {
         let l = stmt.line.clone()
@@ -224,7 +229,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     edges.reverse()
     for edge in edges {
         try { p.resolve(edge, mut m, mut diagnostics)? } catch {
-            e => fail e.context("cannot resolve import ${edge.target}", edge.row, 1)
+            e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
     }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {

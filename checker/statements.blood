@@ -22,7 +22,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     let name = l.qualified(first)?
     if parens { require(l.accept(")"))? }
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
-    require(!c.scope.is_empty() || !((c.module.typing && name == "typing") || (c.module.dynamic && name == "Any")))?
+    require(!c.scope.is_empty() || !(c.module.dynamic && name == "Any"))?
     let key = "${c.scope}:$name"
     if c.scope.is_empty() && name == "__all__" {
         // Only literal scalar errors are modeled outside static export declarations.

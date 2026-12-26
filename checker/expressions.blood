@@ -385,7 +385,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
             require(!c.assignments.contains(key) || c.vars.contains(key))?
             let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
                 require((revealing || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
-                require(!c.assignments.contains(":$atom") && !builtin_name(atom) && !(c.module.typing && atom == "typing"))?
+                require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
                 c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
                 return Value { typ: "<error>", row, col, end_row: row }
             }

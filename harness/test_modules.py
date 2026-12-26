@@ -267,6 +267,101 @@ class Modules(unittest.TestCase):
             'main.py:2:22: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n',
         )
 
+    def test_typing_guard_preserves_imported_identity(self):
+        for binding, guard in (
+            ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
+            ("from typing import (Any, TYPE_CHECKING as TC,)", "TC"),
+            ("import typing", "typing.TYPE_CHECKING"),
+            ("import typing as t", "t.TYPE_CHECKING"),
+        ):
+            with self.subTest(guard=guard):
+                files = {
+                    "pkg/__init__.py": "",
+                    "pkg/models.py": "class Item: pass",
+                    "pkg/api.py": (
+                        "from __future__ import annotations\n"
+                        f"{binding}\n"
+                        "def echo(x: Model) -> 'm.Item': return x\n"
+                        f"if {guard}:\n"
+                        "    from .models import Item as Model\n"
+                        "    import pkg.models as m\n"
+                    ),
+                    "main.py": (
+                        "from pkg.api import echo\n"
+                        "from pkg.models import Item\n"
+                        "ok: Item = echo(Item())\n"
+                    ),
+                }
+                self.project(files, oracle=True)
+                files["main.py"] += "echo(1)\nbad: str = echo(Item())\n"
+                self.project(
+                    files,
+                    'main.py:4:6: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n'
+                    'main.py:5:12: error: Incompatible types in assignment (expression has type "Item", variable has type "str")  [assignment]\n',
+                    oracle=True,
+                )
+
+    def test_guard_alias_shadowed_by_parameter(self):
+        self.project(
+            {
+                "models.py": "class Item: pass",
+                "main.py": (
+                    "from typing import TYPE_CHECKING as TC\n"
+                    "if TC:\n    from models import Item\n"
+                    "def f(TC: int) -> 'Item': return TC\n"
+                ),
+            },
+            'main.py:4:34: error: Incompatible return value type (got "int", expected "Item")  [return-value]\n',
+            oracle=True,
+        )
+
+    def test_guarded_private_import_location(self):
+        self.project(
+            {
+                "models.pyi": "class Item: ...",
+                "lib.pyi": "from models import Item",
+                "main.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n    from lib import Item\n"
+                ),
+            },
+            'main.py:3:5: error: Module "lib" does not explicitly export attribute "Item"  [attr-defined]\n',
+            oracle=True,
+        )
+
+    def test_only_bound_typing_guards_authorize_import_suites(self):
+        for prefix in (
+            "if TYPE_CHECKING:",
+            "TYPE_CHECKING = True\nif TYPE_CHECKING:",
+            "from flags import TYPE_CHECKING\nif TYPE_CHECKING:",
+            "import flags as typing\nif typing.TYPE_CHECKING:",
+            "from typing import TYPE_CHECKING as TC\nTC = False\nif TC:",
+            "import typing as t\nimport flags as t\nif t.TYPE_CHECKING:",
+            "import typing as t\nclass t: pass\nif t.TYPE_CHECKING:",
+            "import typing\nif typing.OTHER:",
+            "import typing\nif typing.TYPE_CHECKING and True:",
+            "if bool():",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    pass",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    if bool(): pass",
+        ):
+            with self.subTest(prefix=prefix):
+                self.project(
+                    {
+                        "flags.py": "TYPE_CHECKING = False",
+                        "models.py": "class Item: pass",
+                        "main.py": f"x: str = 1\n{prefix}\n    from models import Item\n",
+                    },
+                    unsupported=True,
+                )
+        self.project(
+            {
+                "typing.py": "TYPE_CHECKING = False",
+                "models.py": "class Item: pass",
+                "main.py": "import typing\nif typing.TYPE_CHECKING:\n    import models",
+            },
+            unsupported=True,
+        )
+
     def test_unknown_postponed_type_discards_earlier_diagnostics(self):
         self.project(
             {

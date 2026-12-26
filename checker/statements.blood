@@ -196,6 +196,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
+            fail l.problem(Unsupported {}, "unsupported ordering suite statement")
+        }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after return", row: l.row, col: l.tokens[0].col } }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
@@ -210,7 +213,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard {
-            let _ = expression(mut l, mut c, 0)?
+            let condition = expression(mut l, mut c, 0)?
+            require(!stmt.ordered || condition.ordered)?
         } else if l.accept("assert") {
             try { assertion(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unsupported assertion")

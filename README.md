@@ -47,13 +47,21 @@ including six separate controls. It also replays the [module checkpoint](harness
 
 ## Simple f-strings
 
-Single-line `f"{name}: {count}"` expressions check each simple ASCII name
-and produce `str`. Both quote styles, uppercase F, doubled braces and
-simple quote, backslash and control escapes are supported. Missing names
-can produce `name-defined`; unresolved forward references, complex fields,
-conversions, format specs, debug syntax, raw or triple-quoted forms and
-field-free strings are unsupported. These expressions are not literals
-for annotations, defaults or static exports.
+Single- and triple-quoted f-strings produce `str`. Both quote styles,
+uppercase F, doubled braces and the ordinary string escapes below work.
+Each replacement must fit on one physical line. The checker looks up ASCII
+names, including those inside widths, and checks decimal indexing on
+strings and typed lists. Calls to resolved functions with positional name
+arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature
+checking. A nested width may subtract `len(name)`, as in
+`f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
+
+Specs support optional right alignment, decimal or nested widths and
+decimal precision ending in `g`, `f` or `%`. This checks operands, not
+runtime formatting validity. Other expressions and specs, conversions,
+debug syntax, raw prefixes, field-free strings and unresolved forward
+references remain unsupported. F-strings are not static literals for
+annotations, defaults or exports.
 
 ## Typed containers
 
@@ -264,6 +272,13 @@ instead of emitting the diagnostics from a partially parsed file.
 
 A decimal argument may have one unary sign, as in `start(-1)`.
 Arithmetic, signed defaults and signed container items remain unsupported.
+
+Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
+(`bool`, `int`, `float`) and string pairs. Mixing strings and numbers is
+an operator error. Checked functions can use such a comparison in an
+indented `if` with an optional `else`. Both suites are checked in source
+order and accept calls and `pass` only. Assignments, early exits, nesting,
+`elif` and compound conditions need flow analysis and remain unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float` and `str` operands.

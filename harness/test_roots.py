@@ -35,8 +35,8 @@ class Roots(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr, result.stdout),
                          (3, "UNSUPPORTED\n", "") if unsupported else (code, "SUPPORTED\n", output))
         if COMPARE and (not unsupported or oracle_code or oracle_clean):
-            env = dict(os.environ, MYPYPATH="src:interfaces",
-                       PYTHONPATH=os.pathsep.join([str(self.cwd / "site"), os.getenv("PYTHONPATH", "")]))
+            # A trailing path separator would treat the project as a site package.
+            env = dict(os.environ, MYPYPATH="src:interfaces", PYTHONPATH=str(self.cwd / "site"))
             ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--no-incremental", "main.py"],
                                  cwd=self.cwd, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(ref.stderr, "")

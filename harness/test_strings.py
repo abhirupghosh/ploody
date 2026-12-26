@@ -49,6 +49,89 @@ reveal_type(message())
 ''', 'main.py:11:13: note: Revealed type is "str"\n'
      'main.py:12:13: note: Revealed type is "str"\n')
 
+    def test_format_fields(self):
+        self.check(r'''
+def show(name: str, widths: list[int], elapsed: float) -> str:
+    suffix = " s"
+    header = f"{name:>{widths[0]}} | {name}"
+    value = f"{elapsed:{widths[1]-len(suffix)}.3g}{suffix}"
+    percent = f"{elapsed:.2%}"
+    return F"""\
+[table]
+{{ {name} = 0 }}
+{header:>{widths[0]}} {value} {percent}
+"""
+names: list[str] = ["a"]
+width = 8
+text: str = f"{names[0]:>{width}}"
+reveal_type(text)
+''', 'main.py:15:13: note: Revealed type is "str"\n')
+
+    def test_field_locations_and_types(self):
+        self.check('''n = 1
+s = "text"
+xs: list[int] = [1]
+bad: int = f"""é{missing}
+{{raw}} {missing} {n:>{width}}
+{s:>{unknown[0]}}"""
+a = f"{n:>{n[0]}}"
+b = f"{n:{xs[1]-len(n)}.3g}"
+c = f"{n:{s[0]-len(absent)}.3g}"
+d = f"{n:{bad_width[1]-len(s)}.3g}"
+e = f"{outer:>{inner}}"
+reveal_type(f"""{n}
+{s}""")
+''', '''main.py:4:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:4:18: error: Name "missing" is not defined  [name-defined]
+main.py:5:9: error: Name "missing" is not defined  [name-defined]
+main.py:5:23: error: Name "width" is not defined  [name-defined]
+main.py:6:6: error: Name "unknown" is not defined  [name-defined]
+main.py:7:11: error: Value of type "int" is not indexable  [index]
+main.py:8:21: error: Argument 1 to "len" has incompatible type "int"; expected "Sized"  [arg-type]
+main.py:9:10: error: Unsupported operand types for - ("str" and "int")  [operator]
+main.py:9:20: error: Name "absent" is not defined  [name-defined]
+main.py:10:11: error: Name "bad_width" is not defined  [name-defined]
+main.py:11:7: error: Name "outer" is not defined  [name-defined]
+main.py:11:15: error: Name "inner" is not defined  [name-defined]
+main.py:12:13: note: Revealed type is "str"
+''')
+
+    def test_resolved_field_calls(self):
+        functions = '''def format_key_part(k: str) -> str: return k
+def format_literal(v: int, ctx: str) -> str: return ctx
+'''
+        self.check(functions + r'''def render(k: str, v: int, ctx: str) -> str:
+    return f"{format_key_part(k)} = {format_literal(v, ctx)}\n"
+reveal_type(render("key", 1, "ctx"))
+''', 'main.py:5:13: note: Revealed type is "str"\n')
+        self.check(functions + '''k = 1
+v = "v"
+ctx = 1
+a = f"{format_key_part(k)} = {format_literal(v, ctx)}"
+b = f"{format_literal(v)}"
+c = f"{format_literal(missing, v)}"
+d = f"{format_key_part(k, v)}"
+e = f"{k:>{format_key_part(k)}}"
+''', '''main.py:6:24: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+main.py:6:46: error: Argument 1 to "format_literal" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:49: error: Argument 2 to "format_literal" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:7: error: Missing positional argument "ctx" in call to "format_literal"  [call-arg]
+main.py:7:23: error: Argument 1 to "format_literal" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:23: error: Name "missing" is not defined  [name-defined]
+main.py:9:7: error: Too many arguments for "format_key_part"  [call-arg]
+main.py:9:24: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+main.py:10:28: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+''')
+
+    def test_reject_unchecked_fields(self):
+        for field in ("{n:>{}}", "{n:{n}", "{n:{n:{n}}}", "{n:unknown}", "{n:.g}",
+                      "{n:>{n[01]}}", "{n:{n-len(s, n)}}", "{n:{n-other(s)}}",
+                      "{n:>{n.x}}", "{n:>{n()()}}", "{n:>{n[i]}}", "{n:\n>2}",
+                      "{f(g(n))}", "{f(n=1)}", "{f(n,,s)}", "{type(n).__qualname__}"):
+            with self.subTest(field=field):
+                self.check('reveal_type(1)\nx = f"""first\n' + field + '"""\n',
+                           unsupported=True, site="3:1: unsupported f-string")
+
     def test_decoded_reveals(self):
         for spelling, value in [
             (r'''"\a\b\t\n\v\f\r\\\"'"''', "\a\b\t\n\v\f\r\\\"'"),

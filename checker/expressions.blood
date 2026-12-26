@@ -1,6 +1,6 @@
 namespace checker
 
-struct Value { typ: str, row: u64, col: u64, end_row: u64, literal: str = "", void_call: bool = false }
+struct Value { typ: str, row: u64, col: u64, end_row: u64, literal: str = "", void_call: bool = false, ordered: bool = false }
 
 // A builtin whose type we cannot model is not an undefined name.
 fn builtin_name(name: str) -> bool {
@@ -148,7 +148,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     c.diagnostics.add(Diagnostic { row, col, msg: "Consider using $advice" })
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -175,7 +175,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
-    let check_types = named || args.len() + offset == sig.params.len()
+    let check_types = check_partial || named || args.len() + offset == sig.params.len()
     for i in offset..sig.params.len() {
         let p = sig.params[i].clone()
         if named && !p.positional_only { keywords.insert(p.name.clone(), i) }
@@ -339,7 +339,63 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     binding.current.clone()
 }
 
+priv fn orderable(t: str) -> bool {
+    t == "int" || t == "bool" || t == "float" || t == "str"
+}
+
+priv fn field_name(mut c: Context, name: str, row: u64, col: u64, mut seen: Map<str, str>) -> str fails { Unsupported } {
+    let key = "$row:$name"
+    let typ = seen.get(key) ?? {
+        let target = c.module.resolve_name(name)
+        let value = c.variable(name, name, target, row, col, true)?
+        seen.insert(key, value.clone())
+        return value
+    }
+    typ.clone()
+}
+
+priv fn field_error(mut c: Context, row: u64, col: u64, msg: str, code: str) {
+    for entry in c.diagnostics.entries {
+        if entry.row == row && entry.msg == msg { return }
+    }
+    c.diagnostics.error(row, col, msg, code)
+}
+
+priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { Unsupported } {
+    if typ.starts_with("list[") { return container_args(typ)[0].clone() }
+    if typ == "str" || typ == "<error>" || c.module.is_dynamic(typ) { return typ.clone() }
+    require(" int float bool object None ".contains(" $typ "))?
+    field_error(mut c, row, col, "Value of type \"$typ\" is not indexable", "index")
+    "<error>"
+}
+
+priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
+    for key in [":len", "${c.scope}:len"] {
+        require(!c.vars.contains(key) && !c.assignments.contains(key))?
+    }
+    require(!c.module.functions.contains("len") && !c.module.known("len") && !c.module.aliases.contains("len"))?
+    if arg == "str" || container_type(arg) || arg == "<error>" || c.module.is_dynamic(arg) { return }
+    require(" int float bool object None ".contains(" $arg "))?
+    field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
+}
+
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let left = primary(mut l, mut c, depth, revealing)?
+    let op = l.peek()
+    if op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
+    let _ = l.take()?
+    let right = primary(mut l, mut c, depth, revealing)?
+    require(orderable(left.typ) && orderable(right.typ))?
+    let typ = "bool"
+    if (left.typ == "str") != (right.typ == "str") {
+        let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+        typ = "<error>"
+    }
+    Value { typ, row: left.row, col: left.col, end_row: right.end_row, ordered: true }
+}
+
+priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
@@ -353,11 +409,39 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     let literal = ""
     let void_call = false
     if !l.tokens[l.pos - 1].fields.is_empty() {
-        let seen = Set.new<str>()
+        let seen = Map.new<str, str>()
         for field in l.tokens[l.pos - 1].fields {
-            if seen.insert(field.name.clone()) {
+            // Mypy anchors the root expression at '{', but operands at their own spans.
+            let subtract = !field.length.is_empty()
+            let at = if field.indexed || subtract { field.name_col } else { field.col }
+            let value = ""
+            if field.call {
                 let target = c.module.resolve_name(field.name)
-                let _ = c.variable(field.name, field.name, target, row, field.col, true)?
+                require(c.module.functions.contains(target) && !c.module.bases.contains(target))?
+                for key in [":${field.name}", "${c.scope}:${field.name}"] {
+                    require(!c.vars.contains(key) && !c.assignments.contains(key))?
+                }
+                let args = Vec.new<Argument>()
+                for arg in field.args {
+                    let t = field_name(mut c, arg.name, field.row, arg.col, mut seen)?
+                    let v = Value { typ: t, row: field.row, col: arg.col, end_row: field.row }
+                    args.push(Argument { keyword: "", value: v })
+                }
+                value = c.call(target, args, field.row, at, field.row, true)?
+                require(value != "None")?
+            } else {
+                value = field_name(mut c, field.name, field.row, at, mut seen)?
+            }
+            if field.indexed {
+                let site = if subtract { field.name_col } else { field.col }
+                value = field_item(mut c, value, field.row, site)?
+            }
+            if subtract {
+                let arg = field_name(mut c, field.length, field.row, field.arg_col, mut seen)?
+                check_length(mut c, arg, field.row, field.arg_col)?
+                if value == "str" {
+                    field_error(mut c, field.row, field.col, "Unsupported operand types for - (\"str\" and \"int\")", "operator")
+                } else { require(c.module.subtype(value, "float"))? }
             }
         }
         typ = "str"

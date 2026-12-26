@@ -49,7 +49,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         declared = l.annotation_type()?
         if container_type(declared) {
             require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
-            require(l.peek() == "=")?
+            require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
         }
     }

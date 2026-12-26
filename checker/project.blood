@@ -1,7 +1,7 @@
 namespace checker
 
 struct Project {
-    roots: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
     has_errors: bool = false, output: str = ""
@@ -49,10 +49,27 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
         require(parts.len() == 1)?
         return false
     }
+    let external = p.dependencies.contains(root)
     for part in parts {
         let id = dotted(parent, part)
         let path = locate(root, id)?
-        if path.is_empty() { return false }
+        if path.is_empty() {
+            // mypy can find a child in a different package tree. Neither
+            // merge packages nor publish a false import-not-found.
+            for other in p.roots {
+                if other != root && !locate(other, id)?.is_empty() {
+                    fail Unsupported { reason: "split package $id" }
+                }
+            }
+            return false
+        }
+        if external && path.ends_with(".py") {
+            let marker = std.path.join(root, "${parts[0]}/py.typed")
+            require(id != parts[0] || path.ends_with("/__init__.py"))?
+            let _ = std.sys.Fs.read_text(marker) ?? {
+                fail Unsupported { reason: "dependency lacks type information", path: path.clone() }
+            }
+        }
         let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
         if id != name && !package_file { return false }
         if id == name || !p.active.contains(id) {
@@ -269,7 +286,7 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     let roots = Vec.new<str>()
     let entries = Vec.new<Entry>()
     for path in paths {
@@ -279,8 +296,20 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         if !roots.contains(root) { roots.push(root.clone()) }
         entries.push(move info)
     }
+    for root in sources {
+        if !roots.contains(root) { roots.push(root.clone()) }
+    }
+    for root in dependencies {
+        require(!roots.contains(root))?
+        roots.push(root.clone())
+    }
+    for root in roots {
+        if sources.contains(root) || dependencies.contains(root) {
+            let _ = std.sys.Fs.list(root) ?? { fail Unsupported { reason: "cannot read search root", path: root.clone() } }
+        }
+    }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
         p.ensure(id, entries[i].package_name, paths[i])?

@@ -1,0 +1,74 @@
+"""Offline checks; set VERIFY_MYPY=1 with mypy 1.20.2 to replay the oracle."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+CHECK = ("--check-untyped-defs",)
+API = "def take(n: int) -> None: pass\n"
+ERROR = 'error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+
+
+class UntypedBodies(unittest.TestCase):
+    def project(self, source, flags, expected, *, dependency=API, reference=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "api.py").write_text(dependency)
+            Path(tmp, "main.py").write_text("from api import take\n" + source)
+
+            def run(*args):
+                result = subprocess.run(
+                    [*args, *flags, "main.py"], cwd=tmp, env=ENV,
+                    capture_output=True, text=True, timeout=15,
+                )
+                return result.returncode, result.stdout, result.stderr
+
+            actual = run(ROOT.parent / "check", "--cli")
+            if expected is None:
+                self.assertEqual(actual, (3, "", "UNSUPPORTED\n"))
+            else:
+                self.assertEqual(actual, (int(bool(expected)), expected, "SUPPORTED\n"))
+                reference = expected
+            if os.getenv("VERIFY_MYPY") == "1" and reference is not None:
+                Path(tmp, "empty.ini").write_text("[mypy]\n")
+                self.assertEqual(run(MYPY, *FLAGS), (int(bool(reference)), reference, ""))
+
+    def test_mode_matrix(self):
+        for params in ("", "x", "x: int", "x, y: str"):
+            for flags in ((), CHECK):
+                for arg in ("1", "'bad'"):
+                    with self.subTest(params=params, flags=flags, arg=arg):
+                        source = f"def test_call({params}):\n    take({arg})\n"
+                        if flags or ":" in params:
+                            error = "main.py:3:10: " + ERROR if arg != "1" else ""
+                            self.project(source, flags, error)
+                        else:
+                            # mypy skips the call; we decline to certify the body.
+                            self.project(source, flags, None, reference="")
+
+    def test_dependency_and_return_expression(self):
+        dependency = API + "def helper():\n    return take('bad')\n"
+        self.project("take(1)\n", CHECK, "api.py:3:17: " + ERROR, dependency=dependency)
+
+    def test_dynamic_result_and_local_inference(self):
+        self.project(
+            "def helper():\n    return 'bad'\n"
+            "def test_local():\n    take(helper())\n    value = 'bad'\n    take(value)\n",
+            (*CHECK, "--warn-return-any"), "main.py:7:10: " + ERROR,
+        )
+
+    def test_unsupported_after_error_discards_output(self):
+        for flags in ((), CHECK):
+            for tail in ("take([])", "int(1)", "pass extra"):
+                with self.subTest(flags=flags, tail=tail):
+                    self.project(
+                        f"take('bad')\ndef test_call():\n    take('bad')\n    {tail}\n",
+                        flags, None,
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -135,8 +135,20 @@ no errors under this prototype's rules; exit 1 means errors. UNSUPPORTED with ex
 means no result (including unreadable files, malformed input, unrecognized options,
 unsupported constructs or conflicting module paths). There is no syntax-error reporting mode.
 Use --fixture instead of --cli for the unit fixture's main module/line-only format.
-Optional --warn-return-any and --cache-dir DIR precede the path. Cache paths are
+Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
+
+For ordinary functions without a return annotation, a typed parameter is
+enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
+to check fully unannotated bodies too, including parameterless tests and
+functions in local dependencies. The missing return type remains dynamic.
+Where mypy skips these bodies by default, ploody reports UNSUPPORTED for
+anything beyond `pass` rather than treating skipped calls as verified.
+Nontrivial constructors without return annotations remain unsupported.
+
+Replay the mode comparisons with
+`VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_untyped.py`
+after `make build`. The normal test suite uses fixed expectations offline.
 
 ## What is checked
 

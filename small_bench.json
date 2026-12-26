@@ -1,0 +1,1103 @@
+{
+  "cpu": 0,
+  "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+  "version": "mypy 1.20.2 (compiled: yes)",
+  "summary": [
+    {
+      "phase": "cold",
+      "tool": "mypy",
+      "ms": {
+        "median": 644.376,
+        "p95": 683.984
+      },
+      "peak_kib": {
+        "median": 92206.0,
+        "p95": 92292
+      }
+    },
+    {
+      "phase": "cold",
+      "tool": "blood",
+      "ms": {
+        "median": 3.856,
+        "p95": 3.988
+      },
+      "peak_kib": {
+        "median": 2432.0,
+        "p95": 2432
+      }
+    },
+    {
+      "phase": "edit",
+      "tool": "mypy",
+      "ms": {
+        "median": 152.575,
+        "p95": 173.911
+      },
+      "peak_kib": {
+        "median": 76348.0,
+        "p95": 76480
+      }
+    },
+    {
+      "phase": "edit",
+      "tool": "blood",
+      "ms": {
+        "median": 3.76,
+        "p95": 12.918
+      },
+      "peak_kib": {
+        "median": 2432.0,
+        "p95": 2432
+      }
+    },
+    {
+      "phase": "revert",
+      "tool": "mypy",
+      "ms": {
+        "median": 150.597,
+        "p95": 165.141
+      },
+      "peak_kib": {
+        "median": 76224.0,
+        "p95": 76352
+      }
+    },
+    {
+      "phase": "revert",
+      "tool": "blood",
+      "ms": {
+        "median": 3.865,
+        "p95": 4.025
+      },
+      "peak_kib": {
+        "median": 2432.0,
+        "p95": 2432
+      }
+    }
+  ],
+  "samples": [
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 0,
+      "ms": 655.619,
+      "peak_kib": 92248
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 0,
+      "ms": 3.856,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 1,
+      "ms": 3.774,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 1,
+      "ms": 638.849,
+      "peak_kib": 92216
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 2,
+      "ms": 638.252,
+      "peak_kib": 92196
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 2,
+      "ms": 3.877,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 3,
+      "ms": 3.682,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 3,
+      "ms": 646.683,
+      "peak_kib": 92196
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 4,
+      "ms": 683.984,
+      "peak_kib": 92180
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 4,
+      "ms": 3.856,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 5,
+      "ms": 3.566,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 5,
+      "ms": 633.241,
+      "peak_kib": 92220
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 6,
+      "ms": 642.069,
+      "peak_kib": 92084
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 6,
+      "ms": 3.98,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 7,
+      "ms": 3.815,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 7,
+      "ms": 638.456,
+      "peak_kib": 92180
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 8,
+      "ms": 654.742,
+      "peak_kib": 92292
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 8,
+      "ms": 3.988,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "trial": 9,
+      "ms": 3.89,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "trial": 9,
+      "ms": 652.555,
+      "peak_kib": 92256
+    },
+    {
+      "tool": "mypy",
+      "phase": "prime",
+      "trial": 0,
+      "ms": 672.486,
+      "peak_kib": 92092
+    },
+    {
+      "tool": "blood",
+      "phase": "prime",
+      "trial": 0,
+      "ms": 4.115,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 0,
+      "ms": 161.403,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 0,
+      "ms": 4.064,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 0,
+      "ms": 165.141,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 0,
+      "ms": 3.95,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 1,
+      "ms": 3.756,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 1,
+      "ms": 161.1,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 1,
+      "ms": 4.025,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 1,
+      "ms": 159.54,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 2,
+      "ms": 161.271,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 2,
+      "ms": 3.987,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 2,
+      "ms": 162.233,
+      "peak_kib": 76344
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 2,
+      "ms": 3.905,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 3,
+      "ms": 3.68,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 3,
+      "ms": 151.778,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 3,
+      "ms": 3.739,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 3,
+      "ms": 149.631,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 4,
+      "ms": 151.682,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 4,
+      "ms": 3.894,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 4,
+      "ms": 154.019,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 4,
+      "ms": 4.023,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 5,
+      "ms": 3.847,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 5,
+      "ms": 161.425,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 5,
+      "ms": 3.949,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 5,
+      "ms": 152.067,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 6,
+      "ms": 148.222,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 6,
+      "ms": 3.722,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 6,
+      "ms": 148.601,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 6,
+      "ms": 3.831,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 7,
+      "ms": 3.585,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 7,
+      "ms": 148.653,
+      "peak_kib": 76480
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 7,
+      "ms": 3.882,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 7,
+      "ms": 150.159,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 8,
+      "ms": 152.981,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 8,
+      "ms": 3.85,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 8,
+      "ms": 150.911,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 8,
+      "ms": 3.757,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 9,
+      "ms": 3.601,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 9,
+      "ms": 150.045,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 9,
+      "ms": 3.734,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 9,
+      "ms": 148.74,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 10,
+      "ms": 153.198,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 10,
+      "ms": 3.724,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 10,
+      "ms": 149.092,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 10,
+      "ms": 3.874,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 11,
+      "ms": 3.646,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 11,
+      "ms": 153.872,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 11,
+      "ms": 3.955,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 11,
+      "ms": 150.284,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 12,
+      "ms": 150.299,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 12,
+      "ms": 3.706,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 12,
+      "ms": 149.844,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 12,
+      "ms": 3.719,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 13,
+      "ms": 3.698,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 13,
+      "ms": 150.214,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 13,
+      "ms": 3.746,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 13,
+      "ms": 152.518,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 14,
+      "ms": 148.098,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 14,
+      "ms": 3.775,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 14,
+      "ms": 148.473,
+      "peak_kib": 76344
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 14,
+      "ms": 4.018,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 15,
+      "ms": 3.549,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 15,
+      "ms": 148.695,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 15,
+      "ms": 3.914,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 15,
+      "ms": 149.046,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 16,
+      "ms": 148.706,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 16,
+      "ms": 3.852,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 16,
+      "ms": 149.513,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 16,
+      "ms": 3.81,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 17,
+      "ms": 3.598,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 17,
+      "ms": 153.291,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 17,
+      "ms": 3.88,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 17,
+      "ms": 155.784,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 18,
+      "ms": 154.489,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 18,
+      "ms": 3.899,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 18,
+      "ms": 151.921,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 18,
+      "ms": 3.773,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 19,
+      "ms": 3.744,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 19,
+      "ms": 152.169,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 19,
+      "ms": 3.779,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 19,
+      "ms": 157.333,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 20,
+      "ms": 153.514,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 20,
+      "ms": 3.907,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 20,
+      "ms": 161.672,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 20,
+      "ms": 3.753,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 21,
+      "ms": 3.627,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 21,
+      "ms": 282.446,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 21,
+      "ms": 3.776,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 21,
+      "ms": 149.289,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 22,
+      "ms": 150.938,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 22,
+      "ms": 3.758,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 22,
+      "ms": 148.914,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 22,
+      "ms": 3.942,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 23,
+      "ms": 3.775,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 23,
+      "ms": 148.008,
+      "peak_kib": 76480
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 23,
+      "ms": 3.875,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 23,
+      "ms": 148.888,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 24,
+      "ms": 147.818,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 24,
+      "ms": 3.828,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 24,
+      "ms": 149.159,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 24,
+      "ms": 3.853,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 25,
+      "ms": 3.762,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 25,
+      "ms": 149.845,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 25,
+      "ms": 3.734,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 25,
+      "ms": 149.304,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 26,
+      "ms": 153.892,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 26,
+      "ms": 3.927,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 26,
+      "ms": 155.148,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 26,
+      "ms": 4.093,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 27,
+      "ms": 3.673,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 27,
+      "ms": 153.225,
+      "peak_kib": 76352
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 27,
+      "ms": 3.857,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 27,
+      "ms": 151.636,
+      "peak_kib": 76220
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 28,
+      "ms": 173.911,
+      "peak_kib": 76476
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 28,
+      "ms": 12.918,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 28,
+      "ms": 231.192,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 28,
+      "ms": 3.842,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "trial": 29,
+      "ms": 13.676,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "trial": 29,
+      "ms": 167.086,
+      "peak_kib": 76348
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "trial": 29,
+      "ms": 3.935,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "trial": 29,
+      "ms": 157.61,
+      "peak_kib": 76224
+    },
+    {
+      "tool": "mypy",
+      "phase": "verify_edit",
+      "trial": 0,
+      "ms": 619.073,
+      "peak_kib": 92164
+    },
+    {
+      "tool": "blood",
+      "phase": "verify_edit",
+      "trial": 0,
+      "ms": 3.777,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "blood",
+      "phase": "verify_revert",
+      "trial": 1,
+      "ms": 3.579,
+      "peak_kib": 2432
+    },
+    {
+      "tool": "mypy",
+      "phase": "verify_revert",
+      "trial": 1,
+      "ms": 616.492,
+      "peak_kib": 92100
+    }
+  ]
+}

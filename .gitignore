@@ -1,0 +1,13 @@
+/check
+/.tools/
+/.venv/
+/upstream/
+/src/
+__pycache__/
+.mypy_cache/
+/harness/.venv/
+/harness/upstream/
+/harness/mypy.tar.gz
+/replay.json
+/repeat.json
+/evidence/repeat.json

@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+run() {
+    code=0
+    ./check --cli "$1" >"$work/out" 2>"$work/err" || code=$?
+    test "$code" -eq "$2"
+    printf '%s\n' "$3" | cmp - "$work/err"
+}
+run examples/clean.py 0 SUPPORTED
+test ! -s "$work/out"
+run examples/demo.py 1 SUPPORTED
+cmp - "$work/out" <<'OUT'
+examples/demo.py:7:12: error: Incompatible types in assignment (expression has type "Animal", variable has type "Cat")  [assignment]
+examples/demo.py:8:7: error: Argument 1 to "adopt" has incompatible type "Animal"; expected "Cat"  [arg-type]
+OUT
+run examples/unsupported.py 3 UNSUPPORTED
+test ! -s "$work/out"
+echo "Clean, error and unsupported checks passed"

@@ -1,0 +1,101 @@
+namespace checker
+
+struct Diagnostics {
+    path: str, module_name: str, cli: bool, output: str = ""
+}
+fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
+    if d.cli {
+        d.output.push("${d.path}:$row:$col: error: $msg  [$code]\n")
+    } else {
+        d.output.push("main:$row: error: $msg\n")
+    }
+}
+fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
+        return "${d.module_name}.$typ"
+    }
+    typ.clone()
+}
+
+struct Value { typ: str, col: u64 }
+struct Context {
+    module: Module, vars: Map<str, str>, diagnostics: Diagnostics,
+    scope: str = "", warn: bool
+}
+
+fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64) -> str fails { Unsupported } {
+    let constructor = c.module.bases.contains(name)
+    if name == "int" || name == "str" || name == "bool" || name == "float" { require(args.is_empty())? }
+    let key = name.clone()
+    if constructor {
+        loop {
+            if c.module.functions.contains(key) || key == "object" { break }
+            key = c.module.bases.get(key) ?? { fail Unsupported {} }
+        }
+    }
+    let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+    let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
+    let count = sig.params.len() - offset
+    if args.len() < count {
+        let missing = Vec.new<str>()
+        for i in args.len()..count {
+            missing.push("\"${sig.params[i + offset].name}\"")
+        }
+        let noun = if missing.len() == 1 { "argument" } else { "arguments" }
+        let list = std.text.join(missing, ", ")
+        c.diagnostics.error(row, col, "Missing positional $noun $list in call to \"$name\"", "call-arg")
+    } else if args.len() > count {
+        c.diagnostics.error(row, col, "Too many arguments for \"$name\"", "call-arg")
+    } else {
+        for i in 0..count {
+            let expected = sig.params[i + offset].typ.clone()
+            if !c.module.subtype(args[i].typ, expected) {
+                let actual = c.diagnostics.display(args[i].typ)
+                let want = c.diagnostics.display(expected)
+                c.diagnostics.error(row, args[i].col, "Argument ${i + 1} to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+            }
+        }
+    }
+    if constructor { name.clone() } else { sig.result.clone() }
+}
+
+fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let col = l.column()?
+    let atom = l.take()?
+    let typ = ""
+    if quoted(atom) { typ = "str" }
+    else if digit(atom.byte(0)) {
+        if atom.contains(".") { typ = "float" }
+        else {
+            require(atom.len() == 1 || !atom.starts_with("0"))?
+            typ = "int"
+        }
+    } else if atom == "True" || atom == "False" { typ = "bool" }
+    else if atom == "None" { typ = "None" }
+    else if identifier(atom) {
+        if l.accept("(") {
+            require(!c.vars.contains("${c.scope}:$atom"))?
+            let args = Vec.new<Value>()
+            if !l.accept(")") {
+                loop {
+                    let v = expression(mut l, mut c, depth + 1)?
+                    require(v.typ != "None" || l.tokens[l.pos - 1].value == "None")?
+                    args.push(move v)
+                    if l.accept(")") { break }
+                    require(l.accept(","))?
+                }
+            }
+            typ = c.call(atom, args, l.row, col)?
+        } else {
+            typ = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? { fail Unsupported {} }
+        }
+    } else { fail Unsupported {} }
+    if l.accept("(") {
+        require(l.accept(")") && typ != "*")?
+        let display = c.diagnostics.display(typ)
+        c.diagnostics.error(l.row, col, "\"$display\" not callable", "operator")
+        typ = "*"
+    }
+    Value { typ, col }
+}

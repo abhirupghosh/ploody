@@ -111,6 +111,25 @@ class Publication(unittest.TestCase):
             "bad.py:2:1: arguments to int() are unsupported",
         )
 
+    def test_static_export_container_diagnostics_are_atomic(self):
+        files = {
+            "api.py": '__all__ = ["xs"]\nxs: list[int] = ["bad"]\n',
+            "main.py": "from api import *\nreveal_type(xs)\n",
+        }
+        diagnostics = (
+            b'api.py:2:18: error: List item 0 has incompatible type "str"; '
+            b'expected "int"  [list-item]\n'
+            b'main.py:2:13: note: Revealed type is "list[int]"\n'
+        )
+        self.check_modes(
+            files, ["--cli"], ["main.py"], (1, b"SUPPORTED\n", diagnostics), None,
+        )
+        files["main.py"] += "int(1)\n"
+        self.check_modes(
+            files, ["--cli"], ["main.py"], (3, b"UNSUPPORTED\n", b""),
+            "main.py:3:1: arguments to int() are unsupported",
+        )
+
     def test_missing_source_has_no_invented_coordinates(self):
         self.check_modes(
             {}, ["--cli"], ["missing.py"], (3, b"UNSUPPORTED\n", b""),

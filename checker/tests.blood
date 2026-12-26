@@ -1,5 +1,33 @@
 namespace checker
 
+test "optional parameter with a None default and numeric promotion" {
+    let src = "from __future__ import annotations\ndef benchmark(\n    compare_to: float | None = None,\n) -> float | None:\n    return compare_to\nbenchmark()\nbenchmark(None)\nbenchmark(1)\nbenchmark(\"bad\")\nreveal_type(benchmark())\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:9:11: error: Argument 1 to \"benchmark\" has incompatible type \"str\"; expected \"float | None\"  [arg-type]\nsample.py:10:13: note: Revealed type is \"float | None\"\n"
+}
+
+test "all source arms must match but may use different destinations" {
+    let src = "def convert(x: int | str) -> float | str | None: return x\ndef bad(x: str | None) -> int | str: return x\nx: int | str = None\nreveal_type(convert(1))\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:2:45: error: Incompatible return value type (got \"str | None\", expected \"int | str\")  [return-value]\nsample.py:3:16: error: Incompatible types in assignment (expression has type \"None\", variable has type \"int | str\")  [assignment]\nsample.py:4:13: note: Revealed type is \"float | str | None\"\n"
+    assert render_source("x: str | None = None\nreveal_type(x)", "m.py", false, false)? == "main:2: note: Revealed type is \"builtins.str | None\"\n"
+}
+
+test "a possible None is neither always None nor always a number" {
+    let src = "def number(x: float) -> None: pass\ndef bad(x: float | None) -> None:\n    number(x)\n    return x\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:12: error: Argument 1 to \"number\" has incompatible type \"float | None\"; expected \"float\"  [arg-type]\nm.py:4:5: error: No return value expected  [return-value]\n"
+}
+
+test "unsupported pipes discard earlier diagnostics" {
+    for tail in [
+        "x = 1 | 2", "Alias = int | str", "x: int | str = 1 | 2", "x: int |",
+        "x: int | Missing", "x: int | 'str'", "x: int | int", "x: None | int",
+        "x: int | list[str]", "x = 1  # type: int | str", "class C: pass\nx: C | None",
+        "def f(x: int | str = None) -> None: pass", "from typing import Any\nx: Any | int"
+    ] {
+        let attempt = try render_source("bad: int = 's'\n$tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "return and assignment diagnostic order and columns" {
     let src = "def make() -> 'Widget':\n    return Other()\nclass Widget: pass\nclass Other: pass\nw: Widget = Other()\n"
     let errors = render_source(src, "factory.py", true, false)?

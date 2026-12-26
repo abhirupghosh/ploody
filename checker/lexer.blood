@@ -172,7 +172,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             i = i + 2
         } else {
             if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
-            if !"()[]{}:,=+.*/".contains(s[start..i]) {
+            if !"()[]{}:,=+.*/|".contains(s[start..i]) {
                 if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
                 fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
             }
@@ -255,7 +255,7 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
 }
 
 fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name()? }
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
     let kind = l.name()?
     require((kind == "list" || kind == "dict") && l.accept("["))?
     let args = scalar_parameter(mut l)?
@@ -268,8 +268,21 @@ fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
     "$kind[$args]"
 }
 
-fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
+fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
     let t = l.take()?
+    if unions && l.peek() == "|" {
+        let seen = Set.new<str>()
+        let result = ""
+        loop {
+            require(t == "int" || t == "str" || t == "bool" || t == "float" || t == "None")?
+            require(seen.insert(t.clone()))?
+            result.push(t)
+            if !l.accept("|") { return result }
+            require(t != "None")?
+            result.push(" | ")
+            t = l.take()?
+        }
+    }
     if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?

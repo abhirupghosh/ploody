@@ -41,6 +41,12 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
 // Only accept defaults whose compatibility is known without evaluating expressions.
 fn literal_default(value: str, typ: str, stub: bool) -> bool {
     if stub && value == "..." { return true }
+    if typ.contains(" | ") {
+        for arm in typ.split(" | ") {
+            if literal_default(value, arm, stub) { return true }
+        }
+        return false
+    }
     if typ == "str" { return quoted(value) }
     if typ == "bool" { return value == "True" || value == "False" }
     if typ == "None" { return value == "None" }

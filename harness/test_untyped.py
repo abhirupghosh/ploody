@@ -53,6 +53,25 @@ class UntypedBodies(unittest.TestCase):
         dependency = API + "def helper():\n    return take('bad')\n"
         self.project("take(1)\n", CHECK, "api.py:3:17: " + ERROR, dependency=dependency)
 
+    def test_keyword_rename_after_module_docstring_and_future(self):
+        source = (
+            "def test_call():\n"
+            '    """Check the\n    public API."""\n'
+            "    take(\n        1,\n        width=2,\n    )\n"
+        )
+        error = (
+            'main.py:5:5: error: Unexpected keyword argument "width" for "take"  [call-arg]\n'
+            'main.py:5:5: note: "take" defined in "api"\n'
+        )
+        for name, expected in (("width", ""), ("size", error)):
+            dependency = (
+                '"""Library\ninterface."""\n'
+                "from __future__ import annotations\n"
+                f"def take(n: int, /, *, {name}: int = 1) -> None: pass\n"
+            )
+            self.project(source, CHECK, expected, dependency=dependency)
+            self.project(source, (), None, dependency=dependency, reference="")
+
     def test_dynamic_result_and_local_inference(self):
         self.project(
             "def helper():\n    return 'bad'\n"

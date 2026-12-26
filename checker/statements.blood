@@ -102,6 +102,23 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     c.vars.insert(key.clone(), move binding)
 }
 
+fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
+    let manager = expression(mut l, mut c, 0)?
+    let typ = manager.typ.clone()
+    require(c.module.bases.contains(typ) && c.module.functions.contains("$typ@__exit__"))?
+    let enter = c.module.functions.get("$typ@__enter__") ?? { fail Unsupported {} }
+    require(!c.module.is_dynamic(enter.result))?
+    if l.accept("as") {
+        let name = l.name()?
+        let key = "${c.scope}:$name"
+        require(name != "_" && name != "__all__" && !c.module.known(name))?
+        require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+        require(!c.vars.contains(key) && !c.vars.contains(":$name"))?
+        c.vars.insert(key, Binding { declared: enter.result.clone(), current: enter.result.clone() })
+    }
+    require(l.accept(":"))?
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
@@ -159,7 +176,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let assignments = Set.new<str>()
     for stmt in body {
         let tokens = stmt.line.tokens
-        if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == ":") {
+        if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
+            let _ = assignments.insert("${stmt.scope}:${tokens[tokens.len() - 2].value}")
+        } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
@@ -192,6 +211,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
+        } else if l.accept("with") {
+            try { with_header(mut l, mut c)? } catch {
+                e => fail e.context("unsupported context manager", l.row, l.tokens[0].col)
+            }
         } else if l.accept("pass") {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
         } else if l.accept("return") {

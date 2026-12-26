@@ -78,8 +78,9 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
 fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str fails { Unsupported } {
     let name = l.name()?
     let method = !owner.is_empty()
-    require(!method || name == "__init__")?
-    let key = if method { owner.clone() } else { name.clone() }
+    let protocol = method && (name == "__enter__" || name == "__exit__")
+    require(!method || protocol || name == "__init__")?
+    let key = if protocol { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
     require(l.accept("("))?
     let params = Vec.new<Param>()
@@ -133,7 +134,18 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
     }
-    require(!method || result == "*" || result == "None")?
+    if protocol {
+        require((m.bases.get(owner) ?? "") == "object")?
+        if name == "__enter__" {
+            require(params.len() == 1 && result != "*")?
+        } else {
+            // Accept both exception and normal exit, without suppression.
+            require(params.len() == 4 && result == "None")?
+            for i in 1..4 {
+                require(!params[i].keyword_only && params[i].typ == "object")?
+            }
+        }
+    } else { require(!method || result == "*" || result == "None")? }
     m.functions.insert(key.clone(), Signature { params, result, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
@@ -220,7 +232,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 static_exports(mut l, mut m)?
                 continue
             }
-            if head == "class" || head == "def" || head == "if" || head == "while" {
+            if head == "with" {
+                require(!in_class && !m.stub && l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
+                let child = context.clone()
+                child.conditional = true
+                stack.push(move child)
+                pending = true
+            } else if head == "class" || head == "def" || head == "if" || head == "while" {
                 require(head == "def" || l.annotation.is_empty())?
                 let _ = l.take()?
                 let child = context.clone()

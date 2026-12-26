@@ -3,7 +3,7 @@ namespace checker
 struct FieldArgument { name: str, col: u64 }
 struct Field {
     name: str, row: u64, col: u64, name_col: u64,
-    call: bool = false, args: Vec<FieldArgument> = [],
+    call: bool = false, args: Vec<FieldArgument> = [], member: str = "",
     indexed: bool = false, length: str = "", arg_col: u64 = 0
 }
 struct Token {
@@ -215,6 +215,12 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
         }
         require(i < s.len() && s.byte(i) == 41)?
         i = spaces(s, i + 1)
+        if i < s.len() && s.byte(i) == 46 {
+            let start = spaces(s, i + 1)
+            i = name_end(s, start)?
+            field.member = s[start..i].clone()
+            i = spaces(s, i)
+        }
     } else if i < s.len() && s.byte(i) == 91 {
         let index = spaces(s, i + 1)
         i = decimal_end(s, index)?

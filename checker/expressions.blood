@@ -369,11 +369,23 @@ priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { 
     "<error>"
 }
 
-priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
-    for key in [":len", "${c.scope}:len"] {
+priv fn check_builtin(c: Context, name: str) fails { Unsupported } {
+    for key in [":$name", "${c.scope}:$name"] {
         require(!c.vars.contains(key) && !c.assignments.contains(key))?
     }
-    require(!c.module.functions.contains("len") && !c.module.known("len") && !c.module.aliases.contains("len"))?
+    require(!c.module.functions.contains(name) && !c.module.known(name) && !c.module.aliases.contains(name))?
+}
+
+// Only model reads on the one-argument builtin, never arbitrary call results.
+priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> str fails { Unsupported } {
+    require(name == "type" && args.len() == 1 && args[0].keyword.is_empty())?
+    check_builtin(c, name)?
+    require(member == "__name__" || member == "__qualname__" || member == "__module__")?
+    "str"
+}
+
+priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
+    check_builtin(c, "len")?
     if arg == "str" || container_type(arg) || arg == "<error>" || c.module.is_dynamic(arg) { return }
     require(" int float bool object None ".contains(" $arg "))?
     field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
@@ -417,7 +429,6 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             let value = ""
             if field.call {
                 let target = c.module.resolve_name(field.name)
-                require(c.module.functions.contains(target) && !c.module.bases.contains(target))?
                 for key in [":${field.name}", "${c.scope}:${field.name}"] {
                     require(!c.vars.contains(key) && !c.assignments.contains(key))?
                 }
@@ -427,8 +438,13 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                     let v = Value { typ: t, row: field.row, col: arg.col, end_row: field.row }
                     args.push(Argument { keyword: "", value: v })
                 }
-                value = c.call(target, args, field.row, at, field.row, true)?
-                require(value != "None")?
+                if field.member.is_empty() {
+                    require(c.module.functions.contains(target) && !c.module.bases.contains(target))?
+                    value = c.call(target, args, field.row, at, field.row, true)?
+                    require(value != "None")?
+                } else {
+                    value = call_member(c, field.name, args, field.member)?
+                }
             } else {
                 value = field_name(mut c, field.name, field.row, at, mut seen)?
             }
@@ -500,7 +516,10 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                     if l.peek() == "[" || l.peek() == "{" {
                         expected = literal_parameter(c.module, target, args.len(), keyword)?
                     }
-                    let v = expression(mut l, mut c, depth + 1, expected)?
+                    // Like reveal_type, type can diagnose an undefined operand without a parameter type.
+                    let v = if name == "type" && target == name && !c.module.functions.contains(name) {
+                        parse_value(mut l, mut c, depth + 1, true)?
+                    } else { expression(mut l, mut c, depth + 1, expected)? }
                     require(!v.void_call)?
                     args.push(Argument { keyword, value: v })
                     if l.accept(")") { break }
@@ -508,7 +527,9 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                     if l.accept(")") { break }
                 }
             }
-            if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
+            if l.accept(".") {
+                typ = call_member(c, name, args, l.name()?)?
+            } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
                 require(!builtin_name(atom) && !c.assignments.contains(":$atom") && !c.assignments.contains("${c.scope}:$atom"))?
                 c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
                 typ = "<error>"

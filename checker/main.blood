@@ -12,10 +12,14 @@ fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     require(cli || args[0] == "--fixture")?
     let i: u64 = 1
     let warn = false
+    let check_untyped = false
     loop {
         if i >= args.len() { fail Unsupported {} }
         if args[i] == "--warn-return-any" {
             warn = true
+            i = i + 1
+        } else if args[i] == "--check-untyped-defs" {
+            check_untyped = true
             i = i + 1
         } else if args[i] == "--cache-dir" {
             // A cold check never reads or writes the cache.
@@ -27,7 +31,7 @@ fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     for path in paths {
         require(!path.starts_with("-") && (path.ends_with(".py") || path.ends_with(".pyi")))?
     }
-    check_project(paths, cli, warn)?
+    check_project(paths, cli, warn, check_untyped)?
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {

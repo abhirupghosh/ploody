@@ -99,7 +99,7 @@ fn new_module() -> Module {
     m
 }
 
-priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool) -> Context fails { Unsupported } {
+priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
         let key = m.aliases.get(base) ?? { fail Unsupported {} }
@@ -112,10 +112,23 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         vars.insert(":$name", Binding { declared: typ.clone(), current: typ.clone() })
     }
     let required = Set.new<str>()
+    let unchecked = Set.new<str>()
     let scopes = m.functions.keys()
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        // Classify before resolution: even an annotation resolving to Any counts.
+        // Constructors have an implicit self and separate return rules.
+        if sig.result == "*" {
+            let constructor = m.bases.contains(scope)
+            let annotated = false
+            for param in sig.params {
+                if param.typ != "*" { annotated = true }
+            }
+            if constructor || (!annotated && !check_untyped) {
+                let _ = unchecked.insert(scope.clone())
+            }
+        }
         sig.result = m.resolve_name(sig.result)
         require(m.known(sig.result))?
         if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
@@ -151,10 +164,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
         require(!ended.contains(c.scope))?
-        if !c.scope.is_empty() && l.peek() != "pass" {
-            let signature = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            require(signature.result != "*")?
-        }
+        require(l.peek() == "pass" || !unchecked.contains(c.scope))?
         if l.peek() == "import" || l.peek() == "from" {
             require(c.module.resolved)?
             let names = c.module.missing.get(l.row) ?? Vec.new<str>()

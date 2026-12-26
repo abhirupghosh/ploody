@@ -1,7 +1,7 @@
 namespace checker
 
 struct Project {
-    roots: Vec<str>, stub_root: str, cli: bool, warn: bool,
+    roots: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
     has_errors: bool = false, output: str = ""
@@ -182,7 +182,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // mypy checks independent dependencies in reverse discovery order.
     edges.reverse()
     for edge in edges { p.resolve(edge, mut m, mut diagnostics)? }
-    let c = check_body(m, body, diagnostics, p.warn)?
+    let c = check_body(m, body, diagnostics, p.warn, p.check_untyped)?
     // The first discovered importer owns the help note, not the first dependency printed.
     if c.diagnostics.missing && (p.note_order == 0 || order < p.note_order) {
         p.note_order = order
@@ -214,7 +214,7 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
     let roots = Vec.new<str>()
     let entries = Vec.new<Entry>()
     for path in paths {
@@ -225,7 +225,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool) -> Project needs {
         entries.push(move info)
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, stub_root, cli, warn, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { roots, stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
         p.ensure(id, entries[i].package_name, paths[i])?

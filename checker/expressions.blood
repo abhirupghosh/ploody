@@ -270,7 +270,7 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
             }
         } else if !valid {
             let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"${args[0]}\""
-            c.diagnostics.error(item.row, item.col, msg, "list-item")
+            c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
         }
         if l.accept(close) { break }
         require(l.accept(","))?
@@ -307,6 +307,38 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Va
     }
 }
 
+priv fn string_repr(content: str) -> str {
+    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
+    let result = quote.clone()
+    for c in content.chars() {
+        if c == 9 { result.push("\\t") }
+        else if c == 10 { result.push("\\n") }
+        else if c == 13 { result.push("\\r") }
+        else if c < 32 || c == 127 {
+            result.push("\\x")
+            std.text.push_hex_u64(mut result, c.to_u64(), 2)
+        } else {
+            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
+            result.push_scalar(c)
+        }
+    }
+    result.push(quote)
+    result
+}
+
+fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
+    if target == "*" { return "*" }
+    let key = "${c.scope}:$name"
+    require(!c.assignments.contains(key) || c.vars.contains(key))?
+    let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
+        require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
+        require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
+        c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
+        return "<error>"
+    }
+    binding.current.clone()
+}
+
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
@@ -320,16 +352,29 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     let typ = ""
     let literal = ""
     let void_call = false
-    if quoted(atom) {
+    if !l.tokens[l.pos - 1].fields.is_empty() {
+        let seen = Set.new<str>()
+        for field in l.tokens[l.pos - 1].fields {
+            if seen.insert(field.name.clone()) {
+                let target = c.module.resolve_name(field.name)
+                let _ = c.variable(field.name, field.name, target, row, field.col, true)?
+            }
+        }
         typ = "str"
-        let content = atom[1..atom.len() - 1].clone()
-        literal = if content.contains("'") { "\"$content\"" } else { "'$content'" }
-    } else if digit(atom.byte(0)) {
-        if atom.contains(".") { typ = "float" }
+    } else if quoted(atom) {
+        typ = "str"
+        if revealing { literal = string_repr(l.tokens[l.pos - 1].decoded) }
+    } else if digit(atom.byte(0)) || atom == "-" || atom == "+" {
+        let signed = atom == "-" || atom == "+"
+        let number = if signed { l.take()? } else { atom.clone() }
+        require(digit(number.byte(0)))?
+        // A call binds before a unary sign; -1() is not (-1)().
+        require(!signed || l.peek() != "(")?
+        if number.contains(".") { typ = "float" }
         else {
-            require(atom.len() == 1 || !atom.starts_with("0"))?
+            require(number.len() == 1 || !number.starts_with("0"))?
             typ = "int"
-            literal = atom.clone()
+            literal = if atom == "-" && number != "0" { "-$number" } else { number.clone() }
         }
     } else if atom == "True" || atom == "False" {
         typ = "bool"
@@ -387,17 +432,9 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
                 typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row)?
             }
             void_call = typ == "None"
-        } else if target == "*" { typ = "*" }
-        else {
-            let key = "${c.scope}:$name"
-            require(!c.assignments.contains(key) || c.vars.contains(key))?
-            let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
-                require((revealing || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
-                require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
-                c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
-                return Value { typ: "<error>", row, col, end_row: row }
-            }
-            typ = binding.current.clone()
+        } else {
+            typ = c.variable(atom, name, target, row, col, revealing)?
+            if typ == "<error>" { return Value { typ, row, col, end_row: row } }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
     if l.accept("(") {
@@ -407,5 +444,5 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].row, literal, void_call }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call }
 }

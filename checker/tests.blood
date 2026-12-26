@@ -6,6 +6,25 @@ test "return and assignment diagnostic order and columns" {
     assert errors == "factory.py:2:12: error: Incompatible return value type (got \"Other\", expected \"Widget\")  [return-value]\nfactory.py:5:13: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"Widget\")  [assignment]\n"
 }
 
+test "postponed annotations preserve nominal types across declarations" {
+    let src = "# header\n'''module'''\nfrom __future__ import (\n    annotations,\n)\nfrom __future__ import annotations as feature\nitem: Later\ndef echo(x: Later) -> 'Later': return x\nclass Box:\n    def __init__(self, x: Later): pass\nclass Later: pass\nclass Child(Later): pass\nitem = echo(Child())\nBox(item)\nBox(1)\n"
+    assert render_source(src, "main.py", true, false)? == "main.py:15:5: error: Argument 1 to \"Box\" has incompatible type \"int\"; expected \"Later\"  [arg-type]\n"
+}
+
+test "future annotations do not turn unresolved types into Any" {
+    for tail in ["x: Missing", "def f(x: Missing) -> None: pass", "def f() -> 'Missing': return 1", "def f(x: 'a..B') -> None: pass", "class C(Missing): pass\nclass Missing: pass"] {
+        let attempt = try render_source("from __future__ import annotations\n$tail", "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "future directives are restricted to the module prologue" {
+    for src in ["x = 1\nfrom __future__ import annotations", "import typing\nfrom __future__ import annotations", "def f():\n    from __future__ import annotations", "from __future__ import annotations,", "from __future__ import annotations, division", "from __future__ import (annotations) junk", "from __future__ import annotations as", "from __future__ import annotations\n'not a docstring'\nfrom __future__ import annotations"] {
+        let attempt = try render_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "inherited constructor and argument compatibility" {
     let src = "class Vehicle:\n    def __init__(self, wheels: int): pass\nclass Bike(Vehicle): pass\nv: Vehicle = Bike(2)\nBike('two')\n"
     assert render_source(src, "main.py", false, false)? == "main:5: error: Argument 1 to \"Bike\" has incompatible type \"str\"; expected \"int\"\n"

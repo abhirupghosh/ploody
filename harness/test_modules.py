@@ -134,6 +134,32 @@ class Modules(unittest.TestCase):
                     unsupported=True,
                 )
 
+    def test_postponed_signature_uses_later_import(self):
+        self.project(
+            {
+                "models.py": "class Item: pass",
+                "api.py": (
+                    "from __future__ import annotations\n"
+                    "def echo(x: t.Item) -> 't.Item': return x\n"
+                    "import models as t\n"
+                ),
+                "main.py": "import api\nreveal_type(api.echo(1))",
+            },
+            'main.py:2:13: note: Revealed type is "models.Item"\n'
+            'main.py:2:22: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n',
+        )
+
+    def test_unknown_postponed_type_discards_earlier_diagnostics(self):
+        self.project(
+            {
+                "main.py": (
+                    "from __future__ import annotations\n"
+                    "x: str = 1\nreveal_type(x)\ny: 'Missing'\n"
+                ),
+            },
+            unsupported=True,
+        )
+
     def test_multiline_reveal_from_stub(self):
         self.project(
             {

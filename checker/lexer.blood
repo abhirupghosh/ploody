@@ -222,8 +222,12 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
 fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
     if identifier(t) { return l.qualified(t)? }
-    if quoted(t) { t = t[1..t.len() - 1].clone() }
-    require(identifier(t) || t == "None")?
+    if t == "None" { return t }
+    require(quoted(t))?
+    t = t[1..t.len() - 1].clone()
+    if t == "None" { return t }
+    require(!t.is_empty())?
+    for part in t.split(".") { require(identifier(part))? }
     t
 }
 

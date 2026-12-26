@@ -108,17 +108,38 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
     key
 }
 
+// Type names already stay symbolic until all declarations and imports are known.
+// Consume the compiler directive here, before project discovery builds import edges.
+priv fn future_annotations(mut l: Line, mut m: Module) fails { Unsupported } {
+    require(l.annotation.is_empty() && l.accept("from") && l.accept("__future__") && l.accept("import"))?
+    let grouped = l.accept("(")
+    loop {
+        require(l.accept("annotations"))?
+        let alias = if l.accept("as") { l.name()? } else { "annotations" }
+        require(!m.bases.contains(alias))?
+        m.aliases.insert(alias.clone(), "@future")
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
     let pending = false
     let first_line = true
+    let allow_future = true
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
         let suite_start = first_line || pending
         first_line = false
+        if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
+            require(allow_future && l.indent == 0)?
+            future_annotations(mut l, mut m)?
+            continue
+        }
         if pending {
             require(l.indent > stack[stack.len() - 2].indent)?
             stack[stack.len() - 1].indent = l.indent
@@ -134,9 +155,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         let in_class = context.scope.is_empty() && !context.owner.is_empty()
         let head = l.peek()
         if suite_start && !context.conditional && quoted(head) {
-            require(l.tokens.len() == 1 && l.annotation.is_empty())?
+            require(l.annotation.is_empty())?
+            for token in l.tokens { require(quoted(token.value))? }
             continue
         }
+        allow_future = false
         if head == "class" || head == "def" || head == "if" || head == "while" {
             require(head == "def" || l.annotation.is_empty())?
             let _ = l.take()?

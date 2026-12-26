@@ -67,6 +67,37 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_signed_keyword_through_reexport(self):
+        # Tomli-W tests/test_invalid.py:22, isolated from the pytest context manager.
+        caller = "tests/test_invalid.py"
+        files = {
+            "tests/__init__.py": "",
+            caller: (
+                "import tomli_w\n" + "\n" * 18
+                + "def test_negative_indent():\n\n"
+                '        tomli_w.dumps({"k": "v"}, indent=-1)\n'
+            ),
+            "tomli_w/__init__.py": 'from ._writer import dumps\n__all__ = ["dumps"]\n',
+        }
+        renamed = (
+            f'{caller}:22:9: error: Unexpected keyword argument "indent" for "dumps"  [call-arg]\n'
+            f'{caller}:22:9: note: "dumps" defined in "tomli_w._writer"\n'
+        )
+        wrong_type = (
+            f'{caller}:22:42: error: Argument "indent" to "dumps" has incompatible type '
+            '"int"; expected "str"  [arg-type]\n'
+        )
+        for param, expected in (
+            ("indent: int = 4", ""),
+            ("indent_width: int = 4", renamed),
+            ("indent: str = '4'", wrong_type),
+        ):
+            files["tomli_w/_writer.py"] = (
+                f"def dumps(data: dict[str, object], *, {param}) -> str:\n"
+                "    return ''\n"
+            )
+            self.project(files, expected, "--check-untyped-defs", caller, oracle=True)
+
     def test_guarded_reexport_preserves_container_and_union_signature(self):
         files = {
             "api.py": (

@@ -53,6 +53,16 @@ def test_call():
         self.project(source, "main.py:4:18: " + ERROR, flags=flags)
         self.project(source.replace("take(result)", "take(1)"), "", flags=flags)
 
+    def test_assertion_in_manager_suite(self):
+        source = r'''import api
+def run() -> None:
+    with api.start(-1) as result:
+        assert result == """open\n""", f"got {result}"
+        api.take(result)
+'''
+        self.project(source, "main.py:5:18: " + ERROR)
+        self.project(source + '        assert result == f"{result!r}"\n', None)
+
     def test_checked_header_and_nested_body(self):
         self.project(MANAGER + """from api import start, take
 def run(manager: Session) -> None:

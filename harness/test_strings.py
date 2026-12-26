@@ -1,0 +1,111 @@
+"""String diagnostics and fail-closed controls; VERIFY_MYPY=1 adds mypy 1.20.2."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+
+class Strings(unittest.TestCase):
+    def check(self, source, expected="", unsupported=False, site=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "main.py").write_text(source)
+            status = int(": error:" in expected)
+
+            def run(*args):
+                p = subprocess.run([*args, "main.py"], cwd=tmp, env=ENV,
+                                   text=True, capture_output=True, timeout=15)
+                return p.returncode, p.stdout, p.stderr
+
+            native = (ROOT.parent / "check", "--cli")
+            if unsupported:
+                self.assertEqual(run(*native), (3, "", "UNSUPPORTED\n"))
+                if site:
+                    self.assertEqual(run(*native, "--explain-unsupported"),
+                                     (3, "", f"UNSUPPORTED\nmain.py:{site}\n"))
+                    return  # Malformed source: no mypy parity claim.
+            else:
+                self.assertEqual(run(*native), (status, expected, "SUPPORTED\n"))
+            if os.getenv("VERIFY_MYPY") == "1":
+                Path(tmp, "empty.ini").write_text("[mypy]\n")
+                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+
+    def test_tomli_w_shapes(self):
+        self.check(r'''
+escapes: dict[str, str] = {
+    "\u0008": "\\b", "\u000A": "\\n", "\u000C": "\\f",
+    "\u000D": "\\r", "\u0022": '\\"', "\u005C": "\\\\",
+}
+result: str = '"""\n'
+def message() -> str:
+    return """line
+# type: ignore ] )
+end"""
+reveal_type(result)
+reveal_type(message())
+''', 'main.py:11:13: note: Revealed type is "str"\n'
+     'main.py:12:13: note: Revealed type is "str"\n')
+
+    def test_decoded_reveals(self):
+        for spelling, value in [
+            (r'''"\a\b\t\n\v\f\r\\\"'"''', "\a\b\t\n\v\f\r\\\"'"),
+            (r"'\x00\u0022\U0000005C\x7f'", '\0"\\\x7f'),
+            (r"'it\'s'", "it's"),
+            ('"""a\n\\"""b"""', 'a\n"""b'),
+            ("'''a\n\né'''", "a\n\né"),
+            ('"""\\\n[table]\n"""', "[table]\n"),
+            ("'''a\\\\\nb'''", "a\\\nb"),
+            ("''''''", ""),
+        ]:
+            with self.subTest(spelling=spelling):
+                self.check(f"reveal_type({spelling})\n",
+                           f'main.py:1:13: note: Revealed type is "Literal[{value!r}]?"\n')
+
+    def test_values_and_following_code_are_checked(self):
+        self.check(
+            "def take(x: int, y: str) -> None: pass\n"
+            "take('''# type: ignore\né''', 1)\n"
+            "def wrong() -> int:\n    return \"\\t\"\n"
+            "x: int = \"\"\"a\nb\"\"\"\n"
+            "y: int = '\\u000A'\n",
+            'main.py:2:6: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:3:8: error: Argument 2 to "take" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:5:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n'
+            + "".join(f'main.py:{row}:10: error: Incompatible types in assignment '
+                      '(expression has type "str", variable has type "int")  [assignment]\n'
+                      for row in (6, 8)),
+        )
+
+    def test_closing_line_ignore(self):
+        self.check("x: int = '''a\nb''' # type: ignore[assignment]\n"
+                   "xs: list[int] = ['''a\nb'''] # type: ignore[list-item]\n")
+
+    def test_valid_but_unsupported(self):
+        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' 'b'", r"'\101'",
+                        r"'\N{SPACE}'", r"'\u2603'", "'a\\\nb'"]:
+            with self.subTest(literal=literal):
+                self.check(f"reveal_type(1)\nx = {literal}\n",
+                           'main.py:1:13: note: Revealed type is "Literal[1]?"\n',
+                           unsupported=True)
+
+    def test_malformed_or_unsupported_discards_output(self):
+        for literal, site in [
+            ("'''a\nb", "2:5: unterminated triple-quoted string"),
+            ("'a", "2:7: unterminated string"),
+            ("'a\\", "2:7: unsupported string escape"),
+            ("'''a\nb\\x0'''", "3:2: unsupported string escape"),
+            (r"'\u00X8'", "2:6: unsupported string escape"),
+            (r"'\UFFFFFFFF'", "2:6: unsupported string escape"),
+            (r"'\q'", "2:6: unsupported string escape"),
+            ("'''a\n\0'''", "3:1: null byte"),
+            ("'''a\nb''' @", "3:6: unsupported token '@'"),
+        ]:
+            with self.subTest(literal=literal):
+                self.check(f"reveal_type(1)\nx = {literal}", unsupported=True, site=site)
+
+
+if __name__ == "__main__":
+    unittest.main()

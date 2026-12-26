@@ -31,6 +31,7 @@ test: build boundaries
 	$(PYTHON) harness/test_untyped.py
 	$(PYTHON) harness/test_with.py
 	$(PYTHON) harness/test_containers.py
+	$(PYTHON) harness/test_strings.py
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
 	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
 	cmp score.json "$$result"; echo "28/46 exact; six controls passed"

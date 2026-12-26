@@ -1,7 +1,7 @@
 # ploody
 
 **28/46 basic mypy cases and 11 selected module cases match exactly.
-0/16 Python files supported in
+1/16 Python files supported in isolation (initializer only; whole package unsupported) in
 [PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
 These are specific workloads, not estimates of general Python coverage.
 
@@ -44,6 +44,16 @@ doesn't need Python, Blood or a network connection.
 Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
+
+## Simple f-strings
+
+Single-line `f"{name}: {count}"` expressions check each simple ASCII name
+and produce `str`. Both quote styles, uppercase F, doubled braces and
+simple quote, backslash and control escapes are supported. Missing names
+can produce `name-defined`; unresolved forward references, complex fields,
+conversions, format specs, debug syntax, raw or triple-quoted forms and
+field-free strings are unsupported. These expressions are not literals
+for annotations, defaults or static exports.
 
 ## Typed containers
 
@@ -124,13 +134,17 @@ access. It downloads two checksum-pinned packaging snapshots into a temporary
 directory, applies the real changes to metadata, tags and version, then reverts.
 The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
 
-| State | mypy errors | ploody files supported |
+| State | mypy errors | Frozen pilot files supported |
 | --- | ---: | ---: |
 | Parent | 5 | 0/16 |
 | Patch | 1 | 0/16 |
 | Revert | 5 | 0/16 |
 
-The command verifies today's baseline, **not parity**. Both revisions exit 1
+The command checks the frozen pilot, **not parity**. It now flags the
+initializer on the first probe: its copyright f-string checks cleanly,
+matching isolated mypy on parent, patch and revert. The other 15 files
+and the combined invocation still return unsupported in all three states.
+Both revisions exit 1
 in mypy. The four disappearing errors are in metadata; the missing
 `_manylinux` import remains. See [diagnostics](evidence/raw.json) and
 [replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,

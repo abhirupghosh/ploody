@@ -74,6 +74,12 @@ No changes to any of the three Tomli-W states or either starter probe, including
 individual files, diagnostic text and exit codes. This compares observable
 results, not where each checker stopped parsing.
 
+The [revised checker f3c7c17](https://github.com/abhirupghosh/ploody/commit/f3c7c170dbc9f0565b1d3baada9802f381de4337)
+was built and replayed separately using the same commands. Its complete dump
+also matched both earlier dumps byte for byte (same SHA-256 above). Tomli-W
+remained unsupported in all three states, with only the empty initializer
+supported individually. The two starter results were unchanged too.
+
 ## Selection log
 
 We searched public MIT Python repositories for small calculators, typed

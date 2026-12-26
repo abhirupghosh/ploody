@@ -15,7 +15,6 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
-    for name in e.opaque.items_view() { let _ = m.opaque.insert(name.clone()) }
     for k in e.bases.keys_view() {
         m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
     }
@@ -55,7 +54,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
-        opaque: c.module.opaque.clone(), explicit: c.module.explicit, public_names: c.module.public_names.clone(),
+        explicit: c.module.explicit, public_names: c.module.public_names.clone(),
         id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
         functions: Map.new<str, Signature>(), values: Map.new<str, str>()
     }
@@ -95,7 +94,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
-    opaque: Set<str>, explicit: bool, public_names: Set<str>,
+    explicit: bool, public_names: Set<str>,
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
     functions: Map<str, Signature>, values: Map<str, str>
 }

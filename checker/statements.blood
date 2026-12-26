@@ -49,7 +49,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         declared = l.annotation_type()?
         if container_type(declared) {
             require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
-            require(l.peek() == "=")?
+            require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
         }
     }
@@ -123,7 +123,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
         let key = m.aliases.get(base) ?? { fail Unsupported {} }
-        require(m.bases.contains(key) && !m.opaque.contains(key))?
+        require(m.bases.contains(key))?
         m.bases.insert(name.clone(), key.clone())
     }
     let vars = Map.new<str, Binding>()

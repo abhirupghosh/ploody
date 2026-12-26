@@ -82,36 +82,52 @@ class Roots(unittest.TestCase):
         self.args.extend(["--source-root", "absent"])
         self.check("x = 1", unsupported=True)
 
+    def test_container_declarations(self):
+        self.write("interfaces/items.pyi", "values: list[int]")
+        self.check("from items import values\nreveal_type(values)",
+                   'main.py:2:13: note: Revealed type is "list[int]"\n')
+        self.write("src/items.py", "values: list[int]")
+        self.check("from items import values", unsupported=True)
+
+    def test_external_classes(self):
+        self.write("interfaces/shapes.pyi", """class Point:
+    def __init__(self, x: int) -> None: ...
+class Circle: ...
+def area(c: Circle) -> float: ...
+""")
+        self.check('from shapes import Point, area\narea(Point(1))',
+                   'main.py:2:6: error: Argument 1 to "area" has incompatible type "Point"; expected "Circle"  [arg-type]\n')
+        self.check('from shapes import Point\nPoint("x")',
+                   'main.py:2:7: error: Argument 1 to "Point" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.check("from shapes import Point\nPoint(1).draw()", unsupported=True)
+        for declaration in ("class Point(Unknown): ...", "class Point:\n    def draw(self) -> None: ...",
+                            "class Point: ...\n@decorator\nclass Other: ...",
+                            "class Point: ...\nif flag:\n    class Other: ..."):
+            with self.subTest(declaration=declaration):
+                self.write("interfaces/shapes.pyi", declaration)
+                self.check("from shapes import Point\nPoint()", unsupported=True)
+
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed(self):
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
         self.args.extend(["--dependency-root", stdlib])
-        self.write("src/api.py", """from typing import TYPE_CHECKING
-from datetime import date, datetime, time, timezone
-if TYPE_CHECKING:
-    from decimal import Decimal
+        self.write("src/api.py", """from ensurepip import version
+from this import d
 
-def convert(value: datetime, amount: Decimal) -> date:
-    return value
+def installed() -> str:
+    return version()
+def entries() -> dict[str, str]:
+    return d
 """)
-        self.check("""from api import convert
-from datetime import datetime as Stamp
-from decimal import Decimal
-def use(t: Stamp, d: Decimal) -> None:
-    reveal_type(convert(t, d))
-    convert(d, t)
-""", 'main.py:5:17: note: Revealed type is "datetime.date"\n'
-      'main.py:6:13: error: Argument 1 to "convert" has incompatible type "Decimal"; expected "datetime"  [arg-type]\n'
-      'main.py:6:16: error: Argument 2 to "convert" has incompatible type "datetime"; expected "Decimal"  [arg-type]\n')
-        for source in ("from datetime import date\ndate()", "from decimal import Decimal\nDecimal()",
-                       "from datetime import nonexistent", "from datetime import timezone\nclass T(timezone): pass"):
-            self.check(source, unsupported=True)
-        self.write("src/decimal.py", "int(1)")
-        self.check("from decimal import Decimal", unsupported=True)
-        (self.cwd / "src/decimal.py").unlink()
-        self.write("interfaces/decimal.pyi", (stdlib / "decimal.pyi").read_text() + "\n")
-        self.check("from decimal import Decimal", unsupported=True)
+        self.check("from api import installed, entries\nreveal_type(entries())\nx: int = installed()",
+                   'main.py:2:13: note: Revealed type is "dict[str, str]"\n'
+                   'main.py:3:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+        for source in ("from datetime import date, datetime, time", "from decimal import Decimal",
+                       "from datetime import time, timezone", "from datetime import date\ndate()",
+                       "from decimal import Decimal\nDecimal()", "from datetime import nonexistent"):
+            with self.subTest(source=source):
+                self.check(source, unsupported=True)
 
 
 if __name__ == "__main__":

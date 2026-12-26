@@ -77,7 +77,7 @@ result: dict[str, int] = scores([1], labels={"red": 2})
 ```
 
 Literals without a matching container context (including unknown keywords),
-standalone generic variable declarations, mutable defaults, nested containers,
+standalone generic variable declarations in implementations, mutable defaults, nested containers,
 comprehensions, unpacking, indexing and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -324,12 +324,14 @@ directories accept supported `.pyi` interfaces or regular packages with a
 top-level `py.typed` marker for `.py` files. An unmarked implementation
 stops the check (unsupported, not mypy's `import-untyped` diagnostic).
 
-For nominal annotations from `datetime` and `decimal`, point a dependency
-root at **mypy 1.20.2's** `mypy/typeshed/stdlib` directory. The native reader
-checks file hashes before reading public class names and simple inheritance
-from these specific interfaces. This does not implement their constructors,
-methods, subclasses defined by users, or general typeshed evaluation. Other
-files go through the normal parser, not a fallback to Any. No stubs are bundled.
+External stubs use the **same parser and checks** as local stubs, including
+simple functions, classes and module-level flat container annotations without
+initializers. There is no partial extraction from complex stubs. For example,
+with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
+`ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
+unsupported (version conditionals, decorators and advanced annotations).
+The checker doesn't interpret distribution metadata or typeshed version
+ranges; supply roots appropriate for the target. No stubs are bundled.
 Run the real-interface tests and compare diagnostics with mypy separately:
 
 ```sh

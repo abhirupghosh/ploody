@@ -141,12 +141,15 @@ fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported }
     body
 }
 
+fn Module.is_dynamic(m: Module, t: str) -> bool {
+    t == "*" || (m.dynamic && t == "Any")
+}
 fn Module.known(m: Module, t: str) -> bool {
-    t == "*" || t == "None" || (m.dynamic && t == "Any") || m.bases.contains(t)
+    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
-    if expected == "*" || actual == "*" || expected == "object" { return true }
-    if m.dynamic && (expected == "Any" || actual == "Any") { return true }
+    if actual == "<error>" || expected == "<error>" { return true }
+    if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
     let t = actual.clone()
     loop {
         if t == expected || (t == "int" && expected == "float") { return true }

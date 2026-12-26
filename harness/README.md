@@ -22,6 +22,16 @@ Omit the binary for reference-only bench runs. Use --cpu N to select an availabl
 
 Relative real paths, cwd is the work tree. Only needed sources and fixture stubs (stubs/*.pyi) are materialized for scoring; no case labels or expected output. Imported auxiliary files are siblings. Fixture mode is upstream's Python 3.9 target, __main__, main:LINE: error: TEXT or tmp/a.py:LINE: error: TEXT, no codes/columns. CLI mode is the compiled wheel targeting 3.12, module main, main.py:LINE:COL: error: TEXT  [code] with two spaces before the bracket, no color, pretty output or summary. See common.py for the exact reference flags. CLI uses real typeshed, not fixture stubs. Ordered stdout includes notes; every nonempty diagnostic line ends in LF. Stderr must be exactly SUPPORTED followed by LF, or UNSUPPORTED followed by LF. Exit 0 clean/notes, 1 errors, 2 blocking syntax error, 3 unsupported. Never silently skip constructs, delegate or consult the reference.
 
+## Supplemental reveal and inference checks
+
+Run `python3.12 harness/reveals.py ./check` from the repository root. These ten
+cases are separate from the frozen 46. Their source file and case name identify
+the upstream test in mypy 1.20.2 (145a062651b5f9996b75ef32b7040bd2e885ed82).
+They were captured with the same cleaning and TypeCheckSuite hooks as freeze.py,
+selecting those exact pairs instead of check-basic, and the same compiled CLI
+reference. All use the first basic case's stubs, no cache and no extra flags.
+Replay checks ordered bytes, status and support marker in both modes.
+
 ## Interpretation
 
 - freeze.py invokes the checkout's single-process TypeCheckSuite, default Python parser. It keeps runner expectations, including upstream's ordering for imported errors and cache checks; it replays the cleaned input after parsing flags. The wheel runs outside the checkout with an empty config. cases.json stores both results separately.

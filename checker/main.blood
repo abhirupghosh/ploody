@@ -6,7 +6,7 @@ fn require(ok: bool) fails { Unsupported } {
     if !ok { fail Unsupported {} }
 }
 
-fn run(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unsupported } {
+fn run(args: Vec<str>) -> Diagnostics needs { std.sys.Fs } fails { Unsupported } {
     require(args.len() >= 2)?
     let cli = args[0] == "--cli"
     require(cli || args[0] == "--fixture")?
@@ -35,6 +35,6 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } 
         return
     }
     std.sys.Stdio.eprintln("SUPPORTED")
-    std.sys.Stdio.write_out(output)?
-    if !output.is_empty() { std.sys.Process.exit(1) }
+    std.sys.Stdio.write_out(output.render())?
+    if output.has_errors { std.sys.Process.exit(1) }
 }

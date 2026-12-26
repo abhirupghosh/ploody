@@ -101,6 +101,51 @@ test "logical lines keep one-based byte spans, including after UTF-8" {
     assert lines[0].tokens[4].col == 8 && lines[0].tokens[6].row == 5
 }
 
+test "mixed delimiters join lines but do not model containers" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[1].row == 6
+    assert lines[0].tokens[7].row == 3 && lines[0].tokens[7].col == 3
+    assert lines[0].tokens[11].value == "]" && lines[0].tokens[11].row == 5
+    for code in [src, "x = {}", "x = [1]", "x: list[int]", "reveal_type(1)\nx = a[0]"] {
+        let result = try check_source(code, "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "reject crossed stray and unclosed delimiters during scanning" {
+    for code in ["([)]", "{[}]", "(]", "[}", "]", "}", ")", "[\n# ]", "{", "([{}]"] {
+        let d = new_diagnostics("m.py", "m", true)
+        let result = try logical_lines(code, mut d)
+        assert result.is_err()
+    }
+}
+
+test "docstrings preserve indentation, content and physical byte spans" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "  '''start\n\n# type: ignore [ }\né'' end''' # ok\n  pass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 5
+    let doc = lines[0].tokens[0].clone()
+    assert doc.value == "'''start\n\n# type: ignore [ }\né'' end'''"
+    assert doc.row == 1 && doc.col == 3 && doc.end_row == 4 && doc.end_col == 12
+    assert d.ignores.len() == 0
+}
+
+test "module class and function docs do not hide later errors" {
+    let src = "# header\n\"\"\"module\n''' ]\n\"\"\"\nclass C:\n  '''class\n  doc'''\ndef f() -> int:\n  \"\"\"function\n  \\\"\"\" # type: ignore\n  \"\"\"\n  return 'bad'\nx: str = 1"
+    let errors = render_source(src, "m.py", true, false)?
+    assert errors == "m.py:12:10: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nm.py:13:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+}
+
+test "reject unterminated docs, non-doc strings and unmodeled string expressions" {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "x = '''a\nb'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+        let result = try check_source(src, "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "implicit and explicit joins use the expression's physical location" {
     let src = "def f(\n  a, # type: int\n  b, # type: str\n):\n  # type: (...) -> int\n  return (\n    b\n  )\nf(\n  'bad', # type: ignore[arg-type]\n  4,\n)\nx: int = \\\n 'bad'\n"
     let errors = render_source(src, "m.py", true, false)?

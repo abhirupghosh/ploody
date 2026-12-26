@@ -104,9 +104,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
     let pending = false
+    let first_line = true
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
+        let suite_start = first_line || pending
+        first_line = false
         if pending {
             require(l.indent > stack[stack.len() - 2].indent)?
             stack[stack.len() - 1].indent = l.indent
@@ -121,6 +124,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         let root = stack.len() == 1
         let in_class = context.scope.is_empty() && !context.owner.is_empty()
         let head = l.peek()
+        if suite_start && !context.conditional && quoted(head) {
+            require(l.tokens.len() == 1 && l.annotation.is_empty())?
+            continue
+        }
         if head == "class" || head == "def" || head == "if" || head == "while" {
             require(head == "def" || l.annotation.is_empty())?
             let _ = l.take()?

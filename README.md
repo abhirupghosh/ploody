@@ -114,8 +114,14 @@ accepted for harness compatibility only: every invocation checks from scratch.
 
 ## What is checked
 
-The lexer joins parenthesized and backslash-continued lines while retaining
-physical rows and one-based UTF-8 byte columns. It handles simple per-parameter
+The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
+retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
+does not enable container literals, indexing or generic types. A standalone
+unprefixed string can open a module, class or function body. Triple-quoted
+docstrings may span lines and escape quotes or backslashes; triple-quoted
+expressions elsewhere remain unsupported.
+
+The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
 statement, and bare or code-specific inline `# type: ignore`. An ignore can
 suppress a diagnostic within its expression span, not an unsupported construct.

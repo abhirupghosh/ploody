@@ -1,0 +1,236 @@
+"""Offline, exact-output tests for the module checkpoint."""
+
+import json
+import secrets
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, ROOT
+from score import check, evaluate
+
+BINARY = ROOT.parent / "check"
+
+
+class Modules(unittest.TestCase):
+    def test_upstream(self):
+        cases = json.loads((ROOT / "modules.json").read_text())
+        self.assertEqual(len({case["name"] for case in cases}), 11)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                result = check(BINARY, dict(case, stubs={}, flags=[], cache=False))
+                self.assertTrue(result["exact"], (case, result))
+                files = {
+                    name if name == "main.py" else f"tmp/{name}": content
+                    for name, content in case["files"].items()
+                }
+                nested = evaluate(
+                    BINARY,
+                    dict(case, files=files, stubs={}, flags=[], cache=False),
+                    "fixture",
+                )
+                self.assertTrue(nested["match"], (case, nested))
+
+    def project(self, files, output="", *roots, unsupported=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            result = subprocess.run(
+                [BINARY, "--cli", *(roots or ("main.py",))],
+                cwd=tmp,
+                env=ENV,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(result.stdout, output.encode())
+            self.assertEqual(
+                result.returncode, 3 if unsupported else int(": error: " in output)
+            )
+            self.assertEqual(
+                result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
+            )
+
+    def test_multiline_reveal_from_stub(self):
+        self.project(
+            {
+                "api.pyi": "class Item: ...\ndef get(n: int) -> Item: ...",
+                "main.py": "import api\nx = api.get(\n    'bad', # type: ignore[arg-type]\n)\nreveal_type(\n    x\n)\n",
+            },
+            'main.py:6:5: note: Revealed type is "api.Item"\n',
+        )
+
+    def test_relative_alias_and_stub_precedence(self):
+        package = "pkg" + secrets.token_hex(4)
+        files = {
+            "main.py": f"from {package}.sub import api as a\na.send(1)",
+            f"{package}/__init__.py": "",
+            f"{package}/sub/__init__.py": "",
+            f"{package}/sub/api.py": "from ..lib import send",
+            f"{package}/lib.py": "def send(n: int) -> None: pass",
+        }
+        self.project(files)
+        files[f"{package}/lib.pyi"] = "def send(n: str) -> None: ..."
+        self.project(
+            files,
+            'main.py:2:8: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n',
+        )
+
+    def test_nominal_identity_and_qualified_annotations(self):
+        files = {
+            "main.py": "import left, right\nleft.take(right.A())",
+            "left.py": "class A: pass\ndef take(a: A) -> None: pass",
+            "right.py": "class A: pass",
+        }
+        self.project(
+            files,
+            'main.py:2:11: error: Argument 1 to "take" has incompatible type "right.A"; expected "left.A"  [arg-type]\n',
+        )
+        files["main.py"] = (
+            "from left import A as Item\nimport left as lib\nx: lib.A = Item()\nlib.take(x)"
+        )
+        self.project(files)
+
+    def test_explicit_roots_and_diamond_checked_once(self):
+        files = {
+            "main.py": "import a, b",
+            "a.py": "import shared",
+            "b.py": "import shared",
+            "shared.py": "x: str = 1",
+            "extra.py": "x: int = 's'",
+        }
+        self.project(
+            files,
+            'shared.py:1:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+            'extra.py:1:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+            "main.py",
+            "extra.py",
+            "shared.py",
+        )
+
+    def test_source_and_test_roots(self):
+        self.project(
+            {
+                "tests/client.py": "from app.api import send\nsend(1)",
+                "src/app/__init__.py": "",
+                "src/app/api.py": "def send(arg: str) -> None: pass",
+            },
+            'tests/client.py:2:6: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n',
+            "tests/client.py",
+            "src/app/api.py",
+        )
+
+    def test_package_entry_and_sibling(self):
+        self.project(
+            {
+                "pkg/__init__.py": "",
+                "pkg/entry.py": "from . import util\nx: int = util.read()",
+                "pkg/util.pyi": "def read() -> int: ...",
+            },
+            "",
+            "pkg/entry.py",
+        )
+
+    def test_imported_base_and_constructor(self):
+        self.project(
+            {
+                "main.py": "import lib\nclass Child(lib.Base): pass\nx: lib.Base = Child(1)",
+                "lib.py": "class Base:\n    def __init__(self, value: int): pass",
+            }
+        )
+
+    def test_no_false_missing_stdlib_or_skipped_roots(self):
+        self.project({"main.py": "import os"}, unsupported=True)
+        self.project(
+            {"main.py": "import lib", "lib.pyi": "", "lib.py": "x = [1]"},
+            "",
+            "main.py",
+            "lib.py",
+            unsupported=True,
+        )
+
+    def test_stub_visibility_and_qualified_references(self):
+        files = {
+            "main.py": "import facade as f\nreveal_type(f.public)\nreveal_type(f.internal)\nfrom facade import internal\nitem: f.model.Item",
+            "facade.pyi": "from model import public as public, internal\nimport model",
+            "model.pyi": "public: str\ninternal: int\nclass Item: ...",
+        }
+        self.project(
+            files,
+            'main.py:2:13: note: Revealed type is "str"\n'
+            'main.py:3:13: error: Module "facade" does not explicitly export attribute "internal"  [attr-defined]\n'
+            'main.py:3:13: note: Revealed type is "int"\n'
+            'main.py:4:1: error: Module "facade" does not explicitly export attribute "internal"  [attr-defined]\n'
+            'main.py:5:7: error: Name "f.model.Item" is not defined  [name-defined]\n',
+        )
+        files["facade.py"] = files.pop("facade.pyi")
+        files["main.py"] = "from facade import internal\nvalue: int = internal"
+        self.project(files)
+
+    def test_missing_import_note_belongs_to_first_importer(self):
+        error = 'error: Cannot find implementation or library stub for module named "unknown_lib"  [import-not-found]\n'
+        self.project(
+            {
+                "main.py": "import unknown_lib\nimport dep",
+                "dep.py": "import unknown_lib",
+            },
+            "dep.py:1:1: "
+            + error
+            + "main.py:1:1: "
+            + error
+            + "main.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        )
+
+    def test_dynamic_package_does_not_override_complete_children(self):
+        self.project(
+            {
+                "main.py": "from pkg.dynamic import build\nbuild()\nimport pkg.fixed.missing",
+                "pkg/__init__.pyi": "from typing import Any\ndef __getattr__(name: str) -> Any: ...",
+                "pkg/fixed/__init__.pyi": "",
+            },
+            'main.py:3:1: error: Cannot find implementation or library stub for module named "pkg.fixed.missing"  [import-not-found]\n'
+            "main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        )
+
+    def test_reveal_alias_and_local_shadow(self):
+        files = {
+            "main.py": "from typing_extensions import reveal_type as inspect\ninspect(False)"
+        }
+        self.project(files, 'main.py:2:9: note: Revealed type is "Literal[False]?"\n')
+        files["typing_extensions.py"] = "def reveal_type(flag: bool) -> None: pass"
+        self.project(files)
+
+    def test_unmodeled_parent_and_external_stub_are_not_missing(self):
+        self.project({"main.py": "import absent.sub"}, unsupported=True)
+        files = {"main.py": "from ext import Thing"}
+        result = evaluate(
+            BINARY,
+            dict(
+                files=files,
+                flags=[],
+                stubs={"ext.pyi": "class Thing: ..."},
+                cache=False,
+                fixture="",
+            ),
+            "fixture",
+        )
+        self.assertEqual(result["exit"], 3)
+        self.assertEqual(result["stderr"], "UNSUPPORTED\n")
+        self.assertEqual(result["stdout"], "")
+
+    def test_unsupported_is_atomic(self):
+        for source in ("import other", "x = [1]", "from .. import invalid"):
+            self.project(
+                {
+                    "main.py": "import other, bad",
+                    "bad.py": "x: int = 'bad'",
+                    "other.py": source,
+                },
+                unsupported=True,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

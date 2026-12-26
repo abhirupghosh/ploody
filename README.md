@@ -5,6 +5,22 @@ ploody is an **experimental single-file Python type checker** written in
 running it. Try it on small examples; keep mypy as your authority. Even a
 supported result can be wrong. **Project checking is unsupported.**
 
+## Try a Linux archive
+
+If you have a candidate and its checksum from a trusted source, on Linux
+x86-64 with glibc 2.34+ run these commands from the directory containing
+both files. Otherwise, [build from source](#try-it-from-source).
+
+```sh
+sha256sum -c ploody-linux-x86_64.tar.gz.sha256 &&
+tar xzf ploody-linux-x86_64.tar.gz &&
+cd ploody-linux-x86_64 &&
+./ploody --cli examples/clean.py
+```
+
+Expect `SUPPORTED` and exit 0. See the [quick start](QUICKSTART.md) (README.md inside the archive) for
+installation, intentional errors and unsupported input.
+
 ## Try it from source
 
 On **Ubuntu 24.04 x86-64**, with network access:
@@ -31,15 +47,17 @@ Once built, `./check` needs neither Python nor Blood nor network access.
 
 ## Read a result
 
-Run `./check --cli path/to/file.py` on **one** file. Diagnostics go to stdout
+Check **one** file at a time. Use `./check` in the source checkout or
+`./ploody` in the extracted archive. Diagnostics go to stdout
 without a summary. Read the marker on stderr **and** the exit code: empty
 stdout alone does not mean clean.
 
 ```sh
+checker=./check  # use checker=./ploody inside the archive
 for file in examples/clean.py examples/demo.py examples/unsupported.py; do
     echo "$file"
     status=0
-    ./check --cli "$file" || status=$?
+    "$checker" --cli "$file" || status=$?
     echo "exit $status"
 done
 ```
@@ -56,7 +74,7 @@ before reporting missing support. There is no syntax-error reporting mode.
 
 ## Reproduce the evidence
 
-Run these independently from the repository root after the demo:
+Run these independently from the source checkout root after `make demo` (not from the archive):
 
 | Command | Additional requirements | What a successful run confirms |
 | --- | --- | --- |
@@ -76,6 +94,21 @@ There is no ploody project timing to rank against mypy. See the
 
 **Want to help?** [Contributing](CONTRIBUTING.md) shows how to inspect a
 mismatch, report a public example or add a regression test.
+
+## Rebuild a candidate
+
+For an existing archive, check out the commit in its `REVISION` file.
+Start with a clean Git checkout; tracked changes block packaging. With the source build
+dependencies above plus Git, Bash, GNU coreutils, GNU tar and diffutils,
+run `make test-package`. It builds committed HEAD twice in separate temporary
+directories, downloads and verifies Blood each time, smoke-tests each extracted
+installation and compares the archives byte for byte. Untracked files are
+excluded. Use `make package` for a single build. Both write the tarball and
+SHA-256 sidecar to `dist/`; neither publishes anything.
+
+For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
+Clang 18.1.3); system linker, libc and compression tool changes can affect
+the digest. Run `make test` separately before handing off a new revision.
 
 ## What is checked
 

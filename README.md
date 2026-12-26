@@ -323,9 +323,11 @@ containers and `float` of strings or numbers are supported. A top-level
 one `except ValueError:` containing calls or `pass` and ending in a bare
 `return`. Those locals are available after the handler, not inside it.
 
-Local dynamic values support attribute reads and positional method calls.
-The receiver supplies no signature, but arguments (including items in
-list literals) are checked. This does not infer pytest fixture types.
+Unannotated parameters in checked functions and their dynamic results
+support attribute reads and positional method calls. The receiver supplies
+no signature, but arguments (including items in list literals) are checked.
+This does not infer pytest fixture types. Explicit `Any` receivers, shadowed
+module aliases and project-local replacements for `sys` are unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands.

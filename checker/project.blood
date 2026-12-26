@@ -125,6 +125,12 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
+    if target == "sys" {
+        for root in p.roots {
+            if !p.dependencies.contains(root) { require(locate(root, target)?.is_empty())? }
+        }
+        if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
+    }
     if edge.member == "*" {
         require(!m.stub && p.load(target)?)?
         let exports = p.done.get(target) ?? { fail Unsupported {} }

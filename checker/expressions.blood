@@ -536,7 +536,10 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     else if identifier(atom) {
         let name = l.qualified(atom)?
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
-        let dynamic_member = name != atom && !c.scope.is_empty() && c.module.is_dynamic(local.current)
+        let dynamic_member = name != atom && !c.scope.is_empty() && local.current == "*"
+        if dynamic_member {
+            require(local.declared == "*" && !c.module.aliases.contains(atom))?
+        }
         if !dynamic_member && name != atom && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
             let parts = name.split(".")
             require(parts.len() == 2 && l.peek() != "(")?

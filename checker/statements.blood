@@ -88,6 +88,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
             } else if !c.module.is_dynamic(binding.declared) {
+                require(!c.module.is_dynamic(v.typ))?
                 binding.current = v.typ.clone()
             }
         }

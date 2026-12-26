@@ -144,6 +144,25 @@ def run(probe) -> None:
                 self.project({"first.py": "x: int = 'bad'", "main.py": source},
                              "", "first.py", "main.py", unsupported=True)
 
+    def test_dynamic_receivers_and_sys_shadowing(self):
+        for source in (
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    x.send()",
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    y: str = x",
+            "from typing import Any\ndef f(p: Any) -> None:\n    p.send()",
+            "def f(p) -> None:\n    p.send([missing])",
+            "def f(p) -> None:\n    p.send(unknown.member())",
+            "def f(p) -> None:\n    p.send(type(missing()).__name__)",
+            "import sys as cli\ndef f(cli) -> None:\n    cli.argv()",
+            "import sys\ndef f(sys) -> None:\n    print(sys.argv)",
+            "import sys\ndef f(p, sys: int) -> None:\n    p.send(sys)",
+        ):
+            with self.subTest(source=source):
+                self.project({"main.py": "bad: int = 'oops'\n" + source}, unsupported=True)
+        for path in ("sys.py", "sys.pyi", "sys/__init__.py"):
+            with self.subTest(path=path):
+                self.project({"main.py": "import sys as cli\nprint(cli.argv)",
+                              path: "argv: str = 'local'"}, unsupported=True)
+
     def test_signed_keyword_through_reexport(self):
         # Tomli-W tests/test_invalid.py:22, isolated from the pytest context manager.
         caller = "tests/test_invalid.py"

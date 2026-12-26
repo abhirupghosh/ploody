@@ -239,8 +239,9 @@ unprefixed string can open a module, class or function body. Unprefixed
 single- and triple-quoted literals are also checked as str values. Triple
 quotes allow physical newlines, including backslash-newline joins. Both
 forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
-and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes,
-adjacent literals and physical joins inside short strings are unsupported.
+and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
+apart from the simple f-strings above, adjacent literals and physical joins
+inside short strings are unsupported.
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
@@ -260,6 +261,9 @@ the built-in nominal primitives directly, import typing and from typing import A
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
+
+A decimal argument may have one unary sign, as in `start(-1)`.
+Arithmetic, signed defaults and signed container items remain unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float` and `str` operands.

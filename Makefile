@@ -2,7 +2,7 @@ BLOOD := $(CURDIR)/.tools/blood
 export BLOOD_CPU := generic
 PYTHON ?= python3.12
 
-.PHONY: demo build test boundaries challenge
+.PHONY: demo build test boundaries challenge package test-package
 
 demo: build
 	@./smoke.sh
@@ -34,3 +34,12 @@ test: build boundaries
 
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py
+
+package:
+	bash package.sh
+
+test-package: package
+	@set -eu; saved=$$(mktemp); trap 'rm -f "$$saved"' EXIT; \
+	cp dist/ploody-linux-x86_64.tar.gz "$$saved"; \
+	bash package.sh; cmp "$$saved" dist/ploody-linux-x86_64.tar.gz; \
+	echo "Independent archives match"

@@ -9,7 +9,22 @@ ploody is a native Python type checker written in Blood.
 It checks a small subset without running your Python. Keep mypy as the
 authority: unsupported means no answer, and a supported result can still be wrong.
 
-## Run the demo
+## Try a Linux archive
+
+If you have a candidate and its checksum from a trusted source, on Linux
+x86-64 with glibc 2.34+ run:
+
+```sh
+sha256sum -c ploody-linux-x86_64.tar.gz.sha256 &&
+tar xzf ploody-linux-x86_64.tar.gz &&
+cd ploody-linux-x86_64 &&
+./ploody --cli examples/clean.py
+```
+
+See the [quick start](QUICKSTART.md) (README.md inside the archive) for
+installation, intentional errors and unsupported input.
+
+## Run the demo from source
 
 Linux x86-64, glibc 2.34+, GNU Make, Clang 16+ (as `clang`), a C
 development environment, curl, tar, gzip, cmp and sha256sum. For example,
@@ -55,6 +70,20 @@ the policy's path restrictions. This verifies a finite graph, not the
 compiler's completeness, individual field access, external packages, runtime
 data flow or Python type soundness. The API is a repository rule, not Blood
 visibility. Negative tests mutate temporary checker copies.
+
+## Rebuild a candidate
+
+Check out the commit in the archive's REVISION file. With the source build
+dependencies above plus Git, Bash, GNU coreutils, GNU tar and diffutils,
+run `make test-package`. It builds committed HEAD twice in separate temporary
+directories, downloads and verifies Blood each time, smoke-tests each extracted
+installation and compares the archives byte for byte. Untracked files are
+excluded. Use `make package` for a single build. Both write the tarball and
+SHA-256 sidecar to `dist/`; neither publishes anything.
+
+For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
+Clang 18.1.3); system linker, libc and compression tool changes can affect
+the digest. Run `make test` separately before handing off a new revision.
 
 ## First contributor challenge: 5 → 1 → 5
 

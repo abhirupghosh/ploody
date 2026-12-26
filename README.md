@@ -203,9 +203,14 @@ after `make build`. The normal test suite uses fixed expectations offline.
 The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
 retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
 does not enable indexing or generics beyond the typed containers above. A standalone
-unprefixed string can open a module, class or function body. Triple-quoted
-docstrings may span lines and escape quotes or backslashes; triple-quoted
-expressions elsewhere remain unsupported.
+unprefixed string can open a module, class or function body. Unprefixed
+single- and triple-quoted literals are also checked as str values. Triple
+quotes allow physical newlines, including backslash-newline joins. Both
+forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
+and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes,
+adjacent literals and physical joins inside short strings are unsupported.
+Replay the focused comparisons after building with
+`VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
 The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body

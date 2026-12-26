@@ -266,7 +266,7 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
             }
         } else if !valid {
             let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"${args[0]}\""
-            c.diagnostics.error(item.row, item.col, msg, "list-item")
+            c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
         }
         if l.accept(close) { break }
         require(l.accept(","))?
@@ -303,6 +303,25 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Va
     }
 }
 
+priv fn string_repr(content: str) -> str {
+    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
+    let result = quote.clone()
+    for c in content.chars() {
+        if c == 9 { result.push("\\t") }
+        else if c == 10 { result.push("\\n") }
+        else if c == 13 { result.push("\\r") }
+        else if c < 32 || c == 127 {
+            result.push("\\x")
+            std.text.push_hex_u64(mut result, c.to_u64(), 2)
+        } else {
+            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
+            result.push_scalar(c)
+        }
+    }
+    result.push(quote)
+    result
+}
+
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
@@ -318,8 +337,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     let void_call = false
     if quoted(atom) {
         typ = "str"
-        let content = atom[1..atom.len() - 1].clone()
-        literal = if content.contains("'") { "\"$content\"" } else { "'$content'" }
+        if revealing { literal = string_repr(l.tokens[l.pos - 1].decoded) }
     } else if digit(atom.byte(0)) || atom == "-" || atom == "+" {
         let signed = atom == "-" || atom == "+"
         let number = if signed { l.take()? } else { atom.clone() }
@@ -404,5 +422,5 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].row, literal, void_call }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call }
 }

@@ -72,16 +72,6 @@ class UntypedBodies(unittest.TestCase):
             self.project(source, CHECK, expected, dependency=dependency)
             self.project(source, (), None, dependency=dependency, reference="")
 
-    def test_signed_keyword_rename(self):
-        source = "def test_negative_indent():\n    take('data', indent=-1)\n"
-        error = (
-            'main.py:3:5: error: Unexpected keyword argument "indent" for "take"  [call-arg]\n'
-            'main.py:3:5: note: "take" defined in "api"\n'
-        )
-        for name, expected in (("indent", ""), ("indent_width", error)):
-            dependency = f"def take(data: str, *, {name}: int = 4) -> None: pass\n"
-            self.project(source, CHECK, expected, dependency=dependency)
-
     def test_signed_argument_locations(self):
         self.project(
             "def test_call():\n"

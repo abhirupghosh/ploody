@@ -192,6 +192,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         validate_container(c, sig.result)?
         for param in sig.params { validate_container(c, param.typ)? }
     }
+    for key in c.module.attributes.keys() {
+        if key.contains(":") { continue }
+        let parts = key.split("@")
+        let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
+        require(!c.module.private_members.contains(typ))?
+        typ = c.module.resolve_name(typ)
+        require(c.module.known(typ) && !c.module.is_dynamic(typ))?
+        validate_container(c, typ)?
+        let base = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
+        while base != "object" {
+            require(!c.module.attributes.contains("$base@${parts[1]}"))?
+            base = c.module.bases.get(base) ?? { fail Unsupported {} }
+        }
+        c.module.attributes.insert(key.clone(), typ)
+    }
     let ended = Set.new<str>()
     let fresh = Vec.new<str>()
     let saved = Vec.new<Binding>()
@@ -206,6 +221,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after return", row: l.row, col: l.tokens[0].col } }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
+        }
+        if !stmt.attribute.is_empty() {
+            require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
+            if stmt.inferred {
+                require(!c.assignments.contains("${c.scope}:${l.peek()}"))?
+            }
+            let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
+            let v = expression(mut l, mut c, 0, expected)?
+            require(!v.void_call && l.peek().is_empty())?
+            if !c.module.subtype(v.typ, expected) {
+                let got = c.diagnostics.contrast(v.typ, expected)
+                let want = c.diagnostics.contrast(expected, v.typ)
+                c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+            }
+            continue
         }
         if l.peek() == "import" || l.peek() == "from" {
             require(c.module.resolved)?

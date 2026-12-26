@@ -46,6 +46,22 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_instance_owners_across_imports(self):
+        self.write("src/labels.py", "class Item:\n    value: str\n")
+        self.write("src/counts.py", "class Item:\n    value: int\n")
+        self.write("src/api.py", "from labels import Item as Label\n")
+        self.check('''from api import Label
+from counts import Item
+class Child(Label): pass
+def show(a: Child, b: Item) -> str:
+    reveal_type(a.value)
+    reveal_type(b.value)
+    return f"{a.value:>{b.value}}"
+''', 'main.py:5:17: note: Revealed type is "str"\n'
+     'main.py:6:17: note: Revealed type is "int"\n')
+        self.check('from counts import Item\na = Item()\nreveal_type(a.value)\nx = f"{a.nope}"',
+                   unsupported=True, oracle_code="attr-defined")
+
     def test_shadowing(self):
         self.write("interfaces/api.pyi", "def send(value: str) -> None: ...")
         source = "from api import send\nsend(1)"

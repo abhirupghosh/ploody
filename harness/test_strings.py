@@ -192,10 +192,69 @@ main.py:10:7: error: Name "missing" is not defined  [name-defined]
         self.check(prefix, expected)
         self.check(prefix + "int(1)\n", expected, unsupported=True)
 
+    def test_instance_members(self):
+        self.check('''class Card:
+    def __init__(self, name: str) -> None:
+        local = name
+        self.caption: str = local
+        self.size: int = 10
+        self.text: str = f"{self.caption:>{self.size}}"
+def render(card: Card) -> str:
+    return card.text
+value: str = render(Card("hello"))
+''')
+        self.check('''class Label:
+    title: str
+    def __init__(this, width: int) -> None:
+        this.width = width
+        this.title = "title"
+        this.code: int = "bad"
+
+class Child(Label): pass
+def take(n: int) -> None: pass
+def render(label: Child) -> int:
+    reveal_type(label.title)
+    reveal_type(label.width)
+    take(label.title)
+    return label.title
+item = Child(4)
+out: int = f"{item.title:>{item.width}}"
+''', ('main.py:6:26: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+      'main.py:11:17: note: Revealed type is "str"\n'
+      'main.py:12:17: note: Revealed type is "int"\n'
+      'main.py:13:10: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+      'main.py:14:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n'
+      'main.py:16:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'))
+        self.check('''class Label:
+    title: str
+def show(label: Label, text: str) -> str:
+    return f"{text:>{label.title-len(text)}}"
+''', 'main.py:4:21: error: Unsupported operand types for - ("str" and "int")  [operator]\n')
+
+    def test_unresolved_instance_members_are_atomic(self):
+        prefix = 'class Tag:\n    name: str\nt = Tag()\nreveal_type(t.name)\nbad: int = t.name\n'
+        for read in ("t.missing", 'f"{t.missing}"', 'f"{t:>{t.missing}}"'):
+            with self.subTest(read=read):
+                self.check(prefix + "x = " + read, unsupported=True, oracle_code="attr-defined")
+        for declaration, code in (
+            ("class Tag:\n    name: str\n    name: int", "no-redef"),
+            ("class Base:\n    name: str\nclass Tag(Base):\n    name: int", "assignment"),
+        ):
+            self.check(declaration + '\nt = Tag()\nx = f"{t.name}"', unsupported=True, oracle_code=code)
+        for read in ("t.name", 'f"{t.name}"'):
+            self.check('from typing import Any\ndef show(t: Any) -> str: return ' + read, unsupported=True)
+        self.check('reveal_type(1)\nx = f"""first\n{n:>{n.x}}"""', unsupported=True, oracle_code="name-defined")
+        self.check('''class Rebound:
+    def __init__(self, source: object) -> None:
+        source = 1
+        self.field = source
+''', unsupported=True)
+        self.check('class Bad:\n    def __init__(self) -> None:\n        self.n: int = int(1)', unsupported=True)
+
     def test_reject_unchecked_fields(self):
         for field in ("{n:>{}}", "{n:{n}", "{n:{n:{n}}}", "{n:unknown}", "{n:.g}",
                       "{n:>{n[01]}}", "{n:{n-len(s, n)}}", "{n:{n-other(s)}}",
-                      "{n:>{n.x}}", "{n:>{n()()}}", "{n:>{n[i]}}", "{n:\n>2}",
+                      "{n:>{n.x.y}}", "{n:>{n()()}}", "{n:>{n[i]}}", "{n:\n>2}",
                       "{f(g(n))}", "{f(n=1)}", "{f(n,,s)}", "{type(n).__name__.upper()}"):
             with self.subTest(field=field):
                 self.check('reveal_type(1)\nx = f"""first\n' + field + '"""\n',

@@ -1,10 +1,11 @@
 # ploody
 
-**27/46 basic mypy cases match exactly. 0/16 Python files supported in
+**28/46 basic mypy cases and 11 selected module cases match exactly.
+0/16 Python files supported in
 [PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
-These are two specific workloads, not estimates of general Python coverage.
+These are specific workloads, not estimates of general Python coverage.
 
-ploody is a native single-file Python type checker written in Blood.
+ploody is a native Python type checker written in Blood.
 It checks a small subset without running your Python. Keep mypy as the
 authority: unsupported means no answer, and a supported result can still be wrong.
 
@@ -27,7 +28,7 @@ doesn't need Python, Blood or a network connection.
 
 Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
-including six separate controls. See [pilot results](RESULTS.md) for scope.
+including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
 ## First contributor challenge: 5 → 1 → 5
 
@@ -70,35 +71,60 @@ respective upstream materials. Packaging source is fetched, not bundled.
 ./check --cli examples/demo.py       # exit 1: incompatible assignment and argument
 ./check --cli examples/unsupported.py # exit 3: not supported, NOT a clean result
 ./check --cli /path/to/your.py
+./check --cli main.py other.py       # explicit roots
 ```
 
-The CLI takes one file. Standard output has ordered diagnostics and no summary.
+The CLI takes one or more .py or .pyi files. Standard output has ordered diagnostics and no summary.
 Standard error is a separate, mandatory support marker. SUPPORTED with exit 0 means
 no errors under this prototype's rules; exit 1 means errors. UNSUPPORTED with exit 3
 means no result (including unreadable files, malformed input, unrecognized options,
-unsupported constructs or multiple files). There is no syntax-error reporting mode.
+unsupported constructs or conflicting module paths). There is no syntax-error reporting mode.
 Use --fixture instead of --cli for the unit fixture's main module/line-only format.
 Optional --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
 
 ## What is checked
 
-The lexer tracks indentation and byte positions. A declaration pass records base
+The lexer joins parenthesized and backslash-continued lines while retaining
+physical rows and one-based UTF-8 byte columns. It handles simple per-parameter
+type comments, function signatures on the header or before the first body
+statement, and bare or code-specific inline `# type: ignore`. An ignore can
+suppress a diagnostic within its expression span, not an unsupported construct.
+File-wide ignores, arbitrary type expressions and general syntax recovery are
+not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
+
+A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal single inheritance,
 simple quoted references, simple variable and function type comments, positional
 calls, limited literal inference, assignments and returns. The subset recognizes
 the built-in nominal primitives directly, import typing and from typing import Any;
-there is no general import resolution. A narrow set of non-narrowing guards is
+it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
-one statement per line, simple literals, and no unusual binding or shadowing.
+one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for generics, overloaded or keyword
-calls, most methods, plugins, caches, projects or arbitrary Python.
+calls, most methods, plugins, caches or arbitrary Python.
+
+### Local imports
+
+The checker follows top-level imports using each explicit file’s directory
+in command-line order, walking up through regular packages with `__init__.py` or
+`__init__.pyi`. It checks each dependency once before its importers. Package
+initializers precede modules, and a local stub takes precedence over the
+corresponding implementation. For example, `from .helpers import send as emit`
+and `import pkg.helpers` make signatures available for calls like `emit(1)`
+and `pkg.helpers.send(1)`. It never runs imported Python.
+
+This is a local, acyclic subset: no site-packages, namespace packages, wildcard
+imports or full stub export rules. Imports not found locally produce
+`import-not-found` and a single help note; unmodeled standard library imports
+are unsupported. Unsupported dependencies abort the whole check, with no
+partial diagnostics.
 
 ## Manual build
 

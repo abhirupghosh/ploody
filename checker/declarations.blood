@@ -1,15 +1,63 @@
 namespace checker
 
-struct Param { name: str, typ: str }
+struct Param { name: str, typ: str, comment_row: u64 = 0 }
 struct Signature { params: Vec<Param>, result: str }
 struct Module {
     bases: Map<str, str>, functions: Map<str, Signature>,
-    typing: bool = false, dynamic: bool = false
+    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
 }
 struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
 struct Block { indent: u64, owner: str, scope: str, conditional: bool }
 
-fn function(mut l: Line, owner: str, mut m: Module) -> str fails { Unsupported } {
+fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
+    let col = comment.column()?
+    let typ = comment.type_name()?
+    if comment.accept("+") {
+        let _ = comment.type_name()?
+        d.error(comment.row, col, "Invalid type comment or annotation", "valid-type")
+        return "*"
+    }
+    typ
+}
+
+fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
+    let comment = Line { row: l.row, indent: 0, tokens: [] }
+    require(!scan(l.annotation, l.row, mut comment, mut d)?)?
+    let col = l.tokens[0].col
+    if !comment.accept("(") {
+        let _ = comment.type_name()?
+        require(comment.accept("->"))?
+        let _ = comment.type_name()?
+        require(comment.peek().is_empty())?
+        d.error(l.row, col, "Syntax error in type comment \"${l.annotation}\"", "syntax")
+        d.add(Diagnostic { row: l.row, col, msg: "Suggestion: wrap argument types in parentheses" })
+        return "*"
+    }
+    let inferred = comment.accept("...")
+    let types = Vec.new<str>()
+    if !inferred && comment.peek() != ")" {
+        loop {
+            types.push(comment_type(mut comment, mut d)?)
+            if !comment.accept(",") || comment.peek() == ")" { break }
+        }
+    }
+    require(comment.accept(")") && comment.accept("->"))?
+    let result = comment_type(mut comment, mut d)?
+    require(comment.peek().is_empty())?
+    if !inferred {
+        for p in params { require(p.typ == "*")? }
+        if types.len() != params.len() {
+            let count = if types.len() > params.len() { "many" } else { "few" }
+            d.error(l.row, col, "Type signature has too $count parameters", "syntax")
+        } else {
+            for i in 0..params.len() { params[i].typ = types[i].clone() }
+        }
+    }
+    result
+}
+
+fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str fails { Unsupported } {
     let name = l.name()?
     let method = !owner.is_empty()
     require(!method || name == "__init__")?
@@ -23,9 +71,17 @@ fn function(mut l: Line, owner: str, mut m: Module) -> str fails { Unsupported }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
             let typ = if l.accept(":") { l.type_name()? } else { "*" }
-            params.push(Param { name: arg, typ })
+            let token = l.tokens[l.pos - 1].clone()
+            let comment_row: u64 = 0
+            if !token.annotation.is_empty() {
+                require(typ == "*" && (identifier(token.annotation) || token.annotation == "None"))?
+                typ = token.annotation.clone()
+                comment_row = token.row
+            }
+            params.push(Param { name: arg, typ, comment_row })
             if l.accept(")") { break }
             require(l.accept(","))?
+            if l.accept(")") { break }
         }
     }
     if method {
@@ -35,31 +91,21 @@ fn function(mut l: Line, owner: str, mut m: Module) -> str fails { Unsupported }
     let result = if l.accept("->") { l.type_name()? } else { "*" }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
-        let comment = lex(l.annotation, l.row)?
-        require(comment.accept("("))?
-        for i in 0..params.len() {
-            require(params[i].typ == "*" && (i == 0 || comment.accept(",")))?
-            params[i].typ = comment.type_name()?
-        }
-        require(comment.accept(")") && comment.accept("->"))?
-        result = comment.type_name()?
-        require(comment.peek().is_empty())?
+        result = signature_comment(l, mut params, mut d)?
     }
     require(!method || result == "*" || result == "None")?
     m.functions.insert(key.clone(), Signature { params, result })
     key
 }
 
-fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported } {
+fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
     let pending = false
-    let row: u64 = 0
-    for s in src.lines() {
-        row = row + 1
-        let l = lex(s, row)?
-        if l.tokens.is_empty() { continue }
+    let lines = logical_lines(src, mut d)?
+    for l in move lines {
+        let row = l.row
         if pending {
             require(l.indent > stack[stack.len() - 2].indent)?
             stack[stack.len() - 1].indent = l.indent
@@ -84,15 +130,17 @@ fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported }
                 require(!m.bases.contains(name) && !m.functions.contains(name))?
                 let base = "object"
                 if l.accept("(") && !l.accept(")") {
-                    base = l.name()?
-                    require(l.accept(")") && m.bases.contains(base))?
+                    let first = l.name()?
+                    base = l.qualified(first)?
+                    require(l.accept(")"))?
+                    if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
                     require(base != "int" && base != "bool" && base != "str" && base != "float")?
                 }
                 m.bases.insert(name.clone(), base.clone())
                 child.owner = name.clone()
             } else if head == "def" {
                 require(root || in_class)?
-                child.scope = function(mut l, context.owner, mut m)?
+                child.scope = function(mut l, context.owner, mut m, mut d)?
             } else {
                 require(!in_class)?
                 // Keep non-narrowing conditions as expressions for the checking pass.
@@ -114,22 +162,27 @@ fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported }
                 let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                 body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
             } else {
-                require(l.accept("pass") && l.pos == l.tokens.len())?
-                if head == "def" {
+                let empty = l.accept("pass") || (m.stub && l.accept("..."))
+                require(empty && l.pos == l.tokens.len())?
+                if head == "def" && !m.stub {
                     let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
                     require(sig.result == "*" || sig.result == "None")?
                 }
             }
         } else if head == "import" || head == "from" {
             require(root && l.annotation.is_empty())?
-            if l.accept("from") {
-                require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
-                m.dynamic = true
+            if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                if l.accept("from") {
+                    require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
+                    m.dynamic = true
+                } else {
+                    require(l.accept("import") && l.accept("typing"))?
+                    m.typing = true
+                }
+                require(l.pos == l.tokens.len())?
             } else {
-                require(l.accept("import") && l.accept("typing"))?
-                m.typing = true
+                body.push(Statement { line: l, scope: "", conditional: false })
             }
-            require(l.pos == l.tokens.len())?
         } else {
             require(!in_class || head == "pass")?
             body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })

@@ -1,0 +1,91 @@
+namespace checker
+
+fn Module.missing_import(mut m: Module, row: u64, name: str) {
+    let names = m.missing.get(row) ?? Vec.new<str>()
+    for seen in names { if seen == name { return } }
+    names.push(name.clone())
+    m.missing.insert(row, move names)
+}
+
+fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
+    require(!m.bases.contains(alias) && !m.functions.contains(alias))?
+    require((m.aliases.get(alias) ?? key.clone()) == key)?
+    m.aliases.insert(alias.clone(), key.clone())
+}
+
+fn Module.resolve_name(m: Module, name: str) -> str {
+    let parts = name.split(".")
+    if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
+    m.aliases.get(name) ?? name.clone()
+}
+
+fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.bases.keys_view() {
+        m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.functions.keys_view() {
+        m.functions.insert(k.clone(), e.functions.get(k) ?? { fail Unsupported {} })
+    }
+}
+
+fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsupported } {
+    let key = e.names.get(name) ?? { fail Unsupported {} }
+    m.bind_name(alias, key)?
+    let typ = e.values.get(name) ?? { return }
+    m.values.insert(alias.clone(), move typ)
+}
+
+fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported } {
+    m.link(e)?
+    m.bind_name(alias, "@module")?
+    for name in e.names.keys_view() {
+        m.bind(e, name, dotted(alias, name))?
+    }
+}
+
+// Keep nominal identities across aliases and re-exports, even for private
+// types that appear only inside another module's function signature.
+fn Module.external(m: Module, id: str, name: str) -> str {
+    if name == "Any" && m.dynamic { return "*" }
+    if name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
+    "$id:$name"
+}
+
+fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
+    let e = Exports {
+        path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
+        functions: Map.new<str, Signature>(), values: Map.new<str, str>()
+    }
+    for name in c.module.bases.keys_view() {
+        let key = c.module.external(id, name)
+        if !key.contains(":") { continue }
+        if key != name { e.names.insert(name.clone(), key.clone()) }
+        let base = c.module.bases.get(name) ?? { fail Unsupported {} }
+        e.bases.insert(key.clone(), c.module.external(id, base))
+    }
+    for name in c.module.functions.keys_view() {
+        if name == "object" { continue }
+        let key = c.module.external(id, name)
+        if key != name { e.names.insert(name.clone(), key.clone()) }
+        let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+        sig.result = c.module.external(id, sig.result)
+        for param in mut sig.params {
+            param.typ = c.module.external(id, param.typ)
+        }
+        e.functions.insert(key.clone(), move sig)
+    }
+    for alias in c.module.aliases.keys_view() {
+        e.names.insert(alias.clone(), c.module.aliases.get(alias) ?? { fail Unsupported {} })
+    }
+    for k in c.vars.keys_view() {
+        if !k.starts_with(":") { continue }
+        let name = k[1..k.len()].clone()
+        let binding = c.vars.get(k) ?? { fail Unsupported {} }
+        e.names.insert(name.clone(), "$id:$name")
+        // A flow-narrowed value is not the type visible to another module.
+        if !binding.optional && binding.declared != "<error>" {
+            e.values.insert(name.clone(), c.module.external(id, binding.declared))
+        }
+    }
+    e
+}

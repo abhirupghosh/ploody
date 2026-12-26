@@ -8,12 +8,37 @@ For the rest, use Linux x86-64 with uv, curl, sha256sum, GNU time and taskset. S
 
     ./setup.sh
     .venv/bin/python -m unittest test_harness
+    .venv/bin/python fastparse.py ../check
     .venv/bin/python freeze.py  # optional offline regeneration of cases.json
     .venv/bin/python coverage_check.py /absolute/path/to/check > coverage.json
     .venv/bin/python bench.py --small /absolute/path/to/check > small-run.json
     .venv/bin/python bench.py /absolute/path/to/check > repo-run.json
 
 Omit the binary for reference-only bench runs. Use --cpu N to select an available logical CPU. Do not run multiple benchmarks concurrently for publication. The source data and bundled stubs are from mypy under MYPY-LICENSE. No project repository changes required.
+
+The fastparse replay selects 11 single-file cases from the pinned
+`check-fastparse.test` by exact pytest node ID. It collects upstream fixture
+expectations and wheel diagnostics before running the binary, then compares
+both modes with the same rules as the basic suite. This is a separate frontend
+regression set, not a score for the entire upstream file. Run `make test` from
+the repository root for offline continuation, ignore and rejection controls
+once Blood is installed.
+
+## Module checkpoint
+
+Run `python3.12 test_modules.py` after building. This is a deliberately selected
+set of 11 cases from [check-modules.test](https://github.com/python/mypy/blob/145a062651b5f9996b75ef32b7040bd2e885ed82/test-data/unit/check-modules.test),
+not a score for the whole file. To regenerate `modules.json`, run
+`./setup.sh` and then `.venv/bin/python freeze_modules.py` here. The generator
+runs the selected upstream tests, retains their expected fixture output,
+strips diagnostic comments from inputs, and captures CLI output independently
+with the pinned wheel. See MYPY-LICENSE.
+
+Each case must pass both modes, including exact bytes, status and support
+marker. Fixture mode is also tested with auxiliary paths under `tmp/` instead
+of beside the entry point. Separate controls exercise renamed packages, stub
+precedence, aliases, type identity, imported bases, shared dependencies,
+multiple roots and unsupported inputs.
 
 ## Checker contract
 

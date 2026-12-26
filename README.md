@@ -265,6 +265,13 @@ instead of emitting the diagnostics from a partially parsed file.
 A decimal argument may have one unary sign, as in `start(-1)`.
 Arithmetic, signed defaults and signed container items remain unsupported.
 
+Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
+(`bool`, `int`, `float`) and string pairs. Mixing strings and numbers is
+an operator error. Checked functions can use such a comparison in an
+indented `if` with an optional `else`. Both suites are checked in source
+order and accept calls and `pass` only. Assignments, early exits, nesting,
+`elif` and compound conditions need flow analysis and remain unsupported.
+
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float` and `str` operands.
 Both operands and the optional message use the ordinary expression checker,

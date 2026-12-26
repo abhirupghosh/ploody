@@ -1,6 +1,26 @@
 namespace checker
 
-struct Block { indent: u64, owner: str, scope: str, conditional: bool }
+struct Block { indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false }
+
+priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
+    let from = l.accept("from")
+    if from { require(l.accept("typing"))? }
+    require(l.accept("import"))?
+    let grouped = from && l.accept("(")
+    loop {
+        let name = l.name()?
+        if from && name == "Any" {
+            m.dynamic = true
+        } else {
+            require(name == (if from { "TYPE_CHECKING" } else { "typing" }))?
+            let alias = if l.accept("as") { l.name()? } else { name.clone() }
+            require(!m.aliases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@$name")
+        }
+        if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
     let comment = Line { row: l.row, indent: 0, tokens: [] }
@@ -158,6 +178,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         let root = stack.len() == 1
         let in_class = context.scope.is_empty() && !context.owner.is_empty()
         let head = l.peek()
+        if context.imports_only { require(head == "from" || head == "import")? }
         if suite_start && !context.conditional && quoted(head) {
             require(l.annotation.is_empty())?
             for token in l.tokens { require(quoted(token.value))? }
@@ -191,6 +212,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let start = l.pos
                 if head == "if" {
                     let callee = l.name()?
+                    let binding = m.aliases.get(callee) ?? ""
+                    if root && (binding == "@TYPE_CHECKING" || binding == "@typing") {
+                        if binding == "@typing" { require(l.accept(".") && l.accept("TYPE_CHECKING"))? }
+                        require(l.accept(":") && l.peek().is_empty())?
+                        child.imports_only = true
+                        m.guarded_imports = true
+                        stack.push(move child)
+                        pending = true
+                        continue
+                    }
                     require(callee == "int" || callee == "bool" || callee == "str" || callee == "float")?
                     require(l.accept("(") && l.accept(")"))?
                 } else { require(l.accept("1"))? }
@@ -214,16 +245,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             }
         } else if head == "import" || head == "from" {
-            require(root && l.annotation.is_empty())?
+            require((root || context.imports_only) && l.annotation.is_empty())?
             if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
-                if l.accept("from") {
-                    require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
-                    m.dynamic = true
-                } else {
-                    require(l.accept("import") && l.accept("typing"))?
-                    m.typing = true
-                }
-                require(l.pos == l.tokens.len())?
+                typing_import(mut l, mut m)?
             } else {
                 body.push(Statement { line: l, scope: "", conditional: false })
             }
@@ -234,6 +258,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     }
     require(!pending)?
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
-    if m.typing { require(!m.bases.contains("typing") && !m.functions.contains("typing"))? }
+    for alias in m.aliases.keys_view() {
+        require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
+    }
     body
 }

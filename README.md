@@ -183,6 +183,13 @@ types, including quoted dotted names like `"models.Item"`. Unknown types still
 require a diagnostic or an unsupported result. This does not defer class bases
 or model Python's runtime annotation evaluation.
 
+At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
+or `if TYPE_CHECKING:` uses normal project import resolution. The guard must
+come from a preceding `import typing` or `from typing import TYPE_CHECKING`;
+both accept aliases. Shadowed guards, compound conditions, nested suites
+and `else` branches are unsupported. This is static checking, not a check
+that guarded names exist at runtime.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.

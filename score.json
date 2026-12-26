@@ -1,5 +1,5 @@
 {
-  "exact": 27,
+  "exact": 28,
   "total": 46,
   "families": {
     "assignment": true,
@@ -659,16 +659,16 @@
     {
       "name": "testWritesCache",
       "fixture": {
-        "match": false,
-        "exit": 3,
+        "match": true,
+        "exit": 0,
         "stdout": "",
-        "stderr": "UNSUPPORTED\n"
+        "stderr": "SUPPORTED\n"
       },
       "cli": {
-        "match": false,
-        "exit": 3,
+        "match": true,
+        "exit": 0,
         "stdout": "",
-        "stderr": "UNSUPPORTED\n"
+        "stderr": "SUPPORTED\n"
       },
       "cache_unverified": true,
       "exact": false
@@ -863,19 +863,19 @@
     {
       "name": "testInlineAssertions",
       "fixture": {
-        "match": false,
-        "exit": 3,
-        "stdout": "",
-        "stderr": "UNSUPPORTED\n"
+        "match": true,
+        "exit": 1,
+        "stdout": "tmp/b.py:1: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\ntmp/a.py:1: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\nmain:2: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n",
+        "stderr": "SUPPORTED\n"
       },
       "cli": {
-        "match": false,
-        "exit": 3,
-        "stdout": "",
-        "stderr": "UNSUPPORTED\n"
+        "match": true,
+        "exit": 1,
+        "stdout": "b.py:1:11: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\na.py:1:11: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\nmain.py:2:11: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
       },
       "cache_unverified": false,
-      "exact": false
+      "exact": true
     },
     {
       "name": "testMultilineQuotedAnnotation",

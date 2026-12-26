@@ -123,7 +123,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
         let key = m.aliases.get(base) ?? { fail Unsupported {} }
-        require(m.bases.contains(key))?
+        require(m.bases.contains(key) && !m.opaque.contains(key))?
         m.bases.insert(name.clone(), key.clone())
     }
     let vars = Map.new<str, Binding>()

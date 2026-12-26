@@ -23,6 +23,7 @@ API = {
         "Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",
+    "typeshed": "audited_interface nominal_interface",
     "bindings": (
         "Context.exports Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
@@ -42,11 +43,12 @@ ALLOWED = {
     "lexer": {"support", "diagnostics"},
     "model": {"diagnostics"},
     "stdlib": set(),
+    "typeshed": {"model", "lexer"},
     "bindings": {"lexer", "model", "support"},
     "declarations": SHARED,
     "expressions": SHARED,
     "statements": SHARED | {"expressions"},
-    "project": SHARED | {"stdlib", "bindings", "declarations", "statements"},
+    "project": SHARED | {"stdlib", "typeshed", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
     "tests": SHARED | {"declarations", "statements"},
 }
@@ -69,7 +71,7 @@ def verify_policy(allowed):
                     raise ValueError(f"stdlib must remain a leaf: {route}")
                 if start in SHARED and target not in SHARED:
                     raise ValueError(f"shared code reaches a feature: {route}")
-                if start in {"bindings", "declarations", "expressions", "statements"}:
+                if start in {"typeshed", "bindings", "declarations", "expressions", "statements"}:
                     if target not in SHARED and (start, target) != ("statements", "expressions"):
                         raise ValueError(f"cross-feature dependency: {route}")
                 if target not in seen:

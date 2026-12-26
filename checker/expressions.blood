@@ -156,6 +156,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     }
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
+    require(!c.module.opaque.contains(target))?
     let constructor = c.module.bases.contains(target)
     if target == "str" && args.len() == 1 && !named {
         require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?

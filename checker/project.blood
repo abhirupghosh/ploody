@@ -1,7 +1,7 @@
 namespace checker
 
 struct Project {
-    roots: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
     has_errors: bool = false, output: str = ""
@@ -49,15 +49,29 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
         require(parts.len() == 1)?
         return false
     }
+    let external = p.dependencies.contains(root)
     for part in parts {
         let id = dotted(parent, part)
         let path = locate(root, id)?
-        if path.is_empty() { return false }
+        if path.is_empty() {
+            // mypy can find a child in a different package tree. Neither
+            // merge packages nor publish a false import-not-found.
+            for other in p.roots {
+                if other != root && !locate(other, id)?.is_empty() {
+                    fail Unsupported { reason: "split package $id" }
+                }
+            }
+            return false
+        }
+        if external && path.ends_with(".py") {
+            let marker = std.path.join(root, "${parts[0]}/py.typed")
+            if !exists(marker)? { fail Unsupported { reason: "dependency lacks type information", path: path.clone() } }
+        }
         let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
         if id != name && !package_file { return false }
         if id == name || !p.active.contains(id) {
             let package_name = if package_file { id.clone() } else { parent.clone() }
-            p.ensure(id, package_name, path)?
+            p.ensure(id, package_name, path, external)?
         }
         parent = id.clone()
     }
@@ -178,9 +192,9 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
 }
 
-fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+fn Project.ensure(mut p: Project, id: str, package_name: str, path: str, external: bool) needs { std.sys.Fs } fails { Unsupported } {
     let previous = p.done.get(id) ?? {
-        try { p.visit(id, package_name, path)? } catch {
+        try { p.visit(id, package_name, path, external)? } catch {
             e => {
                 if !e.path.is_empty() { fail e }
                 fail Unsupported { reason: e.reason.clone(), path: path.clone(), row: e.row, col: e.col }
@@ -193,7 +207,7 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs {
     }
 }
 
-fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+fn Project.visit(mut p: Project, id: str, package_name: str, path: str, external: bool) needs { std.sys.Fs } fails { Unsupported } {
     if p.active.len() >= 64 { fail Unsupported { reason: "import depth limit" } }
     if !p.active.insert(id.clone()) { fail Unsupported { reason: "cyclic import" } }
     p.discovered = p.discovered + 1
@@ -208,12 +222,22 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let module_name = if id.is_empty() { "__main__" } else { id.clone() }
     let diagnostics = new_diagnostics(display, module_name, p.cli)
-    let body = try { declarations(src, mut m, mut diagnostics)? } catch {
-        e => fail e.context("unsupported declaration")
+    let body = Vec.new<Statement>()
+    if !(external && m.stub && nominal_interface(id, src, mut m)) {
+        body = try { declarations(src, mut m, mut diagnostics)? } catch {
+            e => fail e.context("unsupported declaration")
+        }
     }
     if m.guarded_imports {
         // A project-local typing module cannot authorize a static-only suite.
-        for root in p.roots { require(locate(root, "typing")?.is_empty())? }
+        for root in p.roots {
+            let file = locate(root, "typing")?
+            if file.is_empty() { continue }
+            require(p.dependencies.contains(root) && file.ends_with(".pyi"))?
+            let typing = std.sys.Fs.read_text(file) ?? { fail Unsupported {} }
+            require(audited_interface("typing", typing))?
+            break
+        }
         if !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
     }
     let edges = Vec.new<Import>()
@@ -269,7 +293,7 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     let roots = Vec.new<str>()
     let entries = Vec.new<Entry>()
     for path in paths {
@@ -279,11 +303,23 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         if !roots.contains(root) { roots.push(root.clone()) }
         entries.push(move info)
     }
+    for root in sources {
+        if !roots.contains(root) { roots.push(root.clone()) }
+    }
+    for root in dependencies {
+        require(!roots.contains(root))?
+        roots.push(root.clone())
+    }
+    for root in roots {
+        if sources.contains(root) || dependencies.contains(root) {
+            let _ = std.sys.Fs.list(root) ?? { fail Unsupported { reason: "cannot read search root", path: root.clone() } }
+        }
+    }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
-        p.ensure(id, entries[i].package_name, paths[i])?
+        p.ensure(id, entries[i].package_name, paths[i], false)?
     }
     if p.note_order != 0 { p.reports[p.note_index].show_help = true }
     for report in p.reports { p.output.push(report.render()) }

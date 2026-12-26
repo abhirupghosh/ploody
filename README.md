@@ -132,6 +132,13 @@ it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+`from __future__ import annotations` is accepted at the start of a module,
+after an optional simple docstring and before ordinary imports or statements.
+With or without the directive, annotations can name later classes or imported
+types, including quoted dotted names like `"models.Item"`. Unknown types still
+require a diagnostic or an unsupported result. This does not defer class bases
+or model Python's runtime annotation evaluation.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.

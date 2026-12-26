@@ -1,0 +1,336 @@
+{
+  "httpx": "26d48e0634e6ee9cdc0533996db289ce4b430177",
+  "ploody_checkout": "f3c7c170dbc9f0565b1d3baada9802f381de4337",
+  "caller_sha256": "62bdd0c1a5122b5eeb198c7eee3f85762705233cf863d14557ed45e3eed15d7e",
+  "python": "3.12.13",
+  "versions": {
+    "mypy": "mypy 1.20.2 (compiled: yes)",
+    "ty": "ty 1.5.0",
+    "pyright": "pyright 1.1.414",
+    "basedpyright": "basedpyright 1.40.3\nbased on pyright 1.1.414",
+    "pyrefly": "pyrefly 1.5.3"
+  },
+  "original": {
+    "ploody": {
+      "probes": {
+        "httpx/_utils.py httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "unsupported": true,
+      "hits": null,
+      "misses": null,
+      "false_alarms": null
+    },
+    "mypy": {
+      "exit": 1,
+      "findings": 16,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "dmypy": {
+      "exit": 1,
+      "findings": 18,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "ty": {
+      "exit": 1,
+      "findings": 1,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyright": {
+      "exit": 1,
+      "findings": 1,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "basedpyright": {
+      "exit": 1,
+      "findings": 49,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyrefly": {
+      "exit": 1,
+      "findings": 2,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    }
+  },
+  "broken": {
+    "ploody": {
+      "probes": {
+        "httpx/_utils.py httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "unsupported": true,
+      "hits": null,
+      "misses": null,
+      "false_alarms": null
+    },
+    "mypy": {
+      "exit": 1,
+      "findings": 17,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "call-arg",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "dmypy": {
+      "exit": 1,
+      "findings": 20,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "call-arg",
+          "error"
+        ],
+        [
+          "httpx/_client.py",
+          298,
+          "no-redef",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "ty": {
+      "exit": 1,
+      "findings": 2,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "missing-argument",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyright": {
+      "exit": 1,
+      "findings": 2,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "reportCallIssue",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "basedpyright": {
+      "exit": 1,
+      "findings": 51,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "reportCallIssue",
+          "error"
+        ],
+        [
+          "httpx/_utils.py",
+          91,
+          "reportUnusedParameter",
+          "warning"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyrefly": {
+      "exit": 1,
+      "findings": 3,
+      "added": [
+        [
+          "httpx/_auth.py",
+          240,
+          "missing-argument",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 0
+    }
+  },
+  "repaired": {
+    "ploody": {
+      "probes": {
+        "httpx/_utils.py httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "httpx/_auth.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "unsupported": true,
+      "hits": null,
+      "misses": null,
+      "false_alarms": null
+    },
+    "mypy": {
+      "exit": 1,
+      "findings": 16,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "dmypy": {
+      "exit": 1,
+      "findings": 19,
+      "added": [
+        [
+          "httpx/_client.py",
+          298,
+          "no-redef",
+          "error"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "ty": {
+      "exit": 1,
+      "findings": 1,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyright": {
+      "exit": 1,
+      "findings": 1,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "basedpyright": {
+      "exit": 1,
+      "findings": 50,
+      "added": [
+        [
+          "httpx/_utils.py",
+          91,
+          "reportUnusedParameter",
+          "warning"
+        ]
+      ],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    },
+    "pyrefly": {
+      "exit": 1,
+      "findings": 2,
+      "added": [],
+      "removed": [],
+      "unsupported": false,
+      "hits": 0,
+      "misses": 0,
+      "false_alarms": 0
+    }
+  }
+}

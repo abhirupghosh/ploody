@@ -8,6 +8,7 @@ The synthetic signature edit tests static compatibility, not runtime behavior.
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | ploody resolver (a533a49) | unsupported | unsupported | unsupported | — | — | 3 |
 | ploody integrated (565710b) | unsupported | unsupported | unsupported | — | — | 3 |
+| ploody revised (f3c7c17) | unsupported | unsupported | unsupported | — | — | 3 |
 | mypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | dmypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | ty 1.5.0 | valid | detected | cleared | 0 | 0 | 0 |
@@ -16,7 +17,9 @@ The synthetic signature edit tests static compatibility, not runtime behavior.
 | Pyrefly 1.5.3 | valid | detected | cleared | 0 | 0 | 0 |
 
 **Integrated recheck:** [separate results](integrated/results.json) and
-[raw streams](integrated/raw.json) preserve the second run. All nine
+[raw streams](integrated/raw.json) preserve the second run. The revised checker has
+[its own results](revised/results.json) and [raw streams](revised/raw.json).
+In both rechecks all nine
 ploody probes and all reference diagnostics matched the resolver run.
 Only the checkout ID and Pyright/basedpyright timing metadata changed.
 
@@ -65,7 +68,9 @@ verified HTTPX archive and compares call-site scores, not background noise.
 Set `HTTPX_RAW` to a new output path to save fresh streams.
 To use the resolver candidate instead of the current checkout, run the
 following. For the integrated recheck substitute
-`565710bc13cef73b9cd28698b57e762dd9398258` and a separate output path:
+`565710bc13cef73b9cd28698b57e762dd9398258` or use
+`f3c7c170dbc9f0565b1d3baada9802f381de4337` for the revised checker.
+Choose a separate output path for each run:
 
 ```sh
 git worktree add --detach .tools-resolver a533a49dc27194c1bd6954a57d32f08aa81a34d2

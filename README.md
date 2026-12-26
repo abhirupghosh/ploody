@@ -183,6 +183,13 @@ types, including quoted dotted names like `"models.Item"`. Unknown types still
 require a diagnostic or an unsupported result. This does not defer class bases
 or model Python's runtime annotation evaluation.
 
+Parameter, return and variable annotations accept flat unions of distinct
+unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
+`compare_to: float | None = None` accepts integers, floats and `None`.
+Every possible source type must fit at least one destination member.
+Other unions (including class names, quoted members and type comments),
+union aliases and runtime bitwise OR remain unsupported.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.

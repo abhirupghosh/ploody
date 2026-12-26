@@ -30,6 +30,16 @@ fn Context.revealed(c: Context, v: Value) -> str {
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "None" { return t }
+    if t.contains(" | ") {
+        if c.diagnostics.cli { return t }
+        let result = ""
+        for arm in t.split(" | ") {
+            if !result.is_empty() { result.push(" | ") }
+            if arm != "None" { result.push("builtins.") }
+            result.push(arm)
+        }
+        return result
+    }
     if " int str bool float object ".contains(" $t ") {
         if c.diagnostics.cli { return t }
         return "builtins.$t"
@@ -284,7 +294,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         }
     } else { fail Unsupported {} }
     if l.accept("(") {
-        require(l.accept(")") && typ != "*")?
+        require(l.accept(")") && typ != "*" && !typ.contains(" | "))?
         let display = c.diagnostics.display(typ)
         c.diagnostics.range_error(row, col, l.tokens[l.pos - 1].row, "\"$display\" not callable", "operator")
         typ = "<error>"

@@ -21,7 +21,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     if l.accept(":") {
         require(declared.is_empty())?
         type_col = l.column()?
-        declared = l.type_name()?
+        declared = l.type_name(true)?
     }
     if !declared.is_empty() {
         if c.module.private_members.contains(declared) {
@@ -159,7 +159,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             } else {
                 let v = expression(mut l, mut c, 0)?
-                if !c.module.subtype(v.typ, sig.result) {
+                require(!v.void_call || !sig.result.contains(" | "))?
+                let compatible = c.module.subtype(v.typ, sig.result)
+                if !compatible && sig.result == "None" {
+                    c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "No return value expected", "return-value")
+                } else if !compatible {
                     let got = c.diagnostics.contrast(v.typ, sig.result)
                     let want = c.diagnostics.contrast(sig.result, v.typ)
                     c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")

@@ -44,6 +44,8 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
+    // Union annotations contain only builtins, never module-local names.
+    if name.contains(" | ") { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
     if name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"

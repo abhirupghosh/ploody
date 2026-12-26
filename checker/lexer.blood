@@ -159,7 +159,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
-            require(b < 128 && "()[]{}:,=+.*/".contains(s[start..i]))?
+            require(b < 128 && "()[]{}:,=+.*/|".contains(s[start..i]))?
         }
         if b == 40 { line.closers.push(41) }
         else if b == 91 { line.closers.push(93) }
@@ -219,8 +219,21 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
     require(identifier(n))?
     n
 }
-fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
+fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
     let t = l.take()?
+    if unions && l.peek() == "|" {
+        let seen = Set.new<str>()
+        let result = ""
+        loop {
+            require(t == "int" || t == "str" || t == "bool" || t == "float" || t == "None")?
+            require(seen.insert(t.clone()))?
+            result.push(t)
+            if !l.accept("|") { return result }
+            require(t != "None")?
+            result.push(" | ")
+            t = l.take()?
+        }
+    }
     if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?

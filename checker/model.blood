@@ -31,11 +31,30 @@ fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
+    if t.contains(" | ") {
+        for arm in t.split(" | ") {
+            if arm != "None" && !m.bases.contains(arm) { return false }
+        }
+        return true
+    }
     m.is_dynamic(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    // Distribute the source first: different arms can match different targets.
+    if actual.contains(" | ") {
+        for arm in actual.split(" | ") {
+            if !m.subtype(arm, expected) { return false }
+        }
+        return true
+    }
+    if expected.contains(" | ") {
+        for arm in expected.split(" | ") {
+            if m.subtype(actual, arm) { return true }
+        }
+        return false
+    }
     let t = actual.clone()
     loop {
         if t == expected || (t == "int" && expected == "float") { return true }

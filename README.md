@@ -55,6 +55,13 @@ file. Do not skip imports, call mypy from the checker or count unsupported
 as clean. The challenge flags changed probes for review; add a diagnostic
 comparison before replacing the unsupported baseline.
 
+## HTTPX cross-file correctness
+
+Run **`make httpx-replay`** with uv, Python 3.12 and network access.
+[One unchanged caller](evidence/httpx_replay/) breaks when a required
+argument is added and becomes valid when it gets a default. The reference checkers
+detect and clear the error; ploody reports unsupported.
+
 ## License
 
 ploody is available under the [MIT License](LICENSE).

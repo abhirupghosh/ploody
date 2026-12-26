@@ -2,7 +2,7 @@ BLOOD := $(CURDIR)/.tools/blood
 export BLOOD_CPU := generic
 PYTHON ?= python3.12
 
-.PHONY: demo build test challenge package test-package
+.PHONY: demo build test boundaries challenge package test-package
 
 demo: build
 	@./smoke.sh
@@ -19,10 +19,16 @@ $(BLOOD):
 build: $(BLOOD)
 	cd checker && "$(BLOOD)" build --release -o ../check
 
-test: build
+boundaries: $(BLOOD)
+	$(PYTHON) harness/boundaries.py "$(BLOOD)"
+	$(PYTHON) harness/test_boundaries.py
+
+test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	./smoke.sh
+	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check
+	$(PYTHON) harness/test_untyped.py
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
 	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
 	cmp score.json "$$result"; echo "28/46 exact; six controls passed"

@@ -121,6 +121,12 @@ cd ..
 The source is in checker/. Blood's license and distribution notices are in
 licenses/. The Python scripts are only for testing and measurement.
 
+## Launch holdout
+
+The [predeclared Click protocol](holdout/README.md) is a plan, not a result.
+It keeps failures in the denominator and separates project checks from
+single-file probes. Do not use these inputs to develop or tune the checker.
+
 ## Supplemental single-file measurements
 
 To repeat: on Linux with GNU time and CPython 3.12, run

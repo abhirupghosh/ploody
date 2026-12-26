@@ -1,13 +1,14 @@
 """Offline, exact-output tests for the module checkpoint."""
 
 import json
+import os
 import secrets
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from common import ENV, ROOT
+from common import ENV, FLAGS, MYPY, ROOT
 from score import check, evaluate
 
 BINARY = ROOT.parent / "check"
@@ -32,14 +33,27 @@ class Modules(unittest.TestCase):
                 )
                 self.assertTrue(nested["match"], (case, nested))
 
-    def project(self, files, output="", *roots, unsupported=False):
+    def project(self, files, output="", *roots, unsupported=False, oracle=False):
         with tempfile.TemporaryDirectory() as tmp:
             for name, content in files.items():
                 path = Path(tmp) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
+            roots = roots or ("main.py",)
+            if oracle and os.environ.get("PLOODY_COMPARE_MYPY"):
+                (Path(tmp) / "empty.ini").write_text("[mypy]\n")
+                reference = subprocess.run(
+                    [MYPY, *FLAGS, "--no-incremental", *roots],
+                    cwd=tmp,
+                    env=ENV,
+                    capture_output=True,
+                    timeout=30,
+                )
+                self.assertEqual(reference.stderr, b"")
+                self.assertEqual(reference.stdout, output.encode())
+                self.assertEqual(reference.returncode, int(": error: " in output))
             result = subprocess.run(
-                [BINARY, "--cli", *(roots or ("main.py",))],
+                [BINARY, "--cli", *roots],
                 cwd=tmp,
                 env=ENV,
                 capture_output=True,
@@ -52,6 +66,73 @@ class Modules(unittest.TestCase):
             self.assertEqual(
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
+
+    def test_rename_through_package_reexport(self):
+        files = {
+            "paint/__init__.py": "from .core import draw\n",
+            "main.py": (
+                "import paint\nfrom paint import draw as render\n"
+                'x: str = paint.draw("x", width=1)\n'
+                'render(\n    "y",\n    width=2,\n    border=True,\n)\n'
+                'paint.draw("z")\n'
+            ),
+        }
+        errors = "".join(
+            f'main.py:{loc}: error: Unexpected keyword argument "width" for "draw"  [call-arg]\n'
+            f'main.py:{loc}: note: "draw" defined in "paint.core"\n'
+            for loc in ("3:10", "4:1")
+        )
+        for parameter, output in (("width", ""), ("thickness", errors), ("width", "")):
+            files["paint/core.py"] = (
+                f"def draw(data: str, /, *, border: bool = False, {parameter}: int = 4) -> str:\n"
+                "    return data\n"
+            )
+            self.project(files, output, oracle=True)
+
+    def test_keyword_binding_from_stub(self):
+        self.project(
+            {
+                "api.pyi": "def send(message: str, retries: int = ..., *, secure: bool) -> None: ...\n",
+                "main.py": (
+                    "from api import send\n"
+                    'send(secure=True, message="ok")\n'
+                    'send("ok", secure=1)\n'
+                    'send("ok")\n'
+                    'send("ok", message="duplicate", secure=True)\n'
+                    'send("ok", 1, True)\n'
+                    'send("ok", secure=True, retired=False) # type: ignore[call-arg]\n'
+                ),
+            },
+            'main.py:3:19: error: Argument "secure" to "send" has incompatible type "int"; expected "bool"  [arg-type]\n'
+            'main.py:4:1: error: Missing named argument "secure" for "send"  [call-arg]\n'
+            'main.py:4:1: note: "send" defined in "api"\n'
+            'main.py:5:1: error: "send" gets multiple values for keyword argument "message"  [misc]\n'
+            'main.py:6:1: error: Too many positional arguments for "send"  [misc]\n',
+            oracle=True,
+        )
+
+    def test_required_parameter_rename(self):
+        files = {
+            "api.py": "def emit(payload: str) -> None: pass",
+            "main.py": 'from api import emit\nemit(text="hello")\n',
+        }
+        self.project(
+            files,
+            'main.py:2:1: error: Unexpected keyword argument "text" for "emit"  [call-arg]\n'
+            'main.py:2:1: note: "emit" defined in "api"\n',
+            oracle=True,
+        )
+
+    def test_unsupported_after_keyword_error_discards_notes(self):
+        for call in ("f(**opts)", "f(*args)", "f(x=1, x=2)", "f(x=1, 2)", "f(x=unknown())"):
+            with self.subTest(call=call):
+                self.project(
+                    {
+                        "api.py": "def f(x: int) -> None: pass",
+                        "main.py": f"from api import f\nf(old=1)\n{call}\n",
+                    },
+                    unsupported=True,
+                )
 
     def test_multiline_reveal_from_stub(self):
         self.project(

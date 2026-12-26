@@ -120,7 +120,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
-            require(b < 128 && "():,=+.".contains(s[start..i]))?
+            require(b < 128 && "():,=+.*/".contains(s[start..i]))?
         }
         if b == 40 { line.depth = line.depth + 1 }
         if b == 41 {

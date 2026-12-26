@@ -152,7 +152,7 @@ A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal single inheritance,
 simple quoted references, simple variable and function type comments, positional
-calls, limited literal inference, assignments and returns. The subset recognizes
+and keyword calls, limited literal inference, assignments and returns. The subset recognizes
 the built-in nominal primitives directly, import typing and from typing import Any;
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
@@ -162,7 +162,7 @@ Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for generics, overloaded or keyword
+typing runtime or typeshed. There is no support for generics, overloaded
 calls, most methods, plugins, caches or arbitrary Python.
 
 ### Local imports
@@ -174,6 +174,20 @@ initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
+
+Parameter names survive aliases and re-exports. For example, changing
+`def send(data: str, /, *, width: int = 4) -> None: pass` to use `thickness`
+instead of `width` makes `emit("x", width=2)` a `call-arg` error in the
+caller. The checker handles positional-only (`/`) and keyword-only (`*`)
+parameters, matching primitive literal defaults and stub ellipses. Variadic
+parameters, unpacking and computed defaults are unsupported. Diagnostics
+don't suggest similar spellings.
+
+After `make test`, compare the keyword examples directly with mypy:
+
+```sh
+PLOODY_COMPARE_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_modules.py
+```
 
 This is a local, acyclic subset: no site-packages, namespace packages, wildcard
 imports or full stub export rules. Stub imports are private unless explicitly

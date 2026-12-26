@@ -23,6 +23,18 @@ test "reject unsupported inputs instead of claiming clean" {
     }
 }
 
+test "named calls preserve constructor offsets and parameter kinds" {
+    let src = "class A:\n    def __init__(self, label: str, *, size: int = 1): pass\ndef echo(x: str, /) -> str: return x\nA(size=3, label=echo('ok'))\necho(x='bad')"
+    assert render_source(src, "main.py", true, false)? == "main.py:5:1: error: Unexpected keyword argument \"x\" for \"echo\"  [call-arg]\n"
+}
+
+test "unsupported signature shapes do not become permissive calls" {
+    for params in ["*args", "**kwargs", "x: int = int()", "x: str = 1", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
+        let attempt = try render_source("def f($params): pass", "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "type-comment signature and positional argument error" {
     let src = "def ratio(n): # type: (float) -> str\n    return 'ok'\nratio(2)\nratio('bad')\n"
     assert render_source(src, "main.py", true, false)? == "main.py:4:7: error: Argument 1 to \"ratio\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n"

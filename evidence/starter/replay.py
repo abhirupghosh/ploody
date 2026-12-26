@@ -55,17 +55,34 @@ def replay(work, checker):
         source.extractall(work, filter="data")
     root = work / f"add-number-{REV}"
     states = {"original": measure(root, checker)}
-    copy = shutil.copytree(root, work / "experiment")
-    caller = copy / "tests/test_main.py"
-    saved = caller.read_bytes()
-    if saved.count(b"add_numbers(2, 3)") != 1:
-        raise SystemExit("Unexpected call site")
-    caller.write_bytes(saved.replace(b"add_numbers(2, 3)", b'add_numbers("2", 3)'))
-    states["broken"] = measure(copy, checker)
-    caller.write_bytes(saved)
-    states["repaired"] = measure(copy, checker)
-    if states["repaired"] != states["original"]:
-        raise SystemExit("Repair did not restore all hashes and results")
+
+    def experiment(phase, repair, path, before, after):
+        copy = shutil.copytree(root, work / phase)
+        target = copy / path
+        saved = target.read_bytes()
+        if saved.count(before) != 1:
+            raise SystemExit(f"Unexpected edit site: {path}")
+        changed = saved.replace(before, after)
+        target.write_bytes(changed)
+        states[phase] = measure(copy, checker)
+        expected = {**states["original"]["files"], path: sha256(changed).hexdigest()}
+        if states[phase]["files"] != expected or expected == states["original"]["files"]:
+            raise SystemExit(f"{phase}: expected only {path} to change")
+        target.write_bytes(saved)
+        states[repair] = measure(copy, checker)
+        if states[repair] != states["original"]:
+            raise SystemExit(f"{repair}: did not restore all hashes and results")
+
+    experiment("broken", "repaired", "tests/test_main.py",
+               b"add_numbers(2, 3)", b'add_numbers("2", 3)')
+    experiment("api_broken", "api_repaired", "src/add_number/main.py",
+               b"def add_numbers(first: float,", b"def add_numbers(first: bool,")
+    oracle = states["api_broken"]["mypy"]
+    if oracle["exit"] != 1 or not any(
+        line.startswith("tests/test_main.py:") and 'Argument 1 to "add_numbers"' in line
+        and line.endswith("[arg-type]") for line in oracle["stdout"].splitlines()
+    ):
+        raise SystemExit("Missing reference diagnostic in the unchanged caller")
     return states
 
 

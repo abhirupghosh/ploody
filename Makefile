@@ -26,6 +26,7 @@ boundaries: $(BLOOD)
 test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	./smoke.sh
+	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
 	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \

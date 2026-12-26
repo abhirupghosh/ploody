@@ -10,7 +10,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 
 
 class Strings(unittest.TestCase):
-    def check(self, source, expected="", unsupported=False, site=None):
+    def check(self, source, expected="", unsupported=False, site=None, oracle_code=None):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
             status = int(": error:" in expected)
@@ -31,7 +31,12 @@ class Strings(unittest.TestCase):
                 self.assertEqual(run(*native), (status, expected, "SUPPORTED\n"))
             if os.getenv("VERIFY_MYPY") == "1":
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
-                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+                result = run(MYPY, *FLAGS)
+                if oracle_code:
+                    self.assertEqual((result[0], result[2]), (1, ""))
+                    self.assertIn(f"[{oracle_code}]", result[1])
+                else:
+                    self.assertEqual(result, (status, expected, ""))
 
     def test_tomli_w_shapes(self):
         self.check(r'''
@@ -123,11 +128,75 @@ main.py:9:24: error: Argument 1 to "format_key_part" has incompatible type "int"
 main.py:10:28: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
 ''')
 
+    def test_type_metadata(self):
+        self.check('''def show(obj: object) -> str:
+    return f"Object of type '{type(obj).__qualname__}' is not TOML serializable"
+def label(x: int | None) -> str:
+    return type(x).__name__
+x = "text"
+name: str = type(x).__module__
+reveal_type(type(1).__qualname__)
+reveal_type(type(None).__module__)
+reveal_type(f"{type(x).__name__:>{type(x).__qualname__}}")
+''', ''.join(f'main.py:{row}:13: note: Revealed type is "str"\n' for row in (7, 8, 9)))
+
+    def test_type_operands_and_results(self):
+        self.check('''def typed(n: int) -> int: return n
+def wrong(n: int) -> int:
+    return type(n).__name__
+x = "text"
+a: int = type(x).__module__
+b = typed(type(x).__name__)
+c = type(typed(x)).__name__
+d = type(absent).__qualname__
+e = f"""é
+{type(missing).__qualname__}"""
+''', '''main.py:3:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:5:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:6:11: error: Argument 1 to "typed" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:16: error: Argument 1 to "typed" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:10: error: Name "absent" is not defined  [name-defined]
+main.py:10:7: error: Name "missing" is not defined  [name-defined]
+''')
+
+    def test_type_metadata_fails_closed(self):
+        self.check("n = 1\nx = type(object=n).__name__\n",
+                   unsupported=True, oracle_code="call-overload")
+        self.check("def nothing() -> None: pass\nx = type(nothing()).__name__\n",
+                   unsupported=True, oracle_code="func-returns-value")
+        for expr, code in [
+            ("type(n).bogus", "attr-defined"),
+            ("type().__name__", "call-overload"),
+            ("type(n, n).__name__", "call-overload"),
+        ]:
+            for value in (expr, 'f"{' + expr + '}"'):
+                with self.subTest(value=value):
+                    self.check(f"n = 1\nx = {value}\n", unsupported=True, oracle_code=code)
+        for value in ("type(n).__qualname__", 'f"{type(n).__qualname__}"'):
+            for prefix, code in [
+                ("type = 1\nx = ", "operator"),
+                ("def type(x: int) -> str: return ''\nx = ", "attr-defined"),
+                ("def f(type: int) -> str: return ", "operator"),
+            ]:
+                with self.subTest(value=value, prefix=prefix):
+                    self.check(f"n = 1\n{prefix}{value}\n", unsupported=True, oracle_code=code)
+        self.check("n = 1\ndef f() -> str:\n    x = type(n).__name__\n"
+                   "    type = 1\n    return x\n", unsupported=True, oracle_code="used-before-def")
+        self.check("def type(x: int) -> str: return ''\nn = 1\n"
+                   "s: str = type(n)\nt = f'{type(n)}'\n")
+
+    def test_metadata_publication(self):
+        prefix = 'n = 1\nreveal_type(type(n).__name__)\nx = f"{type(missing).__qualname__}"\n'
+        expected = ('main.py:2:13: note: Revealed type is "str"\n'
+                    'main.py:3:13: error: Name "missing" is not defined  [name-defined]\n')
+        self.check(prefix, expected)
+        self.check(prefix + "int(1)\n", expected, unsupported=True)
+
     def test_reject_unchecked_fields(self):
         for field in ("{n:>{}}", "{n:{n}", "{n:{n:{n}}}", "{n:unknown}", "{n:.g}",
                       "{n:>{n[01]}}", "{n:{n-len(s, n)}}", "{n:{n-other(s)}}",
                       "{n:>{n.x}}", "{n:>{n()()}}", "{n:>{n[i]}}", "{n:\n>2}",
-                      "{f(g(n))}", "{f(n=1)}", "{f(n,,s)}", "{type(n).__qualname__}"):
+                      "{f(g(n))}", "{f(n=1)}", "{f(n,,s)}", "{type(n).__name__.upper()}"):
             with self.subTest(field=field):
                 self.check('reveal_type(1)\nx = f"""first\n' + field + '"""\n',
                            unsupported=True, site="3:1: unsupported f-string")

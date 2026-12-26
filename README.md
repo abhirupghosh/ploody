@@ -63,6 +63,12 @@ debug syntax, raw prefixes, field-free strings and unresolved forward
 references remain unsupported. F-strings are not static literals for
 annotations, defaults or exports.
 
+The one-argument builtin `type(value)` supports `.__name__`, `.__qualname__`
+and `.__module__` reads as `str`. Ordinary expressions check the operand
+as usual; formatted fields require a positional name, as in
+`f"{type(obj).__qualname__}"`. Other members, shadowed `type` metadata
+reads and other arities are unsupported, not assumed to be strings.
+
 ## Typed containers
 
 For simple module or checked function variables, use an initialized annotation

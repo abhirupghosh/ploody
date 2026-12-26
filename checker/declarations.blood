@@ -4,7 +4,7 @@ struct Param { name: str, typ: str }
 struct Signature { params: Vec<Param>, result: str }
 struct Module {
     bases: Map<str, str>, functions: Map<str, Signature>,
-    aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
     resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
 }
 struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
@@ -85,8 +85,10 @@ fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported }
                 require(!m.bases.contains(name) && !m.functions.contains(name))?
                 let base = "object"
                 if l.accept("(") && !l.accept(")") {
-                    base = l.name()?
-                    require(l.accept(")") && m.bases.contains(base))?
+                    let first = l.name()?
+                    base = l.qualified(first)?
+                    require(l.accept(")"))?
+                    if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
                     require(base != "int" && base != "bool" && base != "str" && base != "float")?
                 }
                 m.bases.insert(name.clone(), base.clone())

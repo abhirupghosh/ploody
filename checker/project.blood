@@ -1,13 +1,13 @@
 namespace checker
 
 struct Project {
-    root: str, cli: bool, warn: bool,
+    roots: Vec<str>, cli: bool, warn: bool,
     active: Set<str>, done: Map<str, Exports>,
     output: str = "", noted: bool = false
 }
 
 struct Exports {
-    names: Map<str, str>, bases: Map<str, str>,
+    path: str, names: Map<str, str>, bases: Map<str, str>,
     functions: Map<str, Signature>, values: Map<str, str>
 }
 
@@ -57,17 +57,21 @@ fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported }
 }
 
 fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { Unsupported } {
-    if p.done.contains(name) { return true }
+    let parts = name.split(".")
     let parent = ""
-    for part in name.split(".") {
+    // Only the top-level module chooses a search root. Do not merge packages.
+    let root = for candidate in p.roots {
+        if !locate(candidate, parts[0])?.is_empty() { break candidate.clone() }
+    } else { return false }
+    for part in parts {
         let id = dotted(parent, part)
-        let path = locate(p.root, id)?
+        let path = locate(root, id)?
         if path.is_empty() { return false }
         let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
         if id != name && !package_file { return false }
-        if !p.done.contains(id) && !(id != name && p.active.contains(id)) {
+        if id == name || !p.active.contains(id) {
             let package_name = if package_file { id.clone() } else { parent.clone() }
-            p.visit(id, package_name, path)?
+            p.ensure(id, package_name, path)?
         }
         parent = id.clone()
     }
@@ -99,6 +103,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module) needs { std.sys.
         target = dotted(target, edge.member)
         require(p.load(target)?)?
     } else if !p.load(target)? {
+        require(!stdlib_module(target.split(".")[0]))?
         m.missing_import(edge.row, target)
         m.bind_name(edge.alias, "*")?
         return
@@ -113,6 +118,14 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module) needs { std.sys.
         require(p.load(target)?)?
     }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
+}
+
+fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+    let previous = p.done.get(id) ?? {
+        p.visit(id, package_name, path)?
+        return
+    }
+    require(std.path.normalize(previous.path) == std.path.normalize(path))?
 }
 
 fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -133,13 +146,13 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     edges.reverse()
     for edge in edges { p.resolve(edge, mut m)? }
     let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
-        let relative = std.path.relative(p.root, path)
+        let relative = std.path.relative(p.roots[0], path)
         "tmp/$relative"
     }
     let c = check_body(m, body, display, p.cli, p.warn, p.noted)?
     p.noted = c.diagnostics.noted
     p.output.push(c.diagnostics.output)
-    if !id.is_empty() { p.done.insert(id.clone(), c.exports(id)?) }
+    if !id.is_empty() { p.done.insert(id.clone(), c.exports(id, path)?) }
     let _ = p.active.remove(id)
 }
 
@@ -164,15 +177,19 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
 }
 
 priv fn check_project(paths: Vec<str>, cli: bool, warn: bool) -> str needs { std.sys.Fs } fails { Unsupported } {
-    let base = entry(paths[0])?.root.clone()
-    let tmp = std.path.join(base, "tmp")
-    let root = if !cli && exists(tmp)? { tmp.clone() } else { base.clone() }
-    let p = Project { root, cli, warn, active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let roots = Vec.new<str>()
+    let entries = Vec.new<Entry>()
     for path in paths {
         let info = entry(path)?
-        require(base == info.root)?
-        let id = if cli { info.id.clone() } else { "" }
-        if !p.done.contains(id) { p.visit(id, info.package_name, path)? }
+        let tmp = std.path.join(info.root, "tmp")
+        let root = if !cli && exists(tmp)? { tmp.clone() } else { info.root.clone() }
+        if !roots.contains(root) { roots.push(root.clone()) }
+        entries.push(move info)
+    }
+    let p = Project { roots, cli, warn, active: Set.new<str>(), done: Map.new<str, Exports>() }
+    for i in 0..paths.len() {
+        let id = if cli { entries[i].id.clone() } else { "" }
+        p.ensure(id, entries[i].package_name, paths[i])?
     }
     p.output.clone()
 }

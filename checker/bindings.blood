@@ -45,31 +45,32 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
-fn external(id: str, name: str) -> str {
+fn Module.external(m: Module, id: str, name: str) -> str {
+    if name == "Any" && m.dynamic { return "*" }
     if name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 
-fn Context.exports(c: Context, id: str) -> Exports fails { Unsupported } {
+fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
-        names: Map.new<str, str>(), bases: Map.new<str, str>(),
+        path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
         functions: Map.new<str, Signature>(), values: Map.new<str, str>()
     }
     for name in c.module.bases.keys_view() {
-        let key = external(id, name)
+        let key = c.module.external(id, name)
         if !key.contains(":") { continue }
         if key != name { e.names.insert(name.clone(), key.clone()) }
         let base = c.module.bases.get(name) ?? { fail Unsupported {} }
-        e.bases.insert(key.clone(), external(id, base))
+        e.bases.insert(key.clone(), c.module.external(id, base))
     }
     for name in c.module.functions.keys_view() {
         if name == "object" { continue }
-        let key = external(id, name)
+        let key = c.module.external(id, name)
         if key != name { e.names.insert(name.clone(), key.clone()) }
         let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
-        sig.result = external(id, sig.result)
+        sig.result = c.module.external(id, sig.result)
         for param in mut sig.params {
-            param.typ = external(id, param.typ)
+            param.typ = c.module.external(id, param.typ)
         }
         e.functions.insert(key.clone(), move sig)
     }
@@ -81,7 +82,7 @@ fn Context.exports(c: Context, id: str) -> Exports fails { Unsupported } {
         let name = k[1..k.len()].clone()
         let typ = c.vars.get(k) ?? { fail Unsupported {} }
         e.names.insert(name.clone(), "$id:$name")
-        e.values.insert(name.clone(), external(id, typ))
+        e.values.insert(name.clone(), c.module.external(id, typ))
     }
     e
 }

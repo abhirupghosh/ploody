@@ -99,6 +99,18 @@ class Modules(unittest.TestCase):
             "shared.py",
         )
 
+    def test_source_and_test_roots(self):
+        self.project(
+            {
+                "tests/client.py": "from app.api import send\nsend(1)",
+                "src/app/__init__.py": "",
+                "src/app/api.py": "def send(arg: str) -> None: pass",
+            },
+            'tests/client.py:2:6: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n',
+            "tests/client.py",
+            "src/app/api.py",
+        )
+
     def test_package_entry_and_sibling(self):
         self.project(
             {
@@ -108,6 +120,24 @@ class Modules(unittest.TestCase):
             },
             "",
             "pkg/entry.py",
+        )
+
+    def test_imported_base_and_constructor(self):
+        self.project(
+            {
+                "main.py": "import lib\nclass Child(lib.Base): pass\nx: lib.Base = Child(1)",
+                "lib.py": "class Base:\n    def __init__(self, value: int): pass",
+            }
+        )
+
+    def test_no_false_missing_stdlib_or_skipped_roots(self):
+        self.project({"main.py": "import os"}, unsupported=True)
+        self.project(
+            {"main.py": "import lib", "lib.pyi": "", "lib.py": "x = [1]"},
+            "",
+            "main.py",
+            "lib.py",
+            unsupported=True,
         )
 
     def test_unsupported_is_atomic(self):

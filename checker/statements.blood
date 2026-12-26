@@ -9,7 +9,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     require(!c.scope.is_empty() || !((c.module.typing && name == "typing") || (c.module.dynamic && name == "Any")))?
     let key = "${c.scope}:$name"
     let expected = c.vars.get(key) ?? ""
-    if name.contains(".") { require(!expected.is_empty())? }
+    if name.contains(".") || c.module.aliases.contains(name) { require(!expected.is_empty())? }
     let declared = l.annotation.clone()
     if l.accept(":") {
         require(declared.is_empty())?
@@ -49,7 +49,10 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
 }
 
 fn new_module() -> Module {
-    let m = Module { aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(), values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>() }
+    let m = Module {
+        imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
+        values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
+    }
     m.bases.insert("object", "")
     m.bases.insert("int", "object")
     m.bases.insert("str", "object")
@@ -60,6 +63,12 @@ fn new_module() -> Module {
 }
 
 priv fn check_body(move m: Module, move body: Vec<Statement>, path: str, cli: bool, warn: bool, noted: bool) -> Context fails { Unsupported } {
+    for name in m.imported_bases {
+        let base = m.bases.get(name) ?? { fail Unsupported {} }
+        let key = m.aliases.get(base) ?? { fail Unsupported {} }
+        require(m.bases.contains(key))?
+        m.bases.insert(name.clone(), key.clone())
+    }
     let vars = Map.new<str, str>()
     for name in m.values.keys_view() {
         vars.insert(":$name", m.values.get(name) ?? { fail Unsupported {} })
@@ -85,7 +94,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, path: str, cli: bo
     }
     let parts = path.split("/")
     let file = parts[parts.len() - 1].clone()
-    let module_name = if cli { file[0..file.len() - 3].clone() } else { "__main__" }
+    let suffix: u64 = if file.ends_with(".pyi") { 4 } else { 3 }
+    let module_name = if cli { file[0..file.len() - suffix].clone() } else { "__main__" }
     let diagnostics = Diagnostics { path: path.clone(), module_name, cli, noted }
     let c = Context { module: m, vars, diagnostics, warn }
     let ended = Set.new<str>()

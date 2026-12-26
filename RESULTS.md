@@ -1,4 +1,4 @@
-# Pilot result: 27/46 exact; project checking remains unsupported
+# Basic suite: 28/46 exact; local imports supported
 
 The checker cleared the 20-case experiment threshold. It is **not ready to replace
 mypy**. The 46 cases are one upstream basic test file, not a random sample. All
@@ -21,21 +21,23 @@ tests and probing coverage. Start those commands in harness/ and pass ../check.
 Every point requires exact ordered fixture text (Python 3.9 target) and CLI text,
 including codes and columns (3.12), exit status and a positive support marker.
 The frozen inputs omit expected-output comments. The checker uses built-in rules
-for this subset, not general .pyi loading; the stubs supplied by the harness are
-not interpreted. Unrecognized syntax, multi-file work, and unverified cache
+for primitives and typing, not the harness’s typeshed fixtures. Local project
+stubs are checked. Unrecognized syntax and unverified cache
 behavior receive zero. No oracle or case names go into the executable.
 
-The first 22 cases pass, including assignment, call and return errors. The five
+The first 22 cases pass, including assignment, call and return errors. The six
 other matches cover a bare return with Any, shadowing, a typed global in a loop,
-a function signature comment and returning Any as object with --warn-return-any.
+a function signature comment, returning Any as object with --warn-return-any,
+and ordered assignment diagnostics across three files.
 The three clean cases are the empty module and the two Any returns. Source review
 confirmed the parser checks guards and function bodies, resolves simple type
 comments and validates the dynamic-return exceptions. A traced demo opened
 only the loader cache, libc and input file, and spawned no subprocess.
-All 19 misses returned unsupported in both modes, including both cache cases.
+Of 18 misses, 17 return unsupported. The remaining cache case matches the
+text but earns no credit because no cache metadata is verified.
 See score.json for each verdict, actual output and the control seed.
 
-## Timings
+## Timings (original single-file pilot)
 
 All cells show **median / p95**. Wall time includes CLI startup, shutdown and
 instrumentation. CPU and memory accounting details are in harness/README.md.

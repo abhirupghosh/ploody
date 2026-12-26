@@ -111,6 +111,45 @@ class Modules(unittest.TestCase):
             oracle=True,
         )
 
+    def test_legacy_positional_only_and_dunder_names(self):
+        self.project(
+            {
+                "main.py": (
+                    "def consume(__item: int, __tag__: str) -> None: pass\n"
+                    'consume(1, __tag__="a")\n'
+                    'consume(__item=1, __tag__="a")\n'
+                    'consume(__tag__="a")\n'
+                    "def other(__data: int, /) -> None: pass\n"
+                    "other(2)\nother()\n"
+                ),
+            },
+            'main.py:3:1: error: Unexpected keyword argument "__item" for "consume"  [call-arg]\n'
+            'main.py:4:1: error: Too few arguments for "consume"  [call-arg]\n'
+            'main.py:7:1: error: Too few arguments for "other"  [call-arg]\n',
+            oracle=True,
+        )
+
+    def test_keyword_suggestions_rank_types_then_spelling(self):
+        self.project(
+            {
+                "main.py": (
+                    "def choose(*, bells: int, balls: float, bulls: object, bills: int) -> None: pass\n"
+                    "choose(bolls=1)\n"
+                    "def send(*, address: int) -> None: pass\n"
+                    "send(adress='bad')\n"
+                    "def pick(*, colour: int, colors: str) -> None: pass\n"
+                    "pick(color=1)\n"
+                    "def label(code: int, /, *, mode: int = 0) -> None: pass\n"
+                    "label(1, code=2)\n"
+                ),
+            },
+            'main.py:2:1: error: Unexpected keyword argument "bolls" for "choose"; did you mean "balls", "bells", or "bills"?  [call-arg]\n'
+            'main.py:4:1: error: Unexpected keyword argument "adress" for "send"; did you mean "address"?  [call-arg]\n'
+            'main.py:6:1: error: Unexpected keyword argument "color" for "pick"; did you mean "colour"?  [call-arg]\n'
+            'main.py:8:1: error: Unexpected keyword argument "code" for "label"  [call-arg]\n',
+            oracle=True,
+        )
+
     def test_required_parameter_rename(self):
         files = {
             "api.py": "def emit(payload: str) -> None: pass",
@@ -133,6 +172,32 @@ class Modules(unittest.TestCase):
                     },
                     unsupported=True,
                 )
+
+    def test_postponed_signature_uses_later_import(self):
+        self.project(
+            {
+                "models.py": "class Item: pass",
+                "api.py": (
+                    "from __future__ import annotations\n"
+                    "def echo(x: t.Item) -> 't.Item': return x\n"
+                    "import models as t\n"
+                ),
+                "main.py": "import api\nreveal_type(api.echo(1))",
+            },
+            'main.py:2:13: note: Revealed type is "models.Item"\n'
+            'main.py:2:22: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n',
+        )
+
+    def test_unknown_postponed_type_discards_earlier_diagnostics(self):
+        self.project(
+            {
+                "main.py": (
+                    "from __future__ import annotations\n"
+                    "x: str = 1\nreveal_type(x)\ny: 'Missing'\n"
+                ),
+            },
+            unsupported=True,
+        )
 
     def test_multiline_reveal_from_stub(self):
         self.project(

@@ -1,0 +1,7 @@
+namespace checker
+
+@derive(Copy)
+struct Unsupported {}
+fn require(ok: bool) fails { Unsupported } {
+    if !ok { fail Unsupported {} }
+}

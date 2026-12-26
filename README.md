@@ -45,6 +45,32 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## Changing the checker
+
+Run **`make boundaries`** before handing off a change (also in `make test`).
+All checker files share a Blood namespace. An unqualified call or a method on
+another file's type can introduce a dependency without an import.
+
+- Put CLI handling in `main` and orchestration in `project`. Only project
+  combines import bindings, declarations and statement checking in production.
+- Keep those passes independent. Statements can delegate to expressions;
+  expressions must not reach back into statements. Keep the stdlib list a leaf.
+- Share syntax in `lexer`, types and checking state in `model`, reporting in
+  `diagnostics` and failure handling in `support`. Shared files cannot reach passes.
+- Register a new file in both tables in [the verifier](harness/boundaries.py).
+  `API` assigns cross-file symbols to their defining files, including methods.
+  `ALLOWED` names direct dependencies. Keep helpers local by default; don't
+  widen the policy just to silence a failure.
+
+The gate checks all paths in the allowed file graph for cycles, entrypoint
+dependencies and forbidden feature reachability. Every cross-file reference
+reported by Blood's `map --outline --all` and `show --callers --kind all`
+must use an allowed edge and an API symbol. Thus the reported graph inherits
+the policy's path restrictions. This verifies a finite graph, not the
+compiler's completeness, individual field access, external packages, runtime
+data flow or Python type soundness. The API is a repository rule, not Blood
+visibility. Negative tests mutate temporary checker copies.
+
 ## Rebuild a candidate
 
 Check out the commit in the archive's REVISION file. With the source build
@@ -109,13 +135,31 @@ no errors under this prototype's rules; exit 1 means errors. UNSUPPORTED with ex
 means no result (including unreadable files, malformed input, unrecognized options,
 unsupported constructs or conflicting module paths). There is no syntax-error reporting mode.
 Use --fixture instead of --cli for the unit fixture's main module/line-only format.
-Optional --warn-return-any and --cache-dir DIR precede the path. Cache paths are
+Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
+
+For ordinary functions without a return annotation, a typed parameter is
+enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
+to check fully unannotated bodies too, including parameterless tests and
+functions in local dependencies. The missing return type remains dynamic.
+Where mypy skips these bodies by default, ploody reports UNSUPPORTED for
+anything beyond `pass` rather than treating skipped calls as verified.
+Nontrivial constructors without return annotations remain unsupported.
+
+Replay the mode comparisons with
+`VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_untyped.py`
+after `make build`. The normal test suite uses fixed expectations offline.
 
 ## What is checked
 
-The lexer joins parenthesized and backslash-continued lines while retaining
-physical rows and one-based UTF-8 byte columns. It handles simple per-parameter
+The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
+retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
+does not enable container literals, indexing or generic types. A standalone
+unprefixed string can open a module, class or function body. Triple-quoted
+docstrings may span lines and escape quotes or backslashes; triple-quoted
+expressions elsewhere remain unsupported.
+
+The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
 statement, and bare or code-specific inline `# type: ignore`. An ignore can
 suppress a diagnostic within its expression span, not an unsupported construct.
@@ -131,6 +175,13 @@ the built-in nominal primitives directly, import typing and from typing import A
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
+
+`from __future__ import annotations` is accepted at the start of a module,
+after an optional simple docstring and before ordinary imports or statements.
+With or without the directive, annotations can name later classes or imported
+types, including quoted dotted names like `"models.Item"`. Unknown types still
+require a diagnostic or an unsupported result. This does not defer class bases
+or model Python's runtime annotation evaluation.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
@@ -155,7 +206,10 @@ instead of `width` makes `emit("x", width=2)` a `call-arg` error in the
 caller. The checker handles positional-only (`/`) and keyword-only (`*`)
 parameters, matching primitive literal defaults and stub ellipses. Variadic
 parameters, unpacking and computed defaults are unsupported. Diagnostics
-don't suggest similar spellings.
+suggest up to three similar keyword names, preferring compatible types.
+Spelling comparison is limited to identifiers under 200 bytes. As in mypy,
+parameters starting with two underscores but not ending in two underscores
+are positional-only even without a slash.
 
 After `make test`, compare the keyword examples directly with mypy:
 

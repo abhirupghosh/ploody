@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+checker=${1:-./check}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 run() {
     code=0
-    ./check --cli "$1" >"$work/out" 2>"$work/err" || code=$?
+    "$checker" --cli "$1" >"$work/out" 2>"$work/err" || code=$?
     test "$code" -eq "$2"
     printf '%s\n' "$3" | cmp - "$work/err"
 }

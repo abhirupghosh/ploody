@@ -51,7 +51,9 @@ Single- and triple-quoted f-strings produce `str`. Both quote styles,
 uppercase F, doubled braces and the ordinary string escapes below work.
 Each replacement must fit on one physical line. The checker looks up ASCII
 names, including those inside widths, and checks decimal indexing on
-strings and typed lists. A nested width may subtract `len(name)`, as in
+strings and typed lists. Calls to resolved functions with positional name
+arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature
+checking. A nested width may subtract `len(name)`, as in
 `f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
 
 Specs support optional right alignment, decimal or nested widths and

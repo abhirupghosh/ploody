@@ -148,7 +148,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     c.diagnostics.add(Diagnostic { row, col, msg: "Consider using $advice" })
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -175,7 +175,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
-    let check_types = named || args.len() + offset == sig.params.len()
+    let check_types = check_partial || named || args.len() + offset == sig.params.len()
     for i in offset..sig.params.len() {
         let p = sig.params[i].clone()
         if named && !p.positional_only { keywords.insert(p.name.clone(), i) }
@@ -414,7 +414,24 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             // Mypy anchors the root expression at '{', but operands at their own spans.
             let subtract = !field.length.is_empty()
             let at = if field.indexed || subtract { field.name_col } else { field.col }
-            let value = field_name(mut c, field.name, field.row, at, mut seen)?
+            let value = ""
+            if field.call {
+                let target = c.module.resolve_name(field.name)
+                require(c.module.functions.contains(target) && !c.module.bases.contains(target))?
+                for key in [":${field.name}", "${c.scope}:${field.name}"] {
+                    require(!c.vars.contains(key) && !c.assignments.contains(key))?
+                }
+                let args = Vec.new<Argument>()
+                for arg in field.args {
+                    let t = field_name(mut c, arg.name, field.row, arg.col, mut seen)?
+                    let v = Value { typ: t, row: field.row, col: arg.col, end_row: field.row }
+                    args.push(Argument { keyword: "", value: v })
+                }
+                value = c.call(target, args, field.row, at, field.row, true)?
+                require(value != "None")?
+            } else {
+                value = field_name(mut c, field.name, field.row, at, mut seen)?
+            }
             if field.indexed {
                 let site = if subtract { field.name_col } else { field.col }
                 value = field_item(mut c, value, field.row, site)?

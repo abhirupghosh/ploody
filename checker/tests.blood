@@ -21,7 +21,9 @@ test "unsupported interpolations discard earlier diagnostics" {
         "s: f'{n}' = 1", "__all__ = [f'{n}']", "def f(s: str = f'{n}') -> None: pass",
         "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s",
         "len = 1\ns = f'{missing:{n-len(n)}}'",
-        "s = f'''{missing}\n{n:>{later}}'''\nlater = 1"
+        "s = f'''{missing}\n{n:>{later}}'''\nlater = 1",
+        "s = f'{missing} {unknown(n)}'",
+        "def fmt(n: int) -> int: return n\ndef use(fmt: int) -> str: return f'{fmt(n)}'"
     ] {
         let attempt = try render_source("n = 1\n$src", "m.py", true, false)
         assert attempt.is_err()

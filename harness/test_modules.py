@@ -67,6 +67,29 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_guarded_reexport_preserves_container_and_union_signature(self):
+        files = {
+            "api.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from core import pack\n"
+                '__all__ = ["pack"]\n'
+            ),
+            "core.py": (
+                "def pack(xs: list[int], limit: int | None = None) -> list[int]:\n"
+                "    return xs\n"
+            ),
+            "main.py": "from api import *\nreveal_type(pack([1], None))\n",
+        }
+        self.project(files, 'main.py:2:13: note: Revealed type is "list[int]"\n', oracle=True)
+        files["main.py"] = 'from api import *\npack(["bad"], None)\n'
+        self.project(
+            files,
+            'main.py:2:7: error: List item 0 has incompatible type "str"; '
+            'expected "int"  [list-item]\n',
+            oracle=True,
+        )
+
     def test_rename_through_package_reexport(self):
         files = {
             "paint/__init__.py": "from .core import draw\n",

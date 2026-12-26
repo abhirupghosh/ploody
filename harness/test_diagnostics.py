@@ -86,8 +86,8 @@ class Publication(unittest.TestCase):
 
     def test_source_sites(self):
         for source, site in [
-            ("x = 1 | 2", "1:7: unsupported token '|'"),
-            ("def f(x: list[int]): pass", "1:14: unsupported function signature"),
+            ("x = 1 | 2", "1:7: unexpected trailing tokens"),
+            ("def f(x: list[list[int]]): pass", "1:19: unsupported function signature"),
             ("import os", "1:1: unsupported standard library import os"),
             ("x = [1]", "1:5: unsupported expression"),
             ("x = (\n    int(1)\n)", "2:5: arguments to int() are unsupported"),

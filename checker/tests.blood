@@ -17,7 +17,7 @@ test "shadowing, type comments, nested calls and non-ascii strings" {
 }
 
 test "reject unsupported inputs instead of claiming clean" {
-    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
+    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
         let attempt = try check_source(src, "main.py", true, false)
         assert attempt.is_err()
     }
@@ -37,4 +37,50 @@ test "dynamic and nominal Any are distinct" {
     let src = "class Any: pass\nx: Any = 3\n"
     assert check_source(src, "example.py", true, false)?.contains("example.Any")
     assert check_source(src, "main.py", false, false)?.contains("__main__.Any")
+}
+
+test "logical lines keep one-based byte spans, including after UTF-8" {
+    let d = Diagnostics { path: "m.py", module_name: "m", cli: true, output: [], ignores: Map.new<u64, str>() }
+    let lines = logical_lines("  call(\n # )\n\n 'é', 5,\n)\nnext = 1", mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 6
+    let literal = lines[0].tokens[2].clone()
+    assert literal.row == 4 && literal.col == 2 && literal.end_col == 6
+    assert lines[0].tokens[4].col == 8 && lines[0].tokens[6].row == 5
+}
+
+test "implicit and explicit joins use the expression's physical location" {
+    let src = "def f(\n  a, # type: int\n  b, # type: str\n):\n  # type: (...) -> int\n  return (\n    b\n  )\nf(\n  'bad', # type: ignore[arg-type]\n  4,\n)\nx: int = \\\n 'bad'\n"
+    let errors = check_source(src, "m.py", true, false)?
+    assert errors == "m.py:7:5: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nm.py:11:3: error: Argument 2 to \"f\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nm.py:14:2: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+}
+
+test "ignores do not erase types, cover other rows or skip intervening comments" {
+    let src = "x = 1 # type: str #type:ignore\nx = 2\ny = 1 # type: str # comment # type: ignore\nz: str = ( # type: ignore\n  3\n)\n"
+    let errors = check_source(src, "m.py", false, false)?
+    let msg = "Incompatible types in assignment (expression has type \"int\", variable has type \"str\")"
+    assert errors == "main:2: error: $msg\nmain:3: error: $msg\nmain:5: error: $msg\n"
+}
+
+test "code-specific ignores keep unmatched errors and notes" {
+    let src = "x: str = 1 # type: ignore[arg-type, assignment]\ny: str = 1 # type: ignore[arg-type]\n"
+    let errors = check_source(src, "m.py", true, false)?
+    assert errors == "m.py:2:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\nm.py:2:10: note: Error code \"assignment\" not covered by \"type: ignore\" comment\n"
+}
+
+test "closing-line ignores cover calls but not grouping parentheses" {
+    let src = "def f(x: int) -> None: pass\nf(\n) # type: ignore[call-arg]\nx: str = int(\n) # type: ignore\nz: int = (\n 's'\n) # type: ignore\n"
+    let errors = check_source(src, "m.py", false, false)?
+    assert errors == "main:7: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")\n"
+}
+
+test "signature errors use def locations in source order" {
+    let src = "x = None # type: A + B\ndef f(x):\n  # type: () -> None\n  pass\ndef g():\n  # type: (int) -> None\n  pass\ng(1)"
+    assert check_source(src, "m.py", false, false)? == "main:1: error: Invalid type comment or annotation\nmain:2: error: Type signature has too few parameters\nmain:5: error: Type signature has too many parameters\nmain:8: error: Too many arguments for \"g\"\n"
+}
+
+test "continuations and ignores never rescue unsupported syntax" {
+    for src in ["x = (1", "x = 1)", "x = 1 \\", "x = 1 \\ # comment\n", "x = (1,)", "f(\n  x # type: int\n)", "x = missing() # type: ignore", "x = 1 # type: list[int] # type: ignore", "def f(x: int, # type: str\n): pass", "# type: ignore\nx = 1", "x = 1 # type: ignore[]", "x = 1 # type: ignore[assignment] junk", "x = 1 # type: int\n# type: int"] {
+        let attempt = try check_source(src, "m.py", true, false)
+        assert attempt.is_err()
+    }
 }

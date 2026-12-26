@@ -15,7 +15,7 @@ def clean(text):
     )
 
 
-def capture():
+def capture(nodes=None):
     import pytest
     from mypy.test import testcheck
 
@@ -93,12 +93,10 @@ def capture():
             "-o",
             "addopts=",
             "-q",
-            "mypy/test/testcheck.py",
-            "-k",
-            "check-basic",
+            *(nodes or ["mypy/test/testcheck.py", "-k", "check-basic"]),
         ]
     )
-    if code or len(cases) != 46:
+    if code or len(cases) != (len(nodes) if nodes else 46):
         raise RuntimeError(len(cases))
     Path(sys.argv[2]).write_text(json.dumps(cases))
 

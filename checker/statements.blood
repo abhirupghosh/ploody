@@ -9,6 +9,12 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     let key = "${c.scope}:$name"
     let expected = c.vars.get(key) ?? ""
     let declared = l.annotation.clone()
+    if !declared.is_empty() {
+        let comment = Line { row: l.row, indent: 0, tokens: [] }
+        require(!scan(declared, l.row, mut comment, mut c.diagnostics)?)?
+        declared = comment_type(mut comment, mut c.diagnostics)?
+        require(comment.peek().is_empty())?
+    }
     if l.accept(":") {
         require(declared.is_empty())?
         declared = l.type_name()?
@@ -19,14 +25,14 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     }
     if l.accept("=") {
         let v = expression(mut l, mut c, 0)?
-        require(v.typ != "None" || l.tokens[l.pos - 1].value == "None")?
+        require(v.typ != "None" || v.literal_none)?
         if expected.is_empty() {
             require(!conditional && v.typ != "None")?
             expected = v.typ.clone()
         } else if !c.module.subtype(v.typ, expected) {
             let got = c.diagnostics.display(v.typ)
             let want = c.diagnostics.display(expected)
-            c.diagnostics.error(l.row, v.col, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+            c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
         }
     } else { require(!declared.is_empty() && l.annotation.is_empty())? }
     c.vars.insert(key.clone(), expected.clone())
@@ -40,24 +46,34 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
     m.bases.insert("float", "object")
     m.bases.insert("bool", "int")
     m.functions.insert("object", Signature { params: [], result: "object" })
-    let body = declarations(src, mut m)?
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let module_name = if cli { file[0..file.len() - 3].clone() } else { "__main__" }
+    let diagnostics = Diagnostics { path: path.clone(), module_name, cli, output: [], ignores: Map.new<u64, str>() }
+    let body = declarations(src, mut m, mut diagnostics)?
     let vars = Map.new<str, str>()
     let required = Set.new<str>()
-    for scope in m.functions.keys_view() {
+    let scopes = Vec.new<str>()
+    for scope in m.functions.keys_view() { scopes.push(scope.clone()) }
+    for scope in scopes {
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
         require(m.known(sig.result))?
         if sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
-        for p in sig.params {
-            require(m.known(p.typ))?
+        let changed = false
+        for i in 0..sig.params.len() {
+            let p = sig.params[i].clone()
+            if !m.known(p.typ) {
+                require(p.comment_row != 0 && diagnostics.ignored(p.comment_row, "name-defined"))?
+                p.typ = "*"
+                sig.params[i].typ = "*"
+                changed = true
+            }
             vars.insert("$scope:${p.name}", p.typ.clone())
         }
+        if changed { m.functions.insert(scope.clone(), sig.clone()) }
     }
-    let parts = path.split("/")
-    let file = parts[parts.len() - 1].clone()
-    let module_name = if cli { file[0..file.len() - 3].clone() } else { "__main__" }
-    let diagnostics = Diagnostics { path: path.clone(), module_name, cli }
     let c = Context { module: m, vars, diagnostics, warn }
     let ended = Set.new<str>()
     for stmt in move body {
@@ -83,11 +99,11 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
                 if !c.module.subtype(v.typ, sig.result) {
                     let got = c.diagnostics.display(v.typ)
                     let want = c.diagnostics.display(sig.result)
-                    c.diagnostics.error(l.row, v.col, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
                 } else if c.warn && (v.typ == "*" || (c.module.dynamic && v.typ == "Any")) {
                     if sig.result != "object" && sig.result != "*" && sig.result != "Any" {
                         let want = c.diagnostics.display(sig.result)
-                        c.diagnostics.error(l.row, l.tokens[0].col, "Returning Any from function declared to return \"$want\"", "no-any-return")
+                        c.diagnostics.range_error(l.tokens[0].row, l.tokens[0].col, l.tokens[l.pos - 1].row, "Returning Any from function declared to return \"$want\"", "no-any-return")
                     }
                 }
             }
@@ -100,5 +116,5 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
         require(l.pos == l.tokens.len())?
     }
     require(required.len() == 0)?
-    c.diagnostics.output.clone()
+    std.text.join(c.diagnostics.output, "")
 }

@@ -1,13 +1,34 @@
 namespace checker
 
 struct Diagnostics {
-    path: str, module_name: str, cli: bool, output: str = ""
+    path: str, module_name: str, cli: bool, output: Vec<str>, ignores: Map<u64, str>
+}
+fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
+    let ignore = d.ignores.get(row) ?? ""
+    ignore == "*" || ignore.contains(",$code,")
+}
+fn Diagnostics.emit(mut d: Diagnostics, row: u64, col: u64, message: str) {
+    // Merge declaration and body diagnostics in physical source order.
+    loop {
+        if d.output.len() >= row { break }
+        d.output.push("")
+    }
+    let location = if d.cli { "${d.path}:$row:$col" } else { "main:$row" }
+    d.output[row - 1].push("$location: $message\n")
 }
 fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
-    if d.cli {
-        d.output.push("${d.path}:$row:$col: error: $msg  [$code]\n")
-    } else {
-        d.output.push("main:$row: error: $msg\n")
+    d.range_error(row, col, row, msg, code)
+}
+fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str) {
+    if code != "syntax" {
+        for i in row..end_row + 1 {
+            if d.ignored(i, code) { return }
+        }
+    }
+    let suffix = if d.cli { "  [$code]" } else { "" }
+    d.emit(row, col, "error: $msg$suffix")
+    if code != "syntax" && d.ignores.contains(row) {
+        d.emit(row, col, "note: Error code \"$code\" not covered by \"type: ignore\" comment")
     }
 }
 fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
@@ -17,13 +38,13 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
     typ.clone()
 }
 
-struct Value { typ: str, col: u64 }
+struct Value { typ: str, row: u64, col: u64, end_row: u64, end_col: u64, literal_none: bool }
 struct Context {
     module: Module, vars: Map<str, str>, diagnostics: Diagnostics,
     scope: str = "", warn: bool
 }
 
-fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64) -> str fails { Unsupported } {
+fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let constructor = c.module.bases.contains(name)
     if name == "int" || name == "str" || name == "bool" || name == "float" { require(args.is_empty())? }
     let key = name.clone()
@@ -43,16 +64,16 @@ fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64)
         }
         let noun = if missing.len() == 1 { "argument" } else { "arguments" }
         let list = std.text.join(missing, ", ")
-        c.diagnostics.error(row, col, "Missing positional $noun $list in call to \"$name\"", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Missing positional $noun $list in call to \"$name\"", "call-arg")
     } else if args.len() > count {
-        c.diagnostics.error(row, col, "Too many arguments for \"$name\"", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg")
     } else {
         for i in 0..count {
             let expected = sig.params[i + offset].typ.clone()
             if !c.module.subtype(args[i].typ, expected) {
                 let actual = c.diagnostics.display(args[i].typ)
                 let want = c.diagnostics.display(expected)
-                c.diagnostics.error(row, args[i].col, "Argument ${i + 1} to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+                c.diagnostics.range_error(args[i].row, args[i].col, args[i].end_row, "Argument ${i + 1} to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
             }
         }
     }
@@ -62,7 +83,13 @@ fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64)
 fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
+    let row = l.tokens[l.pos].row
     let atom = l.take()?
+    if atom == "(" {
+        let inner = expression(mut l, mut c, depth + 1)?
+        require(l.accept(")"))?
+        return inner
+    }
     let typ = ""
     if quoted(atom) { typ = "str" }
     else if digit(atom.byte(0)) {
@@ -80,13 +107,14 @@ fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsuppor
             if !l.accept(")") {
                 loop {
                     let v = expression(mut l, mut c, depth + 1)?
-                    require(v.typ != "None" || l.tokens[l.pos - 1].value == "None")?
+                    require(v.typ != "None" || v.literal_none)?
                     args.push(move v)
                     if l.accept(")") { break }
                     require(l.accept(","))?
+                    if l.accept(")") { break }
                 }
             }
-            typ = c.call(atom, args, l.row, col)?
+            typ = c.call(atom, args, row, col, l.tokens[l.pos - 1].row)?
         } else {
             typ = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? { fail Unsupported {} }
         }
@@ -94,8 +122,9 @@ fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsuppor
     if l.accept("(") {
         require(l.accept(")") && typ != "*")?
         let display = c.diagnostics.display(typ)
-        c.diagnostics.error(l.row, col, "\"$display\" not callable", "operator")
+        c.diagnostics.range_error(row, col, l.tokens[l.pos - 1].row, "\"$display\" not callable", "operator")
         typ = "*"
     }
-    Value { typ, col }
+    let end = l.tokens[l.pos - 1].clone()
+    Value { typ, row, col, end_row: end.row, end_col: end.end_col, literal_none: atom == "None" }
 }

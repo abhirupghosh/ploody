@@ -83,7 +83,15 @@ accepted for harness compatibility only: every invocation checks from scratch.
 
 ## What is checked
 
-The lexer tracks indentation and byte positions. A declaration pass records base
+The lexer joins parenthesized and backslash-continued lines while retaining
+physical rows and one-based UTF-8 byte columns. It handles simple per-parameter
+type comments, function signatures on the header or before the first body
+statement, and bare or code-specific inline `# type: ignore`. An ignore can
+suppress a diagnostic within its expression span, not an unsupported construct.
+File-wide ignores, arbitrary type expressions and general syntax recovery are
+not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
+
+A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal single inheritance,
 simple quoted references, simple variable and function type comments, positional
@@ -95,7 +103,7 @@ instead of emitting the diagnostics from a partially parsed file.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
-one statement per line, simple literals, and no unusual binding or shadowing.
+one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for generics, overloaded or keyword
 calls, most methods, plugins, caches, projects or arbitrary Python.

@@ -8,12 +8,21 @@ For the rest, use Linux x86-64 with uv, curl, sha256sum, GNU time and taskset. S
 
     ./setup.sh
     .venv/bin/python -m unittest test_harness
+    .venv/bin/python fastparse.py ../check
     .venv/bin/python freeze.py  # optional offline regeneration of cases.json
     .venv/bin/python coverage_check.py /absolute/path/to/check > coverage.json
     .venv/bin/python bench.py --small /absolute/path/to/check > small-run.json
     .venv/bin/python bench.py /absolute/path/to/check > repo-run.json
 
 Omit the binary for reference-only bench runs. Use --cpu N to select an available logical CPU. Do not run multiple benchmarks concurrently for publication. The source data and bundled stubs are from mypy under MYPY-LICENSE. No project repository changes required.
+
+The fastparse replay selects 11 single-file cases from the pinned
+`check-fastparse.test` by exact pytest node ID. It collects upstream fixture
+expectations and wheel diagnostics before running the binary, then compares
+both modes with the same rules as the basic suite. This is a separate frontend
+regression set, not a score for the entire upstream file. Run `make test` from
+the repository root for offline continuation, ignore and rejection controls
+once Blood is installed.
 
 ## Checker contract
 

@@ -81,7 +81,7 @@ def write(work, state, phase):
             os.utime(path, (stamp, stamp))
 
 
-def fresh_checks(work, states, files, baseline):
+def fresh_checks(work, states, files, baseline, checker=CHECK, *, include_probes=False):
     checks = {}
     for phase, index in PHASES.items():
         write(work, states[index], phase)
@@ -91,8 +91,8 @@ def fresh_checks(work, states, files, baseline):
         ty = run(work, *TY)
         if ty[0] != 1 or ty[2]:
             raise RuntimeError(ty)
-        probes = {str(p): run(work, CHECK, "--cli", p) for p in files}
-        project = run(work, CHECK, "--cli", *files)
+        probes = {str(p): run(work, checker, "--cli", p) for p in files}
+        project = run(work, checker, "--cli", *files)
         supported = []
         for name, result in probes.items():
             if result[2] == "SUPPORTED\n" and result[0] in (0, 1):
@@ -103,6 +103,8 @@ def fresh_checks(work, states, files, baseline):
             raise RuntimeError("Project support changed; review before timing ploody")
         checks[phase] = dict(mypy=oracle, ty=ty, overlap=semantic_overlap(ty, index),
                              ploody=project, supported=supported)
+        if include_probes:
+            checks[phase]["probes"] = probes
     if checks["cold"] != checks["revert"]:
         raise RuntimeError("Fresh results changed after revert")
     return checks
@@ -209,6 +211,8 @@ def summary(trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=30)
+    parser.add_argument("--diagnostics-only", type=Path, metavar="CHECKOUT",
+                        help="probe a built ploody checkout without timing any checker")
     args = parser.parse_args()
     if args.pairs < 1 or sys.version_info[:2] != (3, 12):
         parser.error("Requires positive pair count and Python 3.12")
@@ -226,6 +230,17 @@ def main():
         if versions["mypy"] != "mypy 1.20.2 (compiled: yes)" or versions["ty"] != "ty 0.0.32":
             raise RuntimeError(versions)
         states, files = sources(work, baseline)
+        if args.diagnostics_only:
+            tree = args.diagnostics_only.resolve()
+            checker = tree / "check"
+            revision = subprocess.check_output(
+                ["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip()
+            checks = fresh_checks(work, states, files, baseline, checker, include_probes=True)
+            print(json.dumps(dict(revision=revision, versions=versions,
+                                  python=sys.version.split()[0], refs=baseline["refs"],
+                                  binary=hashlib.sha256(checker.read_bytes()).hexdigest(),
+                                  files=list(map(str, files)), checks=checks), indent=2))
+            return
         checks = fresh_checks(work, states, files, baseline)
         trials = []
         for i in range(args.pairs):

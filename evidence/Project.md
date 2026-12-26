@@ -82,3 +82,21 @@ uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.
 
 Append `--pairs 2` after the script name for a smoke run. The offline
 regression tests run under `make test`.
+
+## Revised checker: diagnostics only
+
+The [revised checker](https://github.com/abhirupghosh/ploody/commit/f3c7c170dbc9f0565b1d3baada9802f381de4337)
+accepts multiple roots, but still returned exit 3 and `UNSUPPORTED` for
+all 16 files individually and for the explicit 16-file project on parent,
+patch and revert. [Separate raw evidence](revised.json) includes every
+probe and fresh mypy and ty diagnostics, unchanged from the original run.
+No timings were collected for this follow-up.
+
+Build a fresh detached checkout, then run the same pinned uv command as
+above with `--diagnostics-only ../ploody-revised` after the script name,
+redirecting to `repeat.json`:
+
+```sh
+git worktree add --detach ../ploody-revised f3c7c170dbc9f0565b1d3baada9802f381de4337
+make -C ../ploody-revised build
+```

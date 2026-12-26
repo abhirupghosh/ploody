@@ -59,3 +59,19 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(set(pair[phase]), {"mypy", "dmypy"})
                 for metrics in pair[phase].values():
                     self.assertGreater(min(metrics.values()), 0)
+
+    def test_revised_checkout_is_untimed_and_retains_all_misses(self):
+        here = Path(__file__).parent
+        original = json.loads((here / "project.json").read_text())
+        revised = json.loads((here / "revised.json").read_text())
+        self.assertEqual(revised["revision"], "f3c7c170dbc9f0565b1d3baada9802f381de4337")
+        self.assertNotIn("pairs", revised)
+        self.assertNotIn("median_p95", revised)
+        for key in ("files", "versions", "refs"):
+            self.assertEqual(revised[key], original[key])
+        for phase in project.PHASES:
+            result = revised["checks"][phase]
+            self.assertEqual(result.pop("probes"), {
+                path: [3, "", "UNSUPPORTED\n"] for path in original["files"]
+            })
+            self.assertEqual(result, original["checks"][phase])

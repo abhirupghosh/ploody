@@ -1,0 +1,104 @@
+namespace checker
+
+fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupported } {
+    let parens = l.accept("(")
+    let name = l.name()?
+    if parens { require(l.accept(")"))? }
+    require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
+    require(!c.scope.is_empty() || !((c.module.typing && name == "typing") || (c.module.dynamic && name == "Any")))?
+    let key = "${c.scope}:$name"
+    let expected = c.vars.get(key) ?? ""
+    let declared = l.annotation.clone()
+    if l.accept(":") {
+        require(declared.is_empty())?
+        declared = l.type_name()?
+    }
+    if !declared.is_empty() {
+        require(expected.is_empty() && c.module.known(declared))?
+        expected = declared.clone()
+    }
+    if l.accept("=") {
+        let v = expression(mut l, mut c, 0)?
+        require(v.typ != "None" || l.tokens[l.pos - 1].value == "None")?
+        if expected.is_empty() {
+            require(!conditional && v.typ != "None")?
+            expected = v.typ.clone()
+        } else if !c.module.subtype(v.typ, expected) {
+            let got = c.diagnostics.display(v.typ)
+            let want = c.diagnostics.display(expected)
+            c.diagnostics.error(l.row, v.col, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+        }
+    } else { require(!declared.is_empty() && l.annotation.is_empty())? }
+    c.vars.insert(key.clone(), expected.clone())
+}
+
+priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { Unsupported } {
+    let m = Module { bases: Map.new<str, str>(), functions: Map.new<str, Signature>() }
+    m.bases.insert("object", "")
+    m.bases.insert("int", "object")
+    m.bases.insert("str", "object")
+    m.bases.insert("float", "object")
+    m.bases.insert("bool", "int")
+    m.functions.insert("object", Signature { params: [], result: "object" })
+    let body = declarations(src, mut m)?
+    let vars = Map.new<str, str>()
+    let required = Set.new<str>()
+    for scope in m.functions.keys_view() {
+        let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        require(m.known(sig.result))?
+        if sig.result != "*" && sig.result != "None" && scope != "object" {
+            let _ = required.insert(scope.clone())
+        }
+        for p in sig.params {
+            require(m.known(p.typ))?
+            vars.insert("$scope:${p.name}", p.typ.clone())
+        }
+    }
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let module_name = if cli { file[0..file.len() - 3].clone() } else { "__main__" }
+    let diagnostics = Diagnostics { path: path.clone(), module_name, cli }
+    let c = Context { module: m, vars, diagnostics, warn }
+    let ended = Set.new<str>()
+    for stmt in move body {
+        c.scope = stmt.scope.clone()
+        let l = stmt.line.clone()
+        require(!ended.contains(c.scope))?
+        if !c.scope.is_empty() && l.peek() != "pass" {
+            let signature = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(signature.result != "*")?
+        }
+        if stmt.guard {
+            let _ = expression(mut l, mut c, 0)?
+        } else if l.accept("pass") { require(l.annotation.is_empty())? }
+        else if l.accept("return") {
+            require(!c.scope.is_empty() && l.annotation.is_empty() && !stmt.conditional)?
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            let _ = required.remove(c.scope)
+            let _ = ended.insert(c.scope.clone())
+            if l.peek().is_empty() {
+                require(c.module.subtype("None", sig.result))?
+            } else {
+                let v = expression(mut l, mut c, 0)?
+                if !c.module.subtype(v.typ, sig.result) {
+                    let got = c.diagnostics.display(v.typ)
+                    let want = c.diagnostics.display(sig.result)
+                    c.diagnostics.error(l.row, v.col, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
+                } else if c.warn && (v.typ == "*" || (c.module.dynamic && v.typ == "Any")) {
+                    if sig.result != "object" && sig.result != "*" && sig.result != "Any" {
+                        let want = c.diagnostics.display(sig.result)
+                        c.diagnostics.error(l.row, l.tokens[0].col, "Returning Any from function declared to return \"$want\"", "no-any-return")
+                    }
+                }
+            }
+        } else if l.tokens.len() > 1 && l.tokens[1].value == "(" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
+        } else {
+            assignment(mut l, mut c, stmt.conditional)?
+        }
+        require(l.pos == l.tokens.len())?
+    }
+    require(required.len() == 0)?
+    c.diagnostics.output.clone()
+}

@@ -1,0 +1,339 @@
+{
+  "refs": [
+    "d1a9f938343de11f7322151c1f6de25cbb61718b",
+    "4dc334c86d43f83371b194ca91618ed99e0e49ca"
+  ],
+  "changed": [
+    "src/packaging/metadata.py",
+    "src/packaging/tags.py",
+    "src/packaging/version.py"
+  ],
+  "cpu": [
+    0
+  ],
+  "binary": "2d446f311d500bf5fc2323dfcd523e201921ff0296d66c9bb9a10eee24597b23",
+  "oracle": [
+    [
+      1,
+      "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\nsrc/packaging/metadata.py:31:5: error: Name \"ExceptionGroup\" already defined (possibly by an import)  [no-redef]\nsrc/packaging/metadata.py:225:24: error: Incompatible types in assignment (expression has type \"Message[str, str] | str | list[Message[str, str] | str] | Any\", variable has type \"str\")  [assignment]\nsrc/packaging/metadata.py:230:27: error: Incompatible types in assignment (expression has type \"Message[str, str] | bytes | Any\", variable has type \"bytes\")  [assignment]\nsrc/packaging/metadata.py:437:13: error: No overload variant of \"get_payload\" of \"Message\" matches argument type \"bool\"  [call-overload]\nsrc/packaging/metadata.py:437:13: note: Possible overload variants:\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[True]) -> None\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[False] = ...) -> Message[str, str] | str | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., decode: Literal[False] = ...) -> Message[str, str] | str | list[Message[str, str] | str] | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., *, decode: Literal[True]) -> Message[str, str] | bytes | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None, decode: Literal[True]) -> Message[str, str] | bytes | Any\n",
+      ""
+    ],
+    [
+      1,
+      "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+      ""
+    ]
+  ],
+  "blood": [
+    {
+      "src/packaging/__init__.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_elffile.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_manylinux.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_musllinux.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_parser.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_structures.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_tokenizer.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/licenses/__init__.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/licenses/_spdx.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/markers.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/metadata.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/requirements.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/specifiers.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/tags.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/utils.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/version.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "all": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ]
+    },
+    {
+      "src/packaging/__init__.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_elffile.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_manylinux.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_musllinux.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_parser.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_structures.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/_tokenizer.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/licenses/__init__.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/licenses/_spdx.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/markers.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/metadata.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/requirements.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/specifiers.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/tags.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/utils.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "src/packaging/version.py": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "all": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ]
+    }
+  ],
+  "samples": {
+    "cli_prime": [
+      1183.364073
+    ],
+    "daemon_prime": [
+      977.4026
+    ],
+    "cli_edit": [
+      231.253618,
+      240.246573,
+      256.266229,
+      250.53549,
+      250.280459,
+      242.424864,
+      236.743462,
+      264.046113,
+      278.242187,
+      249.824177,
+      266.112017,
+      261.100234,
+      249.803154,
+      241.672021,
+      248.181414,
+      240.36905,
+      239.202155,
+      236.379912,
+      377.757709,
+      248.19353,
+      237.332153,
+      230.40386,
+      230.141149,
+      249.388835,
+      231.576491,
+      233.975498,
+      252.449598,
+      266.085785,
+      240.768888,
+      244.110162
+    ],
+    "daemon_edit": [
+      152.636368,
+      145.795353,
+      147.959041,
+      162.546214,
+      155.988687,
+      230.244703,
+      149.310455,
+      151.932568,
+      179.436139,
+      158.479261,
+      176.018499,
+      162.844992,
+      148.808821,
+      146.971617,
+      156.488779,
+      152.398808,
+      150.709523,
+      147.536684,
+      156.654563,
+      148.108572,
+      142.138384,
+      153.742911,
+      148.889677,
+      152.020148,
+      148.06947,
+      156.925415,
+      167.462018,
+      153.1177,
+      152.018944,
+      153.503193
+    ],
+    "cli_revert": [
+      240.718834,
+      231.864998,
+      218.959136,
+      246.724783,
+      252.916097,
+      239.239717,
+      240.446836,
+      246.553441,
+      365.662558,
+      247.876496,
+      281.657041,
+      250.671215,
+      240.164405,
+      253.785422,
+      260.247265,
+      233.552359,
+      239.619493,
+      243.425796,
+      249.402467,
+      232.059562,
+      231.92706,
+      236.673408,
+      241.432999,
+      232.523433,
+      246.110263,
+      239.86838,
+      297.204231,
+      233.340353,
+      241.584792,
+      238.764807
+    ],
+    "daemon_revert": [
+      145.719194,
+      199.887074,
+      186.096326,
+      174.751214,
+      164.325322,
+      148.249897,
+      150.83321,
+      302.562769,
+      203.668783,
+      155.279256,
+      163.404696,
+      182.257572,
+      155.911045,
+      293.042095,
+      163.262834,
+      152.029575,
+      152.054001,
+      148.393995,
+      142.821823,
+      260.691472,
+      150.465199,
+      148.222418,
+      157.040682,
+      150.01914,
+      158.750513,
+      272.926949,
+      149.348046,
+      148.249254,
+      154.259889,
+      150.64895
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+BLOOD := $(CURDIR)/.tools/blood
+export BLOOD_CPU := generic
+PYTHON ?= python3.12
+
+.PHONY: demo build test challenge
+
+demo: build
+	@./smoke.sh
+	@cat examples/demo.py
+	@./check --cli examples/demo.py || test $$? = 1
+
+$(BLOOD):
+	@command -v clang >/dev/null || { echo "Install Clang 16+ first" >&2; exit 1; }
+	@set -eu; dir=$$(mktemp -d .blood.XXXXXXXX); trap 'rm -rf "$$dir"' EXIT; \
+	curl -fsSL --retry 2 https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o "$$dir/dist"; \
+	echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $$dir/dist" | sha256sum -c -; \
+	mkdir "$$dir/tools"; tar xzf "$$dir/dist" -C "$$dir/tools"; mv -T "$$dir/tools" .tools
+
+build: $(BLOOD)
+	cd checker && "$(BLOOD)" build --release -o ../check
+
+test: build
+	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
+	./smoke.sh
+	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
+	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
+	cmp score.json "$$result"; echo "27/46 exact; six controls passed"
+
+challenge: build
+	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py

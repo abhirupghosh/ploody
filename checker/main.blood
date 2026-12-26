@@ -1,0 +1,40 @@
+namespace checker
+
+@derive(Copy)
+struct Unsupported {}
+fn require(ok: bool) fails { Unsupported } {
+    if !ok { fail Unsupported {} }
+}
+
+fn run(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unsupported } {
+    require(args.len() >= 2)?
+    let cli = args[0] == "--cli"
+    require(cli || args[0] == "--fixture")?
+    let i: u64 = 1
+    let warn = false
+    loop {
+        if i >= args.len() { fail Unsupported {} }
+        if args[i] == "--warn-return-any" {
+            warn = true
+            i = i + 1
+        } else if args[i] == "--cache-dir" {
+            // A cold, single-file check never reads or writes the cache.
+            i = i + 2
+        } else { break }
+    }
+    require(i + 1 == args.len() && args[i].ends_with(".py"))?
+    let src = std.sys.Fs.read_text(args[i]) ?? { fail Unsupported {} }
+    check_source(src, args[i], cli, warn)?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let output = run(args) ?? {
+        std.sys.Stdio.eprintln("UNSUPPORTED")
+        std.sys.Process.exit(3)
+        return
+    }
+    std.sys.Stdio.eprintln("SUPPORTED")
+    std.sys.Stdio.write_out(output)?
+    if !output.is_empty() { std.sys.Process.exit(1) }
+}

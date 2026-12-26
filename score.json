@@ -1,0 +1,900 @@
+{
+  "exact": 27,
+  "total": 46,
+  "families": {
+    "assignment": true,
+    "call": true,
+    "return": true
+  },
+  "seed": "3778c234",
+  "controls": [
+    {
+      "name": "assignment-error",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:3: error: Incompatible types in assignment (expression has type \"Right3778c234\", variable has type \"Left3778c234\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:3:19: error: Incompatible types in assignment (expression has type \"Right3778c234\", variable has type \"Left3778c234\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "call-error",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Argument 1 to \"take3778c234\" has incompatible type \"Right3778c234\"; expected \"Left3778c234\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:14: error: Argument 1 to \"take3778c234\" has incompatible type \"Right3778c234\"; expected \"Left3778c234\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "return-error",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Incompatible return value type (got \"Right3778c234\", expected \"Left3778c234\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:12: error: Incompatible return value type (got \"Right3778c234\", expected \"Left3778c234\")  [return-value]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "assignment-clean",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "call-clean",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "return-clean",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    }
+  ],
+  "cases": [
+    {
+      "name": "testEmptyFile",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testAssignmentAndVarDef",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testConstructionAndAssignment",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:9:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testInheritInitFromObject",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:7: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:7:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testImplicitInheritInitFromObject",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:9: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testTooManyConstructorArgs",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:2: error: Too many arguments for \"object\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:2:1: error: Too many arguments for \"object\"  [call-arg]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testVarDefWithInit",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:5: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testInheritanceBasedSubtyping",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:5: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:5:5: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testDeclaredVariableInParentheses",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:9: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testIncompatibleAssignmentAmbiguousShortnames",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:8: error: Incompatible types in assignment (expression has type \"int\", variable has type \"__main__.Any\")\nmain:11: error: Incompatible types in assignment (expression has type \"int\", variable has type \"__main__.List\")\nmain:14: error: Incompatible types in assignment (expression has type \"int\", variable has type \"__main__.Dict\")\nmain:17: error: Incompatible types in assignment (expression has type \"int\", variable has type \"__main__.Iterator\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:8:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"main.Any\")  [assignment]\nmain.py:11:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"main.List\")  [assignment]\nmain.py:14:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"main.Dict\")  [assignment]\nmain.py:17:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"main.Iterator\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testFunction",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Argument 1 to \"f\" has incompatible type \"B\"; expected \"A\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:3: error: Argument 1 to \"f\" has incompatible type \"B\"; expected \"A\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testNotCallable",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:3: error: \"A\" not callable\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:3:1: error: \"A\" not callable  [operator]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testSubtypeArgument",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:5: error: Argument 2 to \"f\" has incompatible type \"A\"; expected \"B\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:5:8: error: Argument 2 to \"f\" has incompatible type \"A\"; expected \"B\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testInvalidArgumentCount",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:3: error: Missing positional argument \"y\" in call to \"f\"\nmain:4: error: Too many arguments for \"f\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:3:1: error: Missing positional argument \"y\" in call to \"f\"  [call-arg]\nmain.py:4:1: error: Too many arguments for \"f\"  [call-arg]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testMissingPositionalArguments",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Missing positional argument \"bar\" in call to \"Foo\"\nmain:6: error: Missing positional arguments \"baz\", \"bas\" in call to \"foo\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:5: error: Missing positional argument \"bar\" in call to \"Foo\"  [call-arg]\nmain.py:6:1: error: Missing positional arguments \"baz\", \"bas\" in call to \"foo\"  [call-arg]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testLocalVariables",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:11: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testLocalVariableScope",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:7: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testFunctionArguments",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testLocalVariableInitialization",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:4: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:4:7: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testVariableInitializationWithSubtype",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:5: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:5:5: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testInvalidReturn",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:3: error: Incompatible return value type (got \"B\", expected \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:3:10: error: Incompatible return value type (got \"B\", expected \"A\")  [return-value]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testTopLevelContextAndInvalidReturn",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:5: error: Incompatible return value type (got \"B\", expected \"A\")\nmain:6: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:5:10: error: Incompatible return value type (got \"B\", expected \"A\")  [return-value]\nmain.py:6:5: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testEmptyReturnInAnyTypedFunction",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testEmptyYieldInAnyTypedFunction",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testModuleImplicitAttributes",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testLocalVariableShadowing",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:5: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\nmain:10: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")\nmain:12: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:5:9: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\nmain.py:10:11: error: Incompatible types in assignment (expression has type \"A\", variable has type \"B\")  [assignment]\nmain.py:12:5: error: Incompatible types in assignment (expression has type \"B\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testGlobalDefinedInBlockWithType",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:6: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:6:13: error: Incompatible types in assignment (expression has type \"object\", variable has type \"A\")  [assignment]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testFunctionSignatureAsComment",
+      "fixture": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main:2: error: Incompatible return value type (got \"int\", expected \"str\")\nmain:3: error: Argument 1 to \"f\" has incompatible type \"str\"; expected \"int\"\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 1,
+        "stdout": "main.py:2:12: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\nmain.py:3:3: error: Argument 1 to \"f\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testMethodSignatureAsComment",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testTrailingCommaParsing",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testTrailingCommaInIfParsing_no_native_parse",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testInitReturnTypeError",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testWritesCache",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": true,
+      "exact": false
+    },
+    {
+      "name": "testWritesCacheErrors",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": true,
+      "exact": false
+    },
+    {
+      "name": "testModuleAsTypeNoCrash",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testModuleAsTypeNoCrash2",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testPartialTypeComments",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testNoneHasBool",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testAssignmentInvariantNoteForList",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testAssignmentInvariantNoteForDict",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testDistinctTypes",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testReturnAnyFromFunctionDeclaredToReturnObject",
+      "fixture": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cli": {
+        "match": true,
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": true
+    },
+    {
+      "name": "testImportModuleAsClassMember",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testLocalImportModuleAsClassMember",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testInlineAssertions",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    },
+    {
+      "name": "testMultilineQuotedAnnotation",
+      "fixture": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cli": {
+        "match": false,
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n"
+      },
+      "cache_unverified": false,
+      "exact": false
+    }
+  ],
+  "automated_gate": true,
+  "requires_manual_audit": "Confirm no delegation, ignored constructs or fixture lookup before accepting any score."
+}

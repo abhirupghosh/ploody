@@ -1,0 +1,1118 @@
+{
+  "version": "mypy 1.20.2 (compiled: yes)",
+  "python": "3.12.13 (main, Aug  7 2026, 02:25:39) [Clang 22.1.3 ]",
+  "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+  "cpu": 0,
+  "roots": [
+    "main.py"
+  ],
+  "flags": [
+    "--config-file",
+    "empty.ini",
+    "--python-version",
+    "3.12",
+    "--show-column-numbers",
+    "--show-error-codes",
+    "--no-error-summary",
+    "--no-color-output",
+    "--no-pretty"
+  ],
+  "rows": [
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5767000470000312,
+      "cpu_s": 0.57631,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.002329976999988048,
+      "cpu_s": 0.002199,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0016012920000321174,
+      "cpu_s": 0.0015,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5776909790000104,
+      "cpu_s": 0.5773069999999999,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5834340669999847,
+      "cpu_s": 0.5831839999999999,
+      "peak_rss_mib": 85.55859375
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0020610010000154944,
+      "cpu_s": 0.0018969999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.004219540000008237,
+      "cpu_s": 0.002116,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.57668087899998,
+      "cpu_s": 0.5764929999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5803240760000108,
+      "cpu_s": 0.578073,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0021852190000117844,
+      "cpu_s": 0.00204,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0018499160000260417,
+      "cpu_s": 0.001741,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5835828040000024,
+      "cpu_s": 0.5834569999999999,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5715110639999921,
+      "cpu_s": 0.571166,
+      "peak_rss_mib": 85.609375
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0018501330000049165,
+      "cpu_s": 0.001741,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.0017214590000094177,
+      "cpu_s": 0.001627,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5773915130000091,
+      "cpu_s": 0.5765849999999999,
+      "peak_rss_mib": 85.65625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.5705997460000276,
+      "cpu_s": 0.570388,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.004129156999965744,
+      "cpu_s": 0.0019349999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "cold",
+      "wall_s": 0.003936013999975785,
+      "cpu_s": 0.0018119999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 0.6541760970000041,
+      "cpu_s": 0.6521129999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6098731879999946,
+      "cpu_s": 0.609713,
+      "peak_rss_mib": 85.54296875
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0020979180000040287,
+      "cpu_s": 0.00198,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.7400364830000399,
+      "cpu_s": 0.7397279999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.003946127000006072,
+      "cpu_s": 0.002284,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0023440680000135217,
+      "cpu_s": 0.002188,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6900224869999647,
+      "cpu_s": 0.689188,
+      "peak_rss_mib": 85.546875
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.002137322999999469,
+      "cpu_s": 0.002013,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5904209579999815,
+      "cpu_s": 0.5889349999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5864936119999697,
+      "cpu_s": 0.585888,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0019143179999900894,
+      "cpu_s": 0.0017319999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6151140879999843,
+      "cpu_s": 0.613935,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0042466849999982514,
+      "cpu_s": 0.00207,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.004006573999959073,
+      "cpu_s": 0.001987,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5747850189999895,
+      "cpu_s": 0.57262,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0017990680000252723,
+      "cpu_s": 0.001666,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5671209680000402,
+      "cpu_s": 0.5648869999999999,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5705055290000018,
+      "cpu_s": 0.569901,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.00232224500001621,
+      "cpu_s": 0.0021769999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5704843070000152,
+      "cpu_s": 0.570152,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0038935719999813045,
+      "cpu_s": 0.0018759999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018137050000177624,
+      "cpu_s": 0.001717,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5780338200000301,
+      "cpu_s": 0.575839,
+      "peak_rss_mib": 85.57421875
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.004000571000005948,
+      "cpu_s": 0.001914,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5706945409999662,
+      "cpu_s": 0.570496,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.579700068999955,
+      "cpu_s": 0.5794919999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0020749970000224494,
+      "cpu_s": 0.001963,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5696653620000234,
+      "cpu_s": 0.568923,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.003707973999951264,
+      "cpu_s": 0.0019809999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0017657919999578553,
+      "cpu_s": 0.001634,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5691934230000015,
+      "cpu_s": 0.568759,
+      "peak_rss_mib": 85.6015625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0019366640000271218,
+      "cpu_s": 0.0017879999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5897152229999847,
+      "cpu_s": 0.58954,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5708821110000031,
+      "cpu_s": 0.570473,
+      "peak_rss_mib": 85.57421875
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.004010510999989947,
+      "cpu_s": 0.0019579999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5726362930000164,
+      "cpu_s": 0.572433,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0018492410000021664,
+      "cpu_s": 0.001697,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0016325390000133666,
+      "cpu_s": 0.001485,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6070766950000461,
+      "cpu_s": 0.606833,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0019241089999582073,
+      "cpu_s": 0.001823,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6465607279999972,
+      "cpu_s": 0.64632,
+      "peak_rss_mib": 85.55859375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.7941129029999843,
+      "cpu_s": 0.793878,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.002067667000005713,
+      "cpu_s": 0.001887,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5627673159999631,
+      "cpu_s": 0.560997,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.001875025000003916,
+      "cpu_s": 0.0017259999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.001606191000007584,
+      "cpu_s": 0.001491,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.562475978000009,
+      "cpu_s": 0.5622429999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0019603979999942567,
+      "cpu_s": 0.001826,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5671425310000018,
+      "cpu_s": 0.565068,
+      "peak_rss_mib": 85.5703125
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5628879540000185,
+      "cpu_s": 0.56074,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0020438500000068416,
+      "cpu_s": 0.001928,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5934782150000046,
+      "cpu_s": 0.5932999999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0018227810000439604,
+      "cpu_s": 0.00171,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018518390000394902,
+      "cpu_s": 0.001746,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.833355030000007,
+      "cpu_s": 0.8331489999999999,
+      "peak_rss_mib": 85.453125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.006395033000046624,
+      "cpu_s": 0.0061329999999999996,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6955722590000164,
+      "cpu_s": 0.693133,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5629392270000153,
+      "cpu_s": 0.5627519999999999,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0020597439999505696,
+      "cpu_s": 0.0019169999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5597354250000421,
+      "cpu_s": 0.559365,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0017880740000464357,
+      "cpu_s": 0.001677,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.004071654000028957,
+      "cpu_s": 0.0017459999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5689424060000192,
+      "cpu_s": 0.568724,
+      "peak_rss_mib": 85.609375
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.004080305999991651,
+      "cpu_s": 0.002032,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.568493592999971,
+      "cpu_s": 0.568245,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5644514120000395,
+      "cpu_s": 0.564181,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0017884709999975712,
+      "cpu_s": 0.001661,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5693801300000132,
+      "cpu_s": 0.569013,
+      "peak_rss_mib": 85.56640625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0020959180000090782,
+      "cpu_s": 0.001971,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0016787970000109453,
+      "cpu_s": 0.0016099999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5695626039999979,
+      "cpu_s": 0.5684539999999999,
+      "peak_rss_mib": 85.61328125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0019864450000000033,
+      "cpu_s": 0.0018539999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5747548120000374,
+      "cpu_s": 0.574545,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.582638658999997,
+      "cpu_s": 0.5804159999999999,
+      "peak_rss_mib": 85.51171875
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.002063264000014442,
+      "cpu_s": 0.0019320000000000001,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5789515739999729,
+      "cpu_s": 0.578611,
+      "peak_rss_mib": 85.62890625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.00368615200000022,
+      "cpu_s": 0.002021,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0019141810000178339,
+      "cpu_s": 0.0017729999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5745995999999991,
+      "cpu_s": 0.5744119999999999,
+      "peak_rss_mib": 85.578125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0020235800000136805,
+      "cpu_s": 0.0019029999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5677519340000003,
+      "cpu_s": 0.566211,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5706485799999541,
+      "cpu_s": 0.56838,
+      "peak_rss_mib": 85.48828125
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018190740000250116,
+      "cpu_s": 0.001682,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5714042200000335,
+      "cpu_s": 0.5711719999999999,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.00215845600001785,
+      "cpu_s": 0.0020109999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0016661359999829983,
+      "cpu_s": 0.001558,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5693588520000503,
+      "cpu_s": 0.5691579999999999,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.004002862999982426,
+      "cpu_s": 0.0020829999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5795604950000097,
+      "cpu_s": 0.579368,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5711880590000078,
+      "cpu_s": 0.570847,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018300280000289604,
+      "cpu_s": 0.0016849999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5802694309999765,
+      "cpu_s": 0.579955,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.002095234000023538,
+      "cpu_s": 0.001959,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.003925030999994306,
+      "cpu_s": 0.001746,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5781942200000003,
+      "cpu_s": 0.577816,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.002168678000032287,
+      "cpu_s": 0.002029,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5757971200000043,
+      "cpu_s": 0.5755849999999999,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5683623040000043,
+      "cpu_s": 0.5680759999999999,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018397429999481574,
+      "cpu_s": 0.0016929999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5713267319999886,
+      "cpu_s": 0.571078,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0017912659999979041,
+      "cpu_s": 0.001679,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0017122700000413715,
+      "cpu_s": 0.0016049999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5621354299999552,
+      "cpu_s": 0.561947,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.001985767999997279,
+      "cpu_s": 0.001736,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5626064940000219,
+      "cpu_s": 0.562125,
+      "peak_rss_mib": 85.53125
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5628141430000255,
+      "cpu_s": 0.562597,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0023511879999773555,
+      "cpu_s": 0.0017649999999999999,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.571883744000047,
+      "cpu_s": 0.5715749999999999,
+      "peak_rss_mib": 85.55859375
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0036135570000510597,
+      "cpu_s": 0.0019909999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0018190179999919565,
+      "cpu_s": 0.001689,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5670548120000376,
+      "cpu_s": 0.5648489999999999,
+      "peak_rss_mib": 85.5390625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.003969919999974536,
+      "cpu_s": 0.002141,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5696721919999845,
+      "cpu_s": 0.567233,
+      "peak_rss_mib": 85.66015625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5800791230000186,
+      "cpu_s": 0.57964,
+      "peak_rss_mib": 85.58984375
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.004522312999995393,
+      "cpu_s": 0.002157,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5749739640000371,
+      "cpu_s": 0.574726,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.0021514689999548864,
+      "cpu_s": 0.0019939999999999997,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "blood",
+      "phase": "edit",
+      "wall_s": 0.0037674479999623145,
+      "cpu_s": 0.0017549999999999998,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.5670936280000092,
+      "cpu_s": 0.566642,
+      "peak_rss_mib": 85.53515625
+    },
+    {
+      "tool": "blood",
+      "phase": "revert",
+      "wall_s": 0.001913375000015094,
+      "cpu_s": 0.001767,
+      "peak_rss_mib": 1.625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.5654656500000215,
+      "cpu_s": 0.565295,
+      "peak_rss_mib": 85.53125
+    }
+  ],
+  "failures": [],
+  "candidate": "./check",
+  "workload": "small-uncached",
+  "oracle": {
+    "cold": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": "",
+      "timeout": false
+    },
+    "edit": {
+      "exit": 1,
+      "stdout": "main.py:5:8: error: Argument 1 to \"accept\" has incompatible type \"Rock\"; expected \"Animal\"  [arg-type]\n",
+      "stderr": "",
+      "timeout": false
+    },
+    "revert": {
+      "exit": 0,
+      "stdout": "",
+      "stderr": "",
+      "timeout": false
+    }
+  },
+  "summary": {
+    "blood.cold": {
+      "n": 10,
+      "wall_s": {
+        "median": 0.0021231100000136394,
+        "p95": 0.004219540000008237
+      },
+      "cpu_s": {
+        "median": 0.0018544999999999998,
+        "p95": 0.002199
+      },
+      "peak_rss_mib": {
+        "median": 1.625,
+        "p95": 1.625
+      }
+    },
+    "blood.edit": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.0019790839999984655,
+        "p95": 0.004071654000028957
+      },
+      "cpu_s": {
+        "median": 0.001746,
+        "p95": 0.0021769999999999997
+      },
+      "peak_rss_mib": {
+        "median": 1.625,
+        "p95": 1.625
+      }
+    },
+    "blood.revert": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.0021166205000042737,
+        "p95": 0.0042466849999982514
+      },
+      "cpu_s": {
+        "median": 0.0019364999999999999,
+        "p95": 0.002284
+      },
+      "peak_rss_mib": {
+        "median": 1.625,
+        "p95": 1.625
+      }
+    },
+    "mypy.cold": {
+      "n": 10,
+      "wall_s": {
+        "median": 0.5775412460000098,
+        "p95": 0.6541760970000041
+      },
+      "cpu_s": {
+        "median": 0.576946,
+        "p95": 0.6521129999999999
+      },
+      "peak_rss_mib": {
+        "median": 85.583984375,
+        "p95": 85.66015625
+      }
+    },
+    "mypy.edit": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.5707653454999786,
+        "p95": 0.7941129029999843
+      },
+      "cpu_s": {
+        "median": 0.570187,
+        "p95": 0.793878
+      },
+      "peak_rss_mib": {
+        "median": 85.53515625,
+        "p95": 85.66015625
+      }
+    },
+    "mypy.revert": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.5716439820000403,
+        "p95": 0.6955722590000164
+      },
+      "cpu_s": {
+        "median": 0.5713735,
+        "p95": 0.693133
+      },
+      "peak_rss_mib": {
+        "median": 85.53515625,
+        "p95": 85.66015625
+      }
+    }
+  },
+  "full_output_match": true
+}

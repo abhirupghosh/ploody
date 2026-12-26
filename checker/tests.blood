@@ -1,0 +1,40 @@
+namespace checker
+
+test "return and assignment diagnostic order and columns" {
+    let src = "def make() -> 'Widget':\n    return Other()\nclass Widget: pass\nclass Other: pass\nw: Widget = Other()\n"
+    let errors = check_source(src, "factory.py", true, false)?
+    assert errors == "factory.py:2:12: error: Incompatible return value type (got \"Other\", expected \"Widget\")  [return-value]\nfactory.py:5:13: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"Widget\")  [assignment]\n"
+}
+
+test "inherited constructor and argument compatibility" {
+    let src = "class Vehicle:\n    def __init__(self, wheels: int): pass\nclass Bike(Vehicle): pass\nv: Vehicle = Bike(2)\nBike('two')\n"
+    assert check_source(src, "main.py", false, false)? == "main:5: error: Argument 1 to \"Bike\" has incompatible type \"str\"; expected \"int\"\n"
+}
+
+test "shadowing, type comments, nested calls and non-ascii strings" {
+    let src = "name = 1 # type: int\ndef echo(name: str) -> str:\n    return name\necho(echo('café # type: int'))\nname = 5\n"
+    assert check_source(src, "main.py", true, false)?.is_empty()
+}
+
+test "reject unsupported inputs instead of claiming clean" {
+    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
+        let attempt = try check_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "type-comment signature and positional argument error" {
+    let src = "def ratio(n): # type: (float) -> str\n    return 'ok'\nratio(2)\nratio('bad')\n"
+    assert check_source(src, "main.py", true, false)? == "main.py:4:7: error: Argument 1 to \"ratio\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n"
+}
+
+test "dynamic returns and warn-return-any" {
+    let src = "from typing import Any\ndef get(x: Any) -> object:\n    return x\ndef reset() -> Any:\n    return\n"
+    assert check_source(src, "main.py", true, true)?.is_empty()
+}
+
+test "dynamic and nominal Any are distinct" {
+    let src = "class Any: pass\nx: Any = 3\n"
+    assert check_source(src, "example.py", true, false)?.contains("example.Any")
+    assert check_source(src, "main.py", false, false)?.contains("__main__.Any")
+}

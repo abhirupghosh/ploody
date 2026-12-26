@@ -1,0 +1,707 @@
+{
+  "version": "mypy 1.20.2 (compiled: yes)",
+  "python": "3.12.13 (main, Aug  7 2026, 02:25:39) [Clang 22.1.3 ]",
+  "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+  "cpu": 0,
+  "roots": [
+    "mypy/__init__.py",
+    "mypy/__main__.py",
+    "mypy/api.py",
+    "mypy/applytype.py",
+    "mypy/argmap.py",
+    "mypy/binder.py",
+    "mypy/bogus_type.py",
+    "mypy/build.py",
+    "mypy/cache.py",
+    "mypy/checker.py",
+    "mypy/checker_shared.py",
+    "mypy/checker_state.py",
+    "mypy/checkexpr.py",
+    "mypy/checkmember.py",
+    "mypy/checkpattern.py",
+    "mypy/checkstrformat.py",
+    "mypy/config_parser.py",
+    "mypy/constant_fold.py",
+    "mypy/constraints.py",
+    "mypy/copytype.py",
+    "mypy/defaults.py",
+    "mypy/dmypy_os.py",
+    "mypy/dmypy_server.py",
+    "mypy/dmypy_util.py",
+    "mypy/erasetype.py",
+    "mypy/error_formatter.py",
+    "mypy/errorcodes.py",
+    "mypy/errors.py",
+    "mypy/evalexpr.py",
+    "mypy/expandtype.py",
+    "mypy/exportjson.py",
+    "mypy/exprtotype.py",
+    "mypy/fastparse.py",
+    "mypy/find_sources.py",
+    "mypy/fixup.py",
+    "mypy/freetree.py",
+    "mypy/fscache.py",
+    "mypy/fswatcher.py",
+    "mypy/gclogger.py",
+    "mypy/git.py",
+    "mypy/graph_utils.py",
+    "mypy/indirection.py",
+    "mypy/infer.py",
+    "mypy/inspections.py",
+    "mypy/ipc.py",
+    "mypy/join.py",
+    "mypy/literals.py",
+    "mypy/lookup.py",
+    "mypy/main.py",
+    "mypy/maptype.py",
+    "mypy/meet.py",
+    "mypy/memprofile.py",
+    "mypy/message_registry.py",
+    "mypy/messages.py",
+    "mypy/metastore.py",
+    "mypy/mixedtraverser.py",
+    "mypy/modulefinder.py",
+    "mypy/moduleinspect.py",
+    "mypy/mro.py",
+    "mypy/nativeparse.py",
+    "mypy/nodes.py",
+    "mypy/operators.py",
+    "mypy/options.py",
+    "mypy/parse.py",
+    "mypy/partially_defined.py",
+    "mypy/patterns.py",
+    "mypy/plugin.py",
+    "mypy/pyinfo.py",
+    "mypy/reachability.py",
+    "mypy/refinfo.py",
+    "mypy/renaming.py",
+    "mypy/report.py",
+    "mypy/scope.py",
+    "mypy/semanal.py",
+    "mypy/semanal_classprop.py",
+    "mypy/semanal_enum.py",
+    "mypy/semanal_infer.py",
+    "mypy/semanal_main.py",
+    "mypy/semanal_namedtuple.py",
+    "mypy/semanal_newtype.py",
+    "mypy/semanal_pass1.py",
+    "mypy/semanal_shared.py",
+    "mypy/semanal_typeargs.py",
+    "mypy/semanal_typeddict.py",
+    "mypy/sharedparse.py",
+    "mypy/solve.py",
+    "mypy/split_namespace.py",
+    "mypy/state.py",
+    "mypy/stats.py",
+    "mypy/strconv.py",
+    "mypy/stubdoc.py",
+    "mypy/stubgen.py",
+    "mypy/stubgenc.py",
+    "mypy/stubinfo.py",
+    "mypy/stubtest.py",
+    "mypy/stubutil.py",
+    "mypy/subtypes.py",
+    "mypy/suggestions.py",
+    "mypy/traverser.py",
+    "mypy/treetransform.py",
+    "mypy/tvar_scope.py",
+    "mypy/type_visitor.py",
+    "mypy/typeanal.py",
+    "mypy/typeops.py",
+    "mypy/types.py",
+    "mypy/types_utils.py",
+    "mypy/typestate.py",
+    "mypy/typetraverser.py",
+    "mypy/typevars.py",
+    "mypy/typevartuples.py",
+    "mypy/util.py",
+    "mypy/version.py",
+    "mypy/visitor.py"
+  ],
+  "flags": [
+    "--config-file",
+    "empty.ini",
+    "--python-version",
+    "3.12",
+    "--show-column-numbers",
+    "--show-error-codes",
+    "--no-error-summary",
+    "--no-color-output",
+    "--no-pretty"
+  ],
+  "rows": [
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.581773096999996,
+      "cpu_s": 4.580731,
+      "peak_rss_mib": 251.02734375
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 7.260285296999996,
+      "cpu_s": 7.25692,
+      "peak_rss_mib": 250.5625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.985117113000001,
+      "cpu_s": 4.981869,
+      "peak_rss_mib": 251.0859375
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.59464253699997,
+      "cpu_s": 4.594016,
+      "peak_rss_mib": 250.359375
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.607448646000023,
+      "cpu_s": 4.60603,
+      "peak_rss_mib": 250.83203125
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.615281815000003,
+      "cpu_s": 4.612563,
+      "peak_rss_mib": 250.99609375
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 5.234262950000016,
+      "cpu_s": 5.232943000000001,
+      "peak_rss_mib": 250.50390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 5.961345473999984,
+      "cpu_s": 5.9604729999999995,
+      "peak_rss_mib": 250.52734375
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.649692456000025,
+      "cpu_s": 4.649069,
+      "peak_rss_mib": 250.8515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "cold",
+      "wall_s": 4.746180030999994,
+      "cpu_s": 4.743143,
+      "peak_rss_mib": 250.43359375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.64167444200001,
+      "cpu_s": 0.6391330000000001,
+      "peak_rss_mib": 114.265625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6451500419999547,
+      "cpu_s": 0.6449079999999999,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6246398959999624,
+      "cpu_s": 0.624295,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6148600300000453,
+      "cpu_s": 0.6145769999999999,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6142902280000158,
+      "cpu_s": 0.61169,
+      "peak_rss_mib": 114.3671875
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6174322499999789,
+      "cpu_s": 0.614985,
+      "peak_rss_mib": 114.5
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6850486650000107,
+      "cpu_s": 0.68257,
+      "peak_rss_mib": 114.328125
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.634793630000047,
+      "cpu_s": 0.6344000000000001,
+      "peak_rss_mib": 114.43359375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6366798269999663,
+      "cpu_s": 0.636438,
+      "peak_rss_mib": 114.29296875
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6444024009999794,
+      "cpu_s": 0.641841,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6496367629999895,
+      "cpu_s": 0.6494049999999999,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6415063260000125,
+      "cpu_s": 0.641277,
+      "peak_rss_mib": 114.38671875
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6616339779999976,
+      "cpu_s": 0.66138,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6367445540000176,
+      "cpu_s": 0.636296,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.7356404739999789,
+      "cpu_s": 0.733151,
+      "peak_rss_mib": 114.3828125
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.7492299159999902,
+      "cpu_s": 0.748833,
+      "peak_rss_mib": 114.25390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.8143072149999853,
+      "cpu_s": 0.8139989999999999,
+      "peak_rss_mib": 114.3828125
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.7222706830000334,
+      "cpu_s": 0.719294,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.7122711869999989,
+      "cpu_s": 0.7120559999999999,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6649516899999526,
+      "cpu_s": 0.6646989999999999,
+      "peak_rss_mib": 114.25390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6999986789999753,
+      "cpu_s": 0.697388,
+      "peak_rss_mib": 114.328125
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6263354139999819,
+      "cpu_s": 0.6260439999999999,
+      "peak_rss_mib": 114.2421875
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6207232129999625,
+      "cpu_s": 0.620346,
+      "peak_rss_mib": 114.24609375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6165444050000133,
+      "cpu_s": 0.616091,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6128159740000001,
+      "cpu_s": 0.612537,
+      "peak_rss_mib": 114.3671875
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6112785030000509,
+      "cpu_s": 0.610897,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6125347899999838,
+      "cpu_s": 0.6122789999999999,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6155655499999853,
+      "cpu_s": 0.6151829999999999,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6172696020000217,
+      "cpu_s": 0.6169910000000001,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6766575700000317,
+      "cpu_s": 0.676295,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6317066119999595,
+      "cpu_s": 0.631424,
+      "peak_rss_mib": 114.33203125
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6480603730000212,
+      "cpu_s": 0.6391509999999999,
+      "peak_rss_mib": 114.28515625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6399997190000022,
+      "cpu_s": 0.639722,
+      "peak_rss_mib": 114.26171875
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.9050087100000042,
+      "cpu_s": 0.904612,
+      "peak_rss_mib": 114.2421875
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6486248049999972,
+      "cpu_s": 0.648273,
+      "peak_rss_mib": 114.40625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6266040950000047,
+      "cpu_s": 0.6264109999999999,
+      "peak_rss_mib": 114.25390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6551251230000048,
+      "cpu_s": 0.6548489999999999,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6228415709999808,
+      "cpu_s": 0.62243,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6457179639999708,
+      "cpu_s": 0.6454719999999999,
+      "peak_rss_mib": 114.24609375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.9410407550000173,
+      "cpu_s": 0.938063,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.7270965170000068,
+      "cpu_s": 0.726738,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6151573619999908,
+      "cpu_s": 0.6146659999999999,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6322639819999836,
+      "cpu_s": 0.6318619999999999,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6218020919999958,
+      "cpu_s": 0.621579,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.609470607999981,
+      "cpu_s": 0.609197,
+      "peak_rss_mib": 114.3359375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6222016959999905,
+      "cpu_s": 0.619875,
+      "peak_rss_mib": 114.25
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6349995610000292,
+      "cpu_s": 0.634768,
+      "peak_rss_mib": 114.3046875
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6549812829999837,
+      "cpu_s": 0.6546649999999999,
+      "peak_rss_mib": 114.2578125
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6318040489999817,
+      "cpu_s": 0.631563,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6381455899999651,
+      "cpu_s": 0.637925,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6660715969999842,
+      "cpu_s": 0.663769,
+      "peak_rss_mib": 114.25390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6302696629999787,
+      "cpu_s": 0.630006,
+      "peak_rss_mib": 114.24609375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6319591950000358,
+      "cpu_s": 0.631716,
+      "peak_rss_mib": 114.37109375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6272305590000542,
+      "cpu_s": 0.627054,
+      "peak_rss_mib": 114.2578125
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.73081158399998,
+      "cpu_s": 0.7304219999999999,
+      "peak_rss_mib": 114.27734375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6506068200000072,
+      "cpu_s": 0.650354,
+      "peak_rss_mib": 114.375
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6657241020000129,
+      "cpu_s": 0.665458,
+      "peak_rss_mib": 114.25390625
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6318693910000093,
+      "cpu_s": 0.631425,
+      "peak_rss_mib": 114.37890625
+    },
+    {
+      "tool": "mypy",
+      "phase": "edit",
+      "wall_s": 0.6855489019999936,
+      "cpu_s": 0.685249,
+      "peak_rss_mib": 114.24609375
+    },
+    {
+      "tool": "mypy",
+      "phase": "revert",
+      "wall_s": 0.6946671850000143,
+      "cpu_s": 0.6944319999999999,
+      "peak_rss_mib": 114.25
+    }
+  ],
+  "failures": [
+    {
+      "phase": "cold",
+      "supported": false,
+      "cache_ok": false,
+      "actual": {
+        "exit": 3,
+        "stdout": "",
+        "stderr": "UNSUPPORTED\n",
+        "timeout": false
+      }
+    }
+  ],
+  "candidate": "./preview/check",
+  "workload": "repository",
+  "oracle": {
+    "cold": {
+      "exit": 1,
+      "stdout": "mypy/bogus_type.py:27:5: error: Cannot assign multiple types to name \"Bogus\" without an explicit \"type[...]\" annotation  [misc]\nmypy/checkpattern.py:321:26: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:324:26: error: Incompatible types in assignment (expression has type \"Instance\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:393:34: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"UninhabitedType\")  [assignment]\nmypy/checkpattern.py:524:38: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"ProperType\")  [assignment]\nmypy/binder.py:333:42: error: Item \"None\" of \"CurrentType | None\" has no attribute \"from_assignment\"  [union-attr]\nmypy/build.py:1720:16: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\nmypy/build.py:1806:18: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\n",
+      "stderr": "",
+      "timeout": false
+    },
+    "edit": {
+      "exit": 1,
+      "stdout": "mypy/bogus_type.py:27:5: error: Cannot assign multiple types to name \"Bogus\" without an explicit \"type[...]\" annotation  [misc]\nmypy/argmap.py:180:30: error: Incompatible default for parameter \"allow_unpack\" (default has type \"str\", parameter has type \"bool\")  [assignment]\nmypy/checkpattern.py:321:26: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:324:26: error: Incompatible types in assignment (expression has type \"Instance\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:393:34: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"UninhabitedType\")  [assignment]\nmypy/checkpattern.py:524:38: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"ProperType\")  [assignment]\nmypy/binder.py:333:42: error: Item \"None\" of \"CurrentType | None\" has no attribute \"from_assignment\"  [union-attr]\nmypy/build.py:1720:16: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\nmypy/build.py:1806:18: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\n",
+      "stderr": "",
+      "timeout": false
+    },
+    "revert": {
+      "exit": 1,
+      "stdout": "mypy/bogus_type.py:27:5: error: Cannot assign multiple types to name \"Bogus\" without an explicit \"type[...]\" annotation  [misc]\nmypy/checkpattern.py:321:26: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:324:26: error: Incompatible types in assignment (expression has type \"Instance\", variable has type \"AnyType\")  [assignment]\nmypy/checkpattern.py:393:34: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"UninhabitedType\")  [assignment]\nmypy/checkpattern.py:524:38: error: Incompatible types in assignment (expression has type \"Type\", variable has type \"ProperType\")  [assignment]\nmypy/binder.py:333:42: error: Item \"None\" of \"CurrentType | None\" has no attribute \"from_assignment\"  [union-attr]\nmypy/build.py:1720:16: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\nmypy/build.py:1806:18: error: Incompatible types in assignment (expression has type \"dict[str, Any] | None\", variable has type \"bytes | None\")  [assignment]\n",
+      "stderr": "",
+      "timeout": false
+    }
+  },
+  "summary": {
+    "mypy.cold": {
+      "n": 10,
+      "wall_s": {
+        "median": 4.69793624350001,
+        "p95": 7.260285296999996
+      },
+      "cpu_s": {
+        "median": 4.696106,
+        "p95": 7.25692
+      },
+      "peak_rss_mib": {
+        "median": 250.697265625,
+        "p95": 251.0859375
+      }
+    },
+    "mypy.edit": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.6436962029999904,
+        "p95": 0.7356404739999789
+      },
+      "cpu_s": {
+        "median": 0.642597,
+        "p95": 0.733151
+      },
+      "peak_rss_mib": {
+        "median": 114.330078125,
+        "p95": 114.3828125
+      }
+    },
+    "mypy.revert": {
+      "n": 30,
+      "wall_s": {
+        "median": 0.6357690920000323,
+        "p95": 0.9050087100000042
+      },
+      "cpu_s": {
+        "median": 0.635348,
+        "p95": 0.904612
+      },
+      "peak_rss_mib": {
+        "median": 114.271484375,
+        "p95": 114.43359375
+      }
+    }
+  },
+  "full_output_match": false
+}

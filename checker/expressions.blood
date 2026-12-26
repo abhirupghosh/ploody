@@ -339,6 +339,42 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     binding.current.clone()
 }
 
+priv fn field_name(mut c: Context, name: str, row: u64, col: u64, mut seen: Map<str, str>) -> str fails { Unsupported } {
+    let key = "$row:$name"
+    let typ = seen.get(key) ?? {
+        let target = c.module.resolve_name(name)
+        let value = c.variable(name, name, target, row, col, true)?
+        seen.insert(key, value.clone())
+        return value
+    }
+    typ.clone()
+}
+
+priv fn field_error(mut c: Context, row: u64, col: u64, msg: str, code: str) {
+    for entry in c.diagnostics.entries {
+        if entry.row == row && entry.msg == msg { return }
+    }
+    c.diagnostics.error(row, col, msg, code)
+}
+
+priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { Unsupported } {
+    if typ.starts_with("list[") { return container_args(typ)[0].clone() }
+    if typ == "str" || typ == "<error>" || c.module.is_dynamic(typ) { return typ.clone() }
+    require(" int float bool object None ".contains(" $typ "))?
+    field_error(mut c, row, col, "Value of type \"$typ\" is not indexable", "index")
+    "<error>"
+}
+
+priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
+    for key in [":len", "${c.scope}:len"] {
+        require(!c.vars.contains(key) && !c.assignments.contains(key))?
+    }
+    require(!c.module.functions.contains("len") && !c.module.known("len") && !c.module.aliases.contains("len"))?
+    if arg == "str" || container_type(arg) || arg == "<error>" || c.module.is_dynamic(arg) { return }
+    require(" int float bool object None ".contains(" $arg "))?
+    field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
+}
+
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
@@ -353,11 +389,22 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     let literal = ""
     let void_call = false
     if !l.tokens[l.pos - 1].fields.is_empty() {
-        let seen = Set.new<str>()
+        let seen = Map.new<str, str>()
         for field in l.tokens[l.pos - 1].fields {
-            if seen.insert(field.name.clone()) {
-                let target = c.module.resolve_name(field.name)
-                let _ = c.variable(field.name, field.name, target, row, field.col, true)?
+            // Mypy anchors the root expression at '{', but operands at their own spans.
+            let subtract = !field.length.is_empty()
+            let at = if field.indexed || subtract { field.name_col } else { field.col }
+            let value = field_name(mut c, field.name, field.row, at, mut seen)?
+            if field.indexed {
+                let site = if subtract { field.name_col } else { field.col }
+                value = field_item(mut c, value, field.row, site)?
+            }
+            if subtract {
+                let arg = field_name(mut c, field.length, field.row, field.arg_col, mut seen)?
+                check_length(mut c, arg, field.row, field.arg_col)?
+                if value == "str" {
+                    field_error(mut c, field.row, field.col, "Unsupported operand types for - (\"str\" and \"int\")", "operator")
+                } else { require(c.module.subtype(value, "float"))? }
             }
         }
         typ = "str"

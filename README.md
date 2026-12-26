@@ -47,13 +47,19 @@ including six separate controls. It also replays the [module checkpoint](harness
 
 ## Simple f-strings
 
-Single-line `f"{name}: {count}"` expressions check each simple ASCII name
-and produce `str`. Both quote styles, uppercase F, doubled braces and
-simple quote, backslash and control escapes are supported. Missing names
-can produce `name-defined`; unresolved forward references, complex fields,
-conversions, format specs, debug syntax, raw or triple-quoted forms and
-field-free strings are unsupported. These expressions are not literals
-for annotations, defaults or static exports.
+Single- and triple-quoted f-strings produce `str`. Both quote styles,
+uppercase F, doubled braces and the ordinary string escapes below work.
+Each replacement must fit on one physical line. The checker looks up ASCII
+names, including those inside widths, and checks decimal indexing on
+strings and typed lists. A nested width may subtract `len(name)`, as in
+`f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
+
+Specs support optional right alignment, decimal or nested widths and
+decimal precision ending in `g`, `f` or `%`. This checks operands, not
+runtime formatting validity. Other expressions and specs, conversions,
+debug syntax, raw prefixes, field-free strings and unresolved forward
+references remain unsupported. F-strings are not static literals for
+annotations, defaults or exports.
 
 ## Typed containers
 

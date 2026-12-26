@@ -10,8 +10,8 @@ test "interpolation looks up fields and yields str, not a literal" {
 test "unsupported interpolations discard earlier diagnostics" {
     for tail in [
         "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
-        "f'{n:02}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[0]}'", "f'{n + 1}'",
-        "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}'''",
+        "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
+        "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
         "f'{n}' 'more'", "f'{len}'", "f'{later}'\nlater = 1"
     ] {
         let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
@@ -19,7 +19,9 @@ test "unsupported interpolations discard earlier diagnostics" {
     }
     for src in [
         "s: f'{n}' = 1", "__all__ = [f'{n}']", "def f(s: str = f'{n}') -> None: pass",
-        "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s"
+        "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s",
+        "len = 1\ns = f'{missing:{n-len(n)}}'",
+        "s = f'''{missing}\n{n:>{later}}'''\nlater = 1"
     ] {
         let attempt = try render_source("n = 1\n$src", "m.py", true, false)
         assert attempt.is_err()

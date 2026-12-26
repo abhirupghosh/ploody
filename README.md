@@ -352,8 +352,11 @@ union aliases and runtime bitwise OR remain unsupported.
 
 At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
 or `if TYPE_CHECKING:` uses normal project import resolution. The guard must
-come from a preceding `import typing` or `from typing import TYPE_CHECKING`;
-both accept aliases. Shadowed guards, compound conditions, nested suites
+come from a preceding `import typing` or `from typing import TYPE_CHECKING`
+(both accept aliases), or a single module-level `TYPE_CHECKING = False`
+in Python source. The latter still checks the imports despite the runtime
+value. Other reads of this local sentinel are unsupported because mypy
+may narrow it to a literal. Shadowed guards, compound conditions, nested suites
 and `else` branches are unsupported. This is static checking, not a check
 that guarded names exist at runtime.
 

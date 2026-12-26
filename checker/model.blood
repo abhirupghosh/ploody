@@ -10,7 +10,8 @@ struct Module {
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
-    resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false
+    resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false,
+    local_guard_row: u64 = 0
 }
 
 fn new_module() -> Module {

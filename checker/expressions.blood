@@ -365,6 +365,10 @@ priv fn string_repr(content: str) -> str {
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
     if target == "*" { return "*" }
     let key = "${c.scope}:$name"
+    // mypy can narrow the module sentinel to Literal[True] after the guard.
+    if name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
+        require(!c.scope.is_empty() && c.vars.contains(key))?
+    }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
         require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?

@@ -419,12 +419,13 @@ def run(probe) -> None:
 
     def test_typing_guard_preserves_imported_identity(self):
         for binding, guard in (
+            ("TYPE_CHECKING = False", "TYPE_CHECKING"),
             ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
             ("from typing import (Any, TYPE_CHECKING as TC,)", "TC"),
             ("import typing", "typing.TYPE_CHECKING"),
             ("import typing as t", "t.TYPE_CHECKING"),
         ):
-            with self.subTest(guard=guard):
+            with self.subTest(binding=binding):
                 files = {
                     "pkg/__init__.py": "",
                     "pkg/models.py": "class Item: pass",
@@ -478,6 +479,33 @@ def run(probe) -> None:
             'main.py:3:5: error: Module "lib" does not explicitly export attribute "Item"  [attr-defined]\n',
             oracle=True,
         )
+
+    def test_local_guard_requires_a_unique_module_sentinel(self):
+        guard = "TYPE_CHECKING = False\nif TYPE_CHECKING:\n    from models import Item\n"
+        for source in (
+            "from flags import TYPE_CHECKING\n" + guard,
+            "from typing import TYPE_CHECKING\n" + guard,
+            "class TYPE_CHECKING: pass\n" + guard,
+            "TYPE_CHECKING = True\n" + guard,
+            guard + "(TYPE_CHECKING) = True",
+            guard + "from flags import TYPE_CHECKING",
+            guard + "else:\n    import flags",
+            guard + "    x = 1",
+            guard + "reveal_type(TYPE_CHECKING)",
+            "TYPE_CHECKING = bool()\nif TYPE_CHECKING:\n    import models",
+            "TYPE_CHECKING = False\nif TYPE_CHECKING and True:\n    import models",
+            "flag = False\nif flag:\n    import models",
+            "def f() -> None:\n    TYPE_CHECKING = False\n    if TYPE_CHECKING:\n        import models",
+        ):
+            with self.subTest(source=source):
+                self.project(
+                    {
+                        "flags.py": "TYPE_CHECKING = False",
+                        "models.py": "class Item: pass",
+                        "main.py": "reveal_type(1)\nx: str = 1\n" + source,
+                    },
+                    unsupported=True,
+                )
 
     def test_only_bound_typing_guards_authorize_import_suites(self):
         for prefix in (

@@ -199,6 +199,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let pending = false
     let first_line = true
     let allow_future = true
+    let sentinel_row: u64 = 0
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
@@ -232,6 +233,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let root = stack.len() == 1
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             let head = l.peek()
+            // Keep the assignment in the body so it is checked and exported normally.
+            if root && !m.stub && head == "TYPE_CHECKING" && l.annotation.is_empty() &&
+                l.tokens.len() == 3 && l.tokens[1].value == "=" && l.tokens[2].value == "False" {
+                sentinel_row = row
+            }
             if context.imports_only { require(head == "from" || head == "import")? }
             if suite_start && !context.conditional && quoted(head) {
                 require(l.annotation.is_empty())?
@@ -324,12 +330,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if head == "if" {
                         let callee = l.peek()
                         let binding = m.aliases.get(callee) ?? ""
-                        if root && (binding == "@TYPE_CHECKING" || binding == "@typing") {
+                        let local = callee == "TYPE_CHECKING" && sentinel_row != 0
+                        if root && (local || binding == "@TYPE_CHECKING" || binding == "@typing") {
                             let _ = l.take()?
                             if binding == "@typing" { require(l.accept(".") && l.accept("TYPE_CHECKING"))? }
                             require(l.accept(":") && l.peek().is_empty())?
                             child.imports_only = true
-                            m.guarded_imports = true
+                            if local { m.local_guard_row = sentinel_row }
+                            else { m.guarded_imports = true }
                             stack.push(move child)
                             pending = true
                             continue

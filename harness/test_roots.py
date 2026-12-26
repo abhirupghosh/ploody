@@ -62,6 +62,16 @@ def show(a: Child, b: Item) -> str:
         self.check('from counts import Item\na = Item()\nreveal_type(a.value)\nx = f"{a.nope}"',
                    unsupported=True, oracle_code="attr-defined")
 
+    def test_local_type_checking_sentinel(self):
+        self.write("src/models.py", "class Record: pass")
+        prefix = ("seed: int = 0\nTYPE_CHECKING = False\n"
+                  "if TYPE_CHECKING:\n    from models import Record\n")
+        self.check(prefix + "def broken(TYPE_CHECKING: int) -> Record: return TYPE_CHECKING",
+                   'main.py:5:50: error: Incompatible return value type (got "int", expected "Record")  [return-value]\n')
+        self.check(prefix + "TYPE_CHECKING = 1", unsupported=True, oracle_code="assignment")
+        self.check(prefix + "reveal_type(Record())\nbad: str = 1\nint(1)",
+                   unsupported=True, oracle_code="assignment")
+
     def test_shadowing(self):
         self.write("interfaces/api.pyi", "def send(value: str) -> None: ...")
         source = "from api import send\nsend(1)"

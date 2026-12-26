@@ -30,11 +30,11 @@ class UntypedBodies(unittest.TestCase):
             if expected is None:
                 self.assertEqual(actual, (3, "", "UNSUPPORTED\n"))
             else:
-                self.assertEqual(actual, (int(bool(expected)), expected, "SUPPORTED\n"))
+                self.assertEqual(actual, (int(": error:" in expected), expected, "SUPPORTED\n"))
                 reference = expected
             if os.getenv("VERIFY_MYPY") == "1" and reference is not None:
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
-                self.assertEqual(run(MYPY, *FLAGS), (int(bool(reference)), reference, ""))
+                self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
     def test_mode_matrix(self):
         for params in ("", "x", "x: int", "x, y: str"):
@@ -71,6 +71,53 @@ class UntypedBodies(unittest.TestCase):
             )
             self.project(source, CHECK, expected, dependency=dependency)
             self.project(source, (), None, dependency=dependency, reference="")
+
+    def test_signed_keyword_rename(self):
+        source = "def test_negative_indent():\n    take('data', indent=-1)\n"
+        error = (
+            'main.py:3:5: error: Unexpected keyword argument "indent" for "take"  [call-arg]\n'
+            'main.py:3:5: note: "take" defined in "api"\n'
+        )
+        for name, expected in (("indent", ""), ("indent_width", error)):
+            dependency = f"def take(data: str, *, {name}: int = 4) -> None: pass\n"
+            self.project(source, CHECK, expected, dependency=dependency)
+
+    def test_signed_argument_locations(self):
+        self.project(
+            "def test_call():\n"
+            "    take(-1)\n"
+            "    take(n=+2)\n"
+            "    take(-2.5)\n"
+            "    take(n=+ 1.5)\n"
+            "    take(n=-\n"
+            "         3.5)\n"
+            "    take(n=-4.5)  # type: ignore[arg-type]\n",
+            CHECK,
+            'main.py:5:10: error: Argument 1 to "take" has incompatible type "float"; expected "int"  [arg-type]\n'
+            'main.py:6:12: error: Argument "n" to "take" has incompatible type "float"; expected "int"  [arg-type]\n'
+            'main.py:7:12: error: Argument "n" to "take" has incompatible type "float"; expected "int"  [arg-type]\n',
+        )
+
+    def test_signed_reveals(self):
+        self.project(
+            "reveal_type(-1)\nreveal_type(+2)\nreveal_type(-0)\nreveal_type(-1.5)\n",
+            CHECK,
+            'main.py:2:13: note: Revealed type is "Literal[-1]?"\n'
+            'main.py:3:13: note: Revealed type is "Literal[2]?"\n'
+            'main.py:4:13: note: Revealed type is "Literal[0]?"\n'
+            'main.py:5:13: note: Revealed type is "float"\n',
+        )
+
+    def test_signed_argument_boundaries(self):
+        self.project(
+            "n = 1\ntake(-n)\ntake(+True)\ntake(--1)\ntake(-(1))\ntake(1-2)\n",
+            CHECK, None, reference="",
+        )
+        for arg in ("-n", "+True", "--1", "-(1)", "1-2", "-1()", "-01", "-1e2", "-"):
+            with self.subTest(arg=arg):
+                self.project(
+                    f"n = 1\ntake(-1.5)\ntake({arg})\n", CHECK, None,
+                )
 
     def test_dynamic_result_and_local_inference(self):
         self.project(

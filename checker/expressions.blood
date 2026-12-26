@@ -320,12 +320,17 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         typ = "str"
         let content = atom[1..atom.len() - 1].clone()
         literal = if content.contains("'") { "\"$content\"" } else { "'$content'" }
-    } else if digit(atom.byte(0)) {
-        if atom.contains(".") { typ = "float" }
+    } else if digit(atom.byte(0)) || atom == "-" || atom == "+" {
+        let signed = atom == "-" || atom == "+"
+        let number = if signed { l.take()? } else { atom.clone() }
+        require(digit(number.byte(0)))?
+        // A call binds before a unary sign; -1() is not (-1)().
+        require(!signed || l.peek() != "(")?
+        if number.contains(".") { typ = "float" }
         else {
-            require(atom.len() == 1 || !atom.starts_with("0"))?
+            require(number.len() == 1 || !number.starts_with("0"))?
             typ = "int"
-            literal = atom.clone()
+            literal = if atom == "-" && number != "0" { "-$number" } else { number.clone() }
         }
     } else if atom == "True" || atom == "False" {
         typ = "bool"

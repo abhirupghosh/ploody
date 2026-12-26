@@ -12,15 +12,17 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     let declared = l.annotation.clone()
     let type_col = l.tokens[0].col
+    let type_row = l.tokens[0].row
     if !declared.is_empty() {
         let comment = Line { row: l.row, indent: 0, tokens: [] }
-        require(!scan(declared, l.row, mut comment, mut c.diagnostics)?)?
+        scan_annotation(declared, mut comment, mut c.diagnostics)?
         declared = comment_type(mut comment, mut c.diagnostics)?
         require(comment.peek().is_empty())?
     }
     if l.accept(":") {
         require(declared.is_empty())?
         type_col = l.column()?
+        type_row = l.tokens[l.pos].row
         declared = l.type_name()?
     }
     if !declared.is_empty() {
@@ -28,7 +30,9 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = c.module.resolve_name(declared) }
-        require(binding.current.is_empty() && c.module.known(declared))?
+        if !binding.current.is_empty() || !c.module.known(declared) {
+            fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
+        }
         binding = Binding { declared: declared.clone(), current: declared.clone() }
     }
     if l.accept("=") {
@@ -101,7 +105,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         sig.result = m.resolve_name(sig.result)
-        require(m.known(sig.result))?
+        if !m.known(sig.result) {
+            fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
+        }
         if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
@@ -111,7 +117,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for i in 0..sig.params.len() {
             let p = sig.params[i].clone()
             if !m.known(p.typ) {
-                require(p.comment_row != 0 && diagnostics.ignored(p.comment_row, "name-defined"))?
+                if p.comment_row == 0 || !diagnostics.ignored(p.comment_row, "name-defined") {
+                    fail Unsupported { reason: "unresolved parameter annotation", row: sig.row, col: sig.col }
+                }
                 p.typ = "*"
                 sig.params[i].typ = "*"
             }
@@ -134,8 +142,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
-        require(!ended.contains(c.scope))?
-        require(l.peek() == "pass" || !unchecked.contains(c.scope))?
+        if ended.contains(c.scope) { fail Unsupported { reason: "statement after return", row: l.row, col: l.tokens[0].col } }
+        if l.peek() != "pass" && unchecked.contains(c.scope) {
+            fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
+        }
         if l.peek() == "import" || l.peek() == "from" {
             require(c.module.resolved)?
             let names = c.module.missing.get(l.row) ?? Vec.new<str>()
@@ -147,9 +157,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
-        } else if l.accept("pass") { require(l.annotation.is_empty())? }
-        else if l.accept("return") {
-            require(!c.scope.is_empty() && l.annotation.is_empty() && !stmt.conditional)?
+        } else if l.accept("pass") {
+            if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
+        } else if l.accept("return") {
+            if c.scope.is_empty() || !l.annotation.is_empty() || stmt.conditional {
+                fail Unsupported { reason: "unsupported return statement", row: l.tokens[0].row, col: l.tokens[0].col }
+            }
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             let _ = required.remove(c.scope)
             let _ = ended.insert(c.scope.clone())
@@ -171,14 +184,26 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         } else if is_call(l) {
-            require(l.annotation.is_empty())?
+            if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             let _ = expression(mut l, mut c, 0)?
         } else {
-            assignment(mut l, mut c, stmt.conditional)?
+            try { assignment(mut l, mut c, stmt.conditional)? } catch {
+                e => fail l.problem(e, "unsupported assignment or statement")
+            }
         }
-        require(l.pos == l.tokens.len())?
+        if l.pos != l.tokens.len() {
+            fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }
+        }
     }
-    require(required.len() == 0)?
+    if required.len() != 0 {
+        for scope in scopes {
+            if required.contains(scope) {
+                let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
+                fail Unsupported { reason: "no supported return found", row: sig.row, col: sig.col }
+            }
+        }
+        fail Unsupported { reason: "no supported return found" }
+    }
     c
 }
 

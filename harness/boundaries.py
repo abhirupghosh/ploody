@@ -8,15 +8,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # A cross-file reference must satisfy BOTH tables. Everything else is local.
 API = {
-    "support": "Unsupported require",
+    "support": "Unsupported require Unsupported.context",
     "diagnostics": (
         "Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.column Line.name Line.peek Line.qualified "
-        "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan"
+        "Line Statement Line.accept Line.column Line.name Line.peek Line.problem Line.qualified "
+        "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan_annotation"
     ),
     "model": (
         "Binding Context Module Param Signature new_module Module.is_dynamic "

@@ -36,6 +36,62 @@ class UntypedBodies(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(bool(reference)), reference, ""))
 
+    def test_assertion_shapes(self):
+        # A module value substitutes for pytest's context manager result.
+        source = (
+            "import api as exc_info\n"
+            "def test_call():\n"
+            "    assert str(exc_info.value) == 'expected'\n"
+            "    assert (\n        str(take(1))\n        == '1'\n    )\n"
+            "    assert (take(1)) == take(n=1), str(take(2))\n"
+        )
+        api = "value: str = 'expected'\ndef take(n: int) -> int: return n\n"
+        self.project(source, CHECK, "", dependency=api)
+        self.project(source, (), None, dependency=api, reference="")
+        self.project(source.replace("test_call():", "test_call() -> None:"), (), "", dependency=api)
+        self.project(
+            source.replace("test_call()", "test_call(exc_info: int)"), CHECK, None, dependency=api,
+            reference='main.py:4:16: error: "int" has no attribute "value"  [attr-defined]\n',
+        )
+
+    def test_assertion_diagnostics(self):
+        api = "def take(n: int) -> int: return n\n"
+        self.project(
+            "def test_call():\n"
+            "    assert (\n"
+            "        str(take('left'))\n"
+            "        == str(take('right'))\n"
+            "    ), str(take('message'))\n"
+            "    take('after')\n"
+            "    assert take('ignored') == 1  # type: ignore[arg-type]\n",
+            CHECK, "".join(f"main.py:{pos}: " + ERROR for pos in ("4:18", "5:21", "6:17", "7:10")),
+            dependency=api,
+        )
+        self.project(
+            "def test_call() -> None:\n    assert take('bad')\n",
+            (), "main.py:3:17: " + ERROR, dependency="def take(n: int) -> bool: return True\n",
+        )
+
+    def test_assertion_boundaries(self):
+        for condition in (
+            "x", "x == 1", "x is not None", "isinstance(x, int)", "False",
+            "take(1) == 1 == 2", "take(1) = = 1", "take(1) == 1 and False",
+            "take('bad') == unknown()", "take('bad') == 1, unknown()",
+            "take(1) == 1, 2, 3", "(take(1) == 1, 'tuple')", "str(1, 2) == '1'",
+            "take(1) == 1  # type: int", "take(1) == 1 extra",
+        ):
+            with self.subTest(condition=condition):
+                self.project(
+                    f"def test_call(x: int | None):\n    take('bad')\n    assert {condition}\n",
+                    CHECK, None, dependency="def take(n: int) -> int: return n\n",
+                )
+        for condition in ("take(1)", "str(take(1)) == 'x'", "1 == 1, take(1)"):
+            self.project(f"def test_call():\n    assert {condition}\n", CHECK, None)
+        self.project(
+            "def test_call(x: int | None):\n    assert x is not None\n    take(x)\n",
+            CHECK, None, reference="",
+        )
+
     def test_mode_matrix(self):
         for params in ("", "x", "x: int", "x, y: str"):
             for flags in ((), CHECK):

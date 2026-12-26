@@ -166,6 +166,8 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
                 i = i + 1
             }
             i = i + 1
+        } else if b == 61 && i < s.len() && s.byte(i) == 61 {
+            i = i + 1
         } else if b == 45 && i < s.len() && s.byte(i) == 62 {
             i = i + 1
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {

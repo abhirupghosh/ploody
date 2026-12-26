@@ -1,85 +1,81 @@
 # ploody
 
-**27/46 basic mypy cases match exactly. 0/16 Python files supported in
-[PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
-These are two specific workloads, not estimates of general Python coverage.
+ploody is an **experimental single-file Python type checker** written in
+[Blood](https://github.com/anomalyco/blood). It reads Python source without
+running it. Try it on small examples; keep mypy as your authority. Even a
+supported result can be wrong. **Project checking is unsupported.**
 
-ploody is a native single-file Python type checker written in Blood.
-It checks a small subset without running your Python. Keep mypy as the
-authority: unsupported means no answer, and a supported result can still be wrong.
+## Try it from source
 
-## Run the demo
-
-Linux x86-64, glibc 2.34+, GNU Make, Clang 16+ (as `clang`), a C
-development environment, curl, tar, gzip, cmp and sha256sum. For example,
-on Ubuntu 24.04 install `build-essential clang curl ca-certificates`.
-From this directory:
+On **Ubuntu 24.04 x86-64**, with network access:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y git build-essential clang curl ca-certificates
+git clone https://github.com/abhirupghosh/ploody.git
+cd ploody
 make demo
 ```
 
-The first build downloads and verifies Blood v0.0.23 into `.tools/`.
-The demo checks three examples, then prints two intentional errors: an
-Animal cannot be assigned to a Cat or passed to a function expecting one.
-The demo succeeds when those diagnostics match. The resulting `./check`
-doesn't need Python, Blood or a network connection.
+The first build downloads Blood v0.0.23 into `.tools/` and checks the archive's
+SHA-256. The demo should print `Clean, error and unsupported checks passed`,
+then show [a short Python file](examples/demo.py) and **two intentional errors**.
+Every Cat is an Animal, but not every Animal is a Cat. Line 7 assigns an Animal
+to a Cat variable (`[assignment]`); line 8 passes one to `adopt` (`[arg-type]`).
+`make demo` succeeds when the examples behave as expected.
 
-Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
-CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
-including six separate controls. See [pilot results](RESULTS.md) for scope.
+For other Linux x86-64 setups, use glibc 2.34+, GNU Make, Clang 16+ as `clang`,
+a C development environment, curl, tar, gzip, cmp and sha256sum.
+See [manual build instructions](CONTRIBUTING.md#manual-build).
+Once built, `./check` needs neither Python nor Blood nor network access.
 
-## First contributor challenge: 5 → 1 → 5
+## Read a result
 
-Run **`make challenge`** with [uv](https://docs.astral.sh/uv/) and network
-access. It downloads two checksum-pinned packaging snapshots into a temporary
-directory, applies the real changes to metadata, tags and version, then reverts.
-The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
-
-| State | mypy errors | ploody files supported |
-| --- | ---: | ---: |
-| Parent | 5 | 0/16 |
-| Patch | 1 | 0/16 |
-| Revert | 5 | 0/16 |
-
-The command verifies today's baseline, **not parity**. Both revisions exit 1
-in mypy. The four disappearing errors are in metadata; the missing
-`_manylinux` import remains. See [diagnostics](evidence/raw.json) and
-[replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
-not ploody.
-
-Start with a failing test for the first unsupported construct in metadata.
-The goal is native project checks matching the reference in all three states,
-including status, locations, codes, messages and notes in order within each
-file. Do not skip imports, call mypy from the checker or count unsupported
-as clean. The challenge flags changed probes for review; add a diagnostic
-comparison before replacing the unsupported baseline.
-
-## License
-
-ploody is available under the [MIT License](LICENSE).
-The [mypy fixture license](harness/MYPY-LICENSE), [Blood MIT license](licenses/Blood-MIT.txt)
-and [third-party notices](licenses/THIRD-PARTY-NOTICES.md) apply to their
-respective upstream materials. Packaging source is fetched, not bundled.
-
-## CLI
+Run `./check --cli path/to/file.py` on **one** file. Diagnostics go to stdout
+without a summary. Read the marker on stderr **and** the exit code: empty
+stdout alone does not mean clean.
 
 ```sh
-./smoke.sh
-./check --cli examples/clean.py
-./check --cli examples/demo.py       # exit 1: incompatible assignment and argument
-./check --cli examples/unsupported.py # exit 3: not supported, NOT a clean result
-./check --cli /path/to/your.py
+for file in examples/clean.py examples/demo.py examples/unsupported.py; do
+    echo "$file"
+    status=0
+    ./check --cli "$file" || status=$?
+    echo "exit $status"
+done
 ```
 
-The CLI takes one file. Standard output has ordered diagnostics and no summary.
-Standard error is a separate, mandatory support marker. SUPPORTED with exit 0 means
-no errors under this prototype's rules; exit 1 means errors. UNSUPPORTED with exit 3
-means no result (including unreadable files, malformed input, unrecognized options,
-unsupported constructs or multiple files). There is no syntax-error reporting mode.
-Use --fixture instead of --cli for the unit fixture's main module/line-only format.
-Optional --warn-return-any and --cache-dir DIR precede the path. Cache paths are
-accepted for harness compatibility only: every invocation checks from scratch.
+| Example | stderr | Exit | Meaning |
+| --- | --- | ---: | --- |
+| [clean.py](examples/clean.py) | `SUPPORTED` | 0 | No errors under ploody's rules |
+| [demo.py](examples/demo.py) | `SUPPORTED` | 1 | Type errors; read stdout |
+| [unsupported.py](examples/unsupported.py) | `UNSUPPORTED` | 3 | No result; check with mypy |
+
+The last example uses `list[int]` and indexing, outside the subset. An unreadable
+file, unknown option or multiple paths can also give exit 3. Check your invocation
+before reporting missing support. There is no syntax-error reporting mode.
+
+## Reproduce the evidence
+
+Run these independently from the repository root after the demo:
+
+| Command | Additional requirements | What a successful run confirms |
+| --- | --- | --- |
+| `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 27/46 exact matches and six separate controls |
+| `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): mypy errors go 5 → 1 → 5; ploody supports 0/16 files in every state |
+
+These are **development examples, not blind tests** or estimates of Python
+coverage. The 46 cases come from one basic mypy test file. All 19 misses
+returned unsupported in both modes, including two unverified cache cases.
+The challenge passes when it reproduces the [recorded unsupported
+results](evidence/raw.json), not when ploody matches mypy.
+
+Neither command measures speed. In the [mypy repository pilot](repository.json),
+ploody rejected the whole project and [112 of 113 individual roots](coverage.json).
+There is no ploody project timing to rank against mypy. See the
+[pilot results](RESULTS.md) for what the [five-line trials](paired.json) measure.
+
+**Want to help?** [Contributing](CONTRIBUTING.md) shows how to inspect a
+mismatch, report a public example or add a regression test.
 
 ## What is checked
 
@@ -100,27 +96,6 @@ It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for generics, overloaded or keyword
 calls, most methods, plugins, caches, projects or arbitrary Python.
 
-## Manual build
-
-Use [Blood v0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
-with Clang 16+ (tested with Clang 18.1.8). Linux x86-64 compiler tarball SHA256:
-22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a.
-Extract the toolchain intact and put its directory on PATH.
-
-```sh
-cd checker
-export BLOOD_CPU=generic
-blood check
-blood test --release
-blood lint
-blood build --release -o ../check
-cd ..
-./smoke.sh
-```
-
-The source is in checker/. Blood's license and distribution notices are in
-licenses/. The Python scripts are only for testing and measurement.
-
 ## Supplemental single-file measurements
 
 To repeat: on Linux with GNU time and CPython 3.12, run
@@ -134,8 +109,15 @@ alternates order, checks exact diagnostics and exit status every run, and verifi
 both states again with fresh caches. It measures process startup through exit,
 including GNU time overhead, with monotonic wall time and GNU time maximum RSS.
 Percentiles use nearest rank. Both tools run as single processes. Only mypy caches.
-The raw samples and summaries are in small_bench.json.
+See the [raw samples and summaries](small_bench.json).
 
 This deliberately simple input exercises the **harness**, not equivalent amounts
 of analysis. In particular, mypy loads stubs, runs a full frontend and maintains a
 cache. Do not extrapolate timings or compute a repository speedup.
+
+## License
+
+ploody is available under the [MIT License](LICENSE).
+The [mypy fixture license](harness/MYPY-LICENSE), [Blood MIT license](licenses/Blood-MIT.txt)
+and [third-party notices](licenses/THIRD-PARTY-NOTICES.md) apply to their
+respective upstream materials. Packaging source is fetched, not bundled.

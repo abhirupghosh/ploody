@@ -46,7 +46,9 @@ class Modules(unittest.TestCase):
                 timeout=5,
             )
             self.assertEqual(result.stdout, output.encode())
-            self.assertEqual(result.returncode, 3 if unsupported else int(": error: " in output))
+            self.assertEqual(
+                result.returncode, 3 if unsupported else int(": error: " in output)
+            )
             self.assertEqual(
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
@@ -148,6 +150,75 @@ class Modules(unittest.TestCase):
             "lib.py",
             unsupported=True,
         )
+
+    def test_stub_visibility_and_qualified_references(self):
+        files = {
+            "main.py": "import facade as f\nreveal_type(f.public)\nreveal_type(f.internal)\nfrom facade import internal\nitem: f.model.Item",
+            "facade.pyi": "from model import public as public, internal\nimport model",
+            "model.pyi": "public: str\ninternal: int\nclass Item: ...",
+        }
+        self.project(
+            files,
+            'main.py:2:13: note: Revealed type is "str"\n'
+            'main.py:3:13: error: Module "facade" does not explicitly export attribute "internal"  [attr-defined]\n'
+            'main.py:3:13: note: Revealed type is "int"\n'
+            'main.py:4:1: error: Module "facade" does not explicitly export attribute "internal"  [attr-defined]\n'
+            'main.py:5:7: error: Name "f.model.Item" is not defined  [name-defined]\n',
+        )
+        files["facade.py"] = files.pop("facade.pyi")
+        files["main.py"] = "from facade import internal\nvalue: int = internal"
+        self.project(files)
+
+    def test_missing_import_note_belongs_to_first_importer(self):
+        error = 'error: Cannot find implementation or library stub for module named "unknown_lib"  [import-not-found]\n'
+        self.project(
+            {
+                "main.py": "import unknown_lib\nimport dep",
+                "dep.py": "import unknown_lib",
+            },
+            "dep.py:1:1: "
+            + error
+            + "main.py:1:1: "
+            + error
+            + "main.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        )
+
+    def test_dynamic_package_does_not_override_complete_children(self):
+        self.project(
+            {
+                "main.py": "from pkg.dynamic import build\nbuild()\nimport pkg.fixed.missing",
+                "pkg/__init__.pyi": "from typing import Any\ndef __getattr__(name: str) -> Any: ...",
+                "pkg/fixed/__init__.pyi": "",
+            },
+            'main.py:3:1: error: Cannot find implementation or library stub for module named "pkg.fixed.missing"  [import-not-found]\n'
+            "main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        )
+
+    def test_reveal_alias_and_local_shadow(self):
+        files = {
+            "main.py": "from typing_extensions import reveal_type as inspect\ninspect(False)"
+        }
+        self.project(files, 'main.py:2:9: note: Revealed type is "Literal[False]?"\n')
+        files["typing_extensions.py"] = "def reveal_type(flag: bool) -> None: pass"
+        self.project(files)
+
+    def test_unmodeled_parent_and_external_stub_are_not_missing(self):
+        self.project({"main.py": "import absent.sub"}, unsupported=True)
+        files = {"main.py": "from ext import Thing"}
+        result = evaluate(
+            BINARY,
+            dict(
+                files=files,
+                flags=[],
+                stubs={"ext.pyi": "class Thing: ..."},
+                cache=False,
+                fixture="",
+            ),
+            "fixture",
+        )
+        self.assertEqual(result["exit"], 3)
+        self.assertEqual(result["stderr"], "UNSUPPORTED\n")
+        self.assertEqual(result["stdout"], "")
 
     def test_unsupported_is_atomic(self):
         for source in ("import other", "x = [1]", "from .. import invalid"):

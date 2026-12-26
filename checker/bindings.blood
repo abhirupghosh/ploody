@@ -39,7 +39,11 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
     m.link(e)?
     m.bind_name(alias, "@module")?
     for name in e.names.keys_view() {
-        m.bind(e, name, dotted(alias, name))?
+        let qualified = dotted(alias, name)
+        if e.hidden.contains(name.split(".")[0]) {
+            m.private_members.insert(qualified.clone(), e.id.clone())
+        }
+        m.bind(e, name, qualified)?
     }
 }
 
@@ -53,7 +57,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
-        path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
+        id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
         functions: Map.new<str, Signature>(), values: Map.new<str, str>()
     }
     for name in c.module.bases.keys_view() {

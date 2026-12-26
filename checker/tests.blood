@@ -137,3 +137,19 @@ test "continuations and ignores never rescue unsupported syntax" {
         assert attempt.is_err()
     }
 }
+
+test "only inferred local discard targets change type freely" {
+    let src = "def run() -> None:\n    _ = 3\n    _ = 'done'\n    reveal_type(_)\ndef typed() -> None:\n    _: int = 4\n    _ = 'bad'\n_ = 1\n_ = 'bad'\n"
+    let d = check_source(src, "task.py", false, false)?
+    assert d.entries.len() == 3
+    assert d.entries[0].msg == "Revealed type is \"builtins.str\""
+    assert d.entries[1].row == 7 && d.entries[1].code == "assignment"
+    assert d.entries[2].row == 9 && d.entries[2].code == "assignment"
+}
+
+test "module exports require a string sequence" {
+    let src = "__all__ = False\nreveal_type(__all__)\n"
+    let d = check_source(src, "api.py", true, false)?
+    assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
+    assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
+}

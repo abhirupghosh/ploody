@@ -5,6 +5,7 @@ struct Signature { params: Vec<Param>, result: str }
 struct Module {
     bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    hidden: Set<str>, private_members: Map<str, str>,
     resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
 }
 struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }

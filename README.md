@@ -121,9 +121,12 @@ and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
 
 This is a local, acyclic subset: no site-packages, namespace packages, wildcard
-imports or full stub export rules. Imports not found locally produce
-`import-not-found` and a single help note; unmodeled standard library imports
-are unsupported. Unsupported dependencies abort the whole check, with no
+imports or full stub export rules. Stub imports are private unless explicitly
+re-exported with a same-name alias. Missing simple modules produce
+`import-not-found` and a single help note. A dotted import with an unresolved
+parent, an unmodeled standard library import, or a dependency available only
+as an external fixture stub is unsupported rather than assumed missing.
+Unsupported dependencies abort the whole check, with no
 partial diagnostics.
 
 ## Manual build

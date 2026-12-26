@@ -11,6 +11,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     let declared = l.annotation.clone()
+    let type_col = l.tokens[0].col
     if !declared.is_empty() {
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         require(!scan(declared, l.row, mut comment, mut c.diagnostics)?)?
@@ -19,10 +20,14 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     }
     if l.accept(":") {
         require(declared.is_empty())?
+        type_col = l.column()?
         declared = l.type_name()?
     }
     if !declared.is_empty() {
-        declared = c.module.resolve_name(declared)
+        if c.module.private_members.contains(declared) {
+            c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
+            declared = "*"
+        } else { declared = c.module.resolve_name(declared) }
         require(binding.current.is_empty() && c.module.known(declared))?
         binding = Binding { declared: declared.clone(), current: declared.clone() }
     }
@@ -33,7 +38,9 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         }
         let v = expression(mut l, mut c, 0)?
         require(!v.void_call)?
-        if binding.declared.is_empty() {
+        if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
+            binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
+        } else if binding.declared.is_empty() {
             // An initial None leaves the non-None component unresolved in this scope.
             require(!conditional)?
             binding.current = v.typ.clone()
@@ -53,6 +60,13 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
             }
         }
     } else { require(!declared.is_empty() && l.annotation.is_empty())? }
+    if c.scope.is_empty() && name == "__all__" && !c.vars.contains(key) {
+        let t = binding.current.clone()
+        if !c.module.is_dynamic(t) && t != "str" && t != "<error>" {
+            let got = c.diagnostics.display(t)
+            c.diagnostics.error(l.row, l.tokens[0].col, "Type of __all__ must be \"Sequence[str]\", not \"$got\"", "misc")
+        }
+    }
     c.vars.insert(key.clone(), move binding)
 }
 
@@ -72,6 +86,7 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
 
 fn new_module() -> Module {
     let m = Module {
+        hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
         values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
     }

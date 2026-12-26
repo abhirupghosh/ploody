@@ -157,6 +157,15 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
     let constructor = c.module.bases.contains(target)
+    if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
+        !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
+        if target == "print" && !constructor { return "None" }
+        if args.len() == 1 {
+            let arg = args[0].value.typ.clone()
+            if target == "float" && orderable(arg) { return "float" }
+            if target == "len" && !constructor && (arg == "str" || container_type(arg)) { return "int" }
+        }
+    }
     if target == "str" && args.len() == 1 && !named {
         require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?
         return "str"
@@ -292,6 +301,33 @@ fn literal_parameter(m: Module, target: str, position: u64, keyword: str) -> str
     fail Unsupported {}
 }
 
+priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool, position: u64, keyword: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    if dynamic_member && l.accept("[") {
+        // No contextual element type, but each item still needs checking.
+        while !l.accept("]") {
+            let item = expression(mut l, mut c, depth + 1)?
+            require(!item.void_call)?
+            if l.accept("]") { break }
+            require(l.accept(","))?
+        }
+        return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row }
+    }
+    if dynamic_member && c.module.resolve_name(l.peek()) == "@sys" &&
+        l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value != "." {
+        require(!c.vars.contains("${c.scope}:${l.peek()}") && !c.assignments.contains("${c.scope}:${l.peek()}"))?
+        let _ = l.take()?
+        return Value { typ: "*", row, col, end_row: row }
+    }
+    let expected = ""
+    if l.peek() == "[" || l.peek() == "{" {
+        expected = literal_parameter(c.module, target, position, keyword)?
+    }
+    expression(mut l, mut c, depth, expected)?
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Value fails { Unsupported } {
     try {
         if l.peek() == "[" || l.peek() == "{" {
@@ -382,12 +418,19 @@ priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsup
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let left = primary(mut l, mut c, depth, revealing)?
     let op = l.peek()
-    if op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
+    if op == "+" {
+        let _ = l.take()?
+        let right = primary(mut l, mut c, depth, revealing)?
+        require(orderable(left.typ) && orderable(right.typ) && left.typ != "str" && right.typ != "str")?
+        require(left.typ == "float" || right.typ == "float")?
+        return Value { typ: "float", row: left.row, col: left.col, end_row: right.end_row }
+    }
+    if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
     let _ = l.take()?
     let right = primary(mut l, mut c, depth, revealing)?
     require(orderable(left.typ) && orderable(right.typ))?
     let typ = "bool"
-    if (left.typ == "str") != (right.typ == "str") {
+    if op != "!=" && (left.typ == "str") != (right.typ == "str") {
         let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
         c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
         typ = "<error>"
@@ -466,18 +509,27 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
         let name = l.qualified(atom)?
-        if name != atom && !c.scope.is_empty() {
+        let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
+        let dynamic_member = name != atom && !c.scope.is_empty() && c.module.is_dynamic(local.current)
+        if name != atom && !c.scope.is_empty() && !dynamic_member {
             // A local root hides the imported module, including its exported values.
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
         }
-        let target = c.module.resolve_name(name)
+        let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
         let owner = c.module.private_members.get(name) ?? ""
-        if !owner.is_empty() {
+        if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
         }
-        if l.accept("(") {
-            require(!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+        if target == "@argv" {
+            typ = "list[str]"
+            if l.accept("[") {
+                let index = parse_value(mut l, mut c, depth + 1, false)?
+                require(index.typ == "int" && l.accept("]"))?
+                typ = "str"
+            }
+        } else if l.accept("(") {
+            require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
                 let v = parse_value(mut l, mut c, depth + 1, true)?
@@ -496,11 +548,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                         keyword = l.name()?
                         require(keywords.insert(keyword.clone()) && l.accept("="))?
                     } else { require(keywords.len() == 0)? }
-                    let expected = ""
-                    if l.peek() == "[" || l.peek() == "{" {
-                        expected = literal_parameter(c.module, target, args.len(), keyword)?
-                    }
-                    let v = expression(mut l, mut c, depth + 1, expected)?
+                    let v = argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword)?
                     require(!v.void_call)?
                     args.push(Argument { keyword, value: v })
                     if l.accept(")") { break }

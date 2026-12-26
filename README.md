@@ -1,7 +1,7 @@
 # ploody
 
 **28/46 basic mypy cases and 11 selected module cases match exactly.
-0/16 Python files supported in
+1/16 Python files supported in isolation (initializer only; whole package unsupported) in
 [PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
 These are specific workloads, not estimates of general Python coverage.
 
@@ -45,6 +45,16 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## Simple f-strings
+
+Single-line `f"{name}: {count}"` expressions check each simple ASCII name
+and produce `str`. Both quote styles, uppercase F, doubled braces and
+simple quote, backslash and control escapes are supported. Missing names
+can produce `name-defined`; unresolved forward references, complex fields,
+conversions, format specs, debug syntax, raw or triple-quoted forms and
+field-free strings are unsupported. These expressions are not literals
+for annotations, defaults or static exports.
+
 ## Typed containers
 
 For simple module or checked function variables, use an initialized annotation
@@ -75,6 +85,24 @@ To compare the offline cases with mypy 1.20.2 after building:
 
 ```sh
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
+```
+
+## Synchronous context managers
+
+One manager per indented `with` is supported, optionally binding a fresh
+simple name. A local or imported class must directly derive from `object`
+and define both `__enter__(self) -> T` (known, non-dynamic T) and
+`__exit__(self, kind: object, value: object, tb: object) -> None`.
+The checker checks the manager expression and the suite in the enclosing
+scope; `as` binds T, not the manager. Suites use the conservative guard
+rules (no returns or new inferred assignments). Use `--check-untyped-defs`
+for unannotated test functions. Unknown managers, async or multiple managers,
+destructuring and exception suppression are unsupported, not skipped.
+
+Replay the bad call and repair against mypy after building:
+
+```sh
+VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
 ```
 
 ## Changing the checker
@@ -124,13 +152,17 @@ access. It downloads two checksum-pinned packaging snapshots into a temporary
 directory, applies the real changes to metadata, tags and version, then reverts.
 The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
 
-| State | mypy errors | ploody files supported |
+| State | mypy errors | Frozen pilot files supported |
 | --- | ---: | ---: |
 | Parent | 5 | 0/16 |
 | Patch | 1 | 0/16 |
 | Revert | 5 | 0/16 |
 
-The command verifies today's baseline, **not parity**. Both revisions exit 1
+The command checks the frozen pilot, **not parity**. It now flags the
+initializer on the first probe: its copyright f-string checks cleanly,
+matching isolated mypy on parent, patch and revert. The other 15 files
+and the combined invocation still return unsupported in all three states.
+Both revisions exit 1
 in mypy. The four disappearing errors are in metadata; the missing
 `_manylinux` import remains. See [diagnostics](evidence/raw.json) and
 [replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
@@ -207,8 +239,9 @@ unprefixed string can open a module, class or function body. Unprefixed
 single- and triple-quoted literals are also checked as str values. Triple
 quotes allow physical newlines, including backslash-newline joins. Both
 forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
-and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes,
-adjacent literals and physical joins inside short strings are unsupported.
+and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
+apart from the simple f-strings above, adjacent literals and physical joins
+inside short strings are unsupported.
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
@@ -228,6 +261,16 @@ the built-in nominal primitives directly, import typing and from typing import A
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
+
+A decimal argument may have one unary sign, as in `start(-1)`.
+Arithmetic, signed defaults and signed container items remain unsupported.
+
+Checked function bodies accept `assert predicate()` for calls returning
+`bool` and `assert left == right` for `int`, `float` and `str` operands.
+Both operands and the optional message use the ordinary expression checker,
+including nested calls and single-positional-argument `str(value)` conversions.
+This checks types, not whether the assertion will pass. Bare truth tests,
+union comparisons, chained comparisons and narrowing guards are unsupported.
 
 `from __future__ import annotations` is accepted at the start of a module,
 after an optional simple docstring and before ordinary imports or statements.

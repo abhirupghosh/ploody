@@ -1,26 +1,6 @@
 namespace checker
 
-struct Param { name: str, typ: str, comment_row: u64 = 0 }
-struct Signature { params: Vec<Param>, result: str }
-struct Module {
-    bases: Map<str, str>, functions: Map<str, Signature>,
-    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
-    hidden: Set<str>, private_members: Map<str, str>,
-    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
-}
-struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
 struct Block { indent: u64, owner: str, scope: str, conditional: bool }
-
-fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
-    let col = comment.column()?
-    let typ = comment.type_name()?
-    if comment.accept("+") {
-        let _ = comment.type_name()?
-        d.error(comment.row, col, "Invalid type comment or annotation", "valid-type")
-        return "*"
-    }
-    typ
-}
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
     let comment = Line { row: l.row, indent: 0, tokens: [] }
@@ -58,6 +38,17 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
     result
 }
 
+// Only accept defaults whose compatibility is known without evaluating expressions.
+fn literal_default(value: str, typ: str, stub: bool) -> bool {
+    if stub && value == "..." { return true }
+    if typ == "str" { return quoted(value) }
+    if typ == "bool" { return value == "True" || value == "False" }
+    if typ == "None" { return value == "None" }
+    if !digit(value.byte(0)) { return false }
+    if value.contains(".") { return typ == "float" }
+    (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
+}
+
 fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str fails { Unsupported } {
     let name = l.name()?
     let method = !owner.is_empty()
@@ -67,8 +58,21 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
     require(l.accept("("))?
     let params = Vec.new<Param>()
     let names = Set.new<str>()
+    let keyword_only = false
+    let seen_default = false
     if !l.accept(")") {
         loop {
+            if l.accept("/") {
+                require(!keyword_only && !params.is_empty() && !params[0].positional_only)?
+                for p in mut params { p.positional_only = true }
+                if l.accept(")") { break }
+                require(l.accept(","))?
+                if l.accept(")") { break }
+            }
+            if l.accept("*") {
+                require(!keyword_only && l.accept(","))?
+                keyword_only = true
+            }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
             let typ = if l.accept(":") { l.type_name()? } else { "*" }
@@ -79,14 +83,23 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
                 typ = token.annotation.clone()
                 comment_row = token.row
             }
-            params.push(Param { name: arg, typ, comment_row })
+            let has_default = l.accept("=")
+            if has_default {
+                require(literal_default(l.take()?, typ, m.stub))?
+                seen_default = true
+            } else { require(keyword_only || !seen_default)? }
+            params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
             if l.accept(")") { break }
             require(l.accept(","))?
             if l.accept(")") { break }
         }
     }
+    // Apply the legacy convention after parsing any explicit slash.
+    for p in mut params {
+        if p.name.starts_with("__") && !p.name.ends_with("__") { p.positional_only = true }
+    }
     if method {
-        require(!params.is_empty() && params[0].typ == "*")?
+        require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
     let result = if l.accept("->") { l.type_name()? } else { "*" }
@@ -99,17 +112,38 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
     key
 }
 
+// Type names already stay symbolic until all declarations and imports are known.
+// Consume the compiler directive here, before project discovery builds import edges.
+priv fn future_annotations(mut l: Line, mut m: Module) fails { Unsupported } {
+    require(l.annotation.is_empty() && l.accept("from") && l.accept("__future__") && l.accept("import"))?
+    let grouped = l.accept("(")
+    loop {
+        require(l.accept("annotations"))?
+        let alias = if l.accept("as") { l.name()? } else { "annotations" }
+        require(!m.bases.contains(alias))?
+        m.aliases.insert(alias.clone(), "@future")
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
     let pending = false
     let first_line = true
+    let allow_future = true
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
         let suite_start = first_line || pending
         first_line = false
+        if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
+            require(allow_future && l.indent == 0)?
+            future_annotations(mut l, mut m)?
+            continue
+        }
         if pending {
             require(l.indent > stack[stack.len() - 2].indent)?
             stack[stack.len() - 1].indent = l.indent
@@ -125,9 +159,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         let in_class = context.scope.is_empty() && !context.owner.is_empty()
         let head = l.peek()
         if suite_start && !context.conditional && quoted(head) {
-            require(l.tokens.len() == 1 && l.annotation.is_empty())?
+            require(l.annotation.is_empty())?
+            for token in l.tokens { require(quoted(token.value))? }
             continue
         }
+        allow_future = false
         if head == "class" || head == "def" || head == "if" || head == "while" {
             require(head == "def" || l.annotation.is_empty())?
             let _ = l.take()?
@@ -200,21 +236,4 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
     if m.typing { require(!m.bases.contains("typing") && !m.functions.contains("typing"))? }
     body
-}
-
-fn Module.is_dynamic(m: Module, t: str) -> bool {
-    t == "*" || (m.dynamic && t == "Any")
-}
-fn Module.known(m: Module, t: str) -> bool {
-    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
-}
-fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
-    if actual == "<error>" || expected == "<error>" { return true }
-    if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
-    let t = actual.clone()
-    loop {
-        if t == expected || (t == "int" && expected == "float") { return true }
-        if t.is_empty() { return false }
-        t = m.bases.get(t) ?? ""
-    }
 }

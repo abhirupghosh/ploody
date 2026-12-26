@@ -159,7 +159,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
-            require(b < 128 && "()[]{}:,=+.".contains(s[start..i]))?
+            require(b < 128 && "()[]{}:,=+.*/".contains(s[start..i]))?
         }
         if b == 40 { line.closers.push(41) }
         else if b == 91 { line.closers.push(93) }
@@ -222,7 +222,38 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
 fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
     if identifier(t) { return l.qualified(t)? }
-    if quoted(t) { t = t[1..t.len() - 1].clone() }
-    require(identifier(t) || t == "None")?
+    if t == "None" { return t }
+    require(quoted(t))?
+    t = t[1..t.len() - 1].clone()
+    if t == "None" { return t }
+    require(!t.is_empty())?
+    for part in t.split(".") { require(identifier(part))? }
     t
+}
+
+fn dotted(parent: str, child: str) -> str {
+    if parent.is_empty() { return child.clone() }
+    "$parent.$child"
+}
+
+fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
+    let name = first.clone()
+    loop {
+        if !l.accept(".") { break }
+        name = dotted(name, l.name()?)
+    }
+    name
+}
+
+struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
+
+fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
+    let col = comment.column()?
+    let typ = comment.type_name()?
+    if comment.accept("+") {
+        let _ = comment.type_name()?
+        d.error(comment.row, col, "Invalid type comment or annotation", "valid-type")
+        return "*"
+    }
+    typ
 }

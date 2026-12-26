@@ -6,6 +6,25 @@ test "return and assignment diagnostic order and columns" {
     assert errors == "factory.py:2:12: error: Incompatible return value type (got \"Other\", expected \"Widget\")  [return-value]\nfactory.py:5:13: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"Widget\")  [assignment]\n"
 }
 
+test "postponed annotations preserve nominal types across declarations" {
+    let src = "# header\n'''module'''\nfrom __future__ import (\n    annotations,\n)\nfrom __future__ import annotations as feature\nitem: Later\ndef echo(x: Later) -> 'Later': return x\nclass Box:\n    def __init__(self, x: Later): pass\nclass Later: pass\nclass Child(Later): pass\nitem = echo(Child())\nBox(item)\nBox(1)\n"
+    assert render_source(src, "main.py", true, false)? == "main.py:15:5: error: Argument 1 to \"Box\" has incompatible type \"int\"; expected \"Later\"  [arg-type]\n"
+}
+
+test "future annotations do not turn unresolved types into Any" {
+    for tail in ["x: Missing", "def f(x: Missing) -> None: pass", "def f() -> 'Missing': return 1", "def f(x: 'a..B') -> None: pass", "class C(Missing): pass\nclass Missing: pass"] {
+        let attempt = try render_source("from __future__ import annotations\n$tail", "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "future directives are restricted to the module prologue" {
+    for src in ["x = 1\nfrom __future__ import annotations", "import typing\nfrom __future__ import annotations", "def f():\n    from __future__ import annotations", "from __future__ import annotations,", "from __future__ import annotations, division", "from __future__ import (annotations) junk", "from __future__ import annotations as", "from __future__ import annotations\n'not a docstring'\nfrom __future__ import annotations"] {
+        let attempt = try render_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "inherited constructor and argument compatibility" {
     let src = "class Vehicle:\n    def __init__(self, wheels: int): pass\nclass Bike(Vehicle): pass\nv: Vehicle = Bike(2)\nBike('two')\n"
     assert render_source(src, "main.py", false, false)? == "main:5: error: Argument 1 to \"Bike\" has incompatible type \"str\"; expected \"int\"\n"
@@ -19,6 +38,18 @@ test "shadowing, type comments, nested calls and non-ascii strings" {
 test "reject unsupported inputs instead of claiming clean" {
     for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
         let attempt = try render_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "named calls preserve constructor offsets and parameter kinds" {
+    let src = "class A:\n    def __init__(self, label: str, *, size: int = 1): pass\ndef echo(x: str, /) -> str: return x\nA(size=3, label=echo('ok'))\necho(x='bad')"
+    assert render_source(src, "main.py", true, false)? == "main.py:5:1: error: Unexpected keyword argument \"x\" for \"echo\"  [call-arg]\n"
+}
+
+test "unsupported signature shapes do not become permissive calls" {
+    for params in ["*args", "**kwargs", "x: int = int()", "x: str = 1", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
+        let attempt = try render_source("def f($params): pass", "main.py", true, false)
         assert attempt.is_err()
     }
 }
@@ -197,4 +228,14 @@ test "module exports require a string sequence" {
     let d = check_source(src, "api.py", true, false)?
     assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
+}
+
+priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {
+    let m = new_module()
+    let display = if cli { path.clone() } else { "main" }
+    let module_name = if cli { path[0..path.len() - 3].clone() } else { "__main__" }
+    let diagnostics = new_diagnostics(display, module_name, cli)
+    let body = declarations(src, mut m, mut diagnostics)?
+    let c = check_body(m, body, diagnostics, warn)?
+    c.diagnostics.clone()
 }

@@ -71,7 +71,7 @@ fn lex(s: str, row: u64) -> Line fails { Unsupported } {
         } else if b == 45 && i < s.len() && s.byte(i) == 62 {
             i = i + 1
         } else {
-            require(b < 128 && "():,=".contains(s[start..i]))?
+            require(b < 128 && "():,=.".contains(s[start..i]))?
         }
         line.tokens.push(Token { value: s[start..i].clone(), col: start + 1 })
     }
@@ -105,6 +105,7 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
 }
 fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
+    if identifier(t) { return l.qualified(t)? }
     if quoted(t) { t = t[1..t.len() - 1].clone() }
     require(identifier(t) || t == "None")?
     t

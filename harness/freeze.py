@@ -107,6 +107,7 @@ def cli(files, flags):
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)
         for name, content in files.items():
+            (cwd / name).parent.mkdir(parents=True, exist_ok=True)
             (cwd / name).write_text(content)
         (cwd / "empty.ini").write_text("[mypy]\n")
         p = subprocess.run(

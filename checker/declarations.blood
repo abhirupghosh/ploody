@@ -4,7 +4,8 @@ struct Param { name: str, typ: str }
 struct Signature { params: Vec<Param>, result: str }
 struct Module {
     bases: Map<str, str>, functions: Map<str, Signature>,
-    typing: bool = false, dynamic: bool = false
+    aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
 }
 struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
 struct Block { indent: u64, owner: str, scope: str, conditional: bool }
@@ -114,22 +115,27 @@ fn declarations(src: str, mut m: Module) -> Vec<Statement> fails { Unsupported }
                 let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                 body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
             } else {
-                require(l.accept("pass") && l.pos == l.tokens.len())?
-                if head == "def" {
+                let empty = l.accept("pass") || (m.stub && l.accept(".") && l.accept(".") && l.accept("."))
+                require(empty && l.pos == l.tokens.len())?
+                if head == "def" && !m.stub {
                     let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
                     require(sig.result == "*" || sig.result == "None")?
                 }
             }
         } else if head == "import" || head == "from" {
             require(root && l.annotation.is_empty())?
-            if l.accept("from") {
-                require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
-                m.dynamic = true
+            if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                if l.accept("from") {
+                    require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
+                    m.dynamic = true
+                } else {
+                    require(l.accept("import") && l.accept("typing"))?
+                    m.typing = true
+                }
+                require(l.pos == l.tokens.len())?
             } else {
-                require(l.accept("import") && l.accept("typing"))?
-                m.typing = true
+                body.push(Statement { line: l, scope: "", conditional: false })
             }
-            require(l.pos == l.tokens.len())?
         } else {
             require(!in_class || head == "pass")?
             body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })

@@ -1,20 +1,36 @@
 namespace checker
 
 struct Diagnostics {
-    path: str, module_name: str, cli: bool, output: str = ""
+    path: str, module_name: str, cli: bool, noted: bool, output: str = ""
 }
 fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
     if d.cli {
         d.output.push("${d.path}:$row:$col: error: $msg  [$code]\n")
     } else {
-        d.output.push("main:$row: error: $msg\n")
+        d.output.push("${d.path}:$row: error: $msg\n")
+    }
+}
+fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {
+    d.error(row, 1, "Cannot find implementation or library stub for module named \"$name\"", "import-not-found")
+    if !d.noted {
+        let col = if d.cli { ":1" } else { "" }
+        d.output.push("${d.path}:$row$col: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n")
+        d.noted = true
     }
 }
 fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ.contains(":") { return typ.split(":")[1].clone() }
     if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
         return "${d.module_name}.$typ"
     }
     typ.clone()
+}
+
+fn Diagnostics.contrast(d: Diagnostics, typ: str, other: str) -> str {
+    let display = d.display(typ)
+    if display != d.display(other) { return display }
+    if typ.contains(":") { return typ.replace(":", ".") }
+    "${d.module_name}.$typ"
 }
 
 struct Value { typ: str, col: u64 }
@@ -23,10 +39,13 @@ struct Context {
     scope: str = "", warn: bool
 }
 
-fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64) -> str fails { Unsupported } {
-    let constructor = c.module.bases.contains(name)
+fn Context.call(mut c: Context, target: str, args: Vec<Value>, row: u64, col: u64) -> str fails { Unsupported } {
+    if target == "*" { return "*" }
+    let names = target.split(":")
+    let name = names[names.len() - 1].clone()
+    let constructor = c.module.bases.contains(target)
     if name == "int" || name == "str" || name == "bool" || name == "float" { require(args.is_empty())? }
-    let key = name.clone()
+    let key = target.clone()
     if constructor {
         loop {
             if c.module.functions.contains(key) || key == "object" { break }
@@ -50,13 +69,13 @@ fn Context.call(mut c: Context, name: str, args: Vec<Value>, row: u64, col: u64)
         for i in 0..count {
             let expected = sig.params[i + offset].typ.clone()
             if !c.module.subtype(args[i].typ, expected) {
-                let actual = c.diagnostics.display(args[i].typ)
-                let want = c.diagnostics.display(expected)
+                let actual = c.diagnostics.contrast(args[i].typ, expected)
+                let want = c.diagnostics.contrast(expected, args[i].typ)
                 c.diagnostics.error(row, args[i].col, "Argument ${i + 1} to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
             }
         }
     }
-    if constructor { name.clone() } else { sig.result.clone() }
+    if constructor { target.clone() } else { sig.result.clone() }
 }
 
 fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
@@ -74,6 +93,8 @@ fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsuppor
     } else if atom == "True" || atom == "False" { typ = "bool" }
     else if atom == "None" { typ = "None" }
     else if identifier(atom) {
+        let name = l.qualified(atom)?
+        let target = c.module.resolve_name(name)
         if l.accept("(") {
             require(!c.vars.contains("${c.scope}:$atom"))?
             let args = Vec.new<Value>()
@@ -86,9 +107,9 @@ fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsuppor
                     require(l.accept(","))?
                 }
             }
-            typ = c.call(atom, args, l.row, col)?
+            typ = c.call(target, args, l.row, col)?
         } else {
-            typ = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? { fail Unsupported {} }
+            typ = if target == "*" { "*" } else { c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { fail Unsupported {} } }
         }
     } else { fail Unsupported {} }
     if l.accept("(") {

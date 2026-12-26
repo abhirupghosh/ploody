@@ -1,0 +1,126 @@
+"""Offline, exact-output tests for the module checkpoint."""
+
+import json
+import secrets
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, ROOT
+from score import check, evaluate
+
+BINARY = ROOT.parent / "check"
+
+
+class Modules(unittest.TestCase):
+    def test_upstream(self):
+        cases = json.loads((ROOT / "modules.json").read_text())
+        self.assertEqual(len({case["name"] for case in cases}), 11)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                result = check(BINARY, dict(case, stubs={}, flags=[], cache=False))
+                self.assertTrue(result["exact"], (case, result))
+                files = {
+                    name if name == "main.py" else f"tmp/{name}": content
+                    for name, content in case["files"].items()
+                }
+                nested = evaluate(
+                    BINARY,
+                    dict(case, files=files, stubs={}, flags=[], cache=False),
+                    "fixture",
+                )
+                self.assertTrue(nested["match"], (case, nested))
+
+    def project(self, files, output="", *roots, unsupported=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            result = subprocess.run(
+                [BINARY, "--cli", *(roots or ("main.py",))],
+                cwd=tmp,
+                env=ENV,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(result.stdout, output.encode())
+            self.assertEqual(result.returncode, 3 if unsupported else int(bool(output)))
+            self.assertEqual(
+                result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
+            )
+
+    def test_relative_alias_and_stub_precedence(self):
+        package = "pkg" + secrets.token_hex(4)
+        files = {
+            "main.py": f"from {package}.sub import api as a\na.send(1)",
+            f"{package}/__init__.py": "",
+            f"{package}/sub/__init__.py": "",
+            f"{package}/sub/api.py": "from ..lib import send",
+            f"{package}/lib.py": "def send(n: int) -> None: pass",
+        }
+        self.project(files)
+        files[f"{package}/lib.pyi"] = "def send(n: str) -> None: ..."
+        self.project(
+            files,
+            'main.py:2:8: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n',
+        )
+
+    def test_nominal_identity_and_qualified_annotations(self):
+        files = {
+            "main.py": "import left, right\nleft.take(right.A())",
+            "left.py": "class A: pass\ndef take(a: A) -> None: pass",
+            "right.py": "class A: pass",
+        }
+        self.project(
+            files,
+            'main.py:2:11: error: Argument 1 to "take" has incompatible type "right.A"; expected "left.A"  [arg-type]\n',
+        )
+        files["main.py"] = (
+            "from left import A as Item\nimport left as lib\nx: lib.A = Item()\nlib.take(x)"
+        )
+        self.project(files)
+
+    def test_explicit_roots_and_diamond_checked_once(self):
+        files = {
+            "main.py": "import a, b",
+            "a.py": "import shared",
+            "b.py": "import shared",
+            "shared.py": "x: str = 1",
+            "extra.py": "x: int = 's'",
+        }
+        self.project(
+            files,
+            'shared.py:1:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+            'extra.py:1:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+            "main.py",
+            "extra.py",
+            "shared.py",
+        )
+
+    def test_package_entry_and_sibling(self):
+        self.project(
+            {
+                "pkg/__init__.py": "",
+                "pkg/entry.py": "from . import util\nx: int = util.read()",
+                "pkg/util.pyi": "def read() -> int: ...",
+            },
+            "",
+            "pkg/entry.py",
+        )
+
+    def test_unsupported_is_atomic(self):
+        for source in ("import other", "x = [1]", "from .. import invalid"):
+            self.project(
+                {
+                    "main.py": "import other, bad",
+                    "bad.py": "x: int = 'bad'",
+                    "other.py": source,
+                },
+                unsupported=True,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

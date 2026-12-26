@@ -2,30 +2,38 @@ namespace checker
 
 fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupported } {
     let parens = l.accept("(")
-    let name = l.name()?
+    let first = l.name()?
+    let name = l.qualified(first)?
     if parens { require(l.accept(")"))? }
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
     require(!c.scope.is_empty() || !((c.module.typing && name == "typing") || (c.module.dynamic && name == "Any")))?
     let key = "${c.scope}:$name"
     let expected = c.vars.get(key) ?? ""
+    if name.contains(".") { require(!expected.is_empty())? }
     let declared = l.annotation.clone()
     if l.accept(":") {
         require(declared.is_empty())?
         declared = l.type_name()?
     }
     if !declared.is_empty() {
+        declared = c.module.resolve_name(declared)
         require(expected.is_empty() && c.module.known(declared))?
         expected = declared.clone()
     }
     if l.accept("=") {
+        if c.module.stub && !declared.is_empty() && l.accept(".") {
+            require(l.accept(".") && l.accept("."))?
+            c.vars.insert(key.clone(), expected.clone())
+            return
+        }
         let v = expression(mut l, mut c, 0)?
         require(v.typ != "None" || l.tokens[l.pos - 1].value == "None")?
         if expected.is_empty() {
             require(!conditional && v.typ != "None")?
             expected = v.typ.clone()
         } else if !c.module.subtype(v.typ, expected) {
-            let got = c.diagnostics.display(v.typ)
-            let want = c.diagnostics.display(expected)
+            let got = c.diagnostics.contrast(v.typ, expected)
+            let want = c.diagnostics.contrast(expected, v.typ)
             c.diagnostics.error(l.row, v.col, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
         }
     } else { require(!declared.is_empty() && l.annotation.is_empty())? }
@@ -33,31 +41,52 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
 }
 
 priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { Unsupported } {
-    let m = Module { bases: Map.new<str, str>(), functions: Map.new<str, Signature>() }
+    let m = new_module()
+    let body = declarations(src, mut m)?
+    let display = if cli { path.clone() } else { "main" }
+    let c = check_body(m, body, display, cli, warn, false)?
+    c.diagnostics.output.clone()
+}
+
+fn new_module() -> Module {
+    let m = Module { aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(), values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>() }
     m.bases.insert("object", "")
     m.bases.insert("int", "object")
     m.bases.insert("str", "object")
     m.bases.insert("float", "object")
     m.bases.insert("bool", "int")
     m.functions.insert("object", Signature { params: [], result: "object" })
-    let body = declarations(src, mut m)?
+    m
+}
+
+priv fn check_body(move m: Module, move body: Vec<Statement>, path: str, cli: bool, warn: bool, noted: bool) -> Context fails { Unsupported } {
     let vars = Map.new<str, str>()
+    for name in m.values.keys_view() {
+        vars.insert(":$name", m.values.get(name) ?? { fail Unsupported {} })
+    }
     let required = Set.new<str>()
-    for scope in m.functions.keys_view() {
+    let scopes = m.functions.keys()
+    for scope in scopes {
+        if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        sig.result = m.resolve_name(sig.result)
         require(m.known(sig.result))?
-        if sig.result != "*" && sig.result != "None" && scope != "object" {
+        if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
+        }
+        for param in mut sig.params {
+            param.typ = m.resolve_name(param.typ)
         }
         for p in sig.params {
             require(m.known(p.typ))?
             vars.insert("$scope:${p.name}", p.typ.clone())
         }
+        m.functions.insert(scope.clone(), move sig)
     }
     let parts = path.split("/")
     let file = parts[parts.len() - 1].clone()
     let module_name = if cli { file[0..file.len() - 3].clone() } else { "__main__" }
-    let diagnostics = Diagnostics { path: path.clone(), module_name, cli }
+    let diagnostics = Diagnostics { path: path.clone(), module_name, cli, noted }
     let c = Context { module: m, vars, diagnostics, warn }
     let ended = Set.new<str>()
     for stmt in move body {
@@ -67,6 +96,15 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
         if !c.scope.is_empty() && l.peek() != "pass" {
             let signature = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             require(signature.result != "*")?
+        }
+        if l.peek() == "import" || l.peek() == "from" {
+            require(c.module.resolved)?
+            let names = c.module.missing.get(l.row) ?? Vec.new<str>()
+            names.reverse()
+            for name in names {
+                c.diagnostics.missing_import(l.row, name)
+            }
+            continue
         }
         if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
@@ -81,8 +119,8 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
             } else {
                 let v = expression(mut l, mut c, 0)?
                 if !c.module.subtype(v.typ, sig.result) {
-                    let got = c.diagnostics.display(v.typ)
-                    let want = c.diagnostics.display(sig.result)
+                    let got = c.diagnostics.contrast(v.typ, sig.result)
+                    let want = c.diagnostics.contrast(sig.result, v.typ)
                     c.diagnostics.error(l.row, v.col, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
                 } else if c.warn && (v.typ == "*" || (c.module.dynamic && v.typ == "Any")) {
                     if sig.result != "object" && sig.result != "*" && sig.result != "Any" {
@@ -91,7 +129,7 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
                     }
                 }
             }
-        } else if l.tokens.len() > 1 && l.tokens[1].value == "(" {
+        } else if is_call(l) {
             require(l.annotation.is_empty())?
             let _ = expression(mut l, mut c, 0)?
         } else {
@@ -100,5 +138,14 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> str fails { 
         require(l.pos == l.tokens.len())?
     }
     require(required.len() == 0)?
-    c.diagnostics.output.clone()
+    c
+}
+
+fn is_call(l: Line) -> bool {
+    let i: u64 = 1
+    loop {
+        if i >= l.tokens.len() { return false }
+        if l.tokens[i].value != "." { return l.tokens[i].value == "(" }
+        i = i + 2
+    }
 }

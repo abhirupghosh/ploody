@@ -1,0 +1,82 @@
+namespace checker
+
+struct Diagnostic { row: u64, col: u64, msg: str, code: str = "" }
+struct Diagnostics {
+    path: str, module_name: str, cli: bool,
+    ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
+    entries: Vec<Diagnostic>, has_errors: bool = false
+}
+fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic) {
+    // Nested expressions finish first. Keep source order and break ties by emission.
+    let i = d.entries.len()
+    d.entries.push(move item)
+    loop {
+        if i == 0 || d.entries[i - 1].row < d.entries[i].row { break }
+        if d.entries[i - 1].row == d.entries[i].row && d.entries[i - 1].col <= d.entries[i].col { break }
+        d.entries.swap(i - 1, i)
+        i = i - 1
+    }
+}
+fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
+    let ignore = d.ignores.get(row) ?? ""
+    ignore == "*" || ignore.contains(",$code,")
+}
+fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
+    d.range_error(row, col, row, msg, code)
+}
+fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str) {
+    if code != "syntax" {
+        for i in row..end_row + 1 {
+            if d.ignored(i, code) { return }
+        }
+    }
+    d.has_errors = true
+    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() })
+    if code != "syntax" && d.ignores.contains(row) {
+        d.add(Diagnostic { row, col, msg: "Error code \"$code\" not covered by \"type: ignore\" comment" })
+    }
+}
+fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {
+    if d.ignored(row, "import-not-found") { return }
+    d.error(row, 1, "Cannot find implementation or library stub for module named \"$name\"", "import-not-found")
+    d.missing = true
+}
+fn Diagnostics.private_access(mut d: Diagnostics, row: u64, col: u64, owner: str, member: str) {
+    d.error(row, col, "Module \"$owner\" does not explicitly export attribute \"$member\"", "attr-defined")
+}
+fn Diagnostics.render(d: Diagnostics) -> str {
+    let output = ""
+    let help = d.show_help
+    for item in d.entries {
+        let level = if item.code.is_empty() { "note" } else { "error" }
+        let loc = if d.cli { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
+        output.push("$loc: $level: ${item.msg}")
+        if d.cli {
+            if !item.code.is_empty() { output.push("  [${item.code}]") }
+        }
+        output.push("\n")
+        if help && item.code == "import-not-found" {
+            output.push("$loc: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n")
+            help = false
+        }
+    }
+    output
+}
+fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ.contains(":") { return typ.split(":")[1].clone() }
+    if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
+        return "${d.module_name}.$typ"
+    }
+    typ.clone()
+}
+
+fn Diagnostics.contrast(d: Diagnostics, typ: str, other: str) -> str {
+    let display = d.display(typ)
+    if display != d.display(other) { return display }
+    if typ.contains(":") { return typ.replace(":", ".") }
+    "${d.module_name}.$typ"
+}
+
+fn new_diagnostics(path: str, module_name: str, cli: bool) -> Diagnostics {
+    Diagnostics { path: path.clone(), module_name: module_name.clone(), cli, entries: [], ignores: Map.new<u64, str>() }
+}

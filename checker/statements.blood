@@ -70,35 +70,6 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     c.vars.insert(key.clone(), move binding)
 }
 
-fn new_diagnostics(path: str, module_name: str, cli: bool) -> Diagnostics {
-    Diagnostics { path: path.clone(), module_name: module_name.clone(), cli, entries: [], ignores: Map.new<u64, str>() }
-}
-
-priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {
-    let m = new_module()
-    let display = if cli { path.clone() } else { "main" }
-    let module_name = if cli { path[0..path.len() - 3].clone() } else { "__main__" }
-    let diagnostics = new_diagnostics(display, module_name, cli)
-    let body = declarations(src, mut m, mut diagnostics)?
-    let c = check_body(m, body, diagnostics, warn)?
-    c.diagnostics.clone()
-}
-
-fn new_module() -> Module {
-    let m = Module {
-        hidden: Set.new<str>(), private_members: Map.new<str, str>(),
-        imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
-        values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
-    }
-    m.bases.insert("object", "")
-    m.bases.insert("int", "object")
-    m.bases.insert("str", "object")
-    m.bases.insert("float", "object")
-    m.bases.insert("bool", "int")
-    m.functions.insert("object", Signature { params: [], result: "object" })
-    m
-}
-
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }

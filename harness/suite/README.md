@@ -12,16 +12,16 @@ matching a clean or empty file is much weaker evidence than finding an error.
 Blood 0.0.23 generic release, Clang 18.1.8, Ubuntu 22.04 x86-64,
 case-sensitive filesystem. The [combined checker 565710b](https://github.com/abhirupghosh/ploody/commit/565710bc13cef73b9cd28698b57e762dd9398258) was built and scored separately with identical inputs and settings.
 
-| Native fixture result | Main | Combined |
-| --- | ---: | ---: |
-| Exact / all | 62/8,022 (0.77%) | 103/8,022 (1.28%) |
-| Executed / all | 5,264/8,022 (65.62%) | 5,264/8,022 (65.62%) |
-| Exact with errors / notes only / empty | 48 / 0 / 14 | 74 / 7 / 22 |
-| Supported but mismatched | 4 | 19 |
-| Explicitly unsupported | 5,198 | 5,142 |
-| Unadapted | 2,727 | 2,727 |
-| Upstream skip / xfail | 24 / 7 | 24 / 7 |
-| Crash / timeout / oracle failure / xpass | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Native fixture result | Main | Combined | Revised |
+| --- | ---: | ---: | ---: |
+| Exact / all | 62/8,022 (0.77%) | 103/8,022 (1.28%) | 114/8,022 (1.42%) |
+| Executed / all | 5,264/8,022 (65.62%) | 5,264/8,022 (65.62%) | 5,264/8,022 (65.62%) |
+| Exact with errors / notes only / empty | 48 / 0 / 14 | 74 / 7 / 22 | 82 / 8 / 24 |
+| Supported but mismatched | 4 | 19 | 0 |
+| Explicitly unsupported | 5,198 | 5,142 | 5,150 |
+| Unadapted | 2,727 | 2,727 | 2,727 |
+| Upstream skip / xfail | 24 / 7 | 24 / 7 | 24 / 7 |
+| Crash / timeout / oracle failure / xpass | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
 
 **Six combined results returned success despite upstream errors**: four
 re-export cases, an invalid `__all__` declaration and a private qualified
@@ -29,6 +29,8 @@ reference. Five others reported errors where upstream had none; eight
 returned errors with different diagnostics. Main's four mismatches were
 all extra errors. Of previously unsupported cases, 38 became exact and
 18 became mismatches. Three previous mismatches became exact.
+
+The [revised checker f3c7c17](https://github.com/abhirupghosh/ploody/commit/f3c7c170dbc9f0565b1d3baada9802f381de4337) changed only those 19 mismatches: 11 now match and eight explicitly return unsupported. Neither candidate lost any earlier exact matches. Zero remaining mismatches does not mean full support.
 
 Both oracle runs passed 7,991 tests. The adapter excluded 2,159 cases
 for options, 447 for incremental/cache requirements, 57 for external
@@ -38,6 +40,7 @@ are successes. These are output matches, not proof of internal equivalence.
 
 [Main totals by test file](baseline/summary.json) ·
 [Main evidence](baseline/nodes.json.gz) · [Combined totals](combined/summary.json) · [Combined evidence](combined/nodes.json.gz)
+· [Revised totals](revised/summary.json) · [Revised evidence](revised/nodes.json.gz)
 · [Upstream license](../MYPY-LICENSE)
 
 The existing 27/46 basic result is separate: **both** the unit fixture and
@@ -65,6 +68,9 @@ python3.12 "$s/audit.py" "$s/baseline" --binary ../ploody-baseline/check
 git worktree add --detach ../ploody-combined 565710bc13cef73b9cd28698b57e762dd9398258
 make -C ../ploody-combined test
 python3.12 "$s/audit.py" "$s/combined" --binary ../ploody-combined/check
+git worktree add --detach ../ploody-revised f3c7c170dbc9f0565b1d3baada9802f381de4337
+make -C ../ploody-revised test
+python3.12 "$s/audit.py" "$s/revised" --binary ../ploody-revised/check
 ```
 
 The archive is gzipped JSON. `rows` maps complete pytest IDs to outcomes.

@@ -167,11 +167,12 @@ class Adapter(unittest.TestCase):
 class Baseline(unittest.TestCase):
     def test_audit(self):
         before = self.check_archive(ROOT / "baseline")
-        after = self.check_archive(ROOT / "combined")
-        # The candidate must see identical inputs and expectations, including failures.
-        for node, row in before.items():
-            for key in ("expected", "inputs", "flags", "upstream", "sanitized"):
-                self.assertEqual(row.get(key), after[node].get(key), node)
+        for candidate in ("combined", "revised"):
+            after = self.check_archive(ROOT / candidate)
+            # Compare inputs and expectations even for failed invocations.
+            for node, row in before.items():
+                for key in ("expected", "inputs", "flags", "upstream", "sanitized"):
+                    self.assertEqual(row.get(key), after[node].get(key), node)
 
     def check_archive(self, base):
         summary = json.loads((base / "summary.json").read_bytes())

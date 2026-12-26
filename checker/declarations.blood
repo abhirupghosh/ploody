@@ -1,6 +1,9 @@
 namespace checker
 
-struct Block { indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false }
+struct Block {
+    indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
+    ordered: bool = false, allows_else: bool = false
+}
 
 priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let from = l.accept("from")
@@ -211,9 +214,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 stack[stack.len() - 1].indent = l.indent
                 pending = false
             }
+            let allows_else = false
             loop {
                 if l.indent >= stack[stack.len() - 1].indent { break }
-                let _ = stack.pop() ?? { fail Unsupported {} }
+                let closed = stack.pop() ?? { fail Unsupported {} }
+                allows_else = closed.allows_else
             }
             let context = stack[stack.len() - 1].clone()
             require(l.indent == context.indent)?
@@ -227,6 +232,20 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 continue
             }
             allow_future = false
+            if context.ordered {
+                require(head == "pass" || identifier(head))?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
+                continue
+            }
+            if head == "else" {
+                require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
+                let child = context.clone()
+                child.conditional = true
+                child.ordered = true
+                stack.push(move child)
+                pending = true
+                continue
+            }
             if root && head == "__all__" && l.tokens.len() >= 3 && l.tokens[1].value == "=" &&
                 (l.tokens[2].value == "(" || l.tokens[2].value == "[") {
                 static_exports(mut l, mut m)?
@@ -267,9 +286,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     // Keep non-narrowing conditions as expressions for the checking pass.
                     let start = l.pos
                     if head == "if" {
-                        let callee = l.name()?
+                        let callee = l.peek()
                         let binding = m.aliases.get(callee) ?? ""
                         if root && (binding == "@TYPE_CHECKING" || binding == "@typing") {
+                            let _ = l.take()?
                             if binding == "@typing" { require(l.accept(".") && l.accept("TYPE_CHECKING"))? }
                             require(l.accept(":") && l.peek().is_empty())?
                             child.imports_only = true
@@ -278,11 +298,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             pending = true
                             continue
                         }
-                        require(callee == "int" || callee == "bool" || callee == "str" || callee == "float")?
-                        require(l.accept("(") && l.accept(")"))?
+                        let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
+                        if !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require(!context.scope.is_empty() && !context.conditional && !m.stub)?
+                            require(l.tokens.len() > 2 && l.tokens[l.tokens.len() - 1].value == ":")?
+                            child.ordered = true
+                            child.allows_else = true
+                            l.pos = l.tokens.len() - 1
+                        }
                     } else { require(l.accept("1"))? }
                     let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
-                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true })
+                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true, ordered: child.ordered })
                     child.conditional = true
                 }
                 require(l.accept(":"))?

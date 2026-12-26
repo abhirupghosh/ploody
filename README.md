@@ -85,7 +85,7 @@ result: dict[str, int] = scores([1], labels={"red": 2})
 ```
 
 Literals without a matching container context (including unknown keywords),
-standalone generic variable declarations, mutable defaults, nested containers,
+standalone generic variable declarations in implementations, mutable defaults, nested containers,
 comprehensions, unpacking, indexing and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -273,6 +273,13 @@ instead of emitting the diagnostics from a partially parsed file.
 A decimal argument may have one unary sign, as in `start(-1)`.
 Arithmetic, signed defaults and signed container items remain unsupported.
 
+Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
+(`bool`, `int`, `float`) and string pairs. Mixing strings and numbers is
+an operator error. Checked functions can use such a comparison in an
+indented `if` with an optional `else`. Both suites are checked in source
+order and accept calls and `pass` only. Assignments, early exits, nesting,
+`elif` and compound conditions need flow analysis and remain unsupported.
+
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float` and `str` operands.
 Both operands and the optional message use the ordinary expression checker,
@@ -308,7 +315,7 @@ It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for user-defined generics, overloaded
 calls, most methods, plugins, caches or arbitrary Python.
 
-### Local imports
+### Import roots
 
 The checker follows top-level imports using each explicit file’s directory
 in command-line order, walking up through regular packages with `__init__.py` or
@@ -317,6 +324,34 @@ initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
+
+For a src layout, pass repeatable directories **before** the input files:
+
+```sh
+./check --cli --source-root src --dependency-root path/to/stubs tests/client.py
+```
+
+Inferred file roots come first, then source roots, then dependency roots,
+in order within each group. The first regular top-level package wins; split
+packages are unsupported. These flags don't enumerate files or change fixture
+mode. Every imported source goes through normal body checking. External
+directories accept supported `.pyi` interfaces or regular packages with a
+top-level `py.typed` marker for `.py` files. An unmarked implementation
+stops the check (unsupported, not mypy's `import-untyped` diagnostic).
+
+External stubs use the **same parser and checks** as local stubs, including
+simple functions, classes and module-level flat container annotations without
+initializers. There is no partial extraction from complex stubs. For example,
+with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
+`ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
+unsupported (version conditionals, decorators and advanced annotations).
+The checker doesn't interpret distribution metadata or typeshed version
+ranges; supply roots appropriate for the target. No stubs are bundled.
+Run the real-interface tests and compare diagnostics with mypy separately:
+
+```sh
+PLOODY_COMPARE_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_roots.py
+```
 
 Parameter names survive aliases and re-exports. For example, changing
 `def send(data: str, /, *, width: int = 4) -> None: pass` to use `thickness`
@@ -345,7 +380,7 @@ without a static list or tuple, and wildcard imports of module objects are
 unsupported. Missing direct imports with possible spelling hints may also
 return unsupported.
 
-This is a local, acyclic subset: no site-packages, namespace packages or
+This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
 full stub export rules. Missing simple modules produce
 `import-not-found` and a single help note. A dotted import with an unresolved
 parent, an unmodeled standard library import, or a dependency available only

@@ -1,6 +1,6 @@
 namespace checker
 
-struct Value { typ: str, row: u64, col: u64, end_row: u64, literal: str = "", void_call: bool = false }
+struct Value { typ: str, row: u64, col: u64, end_row: u64, literal: str = "", void_call: bool = false, ordered: bool = false }
 
 // A builtin whose type we cannot model is not an undefined name.
 fn builtin_name(name: str) -> bool {
@@ -339,6 +339,10 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     binding.current.clone()
 }
 
+priv fn orderable(t: str) -> bool {
+    t == "int" || t == "bool" || t == "float" || t == "str"
+}
+
 priv fn field_name(mut c: Context, name: str, row: u64, col: u64, mut seen: Map<str, str>) -> str fails { Unsupported } {
     let key = "$row:$name"
     let typ = seen.get(key) ?? {
@@ -376,6 +380,22 @@ priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsup
 }
 
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let left = primary(mut l, mut c, depth, revealing)?
+    let op = l.peek()
+    if op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
+    let _ = l.take()?
+    let right = primary(mut l, mut c, depth, revealing)?
+    require(orderable(left.typ) && orderable(right.typ))?
+    let typ = "bool"
+    if (left.typ == "str") != (right.typ == "str") {
+        let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+        typ = "<error>"
+    }
+    Value { typ, row: left.row, col: left.col, end_row: right.end_row, ordered: true }
+}
+
+priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row

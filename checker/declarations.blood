@@ -1,26 +1,6 @@
 namespace checker
 
-struct Param { name: str, typ: str, comment_row: u64 = 0 }
-struct Signature { params: Vec<Param>, result: str }
-struct Module {
-    bases: Map<str, str>, functions: Map<str, Signature>,
-    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
-    hidden: Set<str>, private_members: Map<str, str>,
-    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
-}
-struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
 struct Block { indent: u64, owner: str, scope: str, conditional: bool }
-
-fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
-    let col = comment.column()?
-    let typ = comment.type_name()?
-    if comment.accept("+") {
-        let _ = comment.type_name()?
-        d.error(comment.row, col, "Invalid type comment or annotation", "valid-type")
-        return "*"
-    }
-    typ
-}
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
     let comment = Line { row: l.row, indent: 0, tokens: [] }
@@ -193,21 +173,4 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
     if m.typing { require(!m.bases.contains("typing") && !m.functions.contains("typing"))? }
     body
-}
-
-fn Module.is_dynamic(m: Module, t: str) -> bool {
-    t == "*" || (m.dynamic && t == "Any")
-}
-fn Module.known(m: Module, t: str) -> bool {
-    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
-}
-fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
-    if actual == "<error>" || expected == "<error>" { return true }
-    if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
-    let t = actual.clone()
-    loop {
-        if t == expected || (t == "int" && expected == "float") { return true }
-        if t.is_empty() { return false }
-        t = m.bases.get(t) ?? ""
-    }
 }

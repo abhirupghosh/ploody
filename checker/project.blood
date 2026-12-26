@@ -7,11 +7,6 @@ struct Project {
     has_errors: bool = false, output: str = ""
 }
 
-struct Exports {
-    id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
-    functions: Map<str, Signature>, values: Map<str, str>
-}
-
 fn exists(path: str) -> bool needs { std.sys.Fs } fails { Unsupported } {
     std.sys.Fs.exists(path) ?? { fail Unsupported {} }
 }
@@ -23,20 +18,6 @@ fn locate(root: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported 
         if exists(path)? { return path }
     }
     ""
-}
-
-fn dotted(parent: str, child: str) -> str {
-    if parent.is_empty() { return child.clone() }
-    "$parent.$child"
-}
-
-fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
-    let name = first.clone()
-    loop {
-        if !l.accept(".") { break }
-        name = dotted(name, l.name()?)
-    }
-    name
 }
 
 fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported } {

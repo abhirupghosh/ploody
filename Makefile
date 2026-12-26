@@ -2,7 +2,7 @@ BLOOD := $(CURDIR)/.tools/blood
 export BLOOD_CPU := generic
 PYTHON ?= python3.12
 
-.PHONY: demo build test challenge
+.PHONY: demo build test boundaries challenge
 
 demo: build
 	@./smoke.sh
@@ -19,7 +19,11 @@ $(BLOOD):
 build: $(BLOOD)
 	cd checker && "$(BLOOD)" build --release -o ../check
 
-test: build
+boundaries: $(BLOOD)
+	$(PYTHON) harness/boundaries.py "$(BLOOD)"
+	$(PYTHON) harness/test_boundaries.py
+
+test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	./smoke.sh
 	$(PYTHON) harness/reveals.py ./check

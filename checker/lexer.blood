@@ -185,3 +185,30 @@ fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     require(identifier(t) || t == "None")?
     t
 }
+
+fn dotted(parent: str, child: str) -> str {
+    if parent.is_empty() { return child.clone() }
+    "$parent.$child"
+}
+
+fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
+    let name = first.clone()
+    loop {
+        if !l.accept(".") { break }
+        name = dotted(name, l.name()?)
+    }
+    name
+}
+
+struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
+
+fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
+    let col = comment.column()?
+    let typ = comment.type_name()?
+    if comment.accept("+") {
+        let _ = comment.type_name()?
+        d.error(comment.row, col, "Invalid type comment or annotation", "valid-type")
+        return "*"
+    }
+    typ
+}

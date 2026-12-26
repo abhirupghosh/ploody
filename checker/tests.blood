@@ -153,3 +153,13 @@ test "module exports require a string sequence" {
     assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
 }
+
+priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {
+    let m = new_module()
+    let display = if cli { path.clone() } else { "main" }
+    let module_name = if cli { path[0..path.len() - 3].clone() } else { "__main__" }
+    let diagnostics = new_diagnostics(display, module_name, cli)
+    let body = declarations(src, mut m, mut diagnostics)?
+    let c = check_body(m, body, diagnostics, warn)?
+    c.diagnostics.clone()
+}

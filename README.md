@@ -30,6 +30,32 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## Changing the checker
+
+Run **`make boundaries`** before handing off a change (also in `make test`).
+All checker files share a Blood namespace. An unqualified call or a method on
+another file's type can introduce a dependency without an import.
+
+- Put CLI handling in `main` and orchestration in `project`. Only project
+  combines import bindings, declarations and statement checking in production.
+- Keep those passes independent. Statements can delegate to expressions;
+  expressions must not reach back into statements. Keep the stdlib list a leaf.
+- Share syntax in `lexer`, types and checking state in `model`, reporting in
+  `diagnostics` and failure handling in `support`. Shared files cannot reach passes.
+- Register a new file in both tables in [the verifier](harness/boundaries.py).
+  `API` assigns cross-file symbols to their defining files, including methods.
+  `ALLOWED` names direct dependencies. Keep helpers local by default; don't
+  widen the policy just to silence a failure.
+
+The gate checks all paths in the allowed file graph for cycles, entrypoint
+dependencies and forbidden feature reachability. Every cross-file reference
+reported by Blood's `map --outline --all` and `show --callers --kind all`
+must use an allowed edge and an API symbol. Thus the reported graph inherits
+the policy's path restrictions. This verifies a finite graph, not the
+compiler's completeness, individual field access, external packages, runtime
+data flow or Python type soundness. The API is a repository rule, not Blood
+visibility. Negative tests mutate temporary checker copies.
+
 ## First contributor challenge: 5 → 1 → 5
 
 Run **`make challenge`** with [uv](https://docs.astral.sh/uv/) and network

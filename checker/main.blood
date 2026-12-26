@@ -1,11 +1,5 @@
 namespace checker
 
-@derive(Copy)
-struct Unsupported {}
-fn require(ok: bool) fails { Unsupported } {
-    if !ok { fail Unsupported {} }
-}
-
 fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     require(args.len() >= 2)?
     let cli = args[0] == "--cli"

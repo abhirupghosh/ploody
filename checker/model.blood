@@ -1,0 +1,54 @@
+namespace checker
+
+struct Param { name: str, typ: str, comment_row: u64 = 0 }
+struct Signature { params: Vec<Param>, result: str }
+struct Module {
+    bases: Map<str, str>, functions: Map<str, Signature>,
+    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    hidden: Set<str>, private_members: Map<str, str>,
+    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
+}
+
+fn new_module() -> Module {
+    let m = Module {
+        hidden: Set.new<str>(), private_members: Map.new<str, str>(),
+        imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
+        values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
+    }
+    m.bases.insert("object", "")
+    m.bases.insert("int", "object")
+    m.bases.insert("str", "object")
+    m.bases.insert("float", "object")
+    m.bases.insert("bool", "int")
+    m.functions.insert("object", Signature { params: [], result: "object" })
+    m
+}
+
+fn Module.is_dynamic(m: Module, t: str) -> bool {
+    t == "*" || (m.dynamic && t == "Any")
+}
+fn Module.known(m: Module, t: str) -> bool {
+    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
+}
+fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
+    if actual == "<error>" || expected == "<error>" { return true }
+    if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    let t = actual.clone()
+    loop {
+        if t == expected || (t == "int" && expected == "float") { return true }
+        if t.is_empty() { return false }
+        t = m.bases.get(t) ?? ""
+    }
+}
+
+fn Module.resolve_name(m: Module, name: str) -> str {
+    let parts = name.split(".")
+    if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
+    m.aliases.get(name) ?? name.clone()
+}
+
+struct Binding { declared: str, current: str, optional: bool = false, discard: bool = false }
+struct Context {
+    module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
+    assignments: Set<str>, scope: str = "", warn: bool
+}

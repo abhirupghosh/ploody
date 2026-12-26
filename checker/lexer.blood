@@ -85,9 +85,11 @@ fn scan_doc(s: str, start: u64, row: u64, mut line: Line) -> u64 fails { Unsuppo
         }
         if s.byte(i) == 92 {
             i = i + 1
-            require(i < s.len() && (s.byte(i) == 92 || s.byte(i) == 39 || s.byte(i) == 34))?
+            if i >= s.len() || (s.byte(i) != 92 && s.byte(i) != 39 && s.byte(i) != 34) {
+                fail Unsupported { reason: "unsupported docstring escape", row, col: i }
+            }
         }
-        require(s.byte(i) != 0)?
+        if s.byte(i) == 0 { fail Unsupported { reason: "null byte", row, col: i + 1 } }
         i = i + 1
     }
     line.tokens[0].value.push(s[start..i])
@@ -111,13 +113,21 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         }
         if b == 35 {
             let comment = s[i + 1..s.len()].trim()
-            if comment.starts_with("type:") { type_comment(comment, row, mut line, mut d)? }
-            require(!comment.starts_with("mypy:") && !comment.contains("coding:"))?
+            if comment.starts_with("type:") {
+                type_comment(comment, row, mut line, mut d) ?? { fail Unsupported { reason: "unsupported type comment", row, col: i + 1 } }
+            }
+            if comment.starts_with("mypy:") || comment.contains("coding:") {
+                fail Unsupported { reason: "unsupported directive", row, col: i + 1 }
+            }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) { fail Unsupported {} }
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) {
+            fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
+        }
         if b == 92 {
-            require(i + 1 == s.len() && !line.tokens.is_empty())?
+            if i + 1 != s.len() || line.tokens.is_empty() {
+                fail Unsupported { reason: "unsupported line continuation", row, col: i + 1 }
+            }
             return true
         }
         if line.tokens.is_empty() { line.indent = i }
@@ -142,14 +152,16 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             }
         } else if b == 39 || b == 34 {
             if triple_at(s, start, b) {
-                require(line.tokens.is_empty())?
+                if !line.tokens.is_empty() { fail Unsupported { reason: "embedded triple-quoted string", row, col: start + 1 } }
                 line.doc_quote = b
                 line.tokens.push(Token { value: s[start..start + 3].clone(), row, col: start + 1, end_row: row, end_col: start + 4 })
                 i = scan_doc(s, start + 3, row, mut line)?
                 continue
             }
             loop {
-                require(i < s.len() && s.byte(i) != 0 && s.byte(i) != 92)?
+                if i >= s.len() || s.byte(i) == 0 || s.byte(i) == 92 {
+                    fail Unsupported { reason: "unterminated string or unsupported escape", row, col: i + 1 }
+                }
                 if s.byte(i) == b { break }
                 i = i + 1
             }
@@ -159,18 +171,28 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
-            require(b < 128 && "()[]{}:,=+.*/".contains(s[start..i]))?
+            if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
+            if !"()[]{}:,=+.*/".contains(s[start..i]) {
+                if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
+                fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
+            }
         }
         if b == 40 { line.closers.push(41) }
         else if b == 91 { line.closers.push(93) }
         else if b == 123 { line.closers.push(125) }
         else if b == 41 || b == 93 || b == 125 {
-            let expected = line.closers.pop() ?? { fail Unsupported {} }
-            require(b == expected)?
+            let expected = line.closers.pop() ?? { fail Unsupported { reason: "unmatched delimiter", row, col: i } }
+            if b != expected { fail Unsupported { reason: "mismatched delimiter", row, col: i } }
         }
         line.tokens.push(Token { value: s[start..i].clone(), row, col: start + 1, end_row: row, end_col: i + 1 })
     }
     line.doc_quote != 0 || !line.closers.is_empty()
+}
+
+// Detached comment text has no source-relative columns.
+fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Unsupported } {
+    let more = scan(text, comment.row, mut comment, mut d) ?? { fail Unsupported { reason: "unsupported type comment" } }
+    if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
 fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
@@ -191,8 +213,16 @@ fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported 
         }
         l = Line { row: row + 1, indent: 0, tokens: [] }
     }
-    require(l.tokens.is_empty())?
+    if !l.tokens.is_empty() {
+        fail Unsupported { reason: "unfinished logical line", row: l.tokens[0].row, col: l.tokens[0].col }
+    }
     lines
+}
+
+// Use the current physical token, or the construct start after consuming the line.
+fn Line.problem(l: Line, e: Unsupported, reason: str) -> Unsupported {
+    let i: u64 = if l.pos < l.tokens.len() { l.pos } else { 0 }
+    e.context(reason, l.tokens[i].row, l.tokens[i].col)
 }
 
 fn Line.peek(l: Line) -> str {
@@ -215,9 +245,8 @@ fn Line.take(mut l: Line) -> str fails { Unsupported } {
     value
 }
 fn Line.name(mut l: Line) -> str fails { Unsupported } {
-    let n = l.take()?
-    require(identifier(n))?
-    n
+    if !identifier(l.peek()) { fail Unsupported { reason: "expected identifier" } }
+    l.take()?
 }
 fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?

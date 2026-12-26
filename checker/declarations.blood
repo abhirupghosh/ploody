@@ -4,7 +4,7 @@ struct Block { indent: u64, owner: str, scope: str, conditional: bool }
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
     let comment = Line { row: l.row, indent: 0, tokens: [] }
-    require(!scan(l.annotation, l.row, mut comment, mut d)?)?
+    scan_annotation(l.annotation, mut comment, mut d)?
     let col = l.tokens[0].col
     if !comment.accept("(") {
         let _ = comment.type_name()?
@@ -108,7 +108,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
         result = signature_comment(l, mut params, mut d)?
     }
     require(!method || result == "*" || result == "None")?
-    m.functions.insert(key.clone(), Signature { params, result })
+    m.functions.insert(key.clone(), Signature { params, result, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
 
@@ -118,7 +118,7 @@ priv fn future_annotations(mut l: Line, mut m: Module) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("from") && l.accept("__future__") && l.accept("import"))?
     let grouped = l.accept("(")
     loop {
-        require(l.accept("annotations"))?
+        if !l.accept("annotations") { fail Unsupported { reason: "only future annotations are supported" } }
         let alias = if l.accept("as") { l.name()? } else { "annotations" }
         require(!m.bases.contains(alias))?
         m.aliases.insert(alias.clone(), "@future")
@@ -160,105 +160,111 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
-        let suite_start = first_line || pending
-        first_line = false
-        if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
-            require(allow_future && l.indent == 0)?
-            future_annotations(mut l, mut m)?
-            continue
-        }
-        if pending {
-            require(l.indent > stack[stack.len() - 2].indent)?
-            stack[stack.len() - 1].indent = l.indent
-            pending = false
-        }
-        loop {
-            if l.indent >= stack[stack.len() - 1].indent { break }
-            let _ = stack.pop() ?? { fail Unsupported {} }
-        }
-        let context = stack[stack.len() - 1].clone()
-        require(l.indent == context.indent)?
-        let root = stack.len() == 1
-        let in_class = context.scope.is_empty() && !context.owner.is_empty()
-        let head = l.peek()
-        if suite_start && !context.conditional && quoted(head) {
-            require(l.annotation.is_empty())?
-            for token in l.tokens { require(quoted(token.value))? }
-            continue
-        }
-        allow_future = false
-        if root && head == "__all__" && l.tokens.len() >= 3 && l.tokens[1].value == "=" &&
-            (l.tokens[2].value == "(" || l.tokens[2].value == "[") {
-            static_exports(mut l, mut m)?
-            continue
-        }
-        if head == "class" || head == "def" || head == "if" || head == "while" {
-            require(head == "def" || l.annotation.is_empty())?
-            let _ = l.take()?
-            let child = context.clone()
-            if head == "class" {
-                require(root)?
-                let name = l.name()?
-                require(!m.bases.contains(name) && !m.functions.contains(name))?
-                let base = "object"
-                if l.accept("(") && !l.accept(")") {
-                    let first = l.name()?
-                    base = l.qualified(first)?
-                    require(l.accept(")"))?
-                    if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
-                    require(base != "int" && base != "bool" && base != "str" && base != "float")?
-                }
-                m.bases.insert(name.clone(), base.clone())
-                child.owner = name.clone()
-            } else if head == "def" {
-                require(root || in_class)?
-                child.scope = function(mut l, context.owner, mut m, mut d)?
-            } else {
-                require(!in_class)?
-                // Keep non-narrowing conditions as expressions for the checking pass.
-                let start = l.pos
-                if head == "if" {
-                    let callee = l.name()?
-                    require(callee == "int" || callee == "bool" || callee == "str" || callee == "float")?
-                    require(l.accept("(") && l.accept(")"))?
-                } else { require(l.accept("1"))? }
-                let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
-                body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true })
-                child.conditional = true
+        try {
+            let suite_start = first_line || pending
+            first_line = false
+            if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
+                require(allow_future && l.indent == 0)?
+                future_annotations(mut l, mut m)?
+                continue
             }
-            require(l.accept(":"))?
-            if l.pos == l.tokens.len() {
-                stack.push(move child)
-                pending = true
-            } else if head == "def" && l.peek() == "return" {
-                let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
-                body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
-            } else {
-                let empty = l.accept("pass") || (m.stub && l.accept("..."))
-                require(empty && l.pos == l.tokens.len())?
-                if head == "def" && !m.stub {
-                    let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
-                    require(sig.result == "*" || sig.result == "None")?
-                }
+            if pending {
+                require(l.indent > stack[stack.len() - 2].indent)?
+                stack[stack.len() - 1].indent = l.indent
+                pending = false
             }
-        } else if head == "import" || head == "from" {
-            require(root && l.annotation.is_empty())?
-            if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
-                if l.accept("from") {
-                    require(l.accept("typing") && l.accept("import") && l.accept("Any"))?
-                    m.dynamic = true
+            loop {
+                if l.indent >= stack[stack.len() - 1].indent { break }
+                let _ = stack.pop() ?? { fail Unsupported {} }
+            }
+            let context = stack[stack.len() - 1].clone()
+            require(l.indent == context.indent)?
+            let root = stack.len() == 1
+            let in_class = context.scope.is_empty() && !context.owner.is_empty()
+            let head = l.peek()
+            if suite_start && !context.conditional && quoted(head) {
+                require(l.annotation.is_empty())?
+                for token in l.tokens { require(quoted(token.value))? }
+                continue
+            }
+            allow_future = false
+            if root && head == "__all__" && l.tokens.len() >= 3 && l.tokens[1].value == "=" &&
+                (l.tokens[2].value == "(" || l.tokens[2].value == "[") {
+                static_exports(mut l, mut m)?
+                continue
+            }
+            if head == "class" || head == "def" || head == "if" || head == "while" {
+                require(head == "def" || l.annotation.is_empty())?
+                let _ = l.take()?
+                let child = context.clone()
+                if head == "class" {
+                    require(root)?
+                    let name = l.name()?
+                    require(!m.bases.contains(name) && !m.functions.contains(name))?
+                    let base = "object"
+                    if l.accept("(") && !l.accept(")") {
+                        let first = l.name()?
+                        base = l.qualified(first)?
+                        require(l.accept(")"))?
+                        if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
+                        require(base != "int" && base != "bool" && base != "str" && base != "float")?
+                    }
+                    m.bases.insert(name.clone(), base.clone())
+                    child.owner = name.clone()
+                } else if head == "def" {
+                    require(root || in_class)?
+                    child.scope = try { function(mut l, context.owner, mut m, mut d)? } catch {
+                        e => fail l.problem(e, "unsupported function signature")
+                    }
                 } else {
-                    require(l.accept("import") && l.accept("typing"))?
-                    m.typing = true
+                    require(!in_class)?
+                    // Keep non-narrowing conditions as expressions for the checking pass.
+                    let start = l.pos
+                    if head == "if" {
+                        let callee = l.name()?
+                        require(callee == "int" || callee == "bool" || callee == "str" || callee == "float")?
+                        require(l.accept("(") && l.accept(")"))?
+                    } else { require(l.accept("1"))? }
+                    let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
+                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true })
+                    child.conditional = true
                 }
-                require(l.pos == l.tokens.len())?
+                require(l.accept(":"))?
+                if l.pos == l.tokens.len() {
+                    stack.push(move child)
+                    pending = true
+                } else if head == "def" && l.peek() == "return" {
+                    let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
+                    body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
+                } else {
+                    let empty = l.accept("pass") || (m.stub && l.accept("..."))
+                    require(empty && l.pos == l.tokens.len())?
+                    if head == "def" && !m.stub {
+                        let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
+                        require(sig.result == "*" || sig.result == "None")?
+                    }
+                }
+            } else if head == "import" || head == "from" {
+                require(root && l.annotation.is_empty())?
+                if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                    if l.accept("from") {
+                        if !l.accept("typing") || !l.accept("import") || !l.accept("Any") {
+                            fail Unsupported { reason: "only typing.Any can be imported from typing" }
+                        }
+                        m.dynamic = true
+                    } else {
+                        require(l.accept("import") && l.accept("typing"))?
+                        m.typing = true
+                    }
+                    require(l.pos == l.tokens.len())?
+                } else {
+                    body.push(Statement { line: l, scope: "", conditional: false })
+                }
             } else {
-                body.push(Statement { line: l, scope: "", conditional: false })
+                require(!in_class || head == "pass")?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
             }
-        } else {
-            require(!in_class || head == "pass")?
-            body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
-        }
+        } catch { e => fail l.problem(e, "unsupported declaration") }
     }
     require(!pending)?
     if m.explicit {

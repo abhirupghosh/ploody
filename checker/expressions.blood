@@ -130,7 +130,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
     let constructor = c.module.bases.contains(target)
-    if name == "int" || name == "str" || name == "bool" || name == "float" { require(args.is_empty())? }
+    if name == "int" || name == "str" || name == "bool" || name == "float" {
+        if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
+    }
     let key = target.clone()
     if constructor {
         loop {
@@ -138,7 +140,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             key = c.module.bases.get(key) ?? { fail Unsupported {} }
         }
     }
-    let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+    let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
     let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
@@ -247,7 +249,9 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
 }
 
 fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
-    parse_value(mut l, mut c, depth, false)?
+    try { parse_value(mut l, mut c, depth, false)? } catch {
+        e => fail l.problem(e, "unsupported expression")
+    }
 }
 
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
@@ -334,7 +338,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
             }
             typ = binding.current.clone()
         }
-    } else { fail Unsupported {} }
+    } else { fail Unsupported { reason: "unsupported expression", row, col } }
     if l.accept("(") {
         require(l.accept(")") && typ != "*")?
         let display = c.diagnostics.display(typ)

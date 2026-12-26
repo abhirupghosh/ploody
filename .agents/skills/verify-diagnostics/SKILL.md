@@ -10,14 +10,16 @@ make build && python3.12 harness/test_diagnostics.py
 ```
 
 An agent must not mistake a partial check for a complete one. Any unsupported
-statement requires exit 3, exactly `UNSUPPORTED\n` on stderr and empty stdout.
+statement requires exit 3, exactly `UNSUPPORTED\n` on stderr by default and empty
+stdout. With `--explain-unsupported`, expect exactly one additional stderr line
+for the first failure, never a partial diagnostic.
 Otherwise expect `SUPPORTED\n`, all diagnostics in order and exit 1 for errors
 or 0 for notes alone.
 
 The test runs the native binary for all 39 nonempty sequences of up to three
 statements drawn from a reveal, a bad assignment and an unsupported call.
 It checks both single-file modes and repeats lengths two and three as separate
-CLI roots (114 runs). This exhausts that grammar, not all Python programs,
+CLI roots (114 runs per flag setting). This exhausts that grammar, not all Python programs,
 import graphs, I/O failures or longer sequences.
 
 Last checked against f3c7c17 under `checker/`:

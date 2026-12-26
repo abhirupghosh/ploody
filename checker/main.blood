@@ -1,6 +1,6 @@
 namespace checker
 
-fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
+fn run(args: Vec<str>, mut explain: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
     require(args.len() >= 2)?
     let cli = args[0] == "--cli"
     require(cli || args[0] == "--fixture")?
@@ -9,7 +9,10 @@ fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     let check_untyped = false
     loop {
         if i >= args.len() { fail Unsupported {} }
-        if args[i] == "--warn-return-any" {
+        if args[i] == "--explain-unsupported" {
+            explain = true
+            i = i + 1
+        } else if args[i] == "--warn-return-any" {
             warn = true
             i = i + 1
         } else if args[i] == "--check-untyped-defs" {
@@ -28,12 +31,26 @@ fn run(args: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     check_project(paths, cli, warn, check_untyped)?
 }
 
+fn explain_failure(e: Unsupported) needs { std.sys.Stdio } {
+    let reason = if e.reason.is_empty() { "invalid invocation" } else { e.reason.clone() }
+    let path = e.path.replace("\n", "\\n").replace("\r", "\\r")
+    if e.row != 0 {
+        std.sys.Stdio.eprintln("$path:${e.row}:${e.col}: $reason")
+    } else if !path.is_empty() {
+        std.sys.Stdio.eprintln("$path: $reason")
+    } else { std.sys.Stdio.eprintln(reason) }
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
-    let project = run(args) ?? {
-        std.sys.Stdio.eprintln("UNSUPPORTED")
-        std.sys.Process.exit(3)
-        return
+    let explain = false
+    let project = try { run(args, mut explain)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("UNSUPPORTED")
+            if explain { explain_failure(e) }
+            std.sys.Process.exit(3)
+            return
+        }
     }
     std.sys.Stdio.eprintln("SUPPORTED")
     std.sys.Stdio.write_out(project.output)?

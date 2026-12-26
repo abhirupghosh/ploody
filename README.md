@@ -156,6 +156,22 @@ Use --fixture instead of --cli for the unit fixture's main module/line-only form
 Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
 
+To investigate exit 3, add `--explain-unsupported` before the paths in either
+mode. For example, `./check --cli --explain-unsupported examples/unsupported.py`
+leaves stdout empty and prints these two lines to stderr:
+
+```text
+UNSUPPORTED
+examples/unsupported.py:1:22: unsupported function signature
+```
+
+The second line describes the first failure **in checker order**, not necessarily
+the earliest line: scanning precedes body checking, and imports can fail inside
+a dependency. Locations use the physical file, one-based row and one-based
+UTF-8 byte column of the token or enclosing construct. Unknown locations are
+omitted. The explanation is not a type diagnostic. Exit codes and supported
+results are unchanged; no partial diagnostics are published.
+
 For ordinary functions without a return annotation, a typed parameter is
 enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
 to check fully unannotated bodies too, including parameterless tests and

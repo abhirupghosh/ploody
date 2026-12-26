@@ -1,5 +1,33 @@
 namespace checker
 
+fn require_builtin(c: Context, name: str) fails { Unsupported } {
+    require(!c.module.aliases.contains(name))?
+    require(!c.assignments.contains(":$name") && !c.assignments.contains("${c.scope}:$name"))?
+    require(!c.vars.contains("${c.scope}:$name"))?
+}
+
+fn scalar_parameter(mut l: Line, c: Context) -> str fails { Unsupported } {
+    let t = l.take()?
+    require(" int str bool float object None ".contains(" $t "))?
+    require_builtin(c, t)?
+    t
+}
+
+fn container_annotation(mut l: Line, c: Context) -> str fails { Unsupported } {
+    let kind = l.name()?
+    require((kind == "list" || kind == "dict") && l.accept("["))?
+    require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
+    require_builtin(c, kind)?
+    let args = scalar_parameter(mut l, c)?
+    if kind == "dict" {
+        require(l.accept(","))?
+        let value = scalar_parameter(mut l, c)?
+        args.push(", $value")
+    }
+    require(l.accept("]") && l.peek() == "=")?
+    "$kind[$args]"
+}
+
 fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupported } {
     let parens = l.accept("(")
     let first = l.name()?
@@ -21,7 +49,10 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     if l.accept(":") {
         require(declared.is_empty())?
         type_col = l.column()?
-        declared = l.type_name()?
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
+            declared = container_annotation(mut l, c)?
+        } else { declared = l.type_name()? }
     }
     if !declared.is_empty() {
         if c.module.private_members.contains(declared) {
@@ -32,6 +63,11 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         binding = Binding { declared: declared.clone(), current: declared.clone() }
     }
     if l.accept("=") {
+        if container_type(binding.declared) {
+            container_literal(mut l, mut c, binding.declared)?
+            c.vars.insert(key.clone(), move binding)
+            return
+        }
         if c.module.stub && !declared.is_empty() && l.accept("...") {
             c.vars.insert(key.clone(), move binding)
             return

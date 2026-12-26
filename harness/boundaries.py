@@ -19,7 +19,7 @@ API = {
         "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan"
     ),
     "model": (
-        "Binding Context Module Param Signature new_module Module.is_dynamic "
+        "Binding Context Module Param Signature container_type new_module Module.is_dynamic "
         "Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",
@@ -28,7 +28,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "expression",
+    "expressions": "container_literal expression",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

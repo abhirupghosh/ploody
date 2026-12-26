@@ -33,7 +33,12 @@ fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64,
     d.has_errors = true
     d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() })
     if code != "syntax" && d.ignores.contains(row) {
-        d.add(Diagnostic { row, col, msg: "Error code \"$code\" not covered by \"type: ignore\" comment" })
+        // Several bad items on one line share one uncovered-code note.
+        let note = "Error code \"$code\" not covered by \"type: ignore\" comment"
+        for entry in d.entries {
+            if entry.row == row && entry.msg == note { return }
+        }
+        d.add(Diagnostic { row, col, msg: note })
     }
 }
 fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {

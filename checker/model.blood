@@ -27,11 +27,16 @@ fn new_module() -> Module {
     m
 }
 
+// Only flat, builtin-only specializations have a canonical bracketed name.
+fn container_type(t: str) -> bool {
+    t.starts_with("list[") || t.starts_with("dict[")
+}
+
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
-    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
+    m.is_dynamic(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }

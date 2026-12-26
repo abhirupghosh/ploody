@@ -34,6 +34,10 @@ fn container_type(t: str) -> bool {
     t.starts_with("list[") || t.starts_with("dict[")
 }
 
+fn container_args(t: str) -> Vec<str> {
+    t[5..t.len() - 1].clone().split(", ")
+}
+
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }

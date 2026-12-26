@@ -75,7 +75,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { l.type_name()? } else { "*" }
+            let typ = if l.accept(":") { l.annotation_type()? } else { "*" }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -102,7 +102,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
-    let result = if l.accept("->") { l.type_name()? } else { "*" }
+    let result = if l.accept("->") { l.annotation_type()? } else { "*" }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?

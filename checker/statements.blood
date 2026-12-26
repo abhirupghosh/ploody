@@ -6,26 +6,14 @@ fn require_builtin(c: Context, name: str) fails { Unsupported } {
     require(!c.vars.contains("${c.scope}:$name"))?
 }
 
-fn scalar_parameter(mut l: Line, c: Context) -> str fails { Unsupported } {
-    let t = l.take()?
-    require(" int str bool float object None ".contains(" $t "))?
-    require_builtin(c, t)?
-    t
-}
-
-fn container_annotation(mut l: Line, c: Context) -> str fails { Unsupported } {
-    let kind = l.name()?
-    require((kind == "list" || kind == "dict") && l.accept("["))?
+fn validate_container(c: Context, typ: str) fails { Unsupported } {
+    if !container_type(typ) { return }
+    let kind = typ[0..4].clone()
     require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
     require_builtin(c, kind)?
-    let args = scalar_parameter(mut l, c)?
-    if kind == "dict" {
-        require(l.accept(","))?
-        let value = scalar_parameter(mut l, c)?
-        args.push(", $value")
+    for arg in container_args(typ) {
+        require_builtin(c, arg)?
     }
-    require(l.accept("]") && l.peek() == "=")?
-    "$kind[$args]"
 }
 
 fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupported } {
@@ -58,10 +46,12 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         require(declared.is_empty())?
         type_col = l.column()?
         type_row = l.tokens[l.pos].row
-        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+        declared = l.annotation_type()?
+        if container_type(declared) {
             require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
-            declared = container_annotation(mut l, c)?
-        } else { declared = l.type_name()? }
+            require(l.peek() == "=")?
+            validate_container(c, declared)?
+        }
     }
     if !declared.is_empty() {
         if c.module.private_members.contains(declared) {
@@ -74,16 +64,11 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         binding = Binding { declared: declared.clone(), current: declared.clone() }
     }
     if l.accept("=") {
-        if container_type(binding.declared) {
-            container_literal(mut l, mut c, binding.declared)?
-            c.vars.insert(key.clone(), move binding)
-            return
-        }
         if c.module.stub && !declared.is_empty() && l.accept("...") {
             c.vars.insert(key.clone(), move binding)
             return
         }
-        let v = expression(mut l, mut c, 0)?
+        let v = expression(mut l, mut c, 0, binding.declared)?
         require(!v.void_call)?
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
@@ -97,7 +82,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
             let got = c.diagnostics.contrast(v.typ, binding.declared)
             let want = c.diagnostics.contrast(binding.declared, v.typ)
             if binding.optional { want.push(" | None") }
-            c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+            c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
         } else if declared.is_empty() && v.typ != "<error>" {
             if conditional {
                 require(!binding.optional)?
@@ -181,6 +166,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    // Signatures refer to module builtins, not the parameters in the body.
+    for scope in scopes {
+        if scope.contains(":") { continue }
+        let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
+        validate_container(c, sig.result)?
+        for param in sig.params { validate_container(c, param.typ)? }
+    }
     let ended = Set.new<str>()
     for stmt in move body {
         c.scope = stmt.scope.clone()
@@ -214,11 +206,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
                 }
             } else {
-                let v = expression(mut l, mut c, 0)?
+                let v = expression(mut l, mut c, 0, sig.result)?
                 if !c.module.subtype(v.typ, sig.result) {
                     let got = c.diagnostics.contrast(v.typ, sig.result)
                     let want = c.diagnostics.contrast(sig.result, v.typ)
-                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
+                    c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
                 } else if c.warn && (c.module.is_dynamic(v.typ) || v.typ == "<error>") {
                     if sig.result != "object" && !c.module.is_dynamic(sig.result) {
                         let want = c.diagnostics.display(sig.result)

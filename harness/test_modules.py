@@ -111,6 +111,45 @@ class Modules(unittest.TestCase):
             oracle=True,
         )
 
+    def test_legacy_positional_only_and_dunder_names(self):
+        self.project(
+            {
+                "main.py": (
+                    "def consume(__item: int, __tag__: str) -> None: pass\n"
+                    'consume(1, __tag__="a")\n'
+                    'consume(__item=1, __tag__="a")\n'
+                    'consume(__tag__="a")\n'
+                    "def other(__data: int, /) -> None: pass\n"
+                    "other(2)\nother()\n"
+                ),
+            },
+            'main.py:3:1: error: Unexpected keyword argument "__item" for "consume"  [call-arg]\n'
+            'main.py:4:1: error: Too few arguments for "consume"  [call-arg]\n'
+            'main.py:7:1: error: Too few arguments for "other"  [call-arg]\n',
+            oracle=True,
+        )
+
+    def test_keyword_suggestions_rank_types_then_spelling(self):
+        self.project(
+            {
+                "main.py": (
+                    "def choose(*, bells: int, balls: float, bulls: object, bills: int) -> None: pass\n"
+                    "choose(bolls=1)\n"
+                    "def send(*, address: int) -> None: pass\n"
+                    "send(adress='bad')\n"
+                    "def pick(*, colour: int, colors: str) -> None: pass\n"
+                    "pick(color=1)\n"
+                    "def label(code: int, /, *, mode: int = 0) -> None: pass\n"
+                    "label(1, code=2)\n"
+                ),
+            },
+            'main.py:2:1: error: Unexpected keyword argument "bolls" for "choose"; did you mean "balls", "bells", or "bills"?  [call-arg]\n'
+            'main.py:4:1: error: Unexpected keyword argument "adress" for "send"; did you mean "address"?  [call-arg]\n'
+            'main.py:6:1: error: Unexpected keyword argument "color" for "pick"; did you mean "colour"?  [call-arg]\n'
+            'main.py:8:1: error: Unexpected keyword argument "code" for "label"  [call-arg]\n',
+            oracle=True,
+        )
+
     def test_required_parameter_rename(self):
         files = {
             "api.py": "def emit(payload: str) -> None: pass",

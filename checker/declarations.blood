@@ -94,6 +94,10 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
             if l.accept(")") { break }
         }
     }
+    // Apply the legacy convention after parsing any explicit slash.
+    for p in mut params {
+        if p.name.starts_with("__") && !p.name.ends_with("__") { p.positional_only = true }
+    }
     if method {
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()

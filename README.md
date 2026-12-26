@@ -206,7 +206,10 @@ instead of `width` makes `emit("x", width=2)` a `call-arg` error in the
 caller. The checker handles positional-only (`/`) and keyword-only (`*`)
 parameters, matching primitive literal defaults and stub ellipses. Variadic
 parameters, unpacking and computed defaults are unsupported. Diagnostics
-don't suggest similar spellings.
+suggest up to three similar keyword names, preferring compatible types.
+Spelling comparison is limited to identifiers under 200 bytes. As in mypy,
+parameters starting with two underscores but not ending in two underscores
+are positional-only even without a slash.
 
 After `make test`, compare the keyword examples directly with mypy:
 

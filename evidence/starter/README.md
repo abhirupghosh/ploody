@@ -25,7 +25,9 @@ bodies are checked even without a native untyped-body flag.
 | --- | --- | --- | --- |
 | Original | unsupported | exit 0, empty | exit 0, empty |
 | Separate broken copy | unsupported | exit 1, below | exit 1, below |
-| Restored copy | unsupported | exit 0, empty | exit 0, empty |
+| Restored caller | unsupported | exit 0, empty | exit 0, empty |
+| Separate API change | unsupported | exit 1, two errors | exit 1, two errors |
+| Restored API | unsupported | exit 0, empty | exit 0, empty |
 
 Isolated probes in every state: 1/4 on base, 3/4 now. The remaining miss
 is `tests/test_main.py` alone: without the package roots it cannot resolve
@@ -34,7 +36,7 @@ is `tests/test_main.py` alone: without the package roots it cannot resolve
 and first unsupported explanation. Native stderr includes the status marker;
 the comparison uses full diagnostic stdout and exit status.
 
-## Separate experiment
+## Synthetic caller edit
 
 Only in a copy, change `add_numbers(2, 3)` to `add_numbers("2", 3)` in
 the test. This is a synthetic caller error, not an upstream bug or a
@@ -45,6 +47,26 @@ tests/test_main.py:7:24: error: Argument 1 to "add_numbers" has incompatible typ
 ```
 
 Restoring the bytes restores every recorded hash and result.
+
+## Synthetic API edit, unchanged callers
+
+In a fresh copy, narrow only the annotation of the first parameter of
+`add_numbers` from `float` to `bool`. This keeps the arithmetic body valid
+but invalidates both existing calls. It is not an upstream change. The
+replay checks the full manifest against the original plus just that one
+expected file hash. The test caller's SHA-256 remains
+`f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c`.
+Neither call expression changes. These are **all** the diagnostics from
+each whole-project check, not just the error in the unchanged test:
+
+```text
+src/add_number/main.py:20:26: error: Argument 1 to "add_numbers" has incompatible type "float"; expected "bool"  [arg-type]
+tests/test_main.py:7:24: error: Argument 1 to "add_numbers" has incompatible type "int"; expected "bool"  [arg-type]
+```
+
+Undoing the annotation change restores every file hash and result,
+including empty project diagnostics. These are independent cold invocations,
+not evidence of incremental invalidation or editor behavior.
 
 ## Replay from the repository root
 

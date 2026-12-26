@@ -108,6 +108,11 @@ separate regression checks, not scores for entire upstream suites.
 The challenge passes when it reproduces the [recorded unsupported
 results](evidence/raw.json), not when ploody matches mypy.
 
+For a broader view, see the [8,022-node fixture inventory](harness/suite/README.md).
+It lists unsupported, unadapted and skipped cases alongside matches. Those
+results are for the revisions named there, not a fresh score for this build,
+and compare fixture output only, not CLI behavior.
+
 Neither command measures speed. In the **original single-file** [mypy repository pilot](repository.json),
 ploody rejected the whole project and [112 of 113 individual roots](coverage.json).
 That run cannot establish a project speedup. See the
@@ -130,6 +135,12 @@ SHA-256 sidecar to `dist/`; neither publishes anything.
 For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
 Clang 18.1.3); system linker, libc and compression tool changes can affect
 the digest. Run `make test` separately before handing off a new revision.
+
+## Checker options
+
+Use --fixture instead of --cli for the unit fixture's main module/line-only format.
+Optional --warn-return-any and --cache-dir DIR precede the path. Cache paths are
+accepted for harness compatibility only: every invocation checks from scratch.
 
 ## What is checked
 

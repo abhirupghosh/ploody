@@ -87,6 +87,24 @@ To compare the offline cases with mypy 1.20.2 after building:
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
 ```
 
+## Synchronous context managers
+
+One manager per indented `with` is supported, optionally binding a fresh
+simple name. A local or imported class must directly derive from `object`
+and define both `__enter__(self) -> T` (known, non-dynamic T) and
+`__exit__(self, kind: object, value: object, tb: object) -> None`.
+The checker checks the manager expression and the suite in the enclosing
+scope; `as` binds T, not the manager. Suites use the conservative guard
+rules (no returns or new inferred assignments). Use `--check-untyped-defs`
+for unannotated test functions. Unknown managers, async or multiple managers,
+destructuring and exception suppression are unsupported, not skipped.
+
+Replay the bad call and repair against mypy after building:
+
+```sh
+VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
+```
+
 ## Changing the checker
 
 Run **`make boundaries`** before handing off a change (also in `make test`).
@@ -217,9 +235,15 @@ after `make build`. The normal test suite uses fixed expectations offline.
 The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
 retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
 does not enable indexing or generics beyond the typed containers above. A standalone
-unprefixed string can open a module, class or function body. Triple-quoted
-docstrings may span lines and escape quotes or backslashes; triple-quoted
-expressions elsewhere remain unsupported.
+unprefixed string can open a module, class or function body. Unprefixed
+single- and triple-quoted literals are also checked as str values. Triple
+quotes allow physical newlines, including backslash-newline joins. Both
+forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
+and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
+apart from the simple f-strings above, adjacent literals and physical joins
+inside short strings are unsupported.
+Replay the focused comparisons after building with
+`VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
 The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
@@ -237,6 +261,16 @@ the built-in nominal primitives directly, import typing and from typing import A
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
+
+A decimal argument may have one unary sign, as in `start(-1)`.
+Arithmetic, signed defaults and signed container items remain unsupported.
+
+Checked function bodies accept `assert predicate()` for calls returning
+`bool` and `assert left == right` for `int`, `float` and `str` operands.
+Both operands and the optional message use the ordinary expression checker,
+including nested calls and single-positional-argument `str(value)` conversions.
+This checks types, not whether the assertion will pass. Bare truth tests,
+union comparisons, chained comparisons and narrowing guards are unsupported.
 
 `from __future__ import annotations` is accepted at the start of a module,
 after an optional simple docstring and before ordinary imports or statements.

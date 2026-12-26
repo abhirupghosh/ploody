@@ -224,14 +224,27 @@ test "docstrings preserve indentation, content and physical byte spans" {
     assert d.ignores.len() == 0
 }
 
+test "embedded strings retain spelling, decoded content and physical spans" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "  f('''a\\n\n\n# type: ignore ]\né''', '\\u005C')\npass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 5
+    let t = lines[0].tokens[2].clone()
+    assert t.value == "'''a\\n\n\n# type: ignore ]\né'''"
+    assert t.decoded == "a\n\n\n# type: ignore ]\né"
+    assert t.row == 1 && t.col == 5 && t.end_row == 4 && t.end_col == 6
+    assert lines[0].tokens[4].decoded == "\\" && lines[0].tokens[4].col == 8
+    assert d.ignores.len() == 0
+}
+
 test "module class and function docs do not hide later errors" {
     let src = "# header\n\"\"\"module\n''' ]\n\"\"\"\nclass C:\n  '''class\n  doc'''\ndef f() -> int:\n  \"\"\"function\n  \\\"\"\" # type: ignore\n  \"\"\"\n  return 'bad'\nx: str = 1"
     let errors = render_source(src, "m.py", true, false)?
     assert errors == "m.py:12:10: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nm.py:13:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
 }
 
-test "reject unterminated docs, non-doc strings and unmodeled string expressions" {
-    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "x = '''a\nb'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+test "reject unterminated docs, misplaced standalone strings and unmodeled string expressions" {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
         let result = try check_source(src, "m.py", true, false)
         assert result.is_err()
     }

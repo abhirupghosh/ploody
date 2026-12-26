@@ -127,6 +127,29 @@ priv fn future_annotations(mut l: Line, mut m: Module) fails { Unsupported } {
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
+priv fn static_exports(mut l: Line, mut m: Module) fails { Unsupported } {
+    require(!m.explicit && l.annotation.is_empty() && l.accept("__all__") && l.accept("="))?
+    let tuple = l.accept("(")
+    require(tuple || l.accept("["))?
+    let close = if tuple { ")" } else { "]" }
+    let comma = false
+    loop {
+        if l.accept(close) { break }
+        let item = l.take()?
+        require(quoted(item))?
+        let name = item[1..item.len() - 1].clone()
+        require(identifier(name) && name != "__all__")?
+        let _ = m.public_names.insert(name.clone())
+        if !l.accept(",") {
+            require((!tuple || comma) && l.accept(close))?
+            break
+        }
+        comma = true
+    }
+    require(l.peek().is_empty())?
+    m.explicit = true
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -164,6 +187,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             continue
         }
         allow_future = false
+        if root && head == "__all__" && l.tokens.len() >= 3 && l.tokens[1].value == "=" &&
+            (l.tokens[2].value == "(" || l.tokens[2].value == "[") {
+            static_exports(mut l, mut m)?
+            continue
+        }
         if head == "class" || head == "def" || head == "if" || head == "while" {
             require(head == "def" || l.annotation.is_empty())?
             let _ = l.take()?
@@ -233,6 +261,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         }
     }
     require(!pending)?
+    if m.explicit {
+        require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?
+        require(!(m.dynamic && m.public_names.contains("Any")) && !(m.typing && m.public_names.contains("typing")))?
+    }
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
     if m.typing { require(!m.bases.contains("typing") && !m.functions.contains("typing"))? }
     body

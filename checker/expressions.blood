@@ -314,14 +314,20 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
                     if l.accept(")") { break }
                 }
             }
-            typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row)?
+            if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
+                require(!builtin_name(atom) && !c.assignments.contains(":$atom") && !c.assignments.contains("${c.scope}:$atom"))?
+                c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
+                typ = "<error>"
+            } else {
+                typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row)?
+            }
             void_call = typ == "None"
         } else if target == "*" { typ = "*" }
         else {
             let key = "${c.scope}:$name"
             require(!c.assignments.contains(key) || c.vars.contains(key))?
             let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
-                require(revealing && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
+                require((revealing || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
                 require(!c.assignments.contains(":$atom") && !builtin_name(atom) && !(c.module.typing && atom == "typing"))?
                 c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
                 return Value { typ: "<error>", row, col, end_row: row }

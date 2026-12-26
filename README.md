@@ -235,9 +235,18 @@ After `make test`, compare the keyword examples directly with mypy:
 PLOODY_COMPARE_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_modules.py
 ```
 
-This is a local, acyclic subset: no site-packages, namespace packages, wildcard
-imports or full stub export rules. Stub imports are private unless explicitly
-re-exported with a same-name alias. Missing simple modules produce
+One top-level `__all__` list or tuple of literal identifier strings selects
+names for `from api import *` in Python implementations. It does not create
+missing definitions or hide other names from direct Python imports. Stub
+imports are private unless listed or re-exported with a same-name alias.
+Calls through aliases retain their defining module and signature.
+Computed or mutated lists, reading the sequence as a value, wildcard imports
+without a static list or tuple, and wildcard imports of module objects are
+unsupported. Missing direct imports with possible spelling hints may also
+return unsupported.
+
+This is a local, acyclic subset: no site-packages, namespace packages or
+full stub export rules. Missing simple modules produce
 `import-not-found` and a single help note. A dotted import with an unresolved
 parent, an unmodeled standard library import, or a dependency available only
 as an external fixture stub is unsupported rather than assumed missing.

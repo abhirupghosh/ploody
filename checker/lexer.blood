@@ -219,6 +219,26 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
     require(identifier(n))?
     n
 }
+fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
+    let t = l.take()?
+    require(" int str bool float object None ".contains(" $t "))?
+    t
+}
+
+fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name()? }
+    let kind = l.name()?
+    require((kind == "list" || kind == "dict") && l.accept("["))?
+    let args = scalar_parameter(mut l)?
+    if kind == "dict" {
+        require(l.accept(","))?
+        let value = scalar_parameter(mut l)?
+        args.push(", $value")
+    }
+    require(l.accept("]"))?
+    "$kind[$args]"
+}
+
 fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
     if identifier(t) { return l.qualified(t)? }

@@ -121,6 +121,23 @@ fn Context.keyword_error(mut c: Context, row: u64, col: u64, end_row: u64, msg: 
     }
 }
 
+fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) {
+    let before = c.diagnostics.entries.len()
+    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    let actual = v.typ.clone()
+    if before == c.diagnostics.entries.len() || !container_type(actual) || !container_type(expected) { return }
+    let got = container_args(actual)
+    let want = container_args(expected)
+    if got.len() != want.len() || (got.len() == 2 && got[0] != want[0]) { return }
+    if !c.module.subtype(got[got.len() - 1], want[want.len() - 1]) { return }
+    let row = v.row
+    let col = v.col
+    let kind = actual[0..4].clone()
+    let advice = if kind == "list" { "\"Sequence\" instead, which is covariant" } else { "\"Mapping\" instead, which is covariant in the value type" }
+    c.diagnostics.add(Diagnostic { row, col, msg: "\"$kind\" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance" })
+    c.diagnostics.add(Diagnostic { row, col, msg: "Consider using $advice" })
+}
+
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -177,7 +194,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
-            c.diagnostics.range_error(v.row, v.col, v.end_row, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+            c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
         }
     }
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
@@ -222,8 +239,7 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
     let open = if mapping { "{" } else { "[" }
     let close = if mapping { "}" } else { "]" }
     require(l.accept(open))?
-    let prefix = if mapping { "dict[" } else { "list[" }
-    let args = expected[prefix.len()..expected.len() - 1].clone().split(", ")
+    let args = container_args(expected)
     let index: u64 = 0
     loop {
         if l.accept(close) { break }
@@ -246,7 +262,28 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
     }
 }
 
-fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+// A literal has no standalone type here. Only a bound parameter supplies context.
+fn literal_parameter(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    if keyword.is_empty() {
+        let index = if m.bases.contains(target) { position + 1 } else { position }
+        require(index < sig.params.len() && !sig.params[index].keyword_only)?
+        return sig.params[index].typ.clone()
+    }
+    for p in sig.params {
+        if !p.positional_only && p.name == keyword { return p.typ.clone() }
+    }
+    fail Unsupported {}
+}
+
+fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Value fails { Unsupported } {
+    if l.peek() == "[" || l.peek() == "{" {
+        require(depth < 64 && container_type(expected))?
+        let col = l.column()?
+        let row = l.tokens[l.pos].row
+        container_literal(mut l, mut c, expected)?
+        return Value { typ: expected.clone(), row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     parse_value(mut l, mut c, depth, false)?
 }
 
@@ -306,7 +343,11 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
                         keyword = l.name()?
                         require(keywords.insert(keyword.clone()) && l.accept("="))?
                     } else { require(keywords.len() == 0)? }
-                    let v = expression(mut l, mut c, depth + 1)?
+                    let expected = ""
+                    if l.peek() == "[" || l.peek() == "{" {
+                        expected = literal_parameter(c.module, target, args.len(), keyword)?
+                    }
+                    let v = expression(mut l, mut c, depth + 1, expected)?
                     require(!v.void_call)?
                     args.push(Argument { keyword, value: v })
                     if l.accept(")") { break }

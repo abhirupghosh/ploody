@@ -15,11 +15,11 @@ API = {
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.column Line.name Line.peek Line.qualified "
+        "Line Statement Line.accept Line.annotation_type Line.column Line.name Line.peek Line.qualified "
         "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan"
     ),
     "model": (
-        "Binding Context Module Param Signature container_type new_module Module.is_dynamic "
+        "Binding Context Module Param Signature container_args container_type new_module Module.is_dynamic "
         "Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",
@@ -28,7 +28,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "container_literal expression",
+    "expressions": "Context.type_error expression",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

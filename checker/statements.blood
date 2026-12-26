@@ -8,6 +8,13 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
     require(!c.scope.is_empty() || !((c.module.typing && name == "typing") || (c.module.dynamic && name == "Any")))?
     let key = "${c.scope}:$name"
+    if c.scope.is_empty() && name == "__all__" {
+        // Only literal scalar errors are modeled outside static export declarations.
+        require(!c.module.explicit && !conditional && !c.vars.contains(key))?
+        require(l.tokens.len() == 3 && l.peek() == "=" && l.annotation.is_empty())?
+        let rhs = l.tokens[2].value.clone()
+        require(rhs == "True" || rhs == "False" || rhs == "None" || digit(rhs.byte(0)))?
+    }
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     let declared = l.annotation.clone()

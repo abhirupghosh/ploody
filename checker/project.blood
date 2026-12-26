@@ -70,6 +70,11 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
     let from = l.accept("from")
     let base = if from { l.import_path(package_name)? } else { "" }
     require(l.accept("import"))?
+    if from && l.accept("*") {
+        require(l.peek().is_empty())?
+        edges.push(Import { row: l.row, target: base, member: "*", alias: "", reexport: true })
+        return
+    }
     loop {
         let first = l.name()?
         let name = if from { first.clone() } else { l.qualified(first)? }
@@ -84,9 +89,46 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
     require(l.peek().is_empty())?
 }
 
+priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
+    require(exports.explicit && !exports.names.contains("__getattr__"))?
+    require(!member.starts_with("__") && member != "Any" && member != "typing")?
+    // Common characters bound matching blocks from above. Decline possible
+    // mypy spelling hints (ratio > .75) instead of dropping them.
+    for name in exports.names.keys_view() {
+        let total = name.len() + member.len()
+        if 8 * name.len() <= 3 * total || 8 * member.len() <= 3 * total { continue }
+        require(member.len() < 200)?
+        let common: u64 = 0
+        for i in 0..member.len() {
+            if name.contains(member[i..i + 1]) { common = common + 1 }
+        }
+        require(8 * common <= 3 * total)?
+    }
+}
+
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
-    if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
+    if edge.member == "*" {
+        require(!m.stub && p.load(target)?)?
+        let exports = p.done.get(target) ?? { fail Unsupported {} }
+        require(exports.explicit && !exports.names.contains("__getattr__"))?
+        m.link(exports)?
+        for name in exports.names.keys_view() {
+            if exports.public_names.contains(name) {
+                require((exports.names.get(name) ?? "") != "@module")?
+                m.bind(exports, name, name)?
+            } else {
+                let _ = m.excluded.insert(name.clone())
+            }
+        }
+        for name in exports.public_names.items_view() {
+            if !exports.names.contains(name) { let _ = m.excluded.insert(name.clone()) }
+        }
+        return
+    }
+    if m.stub && !edge.reexport && !m.public_names.contains(edge.alias) {
+        let _ = m.hidden.insert(edge.alias.clone())
+    }
     if !edge.member.is_empty() && p.active.contains(target) {
         // A package initializer can import a sibling before it finishes.
         target = dotted(target, edge.member)
@@ -124,8 +166,14 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind(exports, edge.member, edge.alias)?
             return
         }
-        target = dotted(target, edge.member)
-        require(p.load(target)?)?
+        let child = dotted(target, edge.member)
+        if !p.load(child)? {
+            missing_member(exports, edge.member)?
+            d.error(edge.row, 1, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
+            m.bind_name(edge.alias, "*")?
+            return
+        }
+        target = child.clone()
     }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
 }

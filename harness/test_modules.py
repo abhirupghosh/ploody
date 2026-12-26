@@ -89,6 +89,85 @@ class Modules(unittest.TestCase):
             )
             self.project(files, output, oracle=True)
 
+    def test_explicit_exports_keep_original_signature(self):
+        files = {
+            "paint/api.py": "from .core import draw as emit\n__all__ = ['emit']\n",
+            "main.py": (
+                "import paint\nfrom paint import render as run\nfrom paint import *\n"
+                "x: str = render(width=1)\nrun(width=2)\npaint.render(width=3)\n"
+            ),
+        }
+        errors = "".join(
+            f'main.py:{loc}: error: Unexpected keyword argument "width" for "draw"  [call-arg]\n'
+            f'main.py:{loc}: note: "draw" defined in "paint.core"\n'
+            for loc in ("4:10", "5:1", "6:1")
+        )
+        for suffix, declaration in (("py", "(\n    'render',\n)"), ("pyi", '["render",]')):
+            init = f"paint/__init__.{suffix}"
+            files[init] = f"__all__ = {declaration}\nfrom .api import emit as render\n"
+            for param, output in (("width", ""), ("thickness", errors), ("width", "")):
+                files["paint/core.py"] = f"def draw(*, {param}: int = 1) -> str: return 'ok'\n"
+                self.project(files, output, oracle=True)
+            del files[init]
+
+    def test_wildcard_filters_without_inventing_names(self):
+        self.project(
+            {
+                "api.py": (
+                    "def _send() -> None: pass\ndef hidden() -> None: pass\n"
+                    "__all__ = ('_send', 'missing')\n"
+                ),
+                "main.py": (
+                    "from api import *\nfrom api import hidden as direct\n"
+                    "_send()\ndirect()\nhidden()\nmissing()\n"
+                ),
+            },
+            'main.py:5:1: error: Name "hidden" is not defined  [name-defined]\n'
+            'main.py:6:1: error: Name "missing" is not defined  [name-defined]\n',
+            oracle=True,
+        )
+        for empty in ("()", "[]"):
+            self.project(
+                {
+                    "api.py": f"x: int = 1\n__all__ = {empty}\n",
+                    "main.py": "from api import *\nreveal_type(x)\n",
+                },
+                'main.py:2:13: error: Name "x" is not defined  [name-defined]\n'
+                'main.py:2:13: note: Revealed type is "Any"\n',
+                oracle=True,
+            )
+
+    def test_missing_and_private_exports(self):
+        self.project(
+            {
+                "pkg/core.py": "def send() -> None: pass\n",
+                "pkg/__init__.pyi": "from .core import send\n__all__ = ['missing']\n",
+                "main.py": "from pkg import missing\nfrom pkg import send\nimport pkg\npkg.send()\n",
+            },
+            'main.py:1:1: error: Module "pkg" has no attribute "missing"  [attr-defined]\n'
+            'main.py:2:1: error: Module "pkg" does not explicitly export attribute "send"  [attr-defined]\n'
+            'main.py:4:1: error: Module "pkg" does not explicitly export attribute "send"  [attr-defined]\n',
+            oracle=True,
+        )
+
+    def test_unsupported_exports_abort_project(self):
+        for body in (
+            "names = 'x'\n__all__ = names", "__all__ = ('x')", "__all__ = [1]",
+            "__all__ = [x]", "__all__ = ['x'] + ['y']", "__all__ = ['not valid']",
+            "__all__ = []\n__all__.append('x')", "__all__ = []\n__all__ = ()",
+            "if bool():\n    __all__ = ['x']", "__all__ = []\nreveal_type(__all__)",
+        ):
+            with self.subTest(body=body):
+                self.project(
+                    {"main.py": "import api\n", "api.py": "x: int = 'bad'\n" + body},
+                    unsupported=True,
+                )
+        self.project({"api.py": "x = 1", "main.py": "from api import *"}, unsupported=True)
+        self.project(
+            {"api.py": "count = 1\n__all__ = ['count']", "main.py": "from api import counts"},
+            unsupported=True,
+        )
+
     def test_keyword_binding_from_stub(self):
         self.project(
             {

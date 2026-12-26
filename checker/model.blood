@@ -9,11 +9,13 @@ struct Module {
     bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
     hidden: Set<str>, private_members: Map<str, str>,
+    explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
 }
 
 fn new_module() -> Module {
     let m = Module {
+        public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
         values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()

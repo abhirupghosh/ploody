@@ -132,7 +132,13 @@ test "logical lines keep one-based byte spans, including after UTF-8" {
     assert lines[0].tokens[4].col == 8 && lines[0].tokens[6].row == 5
 }
 
-test "mixed delimiters join lines but do not model containers" {
+test "container diagnostics and verbose reveals in fixture mode" {
+    let src = "xs: list[float] = [1, 'bad']\nd: dict[str, int] = {False: 1}\nreveal_type(xs)\nreveal_type(d)\n"
+    let output = render_source(src, "main.py", false, false)?
+    assert output == "main:1: error: List item 1 has incompatible type \"str\"; expected \"float\"\nmain:2: error: Dict entry 0 has incompatible type \"bool\": \"int\"; expected \"str\": \"int\"\nmain:3: note: Revealed type is \"builtins.list[builtins.float]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.int]\"\n"
+}
+
+test "mixed delimiters join lines without inferring containers" {
     let d = new_diagnostics("m.py", "m", true)
     let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
     let lines = logical_lines(src, mut d)?

@@ -41,9 +41,18 @@ class ReplayTests(unittest.TestCase):
                     [], status, "", ""), Path("."))
 
     def test_evidence_scores(self):
-        report = json.loads((replay.HERE / "results.json").read_text())
-        raw = json.loads((replay.HERE / "raw.json").read_text())
+        for directory in (replay.HERE, replay.HERE / "integrated"):
+            with self.subTest(directory=directory):
+                self.check_evidence(directory)
+
+    def check_evidence(self, directory):
+        report = json.loads((directory / "results.json").read_text())
+        raw = json.loads((directory / "raw.json").read_text())
         for phase in replay.STATES:
+            probes = report[phase]["ploody"]["probes"]
+            self.assertEqual(len(probes), 3)
+            for stream in probes.values():
+                self.assertEqual(stream, [3, "", "UNSUPPORTED\n"])
             for tool in replay.ARITY:
                 result = report[phase][tool]
                 proc = subprocess.CompletedProcess([], *raw[phase][tool])

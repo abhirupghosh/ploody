@@ -7,12 +7,18 @@ The synthetic signature edit tests static compatibility, not runtime behavior.
 | Checker | Original | Required parameter | Default added | Misses | False alarms | Unsupported states |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | ploody resolver (a533a49) | unsupported | unsupported | unsupported | — | — | 3 |
+| ploody integrated (565710b) | unsupported | unsupported | unsupported | — | — | 3 |
 | mypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | dmypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | ty 1.5.0 | valid | detected | cleared | 0 | 0 | 0 |
 | Pyright 1.1.414 | valid | detected | cleared | 0 | 0 | 0 |
 | basedpyright 1.40.3 | valid | detected | cleared | 0 | 0 | 0 |
 | Pyrefly 1.5.3 | valid | detected | cleared | 0 | 0 | 0 |
+
+**Integrated recheck:** [separate results](integrated/results.json) and
+[raw streams](integrated/raw.json) preserve the second run. All nine
+ploody probes and all reference diagnostics matched the resolver run.
+Only the checkout ID and Pyright/basedpyright timing metadata changed.
 
 “Valid” and “cleared” refer **only** to the call, not a clean project.
 Every participating reference still exited 1 after repair.
@@ -57,7 +63,9 @@ Node.js (tested with 22.23.4) and network access. This checks the recorded
 evidence offline, then runs the current checkout against the SHA-256
 verified HTTPX archive and compares call-site scores, not background noise.
 Set `HTTPX_RAW` to a new output path to save fresh streams.
-To use the exact resolver candidate instead of the current checkout:
+To use the resolver candidate instead of the current checkout, run the
+following. For the integrated recheck substitute
+`565710bc13cef73b9cd28698b57e762dd9398258` and a separate output path:
 
 ```sh
 git worktree add --detach .tools-resolver a533a49dc27194c1bd6954a57d32f08aa81a34d2

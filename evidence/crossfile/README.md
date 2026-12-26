@@ -64,6 +64,16 @@ generic signatures with positional-only and keyword-only parameters at
 :56–58, dictionary literals and assertions in test_style.py:7–9, and
 keyword arguments at the call sites. Multiple import roots alone do not fix these.
 
+### Integrated checker recheck
+
+Built [565710b](https://github.com/abhirupghosh/ploody/commit/565710bc13cef73b9cd28698b57e762dd9398258)
+with `make build` in a separate checkout and used the `--checker ... --dump`
+command above. The new dump and the untouched [original evidence](raw.json)
+both have SHA-256 `be53b29e7e0da08cc0eff55daa3b34095f1966d8d7056f200a2139b819b71fda`.
+No changes to any of the three Tomli-W states or either starter probe, including
+individual files, diagnostic text and exit codes. This compares observable
+results, not where each checker stopped parsing.
+
 ## Selection log
 
 We searched public MIT Python repositories for small calculators, typed

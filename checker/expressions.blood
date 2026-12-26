@@ -339,6 +339,15 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     binding.current.clone()
 }
 
+priv fn instance_member(c: Context, receiver: str, member: str) -> str fails { Unsupported } {
+    let owner = receiver.clone()
+    loop {
+        let typ = c.module.attributes.get("$owner@$member") ?? ""
+        if !typ.is_empty() { return typ }
+        owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
+    }
+}
+
 priv fn orderable(t: str) -> bool {
     t == "int" || t == "bool" || t == "float" || t == "str"
 }
@@ -447,6 +456,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 }
             } else {
                 value = field_name(mut c, field.name, field.row, at, mut seen)?
+                if !field.member.is_empty() { value = instance_member(c, value, field.member)? }
             }
             if field.indexed {
                 let site = if subtract { field.name_col } else { field.col }
@@ -482,6 +492,13 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
         let name = l.qualified(atom)?
+        if name != atom && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
+            let parts = name.split(".")
+            require(parts.len() == 2 && l.peek() != "(")?
+            let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            typ = instance_member(c, receiver, parts[1])?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
         if name != atom && !c.scope.is_empty() {
             // A local root hides the imported module, including its exported values.
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?

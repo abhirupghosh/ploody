@@ -69,6 +69,31 @@ as usual; formatted fields require a positional name, as in
 `f"{type(obj).__qualname__}"`. Other members, shadowed `type` metadata
 reads and other arities are unsupported, not assumed to be strings.
 
+## Typed instance attributes
+
+A named instance supports one attribute read in expressions and formatted
+fields, including nested widths. The checker follows single inheritance and
+keeps imported class identities distinct. Declare fields with a bare class
+annotation or an annotated assignment in a checked constructor. A direct
+copy of a typed constructor parameter can also supply the field type.
+
+```python
+class Badge:
+    caption: str
+
+    def __init__(self, caption: str, width: int) -> None:
+        self.caption = caption
+        self.width = width
+
+def render(badge: Badge) -> str:
+    return f"{badge.caption:>{badge.width}}"
+```
+
+Constructor writes must be unconditional and use the first parameter as
+receiver. Missing or dynamic fields, redeclarations, inherited overrides,
+method calls and chains are unsupported. This does not check definite
+initialization or implement `Final` inference.
+
 ## Typed containers
 
 For simple module or checked function variables, use an initialized annotation

@@ -53,6 +53,9 @@ class Publication(unittest.TestCase):
             location = f"{name}:{row}:{column}" if mode == "--cli" else f"main:{row}"
             expected.append(f"{location}: {message}\n")
 
+        # Independent CLI roots form one ready layer, unlike statements in a file.
+        if separate:
+            expected.reverse()
         if "unsupported" in events:
             outcome = (3, b"UNSUPPORTED\n", b"")
         else:

@@ -350,7 +350,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:87:16: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:88:19: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -930,6 +930,32 @@ Ticket()
         self.write("interfaces/tickets.pyi", stub)
         self.write("interfaces/typing_extensions.pyi", "class Self: ...")
         self.check(caller, unsupported=True)
+
+    def test_binary_with_unary_receivers(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class Base:
+    def __neg__(self) -> Self: ...
+    def __pos__(self) -> Self: ...
+    def __abs__(self) -> int: ...
+    def __add__(self, n: int) -> Self: ...
+    def __radd__(self, n: int) -> Base: ...
+    def __mul__(self, n: int) -> Base: ...
+    def __rmul__(self, n: int) -> Self: ...
+class Child(Base): ...
+""")
+        self.check("""from ops import Child
+def f(x: Child) -> None:
+    reveal_type(-x + abs(x))
+    reveal_type(abs(x) + +x)
+    reveal_type(+x * -2)
+    reveal_type(-2 * -x)
+    reveal_type(abs(-(x + 1)))
+""", """main.py:3:17: note: Revealed type is "ops.Child"
+main.py:4:17: note: Revealed type is "ops.Base"
+main.py:5:17: note: Revealed type is "ops.Base"
+main.py:6:17: note: Revealed type is "ops.Child"
+main.py:7:17: note: Revealed type is "int"
+""")
 
     def test_binary_dispatch(self):
         self.write("interfaces/ops.pyi", """from typing import Self

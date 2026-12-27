@@ -109,6 +109,23 @@ fn abstract_set_item(t: str) -> str {
     t[prefix.len()..t.len() - 1].clone()
 }
 
+fn typing_key(name: str, stub: bool) -> str {
+    if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
+    if " Any TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+        (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
+        return "@typing.$name"
+    }
+    ""
+}
+
+fn Module.unshadowed_typing_name(m: Module, name: str) -> bool {
+    if m.bases.contains(name) || m.functions.contains(name) { return false }
+    for owner in m.bases.keys_view() {
+        if m.attributes.contains("$owner@$name") || m.functions.contains("$owner@$name") { return false }
+    }
+    true
+}
+
 fn stream_item(t: str) -> str {
     if t == "@typing.TextIO" || t == "IO[str]" { return "str" }
     if t == "@typing.BinaryIO" || t == "IO[bytes]" { return "bytes" }
@@ -572,6 +589,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     let resolved = m.aliases.get(name) ?? name.clone()
+    if resolved == "@typing.Any" { return if m.private_members.contains(name) { "" } else { "*" } }
     if m.private_members.contains(name) && !stream_item(resolved).is_empty() { return "" }
     resolved
 }

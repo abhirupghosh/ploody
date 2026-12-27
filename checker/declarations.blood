@@ -87,42 +87,28 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
     let reserved = " list dict tuple IO Mapping Generator Final Any "
-    let legacy = " List Dict Tuple Optional Union "
-    let stub_forms = " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only "
     loop {
         let name = l.name()?
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
-        if from && (name == "TextIO" || name == "BinaryIO" || name == "IO" || name == "AbstractSet") {
-            let renamed = l.accept("as")
-            let alias = if renamed { l.name()? } else { name.clone() }
-            require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
-            if name == "IO" {
-                require(alias == name)?
-                m.aliases.insert(alias.clone(), "@IO")
-            } else {
-                require(!reserved.contains(" $alias "))?
-                m.aliases.insert(alias.clone(), "@typing.$name")
-            }
-            if m.stub && (!renamed || alias != name) { let _ = m.hidden.insert(alias.clone()) }
-        } else if from && name == "Any" {
-            require(!m.dynamic)?
-            m.dynamic = true
-        } else if from && (legacy.contains(" $name ") || " Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
-            // Reserve the intrinsic identity, not a value or an arbitrary type.
-            let alias = if l.accept("as") { l.name()? } else { name.clone() }
-            require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
-            require(!reserved.contains(" $alias "))?
-            m.aliases.insert(alias.clone(), "@typing.$name")
-        } else if from && (name == "Final" || name == "Mapping" || name == "Generator" || (m.stub && name == "final")) {
-            require(!m.aliases.contains(name))?
-            m.aliases.insert(name.clone(), "@$name")
+        let key = if from { typing_key(name, m.stub) } else { "@typing" }
+        require(!key.is_empty())?
+        let renamed = l.accept("as")
+        let alias = if renamed { l.name()? } else { name.clone() }
+        require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+        if !from {
+            require(name == "typing" && !reserved.contains(" $alias ") && !m.bases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@typing")
         } else {
-            require(name == (if from { "TYPE_CHECKING" } else { "typing" }))?
-            let alias = if l.accept("as") { l.name()? } else { name.clone() }
-            require(!m.aliases.contains(alias) && !m.bases.contains(alias))?
-            if !from { require(!alias.starts_with("__") && !reserved.contains(" $alias "))? }
-            m.aliases.insert(alias.clone(), "@$name")
+            if name == "Any" {
+                require(alias == name && !m.dynamic)?
+                m.dynamic = true
+            } else {
+                if !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
+                else { require(!reserved.contains(" $alias "))? }
+                m.aliases.insert(alias.clone(), key.clone())
+            }
         }
+        if m.stub && (!renamed || alias != name) { let _ = m.hidden.insert(alias.clone()) }
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
@@ -1044,7 +1030,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?
         require(!(m.dynamic && m.public_names.contains("Any")))?
     }
-    if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
+    if m.dynamic { require(m.unshadowed_typing_name("Any"))? }
     for alias in m.aliases.keys_view() {
         require(!m.public_names.contains(alias))?
         let binding = m.aliases.get(alias) ?? ""
@@ -1053,9 +1039,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             for member in members.items_view() { let _ = m.typing_names.insert(member.clone()) }
         }
         if binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
-            for owner in m.bases.keys_view() {
-                require(!m.attributes.contains("$owner@$alias") && !m.functions.contains("$owner@$alias"))?
-            }
+            require(m.unshadowed_typing_name(alias))?
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
     }

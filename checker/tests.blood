@@ -75,6 +75,19 @@ test "nested calls inherit literal expectations but operands and later calls do 
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "forwarded parameter slots are solved independently on every call" {
+    let src = "from typing import Callable, ParamSpec, TypeVar\nP = ParamSpec('P')\nT = TypeVar('T')\n"
+    src.push("def keep(f: Callable[P, T]) -> Callable[P, T]: return f\n")
+    src.push("def a(x: int, /) -> int: return x\ndef b(*, x: str) -> str: return x\n")
+    src.push("first = keep(a)\nsecond = keep(b)\nreveal_type(first(1))\nreveal_type(second(x='ok'))\n")
+    let want = "m.py:9:13: note: Revealed type is \"int\"\nm.py:10:13: note: Revealed type is \"str\"\n"
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["wrong: int = first", "wrong: int = keep(b)", "keep(keep)", "def bad() -> int: return first"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "upper bounds check each call without promoting a subtype" {
     let src = "from typing import TypeVar\nN = TypeVar('N', bound=int)\ndef keep(x: N) -> N: return x\n"
     src.push("reveal_type(keep(True))\nkeep('bad')\nreveal_type(keep(2))\n")

@@ -540,7 +540,7 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupp
         }
         require(l.accept(")") && !name.starts_with("__"))?
         m.variance.insert(name, variance)
-    } else if m.shared && m.module_name == "typing" && name == "Type" {
+    } else if m.shared && m.module_name == "typing" && (name == "Type" || name == "ParamSpec") {
         require(l.accept("0"))?
     } else if m.generics && m.module_name == "typing" && name != "Any" {
         require(l.accept("0"))?
@@ -1010,11 +1010,14 @@ struct DecoratorContracts {
     rows: Map<u64, str> = Map.new<u64, str>(), names: Set<str> = Set.new<str>()
 }
 
-fn decorator_contracts(src: str, selected: Set<u64>, canonical: Set<str>) -> DecoratorContracts fails { Unsupported } {
+fn decorator_contracts(src: str, selected: Set<u64>, canonical: Set<str>, factories: Set<str>) -> DecoratorContracts fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     let proof = DecoratorContracts {}
     let bounds = Map.new<str, u64>()
+    let params = Map.new<str, u64>()
+    let results = Set.new<str>()
+    let local_factory = false
     let dependencies = Set.new<str>()
     for i in 0..lines.len() {
         let l = lines[i].clone()
@@ -1024,7 +1027,19 @@ fn decorator_contracts(src: str, selected: Set<u64>, canonical: Set<str>) -> Dec
         let function = l.peek() == "def"
         let name = if function || l.peek() == "class" { t[1].value.clone() } else { l.peek() }
         if !canonical.contains(name) { continue }
-        if function && " overload no_type_check override ".contains(" $name ") {
+        if function && name == "no_type_check_decorator" {
+            require(!d.ignores.contains(l.row) && dependencies.contains("Callable"))?
+            require(i == 0 || lines[i - 1].peek() != "@")?
+            require(i + 1 == lines.len() || lines[i + 1].indent <= l.indent)?
+            require(t.len() > 9 && results.contains(t[9].value))?
+            let variable = t[7].value.clone()
+            let row = params.get(variable) ?? { fail Unsupported {} }
+            let callback = "Callable [ $variable , ${t[9].value} ]"
+            require(matches_line(l, "def $name ( decorator : $callback ) -> $callback : ..."))?
+            require(proof.names.insert(name.clone()))?
+            proof.rows.insert(row, variable)
+            proof.rows.insert(l.row, name.clone())
+        } else if function && " overload no_type_check override ".contains(" $name ") {
             require(proof.names.insert(name.clone()) && !d.ignores.contains(l.row))?
             require(i == 0 || lines[i - 1].peek() != "@")?
             require(i + 1 == lines.len() || lines[i + 1].indent <= l.indent)?
@@ -1043,6 +1058,14 @@ fn decorator_contracts(src: str, selected: Set<u64>, canonical: Set<str>) -> Dec
             }
             if matches_line(l, "class Any : ...") || matches_line(l, "Any = object ( )") { let _ = dependencies.insert("Any") }
             if matches_line(l, "class TypeVar :") || matches_line(l, "TypeVar = 0") { let _ = dependencies.insert("TypeVar") }
+            if matches_line(l, "ParamSpec = 0") { local_factory = true }
+            if private_name(name) && t.len() == 6 && quoted(t[4].value) && t[4].decoded == name {
+                let factory = t[2].value.clone()
+                if matches_line(l, "$name = $factory ( ${t[4].value} )") {
+                    if factory == "TypeVar" && dependencies.contains("TypeVar") { let _ = results.insert(name.clone()) }
+                    if (factory == "ParamSpec" && local_factory) || factories.contains(factory) { params.insert(name.clone(), l.row) }
+                }
+            }
             if dependencies.len() == 3 && private_name(name) && t.len() > 4 && quoted(t[4].value) &&
                 t[4].decoded == name && matches_line(l, "$name = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] )") {
                 bounds.insert(name.clone(), l.row)
@@ -1241,6 +1264,9 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
         }
         if unit.decorators.rows.lookup(l.row) is .Some(symbol) {
             require(!decorated && m.signatures.len() == 0 && l.indent == 0)?
+            if symbol == "no_type_check_decorator" || l.peek() != "def" && l.tokens[2].value == "ParamSpec" {
+                require(m.symbols.contains("ParamSpec") && !m.variance.contains("ParamSpec"))?
+            }
             for dep in ["TypeVar", "Callable", "Any"] {
                 require(m.symbols.contains(dep) && !m.variance.contains(dep))?
             }
@@ -1582,7 +1608,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         require(typing.contains(name))?
         let _ = forms.insert(name.clone())
     }
-    for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple", "cast"] {
+    for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "ParamSpec", "Optional", "Union", "Mapping", "Tuple", "cast"] {
         if typing.contains(name) { let _ = forms.insert(name.clone()) }
     }
     target = move proved

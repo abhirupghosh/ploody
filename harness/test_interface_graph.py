@@ -214,6 +214,7 @@ def unrelated() -> Unknown: ...
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:cast", "typing:cast"),
+                             ("typing_extensions:no_type_check_decorator", "typing:no_type_check_decorator"),
                              ("typing_extensions:no_type_check", "typing:no_type_check"),
                              ("typing_extensions:overload", "typing:overload"),
                              ("typing:override", "typing:override"),
@@ -222,7 +223,7 @@ def unrelated() -> Unknown: ...
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("typing_extensions.pyi:65:29: unsupported typing import", err)
+            self.assertIn("typing_extensions.pyi:233:25: unsupported declaration", err)
             self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
@@ -240,7 +241,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
             if visibility:
-                self.assertIn("typing_extensions.pyi:65:29:", err)
+                self.assertIn("typing_extensions.pyi:233:25:", err)
                 self.assertIn(f"[{visibility} type-only class; local contract only]", err)
             else:
                 self.assertIn("typing_extensions.pyi:61:11:", err)
@@ -272,7 +273,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_SpecialForm -> typing:_SpecialForm", err)
             self.assertEqual("hidden type-only class; local contract only" in err, proved)
-            position = "65:29" if proved else "62:17"
+            position = "233:25" if proved else "62:17"
             self.assertIn(f"typing_extensions.pyi:{position}:", err)
 
         operator(stdlib, True)

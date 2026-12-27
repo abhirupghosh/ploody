@@ -122,13 +122,21 @@ priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails {
     require(l.accept("="))?
     let factory = l.name()?
     if m.resolve_name(factory) == "@typing" {
-        require(l.accept(".") && l.accept("TypeVar"))?
-        factory = "typing.TypeVar"
-    } else { require(m.resolve_name(factory) == "@typing.TypeVar")? }
+        require(l.accept("."))?
+        let member = l.name()?
+        require(member == "TypeVar" || member == "ParamSpec")?
+        factory = "typing.$member"
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec")? }
     require(l.accept("("))?
     require(quoted(l.peek()))?
     let label = l.tokens[l.pos].decoded.clone()
     let _ = l.take()?
+    if factory == "typing.ParamSpec" || m.resolve_name(factory) == "@typing.ParamSpec" {
+        require(label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
+        let _ = m.typing_names.insert("ParamSpec")
+        m.aliases.insert(name.clone(), "&${d.module_name}:$name")
+        return
+    }
     let key = "%${d.module_name}:$name"
     if l.accept(",") && l.peek() != ")" {
         let first = l.name()?
@@ -919,7 +927,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     functional_dict(mut l, mut m)?
                     continue
                 }
-                if factory == "@typing.TypeVar" || factory == "@typing" {
+                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
                     declare_variable(mut l, mut m, mut d)?
                     continue
                 }

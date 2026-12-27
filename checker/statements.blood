@@ -1678,6 +1678,25 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 sig.result = applied("tuple", fields)
             }
         }
+        // Only a complete identity pair can travel as one scoped variable.
+        // Keep the full concrete signature at each call, never a positional list.
+        let head = class_head(sig.result)
+        if head == "#forward" || (head.starts_with("!") && m.resolve_name(head[1..head.len()].clone()) == "@typing.Callable") {
+            require(!scope.contains("@") && !m.bases.contains(scope) && sig.variants.is_empty())?
+            require(sig.params.len() == 1 && sig.params[0].typ == sig.result && !sig.variadic() && !sig.params[0].has_default)?
+            require(!diagnostics.ignores.contains(sig.row))?
+            let pair = tuple_fields(sig.result, head.len() + 1)
+            require(pair.len() == 2 && identifier(pair[0]) && identifier(pair[1]))?
+            let params = m.resolve_name(pair[0])
+            let result = m.resolve_name(pair[1])
+            require(params.starts_with("&${diagnostics.module_name}:") && result.starts_with("%${diagnostics.module_name}:"))?
+            require(!m.constraints.contains(result) && !m.upper_bounds.contains(result) && !m.variance.contains(result))?
+            let _ = bound_variables.insert(params)
+            let _ = restricted.insert(scope.clone())
+            sig.forwards_parameters = true
+            sig.result = pair[1].clone()
+            sig.params[0].typ = pair[1].clone()
+        }
         let result_key = m.resolve_name(sig.result)
         sig.result = scoped_type(m, diagnostics.module_name, scope, sig.result)?
         if !type_variable(sig.result) && !m.known(sig.result) {
@@ -1794,6 +1813,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     if m.stub {
         for alias in m.aliases.keys_view() {
             let key = m.resolve_name(alias)
+            if key.starts_with("&${diagnostics.module_name}:") { require(bound_variables.contains(key))? }
             if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key) || m.upper_bounds.contains(key))? }
         }
     }

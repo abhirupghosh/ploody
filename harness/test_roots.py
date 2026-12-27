@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-EXTENSION_FAILURE = "typing_extensions.pyi:65:29: unsupported typing import"
+EXTENSION_FAILURE = "typing_extensions.pyi:233:25: unsupported declaration"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")
@@ -1539,6 +1539,40 @@ main.py:5:1: error: Value of type variable "Alias" of "keep" cannot be "Base"  [
 main.py:4:13: note: Revealed type is "models.Derived"
 main.py:5:1: error: Value of type variable "Alias" of "keep" cannot be "Base"  [type-var]
 """)
+
+    def test_paramspec_import(self):
+        source = """from collections.abc import Callable as Fn
+from typing import ParamSpec, TypeVar
+P = ParamSpec("P")
+T = TypeVar("T")
+def wrap(fn: Fn[P, T], /) -> Fn[P, T]: ...
+def label(x: int, /, *, flag: str) -> str: ...
+"""
+        self.write("interfaces/api.pyi", source)
+        self.write("interfaces/facade.pyi", "from api import wrap as wrap, label as label\n")
+        prefix = "from facade import wrap as keep, label as show\n"
+        self.check(prefix + 's: str = keep(show)(1, flag="ok")\n')
+        self.check(prefix + 'g = keep(show)\ng(1, flag=1)\ng(x=1, flag="ok")\n',
+                   'main.py:3:11: error: Argument "flag" has incompatible type "int"; expected "str"  [arg-type]\n'
+                   'main.py:4:1: error: Unexpected keyword argument "x"  [call-arg]\n')
+        for old, new in (
+            ('TypeVar("T")', 'TypeVar("T", bound=int)'),
+            ('ParamSpec("P")', 'ParamSpec("Q")'),
+            ('ParamSpec("P")', 'TypeVar("P")'),
+            ('-> Fn[P, T]', '-> Fn[T, P]'),
+            ('-> Fn[P, T]', '-> Fn[P, int]'),
+            ('def wrap', 'Q = ParamSpec("Q")\ndef wrap'),
+            ('def wrap', 'U = TypeVar("U")\ndef wrap'),
+            ('def wrap', 'def unrelated(x: Unknown) -> int: ...\ndef wrap'),
+        ):
+            with self.subTest(change=new):
+                changed = source.replace(old, new)
+                if new.startswith("Q ="):
+                    changed = changed.replace("-> Fn[P, T]", "-> Fn[Q, T]")
+                if new.startswith("U ="):
+                    changed = changed.replace("-> Fn[P, T]", "-> Fn[P, U]")
+                self.write("interfaces/api.pyi", changed)
+                self.check('bad: str = 1\n' + prefix + 'keep(show)()\n', unsupported=True)
 
     def test_upper_bound_projections(self):
         self.write("interfaces/api.pyi", """from collections.abc import Callable

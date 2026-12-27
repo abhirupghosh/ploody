@@ -347,6 +347,38 @@ def override(method: _Fn, /) -> _Fn: ...''')
         self.write("other.py", "")
         return source
 
+    def test_forwarding_contract(self):
+        source = self.decorator_library().replace("def overload", """ParamSpec = 0
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+def no_type_check_decorator(decorator: Callable[_P, _R]) -> Callable[_P, _R]: ...
+def overload""")
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "typing_extensions.pyi",
+                   "from typing import no_type_check_decorator as no_type_check_decorator\n")
+        for provider in ("typing", "typing_extensions"):
+            prefix = f"from {provider} import no_type_check_decorator as wrap\n"
+            label = "def label(x: int, /, *, flag: str) -> str: return flag\n"
+            self.write("main.py", prefix + label + 's: str = wrap(label)(1, flag="yes")\n')
+            self.check()
+            self.write("main.py", prefix + label + "g = wrap(decorator=label)\nreveal_type(g)\ng(1, flag=3)\n")
+            self.check('main.py:4:13: note: Revealed type is "def (int, *, flag: str) -> str"\n'
+                       'main.py:5:11: error: Argument "flag" has incompatible type "int"; expected "str"  [arg-type]\n')
+            self.write("main.py", prefix + '@wrap\ndef decorated() -> int: return "wrong"\n')
+            self.check(None)
+        self.write("main.py", prefix + label + "wrap(label)\n")
+        for old, new in (
+            ("ParamSpec = 0", "ParamSpec = 1"),
+            ('ParamSpec("_P")', 'TypeVar("_P")'),
+            ('TypeVar("_R")', 'TypeVar("_R", bound=Callable[..., Any])'),
+            ("-> Callable[_P, _R]", "-> Callable[_R, _P]"),
+            ("-> Callable[_P, _R]", "-> Callable[_P, _Fn]"),
+            ("def no_type_check_decorator", "@overload\ndef no_type_check_decorator"),
+        ):
+            with self.subTest(change=new):
+                self.write(self.lib / "typing.pyi", source.replace(old, new))
+                self.check(None)
+
     def test_decorator_effects(self):
         self.decorator_library()
         for provider in ("typing", "typing_extensions"):

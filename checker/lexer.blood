@@ -591,6 +591,14 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
     if kind == "@typing.Callable" {
         let _ = l.name()?
         require(l.accept("["))?
+        if identifier(l.peek()) {
+            require(depth == 0)?
+            let params = l.name()?
+            require(l.accept(","))?
+            let result = l.name()?
+            require(l.accept("]") && l.peek() != "|")?
+            return "#forward[$params, $result]"
+        }
         let args = "..."
         if !l.accept("...") {
             require(l.accept("["))?

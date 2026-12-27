@@ -133,7 +133,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         for arm in name.split(" | ") { arms.push(m.external(id, arm)) }
         return std.text.join(arms, " | ")
     }
-    if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
+    if name.starts_with("Literal[") || name == "<error>" || name == "#forwarded" { return name.clone() }
     let element = iterator_item(name)
     if !element.is_empty() { return "typing:Iterator[${m.external(id, element)}]" }
     let member = membership_item(name)

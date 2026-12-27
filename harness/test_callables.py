@@ -1,4 +1,4 @@
-"""Positional callbacks; VERIFY_MYPY=1 also runs the pinned CLI."""
+"""Positional and forwarded callbacks; VERIFY_MYPY=1 also runs the pinned CLI."""
 
 import os
 import subprocess
@@ -30,6 +30,66 @@ class Callables(unittest.TestCase):
                 self.assertEqual(actual, (int(": error:" in expected), expected, "SUPPORTED\n"))
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
+
+    def test_forwarding(self):
+        source = """from typing import Callable as Fn, ParamSpec as Params, TypeVar
+P = Params("P")
+T = TypeVar("T")
+def keep(f: Fn[P, T]) -> Fn[P, T]: return f
+def label(x: int, /, y: int = 0, *, flag: str) -> str: return flag
+def number(*, x: str) -> int: return 1
+"""
+        self.check(source + """g = keep(label)
+s: str = g(1, flag="yes")
+n: int = keep(f=number)(x="yes")
+s = g(1, y=2, flag="no")
+""")
+        self.check(source + """g = keep(label)
+reveal_type(g)
+g(1, flag=1)
+g(x=1, flag="")
+g(1)
+g(1, 2, "")
+keep(label)("a", flag="")
+g(1, 2, y=3, flag="")
+""", """main.py:8:13: note: Revealed type is "def (int, y: int =, *, flag: str) -> str"
+main.py:9:11: error: Argument "flag" has incompatible type "int"; expected "str"  [arg-type]
+main.py:10:1: error: Unexpected keyword argument "x"  [call-arg]
+main.py:11:1: error: Missing named argument "flag"  [call-arg]
+main.py:12:1: error: Too many positional arguments  [misc]
+main.py:13:13: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+main.py:14:1: error: Function gets multiple values for keyword argument "y"  [misc]
+""")
+        self.check(source + 'def broken() -> int: return "wrong"\nkeep(broken)()\n',
+                   'main.py:7:29: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+        for tail in ('keep(1)', 'keep(keep)', 'keep(label, number)', 'keep(wrong=label)',
+                     '@keep\ndef decorated() -> int: return "bad"',
+                     'def var(*xs: int) -> int: return 0\nkeep(var)'):
+            with self.subTest(tail=tail):
+                self.check(source + 'bad: str = 1\n' + tail + '\n', None)
+
+    def test_unproved_forwarding(self):
+        source = """from typing import Callable, ParamSpec, TypeVar
+P = ParamSpec("P")
+Q = ParamSpec("Q")
+U = TypeVar("U")
+T = TypeVar("T")
+def keep(f: Callable[P, T]) -> Callable[P, T]: return f
+def label(x: int) -> str: return "ok"
+keep(label)
+"""
+        self.check(source.replace('TypeVar("T")', 'TypeVar("T", bound=int)'), None,
+                   reference='main.py:8:1: error: Value of type variable "T" of "keep" cannot be "str"  [type-var]\n')
+        for pair in ("Q, T", "P, U"):
+            with self.subTest(result=pair):
+                self.check(source.replace("-> Callable[P, T]", f"-> Callable[{pair}]"), None,
+                           reference='main.py:6:55: error: Incompatible return value type '
+                                     f'(got "Callable[P, T]", expected "Callable[{pair}]")  [return-value]\n')
+        self.check(source.replace("return f", "return label"), None)
+        self.check(source.replace("return f", "return missing"), None)
+        self.check(source.replace("keep(label)", "g: int = keep(label)"), None)
+        self.check(source.replace("keep(label)", "g = keep(label)\nh: int = g"), None)
+        self.check(source.replace("keep(label)", "g = keep(label)\nh = keep(g)\ns: str = h(1)"))
 
     def test_variance_and_defaults(self):
         self.check("""import typing

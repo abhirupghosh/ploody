@@ -1814,6 +1814,151 @@ def f(x: Amount) -> tuple[U, U]:
     return split(x)
 """)
 
+    def test_division_overloads(self):
+        self.write("interfaces/units.pyi", """from typing import Self, overload
+class Unit:
+    @overload
+    def __floordiv__(self, n: Unit, /) -> object: ...
+    @overload
+    def __floordiv__(self, n: int, /) -> Self: ...
+    @overload
+    def __truediv__(self, n: Self, /) -> int: ...
+    @overload
+    def __truediv__(self, n: float, /) -> Self: ...
+""")
+        self.write("interfaces/derived.pyi", """from typing import Self, overload
+from units import Unit
+class Rate(Unit):
+    @overload
+    def __rfloordiv__(self, n: Unit, /) -> str: ...
+    @overload
+    def __rfloordiv__(self, n: int, /) -> Self: ...
+class Child(Rate): ...
+class Scale:
+    @overload
+    def __rtruediv__(self, n: Unit, /) -> float: ...
+    @overload
+    def __rtruediv__(self, n: float, /) -> Self: ...
+""")
+        self.check("""from units import Unit
+from derived import Child, Scale
+def valid(u: Unit, c: Child, s: Scale) -> Child:
+    preferred: str = u // c
+    fallback: float = c / s
+    inherited: Child = 1 // c
+    return c // 1 / 2
+""")
+        self.check("""from units import Unit
+from derived import Rate, Child, Scale
+def f(u: Unit, r: Rate, c: Child, s: Scale) -> None:
+    reveal_type(u // r)
+    reveal_type(r // r)
+    reveal_type(c // 2 / 3)
+    reveal_type(2 // c)
+    reveal_type(c / c)
+    reveal_type(c / s)
+    reveal_type(2 / s)
+    reveal_type(c.__rfloordiv__(r))
+    reveal_type(c.__truediv__(2.5))
+    bad: int = u // c
+    reveal_type(c / u)
+    reveal_type("s" // c)
+    s.__rtruediv__("s")
+""", """main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "object"
+main.py:6:17: note: Revealed type is "derived.Child"
+main.py:7:17: note: Revealed type is "derived.Child"
+main.py:8:17: note: Revealed type is "int"
+main.py:9:17: note: Revealed type is "float"
+main.py:10:17: note: Revealed type is "derived.Scale"
+main.py:11:17: note: Revealed type is "str"
+main.py:12:17: note: Revealed type is "derived.Child"
+main.py:13:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:14:17: error: No overload variant of "__truediv__" of "Unit" matches argument type "Unit"  [operator]
+main.py:14:17: note: Possible overload variants:
+main.py:14:17: note:     def __truediv__(self, Child, /) -> int
+main.py:14:17: note:     def __truediv__(self, float, /) -> Child
+main.py:14:17: note: Revealed type is "Any"
+main.py:15:17: error: No overload variant of "__rfloordiv__" of "Rate" matches argument type "str"  [operator]
+main.py:15:17: note: Possible overload variants:
+main.py:15:17: note:     def __rfloordiv__(self, Unit, /) -> str
+main.py:15:17: note:     def __rfloordiv__(self, int, /) -> Child
+main.py:15:17: note: Revealed type is "Any"
+main.py:16:5: error: No overload variant of "__rtruediv__" of "Scale" matches argument type "str"  [operator]
+main.py:16:5: note: Possible overload variants:
+main.py:16:5: note:     def __rtruediv__(self, Unit, /) -> float
+main.py:16:5: note:     def __rtruediv__(self, float, /) -> Scale
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_division_timedelta_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Only the four division variants, not the datetime dependency.
+        self.write("interfaces/durations.pyi", "\n".join([
+            "from typing import overload", "class timedelta:", *lines[226:234], "class Span(timedelta): ...",
+        ]))
+        self.check("""from durations import timedelta, Span
+def valid(a: timedelta, b: Span) -> timedelta:
+    ratio: float = a / b
+    count: int = b // a
+    return b / ratio // count
+""")
+        self.check("""from durations import timedelta, Span
+def f(a: timedelta, b: Span) -> None:
+    reveal_type(b // a)
+    reveal_type(a / b)
+    reveal_type(b // True)
+    reveal_type(b / 2)
+    reveal_type(b / 1.5 // b)
+    reveal_type(b.__floordiv__(2))
+    reveal_type(b.__truediv__(a))
+    wrong: Span = b / 1.5
+    reveal_type(a // 1.5)
+    a.__truediv__("s")
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "float"
+main.py:5:17: note: Revealed type is "durations.timedelta"
+main.py:6:17: note: Revealed type is "durations.timedelta"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "durations.timedelta"
+main.py:9:17: note: Revealed type is "float"
+main.py:10:19: error: Incompatible types in assignment (expression has type "timedelta", variable has type "Span")  [assignment]
+main.py:11:17: error: No overload variant of "__floordiv__" of "timedelta" matches argument type "float"  [operator]
+main.py:11:17: note: Possible overload variants:
+main.py:11:17: note:     def __floordiv__(self, timedelta, /) -> int
+main.py:11:17: note:     def __floordiv__(self, int, /) -> timedelta
+main.py:11:17: note: Revealed type is "Any"
+main.py:12:5: error: No overload variant of "__truediv__" of "timedelta" matches argument type "str"  [operator]
+main.py:12:5: note: Possible overload variants:
+main.py:12:5: note:     def __truediv__(self, timedelta, /) -> float
+main.py:12:5: note:     def __truediv__(self, float, /) -> timedelta
+""")
+
+    def test_division_overload_boundaries(self):
+        for stem in ("floordiv", "truediv"):
+            with self.subTest(stem=stem):
+                start = f"""from typing import overload
+class Base:
+    @overload
+    def __{stem}__(self, n: Base, /) -> int: ...
+    @overload
+"""
+                prefix = 'from ops import Base\nbad: int = "x"\nreveal_type(1)\n'
+                self.write("interfaces/ops.pyi", start + f"    def __{stem}__(self, n: int = 0) -> str: ...\n")
+                self.check(prefix, unsupported=True)
+                stub = start + f"    def __{stem}__(self, n: int, /) -> str: ...\n"
+                self.write("interfaces/ops.pyi", stub)
+                op = "//" if stem == "floordiv" else "/"
+                self.check(prefix + f"""def f(x: Base, n: int | Base) -> None:
+    reveal_type(x {op} 1)
+    reveal_type(x {op} n)
+""", unsupported=True)
+                self.write("interfaces/ops.pyi", stub + f"""class Child(Base):
+    def __r{stem}__(self, n: Base, /) -> str: ...
+""")
+                self.check("from ops import Child\n", unsupported=True, oracle_code="misc")
+
     def test_division_boundaries(self):
         prefix = 'from ops import X\nbad: int = "x"\nreveal_type(1)\n'
         for method in ("__truediv__(self) -> int", "__rtruediv__(self, *n: int) -> int",
@@ -3882,7 +4027,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:228:21: unsupported function signature\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:285:5: unsupported declaration\n"))
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_date_factories(self):

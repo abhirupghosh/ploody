@@ -46,6 +46,74 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_chain_map(self):
+        self.write("interfaces/kinds.pyi", "from typing import ChainMap as ChainMap\n")
+        self.write("interfaces/api.pyi", """from kinds import ChainMap as ChainMap
+def use(x: ChainMap[str, int]) -> ChainMap[str, int]: ...
+""")
+        self.check("""from api import ChainMap as C, use
+from typing import Mapping
+import typing as t
+def valid(x: t.ChainMap[str, int], d: dict[str, int]) -> Mapping[str, float]:
+    x["a"] = len(x)
+    use(C(d, x))
+    return use(x)
+""")
+        self.check("""from api import ChainMap as C, use
+def f(x: C[str, int], d: dict[str, int], v: C[str, bool], k: C[int, int]) -> None:
+    reveal_type(C(d))
+    reveal_type(use(x)["k"])
+    reveal_type(x[1])
+    x[1] = "s"
+    use(d)
+    use({"x": 1})
+    use(v)
+    use(k)
+    y: dict[str, int] = x
+    for i in x:
+        reveal_type(i)
+""", """main.py:3:17: note: Revealed type is "collections.ChainMap[str, int]"
+main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "int"
+main.py:5:19: error: Invalid index type "int" for "ChainMap[str, int]"; expected type "str"  [index]
+main.py:6:7: error: Invalid index type "int" for "ChainMap[str, int]"; expected type "str"  [index]
+main.py:6:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:7:9: error: Argument 1 to "use" has incompatible type "dict[str, int]"; expected "ChainMap[str, int]"  [arg-type]
+main.py:8:9: error: Argument 1 to "use" has incompatible type "dict[str, int]"; expected "ChainMap[str, int]"  [arg-type]
+main.py:9:9: error: Argument 1 to "use" has incompatible type "ChainMap[str, bool]"; expected "ChainMap[str, int]"  [arg-type]
+main.py:10:9: error: Argument 1 to "use" has incompatible type "ChainMap[int, int]"; expected "ChainMap[str, int]"  [arg-type]
+main.py:11:25: error: Incompatible types in assignment (expression has type "ChainMap[str, int]", variable has type "dict[str, int]")  [assignment]
+main.py:13:21: note: Revealed type is "str"
+""")
+        self.write("interfaces/kinds.pyi", "from typing import ChainMap\n")
+        self.check("from kinds import ChainMap",
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "ChainMap"  [attr-defined]\n')
+
+    def test_chain_map_boundaries(self):
+        prefix = "from typing import ChainMap as C\nreveal_type(1)\n"
+        for source, code in (
+            ("class C: pass", "no-redef"),
+            ("def f(C: int) -> None:\n    x: C[str, int]", "valid-type"),
+            ("def f(x: C[int]) -> None: pass", "type-arg"),
+            ("def f(x: C[str, int, bool]) -> None: pass", "type-arg"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True, oracle_code=code)
+        for source in (
+            "def f(x: C[str, list[int]]) -> None: pass",
+            "def f(x: C[str, int]) -> None: x.new_child()",
+            "def f(x: dict[str, int], y: dict[int, int]) -> None: C(x, y)",
+            "def f(x: C[str, int]) -> None: x[1] = 's'\nC()",
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True)
+        self.write("interfaces/api.pyi", "from typing import ChainMap as ChainMap\ndef unused(x: Missing) -> int: ...")
+        self.check("reveal_type(1)\nfrom api import ChainMap", unsupported=True)
+        for module in ("typing", "builtins"):
+            self.write(f"interfaces/{module}.pyi", "class ChainMap: ...")
+            self.check(prefix + "def f(x: C[str, int]) -> int: return x['a']", unsupported=True)
+            (self.cwd / f"interfaces/{module}.pyi").unlink()
+
     def test_anystr_inference(self):
         self.write("interfaces/kinds.pyi", "from typing import AnyStr as AnyStr\n")
         self.write("interfaces/lib.pyi", """from kinds import AnyStr as AnyStr

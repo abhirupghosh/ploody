@@ -101,23 +101,17 @@ require matching status, locations, codes, messages and notes across all three
 states, not just accepting more files. The [daemon timings](evidence/Replay.md)
 compare mypy with dmypy, **not** ploody.
 
-## Manual build
+## Inspect the cross-file replay
 
-Use [Blood v0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
-with Clang 16+ (tested with Clang 18.1.8). Linux x86-64 compiler tarball SHA256:
-22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a.
-Extract the toolchain intact and put its directory on PATH.
+With uv, Python 3.12 and network access, run `make crossfile`. On Tomli-W,
+mypy reports 0 → 3 → 0 errors across the synthetic rename and repair. Ploody
+returns exit 3 for the project throughout. Only an empty initializer passes
+in isolation: ploody does **not** detect the regression.
 
-```sh
-cd checker
-export BLOOD_CPU=generic
-blood check
-blood test --release
-blood lint
-blood build --release -o ../check
-cd ..
-./smoke.sh
-```
-
-The source is in checker/. Blood's license and distribution notices are in
-licenses/. The Python scripts are only for testing and measurement.
+The command also compares two screening projects against the
+[earlier evidence](evidence/crossfile/raw-f732e8e.json). Expect a diff and a
+nonzero exit: both project invocations now exit 0, but the isolated test files
+still return unsupported (2/3 files supported for hello-world-python and 3/4
+for add-number). These screens have no mypy comparison. Inspect any other
+differences separately. The [replay guide](evidence/crossfile/README.md)
+shows how to dump current results without replacing the baseline.

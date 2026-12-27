@@ -48,7 +48,7 @@ to a Cat variable (`[assignment]`); line 8 passes one to `adopt` (`[arg-type]`).
 
 For other Linux x86-64 setups, use glibc 2.34+, GNU Make, Clang 16+ as `clang`,
 a C development environment, curl, tar, gzip, cmp and sha256sum.
-See [manual build instructions](CONTRIBUTING.md#manual-build).
+See [manual build instructions](#manual-build).
 Once built, `./check` needs neither Python nor Blood nor network access.
 
 ## Read a result
@@ -76,8 +76,8 @@ done
 
 The last example fails on `items[0]`, not its `list[int]` annotation.
 Try `"$checker" --cli --explain-unsupported examples/unsupported.py`
-to see where checking stopped. An unreadable
-file, unknown option or conflicting module paths can also give exit 3. Check your invocation
+to see where checking stopped. An unreadable file, unknown option or conflicting
+module paths can also give exit 3. Check your invocation
 before reporting missing support. There is no syntax-error reporting mode.
 
 **Exit 0 can include notes.** After setting `checker` above, try this in a
@@ -102,6 +102,7 @@ Run these independently from the source checkout root after `make demo` (not fro
 | --- | --- | --- |
 | `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 28/46 exact matches and six separate controls |
 | `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): **expected nonzero exit** on the parent probe (1/16 vs frozen 0/16); see [why it stops](CONTRIBUTING.md#replay-a-real-change) |
+| `make crossfile` | uv, CPython 3.12 and network access | [Tomli-W](evidence/crossfile/README.md) remains unsupported. **Expected nonzero exit** because two other [screening results changed](CONTRIBUTING.md#inspect-the-cross-file-replay). |
 
 These are **development examples, not blind tests** or estimates of Python
 coverage. The 46 cases come from one basic mypy test file. Of 18 misses,
@@ -121,7 +122,7 @@ It lists unsupported, unadapted and skipped cases alongside matches. Those
 results are for the revisions named there, not a fresh score for this build,
 and compare fixture output only, not CLI behavior.
 
-Neither command measures speed. In the **original single-file** [mypy repository pilot](repository.json),
+None of these commands measures speed. In the **original single-file** [mypy repository pilot](repository.json),
 ploody rejected the whole project and [112 of 113 individual roots](coverage.json).
 That run cannot establish a project speedup. See the
 [pilot results](RESULTS.md) for what the [five-line trials](paired.json) measure.
@@ -147,9 +148,10 @@ the digest. Run `make test` separately before handing off a new revision.
 ## Packaging reference: 5 → 1 → 5
 
 The following table is historical. **`make challenge` stops on the first difference**
-and does not reach patch or revert on this checker. Run it with [uv](https://docs.astral.sh/uv/) and network
-access. It downloads two checksum-pinned packaging snapshots into a temporary
-directory, applies the real changes to metadata, tags and version, then reverts.
+and does not reach patch or revert on this checker. With [uv](https://docs.astral.sh/uv/)
+and network access, it downloads two checksum-pinned packaging snapshots into
+a temporary directory. The full replay is designed to apply changes to
+metadata, tags and version, then revert them.
 The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
 
 | State | mypy errors | ploody files supported |
@@ -163,6 +165,20 @@ in mypy. The four disappearing errors are in metadata; the missing
 `_manylinux` import remains. See [diagnostics](evidence/raw.json) and
 [replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
 not ploody.
+
+Start with a failing test for the first unsupported construct in metadata.
+The goal is native project checks matching the reference in all three states,
+including status, locations, codes, messages and notes in order within each
+file. Do not skip imports, call mypy from the checker or count unsupported
+as clean. The challenge flags changed probes for review; add a diagnostic
+comparison before replacing the unsupported baseline.
+
+## License
+
+ploody is available under the [MIT License](LICENSE).
+The [mypy fixture license](harness/MYPY-LICENSE), [Blood MIT license](licenses/Blood-MIT.txt)
+and [third-party notices](licenses/THIRD-PARTY-NOTICES.md) apply to their
+respective upstream materials. Packaging source is fetched, not bundled.
 
 ## Checker options
 
@@ -216,6 +232,27 @@ as an external fixture stub is unsupported rather than assumed missing.
 Unsupported dependencies abort the whole check, with no
 partial diagnostics.
 
+## Manual build
+
+Use [Blood v0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+with Clang 16+ (tested with Clang 18.1.8). Linux x86-64 compiler tarball SHA256:
+22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a.
+Extract the toolchain intact and put its directory on PATH.
+
+```sh
+cd checker
+export BLOOD_CPU=generic
+blood check
+blood test --release
+blood lint
+blood build --release -o ../check
+cd ..
+./smoke.sh
+```
+
+The source is in checker/. Blood's license and distribution notices are in
+licenses/. The Python scripts are only for testing and measurement.
+
 ## Supplemental single-file measurements
 
 To repeat: on Linux with GNU time and CPython 3.12, run
@@ -234,10 +271,3 @@ See the [raw samples and summaries](small_bench.json).
 This deliberately simple input exercises the **harness**, not equivalent amounts
 of analysis. In particular, mypy loads stubs, runs a full frontend and maintains a
 cache. Do not extrapolate timings or compute a repository speedup.
-
-## License
-
-ploody is available under the [MIT License](LICENSE).
-The [mypy fixture license](harness/MYPY-LICENSE), [Blood MIT license](licenses/Blood-MIT.txt)
-and [third-party notices](licenses/THIRD-PARTY-NOTICES.md) apply to their
-respective upstream materials. Packaging source is fetched, not bundled.

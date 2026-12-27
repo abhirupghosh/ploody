@@ -450,11 +450,82 @@ priv fn Line.tuple_type(mut l: Line, nested: bool = false) -> str fails { Unsupp
     "tuple[$record]"
 }
 
-fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported } {
+fn string_repr(content: str) -> str {
+    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
+    let result = quote.clone()
+    for c in content.chars() {
+        if c == 9 { result.push("\\t") }
+        else if c == 10 { result.push("\\n") }
+        else if c == 13 { result.push("\\r") }
+        else if c < 32 || c == 127 {
+            result.push("\\x")
+            std.text.push_hex_u64(mut result, c.to_u64(), 2)
+        } else {
+            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
+            result.push_scalar(c)
+        }
+    }
+    result.push(quote)
+    result
+}
+
+fn Line.literal_value(mut l: Line) -> str fails { Unsupported } {
+    let negative = l.accept("-")
+    let signed = negative || l.accept("+")
+    let value = l.take()?
+    if digit(value.byte(0)) {
+        require(!value.contains(".") && (value.len() == 1 || !value.starts_with("0")))?
+        if negative && value != "0" { value = "-$value" }
+    } else {
+        require(!signed)?
+        if quoted(value) { value = string_repr(l.tokens[l.pos - 1].decoded) }
+        else { require(value == "True" || value == "False" || value == "None")? }
+    }
+    value
+}
+
+// Represent each allowed value as a singleton arm of an ordinary union.
+priv fn Line.literal_arms(mut l: Line, mut arms: Vec<str>) fails { Unsupported } {
+    require(l.accept("["))?
+    loop {
+        let value = l.literal_value()?
+        let arm = if value == "None" { "None" } else { literal_type(value) }
+        if !arms.contains(arm) { arms.push(arm) }
+        if l.accept("]") { break }
+        require(l.accept(","))?
+        if l.accept("]") { break }
+    }
+}
+
+priv fn Line.union_annotation(mut l: Line, aliases: Map<str, str>) -> str fails { Unsupported } {
+    let arms = Vec.new<str>()
+    loop {
+        if quoted(l.peek()) {
+            require(arms.is_empty())?
+            return l.type_name()?
+        }
+        let name = l.type_name()?
+        if l.peek() == "[" {
+            let parts = name.split(".")
+            let binding = aliases.get(parts[0]) ?? ""
+            require((parts.len() == 1 && binding == "@typing.Literal") ||
+                (parts.len() == 2 && binding == "@typing" && parts[1] == "Literal"))?
+            l.literal_arms(mut arms)?
+        } else {
+            require(!arms.contains(name))?
+            arms.push(name.clone())
+        }
+        if !l.accept("|") { break }
+        require(name != "None")?
+    }
+    std.text.join(arms, " | ")
+}
+
+fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 32)?
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" || (aliases.get(l.peek()) ?? "") == "@typing.Literal" {
         if l.accept("dict") { return "dict[Any, Any]" }
-        return l.type_name(true)?
+        return l.union_annotation(aliases)?
     }
     let kind = l.name()?
     if kind == "tuple" { return l.tuple_type()? }
@@ -481,7 +552,7 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
     if kind == "list" && l.accept("tuple") {
         args.push(l.tuple_type(true)?)
     } else if nested {
-        let value = l.annotation_type(depth + 1)?
+        let value = l.annotation_type(aliases, depth + 1)?
         require(value.contains("["))?
         args.push(value)
     } else if kind != "list" && l.accept("Any") { args.push("Any") }
@@ -490,26 +561,9 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
     "$kind[$args]"
 }
 
-fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
+fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
-    if identifier(t) {
-        t = l.qualified(t)?
-        if !unions || l.peek() != "|" { return t }
-        let seen = Set.new<str>()
-        let result = ""
-        loop {
-            require(seen.insert(t.clone()))?
-            result.push(t)
-            if !l.accept("|") { return result }
-            require(t != "None")?
-            result.push(" | ")
-            t = l.take()?
-            if t != "None" {
-                require(identifier(t))?
-                t = l.qualified(t)?
-            }
-        }
-    }
+    if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?
     t = t[1..t.len() - 1].clone()

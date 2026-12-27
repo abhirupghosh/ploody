@@ -65,7 +65,7 @@ class Roots(unittest.TestCase):
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:54:28: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:60:40: unsupported declaration"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -934,6 +934,87 @@ class Theme:
             self.check(caller, 'main.py:3:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
                        if typ == "int" else "")
 
+    def test_literal_dependency_values(self):
+        # Reduced interface, not a replacement for the real decimal lookup above.
+        self.write("interfaces/api.pyi", '''from typing import Literal as L
+class Row:
+    exponent: int | L["n", "N", "F"]
+mode: L["n"]
+def read(key: L["n", "N", "F"], *, sign: L[-1, 1]) -> L[False]: ...
+def code(value: int | L["a", "b"]) -> L[1, 2]: ...
+''')
+        caller = '''from api import Row, read, mode, code
+import typing as t
+from typing import Literal
+x: Literal["n"] = mode
+ok: bool = read("N", sign=-1)
+p: int = code(2)
+v: t.Literal[False] = read(mode, sign=1)
+q: Literal[-1, 1] = 1
+'''
+        self.check(caller + '''row = Row()
+reveal_type(row.exponent)
+reveal_type(v)
+''', '''main.py:10:13: note: Revealed type is "int | Literal['n'] | Literal['N'] | Literal['F']"
+main.py:11:13: note: Revealed type is "Literal[False]"
+''')
+        self.check(caller + '''s: str = "n"
+read(s, sign=True)
+read("f", sign=0)
+code("z")
+bad: Literal[0] = False
+wrong: Literal["N"] = mode
+def ret() -> Literal[True]:
+    return False
+''', '''main.py:10:6: error: Argument 1 to "read" has incompatible type "str"; expected "Literal['n', 'N', 'F']"  [arg-type]
+main.py:10:14: error: Argument "sign" to "read" has incompatible type "Literal[True]"; expected "Literal[-1, 1]"  [arg-type]
+main.py:11:6: error: Argument 1 to "read" has incompatible type "Literal['f']"; expected "Literal['n', 'N', 'F']"  [arg-type]
+main.py:11:16: error: Argument "sign" to "read" has incompatible type "Literal[0]"; expected "Literal[-1, 1]"  [arg-type]
+main.py:12:6: error: Argument 1 to "code" has incompatible type "Literal['z']"; expected "Literal['a', 'b'] | int"  [arg-type]
+main.py:13:19: error: Incompatible types in assignment (expression has type "Literal[False]", variable has type "Literal[0]")  [assignment]
+main.py:14:23: error: Incompatible types in assignment (expression has type "Literal['n']", variable has type "Literal['N']")  [assignment]
+main.py:16:12: error: Incompatible return value type (got "Literal[False]", expected "Literal[True]")  [return-value]
+''')
+
+    def test_literal_source_and_reexport(self):
+        self.write("src/choices.py", '''from typing import Literal
+def choose(x: Literal["yes", "no"] = "yes") -> Literal["yes", "no"]:
+    return x
+''')
+        self.write("src/api.py", "from choices import choose as choose\n")
+        self.check(r'''from typing import Literal
+from api import choose
+answer: Literal["yes", "no", None] = choose()
+answer = None
+both: Literal[True, False] = True
+flag: bool = both
+both = flag
+text: Literal["a | b:%7C"] = 'a | b:%7C'
+quoted: Literal["a\nb"] = 'a\nb'
+zero: Literal[0] = -0
+reveal_type(text)
+''', '''main.py:11:13: note: Revealed type is "Literal['a | b:%7C']"
+''')
+        self.check('''from typing import Literal
+from api import choose
+answer: Literal["yes"] = choose()
+answer = "no"
+''', '''main.py:3:26: error: Incompatible types in assignment (expression has type "Literal['yes', 'no']", variable has type "Literal['yes']")  [assignment]
+main.py:4:10: error: Incompatible types in assignment (expression has type "Literal['no']", variable has type "Literal['yes']")  [assignment]
+''')
+
+    def test_literal_rejections_are_atomic(self):
+        prefix = "from typing import Literal\nbad: str = 1\n"
+        for value in ("1.5", "1 + 2", "int", "()"):
+            with self.subTest(value=value):
+                self.check(prefix + f"x: Literal[{value}]\n", unsupported=True, oracle_code="valid-type")
+        self.check("from typing import Literal\nx: Literal[b'x'] = b'x'", unsupported=True, oracle_clean=True)
+        self.check("bad: str = 1\nx: Literal[1] = 1", unsupported=True, oracle_code="name-defined")
+        self.check(prefix + "Literal = int\nx: Literal[1]", unsupported=True)
+        self.write("interfaces/typing.pyi", "class Literal: ...")
+        self.check(prefix + "x: Literal[1] = 1", unsupported=True)
+        self.check("import typing as t\nx: t.Literal[1] = 1", unsupported=True)
+
     def test_stub_typing_binding_failures_are_atomic(self):
         prefix = "from typing import ClassVar, TypeVar, overload, Literal\n"
         field = "class Row:\n    count: ClassVar[int]\n"
@@ -952,7 +1033,7 @@ class Theme:
             prefix + field.replace("int", "Literal"),
             prefix + field.replace("int", "int, str"),
             prefix + field + "def unused(x: ClassVar[str]) -> None: ...",
-            prefix + field + "def unused() -> Literal[1]: ...",
+            prefix + field + "def unused() -> Literal[1.5]: ...",
             prefix + field + "def unused() -> TypeVar: ...",
             prefix + field + '@overload\ndef unused() -> str: ...',
             prefix + field + 'T = TypeVar("T")',

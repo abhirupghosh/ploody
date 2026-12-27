@@ -61,7 +61,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         let head = m.external(id, name[0..name.len() - 7].clone())
         return "$head | None"
     }
-    if name.contains(" | ") || name == "<error>" { return name.clone() }
+    if name.starts_with("Literal[") || name.contains(" | ") || name == "<error>" { return name.clone() }
     if repeated_tuple(name) {
         let item = repeated_item(name)
         if item == "Any" { return name.clone() }

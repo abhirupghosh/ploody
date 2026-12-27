@@ -46,6 +46,164 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_generic_class_calls(self):
+        self.write("src/boxes.py", """import typing as t
+T = t.TypeVar('T')
+class Box(t.Generic[T]):
+    def __init__(self, x: T) -> None:
+        self.x = x
+    def get(self) -> T: return self.x
+    def put(self, x: T) -> None:
+        self.x = x
+""")
+        self.check("""from boxes import Box as B
+x = B(1)
+y = B[str]("s")
+reveal_type(x)
+reveal_type(y.get())
+x.put("s")
+y.x = 1
+b: B[object] = B(1)
+bad: B[object] = x
+B[str](1)
+""", """main.py:4:13: note: Revealed type is "boxes.Box[int]"
+main.py:5:13: note: Revealed type is "str"
+main.py:6:7: error: Argument 1 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:7: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:9:18: error: Incompatible types in assignment (expression has type "Box[int]", variable has type "Box[object]")  [assignment]
+main.py:10:8: error: Argument 1 to "Box" has incompatible type "int"; expected "str"  [arg-type]
+""")
+
+        self.check("""from boxes import Box
+def take(x: Box[object]) -> None: pass
+take(Box(1))
+def read(x: Box[int]) -> int: return x.get()
+read(Box("oops"))
+""", """main.py:5:10: error: Argument 1 to "Box" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_generic_class_inheritance(self):
+        self.write("interfaces/lib.pyi", """from typing import Generic as G, TypeVar
+K = TypeVar("K")
+V = TypeVar("V")
+class Pair(G[K, V]):
+    first: K
+    def __init__(self, key: K, value: V) -> None: ...
+    def get(self) -> V: ...
+    def put(self, val: V) -> None: ...
+class Swap(Pair[V, K], G[K, V]): ...
+class Key: ...
+def make() -> Pair[Key, int]: ...
+""")
+        self.write("src/bridge.py", "from lib import Swap, Pair, Key, make\n")
+        self.check("""import bridge
+class C(bridge.Swap[str, int]): pass
+p = C(1, "s")
+reveal_type(p.get())
+reveal_type(p.first)
+p.put(1)
+x: bridge.Pair[int, str] = p
+y: bridge.Pair[str, int] = p
+reveal_type(bridge.make())
+q = bridge.Pair[bridge.Key, int](bridge.Key(), 1)
+reveal_type(q)
+""", """main.py:4:13: note: Revealed type is "str"
+main.py:5:13: note: Revealed type is "int"
+main.py:6:7: error: Argument 1 to "put" of "Pair" has incompatible type "int"; expected "str"  [arg-type]
+main.py:8:28: error: Incompatible types in assignment (expression has type "C", variable has type "Pair[str, int]")  [assignment]
+main.py:9:13: note: Revealed type is "lib.Pair[lib.Key, int]"
+main.py:11:13: note: Revealed type is "lib.Pair[lib.Key, int]"
+""")
+        self.check("""from lib import Swap
+class Child(Swap[str, int]):
+    def get(self) -> str: return "ok"
+""")
+        self.check("""from lib import Swap
+class Child(Swap[str, int]):
+    def get(self) -> int: return 1
+""", unsupported=True, oracle_code="override")
+
+    def test_generic_class_variance(self):
+        self.write("interfaces/lib.pyi", """from typing import Generic, TypeVar
+T = TypeVar('T', covariant=True)
+U = TypeVar('U', contravariant=True)
+class Source(Generic[T]):
+    @property
+    def value(self) -> T: ...
+class Sink(Generic[U]):
+    def put(self, x: U) -> None: ...
+""")
+        self.check("""from lib import Source, Sink
+class A: pass
+class B(A): pass
+source: Source[B]
+sink: Sink[A]
+wide: Source[A] = source
+narrow: Sink[B] = sink
+bad: Source[B] = wide
+other: Sink[A] = narrow
+reveal_type(source.value)
+narrow.put(A())
+""", """main.py:8:18: error: Incompatible types in assignment (expression has type "Source[A]", variable has type "Source[B]")  [assignment]
+main.py:9:18: error: Incompatible types in assignment (expression has type "Sink[B]", variable has type "Sink[A]")  [assignment]
+main.py:10:13: note: Revealed type is "main.B"
+main.py:11:12: error: Argument 1 to "put" of "Sink" has incompatible type "A"; expected "B"  [arg-type]
+""")
+
+    def test_generic_class_invalid_positions(self):
+        self.check("""from typing import Generic, TypeVar
+T = TypeVar("T", covariant=True)
+U = TypeVar("U", contravariant=True)
+class A(Generic[T]):
+    def __init__(self, x: T) -> None: pass
+    def f(self, x: T) -> None: pass
+class B(Generic[U]):
+    def g(self) -> U: raise ValueError()
+class C(A[U]): pass
+""", """main.py:6:20: error: Cannot use a covariant type variable as a parameter  [misc]
+main.py:8:20: error: Cannot use a contravariant type variable as return type  [misc]
+main.py:9:1: error: Variance of TypeVar "U" incompatible with variance in parent type  [type-var]
+""")
+
+    def test_multiple_generic_paths_are_atomic(self):
+        self.write("interfaces/api.pyi", """from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    def read(self) -> T: ...
+class Left(Box[int]): ...
+class Right(Box[int]): ...
+class Diamond(Left, Right): ...
+""")
+        self.check("from api import Diamond\nx: str = 1\nreveal_type(Diamond().read())\n",
+                   unsupported=True, oracle_code="assignment")
+
+    def test_generic_class_atomic(self):
+        prefix = """from typing import Generic, TypeVar
+T = TypeVar('T')
+U = TypeVar('U')
+class Box(Generic[T]): pass
+"""
+        for suffix, code in (
+            ("class C(Generic[T, T]): pass", "misc"),
+            ("class C(Generic[int]): pass", "misc"),
+            ("class C(Box[T], Generic[U]): pass", "misc"),
+            ("x: Box[int, str]", "type-arg"),
+            ("x: Box[T]", "valid-type"),
+            ("x: Box[list[int]]", None),
+            ("x: Box[Box[int]]", None),
+            ("class C(Generic[T]):\n    x: U", "valid-type"),
+            ("V = TypeVar('V', covariant=True, contravariant=True)", "misc"),
+            ("V = TypeVar('V', covariant=True)\nclass C(Generic[V]):\n    value: V", None),
+        ):
+            with self.subTest(suffix=suffix):
+                if code:
+                    self.check(prefix + 'reveal_type(1)\n' + suffix + '\n', unsupported=True,
+                               oracle_code=code)
+                else:
+                    self.check(prefix + suffix + '\n', unsupported=True, oracle_clean=True)
+        self.write("interfaces/typing.pyi", "Generic: int\nTypeVar: int\n")
+        self.check(prefix + 'x: Box[int]\n', unsupported=True)
+
     def test_generic_calls(self):
         self.write("src/lib.py", """from typing import TypeVar as TV
 T = TV("T")
@@ -192,7 +350,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:73:46: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:86:16: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -207,7 +365,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
                               "--dependency-root", stdlib, "main.py"], cwd=self.cwd,
                              capture_output=True, text=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout, run.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:68:28: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:76:13: unsupported declaration\n"))
 
     def test_repeated_tuples(self):
         self.write("interfaces/api.pyi", """from typing import Any
@@ -667,6 +825,74 @@ def issue(code: int) -> Priority:
     reveal_type(item)
     return item
 """, 'main.py:8:17: note: Revealed type is "main.Priority"\n')
+
+    def test_resolved_defaults(self):
+        self.write("interfaces/inputs.pyi", """from typing import Literal, TypeAlias
+Mode: TypeAlias = Literal["on", "off"]
+Value: TypeAlias = float | str
+""")
+        stub = """from typing_extensions import Self, TypeAlias
+from inputs import Mode as M, Value
+class Ticket:
+    def __new__(cls, value: Data = "0", context: Context | None = None) -> Self: ...
+class Context: ...
+Data: TypeAlias = Ticket | Value
+def read(mode: M = 'on', *, count: float = -1) -> int: ...
+def optional(value: Value | None = "ok", promo: int = True, weight: float = -1.25) -> None: ...
+"""
+        self.write("interfaces/lib.pyi", stub)
+        calls = """from lib import Ticket, Context, read, optional
+Ticket()
+Ticket(1, Context())
+Ticket(Ticket())
+read()
+read("off", count=3)
+optional()
+optional(None, 1, 0.5)
+"""
+        self.check(calls)
+        self.check(calls + 'Ticket(None)\nread("missing")\n', """main.py:9:8: error: Argument 1 to "Ticket" has incompatible type "None"; expected "Ticket | float | str"  [arg-type]
+main.py:10:6: error: Argument 1 to "read" has incompatible type "Literal['missing']"; expected "Literal['on', 'off']"  [arg-type]
+""")
+        invalid = stub.replace('"0"', "None").replace("'on'", '"bad"').replace("-1)", '"x")')
+        self.write("interfaces/lib.pyi", invalid)
+        diagnostics = """interfaces/lib.pyi:4:36: error: Incompatible default for parameter "value" (default has type "None", parameter has type "Ticket | float | str")  [assignment]
+interfaces/lib.pyi:4:36: note: PEP 484 prohibits implicit Optional. Accordingly, mypy has changed its default to no_implicit_optional=True
+interfaces/lib.pyi:4:36: note: Use https://github.com/hauntsaninja/no_implicit_optional to automatically upgrade your codebase
+interfaces/lib.pyi:7:20: error: Incompatible default for parameter "mode" (default has type "Literal['bad']", parameter has type "Literal['on', 'off']")  [assignment]
+interfaces/lib.pyi:7:45: error: Incompatible default for parameter "count" (default has type "str", parameter has type "float")  [assignment]
+"""
+        self.check("import lib\n", diagnostics)
+        self.check(calls, diagnostics)
+
+    def test_initializer_and_overload_defaults(self):
+        self.write("interfaces/lib.pyi", """from typing import overload
+class Box:
+    def __init__(self, n: int = 'no') -> None: ...
+@overload
+def parse(x: int = "bad") -> int: ...
+@overload
+def parse(x: str) -> str: ...
+""")
+        self.check("from lib import Box, parse\nBox()\nBox(2)\nparse()\n", """interfaces/lib.pyi:3:33: error: Incompatible default for parameter "n" (default has type "str", parameter has type "int")  [assignment]
+interfaces/lib.pyi:5:20: error: Incompatible default for parameter "x" (default has type "str", parameter has type "int")  [assignment]
+""")
+
+    def test_default_boundaries(self):
+        prefix = 'from typing import TypeAlias\ndef bad(x: str = 1) -> None: ...\n'
+        for tail in (
+            "X: TypeAlias = X | int", "X: TypeAlias = str | Missing",
+            "X: TypeAlias = str | tuple[int, int]", "X: TypeAlias = list[int]",
+            "def f(x: Missing = 1) -> None: ...",
+            "def f(x: str = make()) -> None: ...", "def f(x: int = 1 + 2) -> None: ...",
+        ):
+            with self.subTest(tail=tail):
+                self.write("interfaces/lib.pyi", prefix + tail)
+                self.check("import lib\n", unsupported=True)
+        self.write("interfaces/lib.pyi", prefix)
+        self.check("import lib\nint(1)\n", unsupported=True)
+        self.write("interfaces/typing.pyi", "class TypeAlias: ...")
+        self.check("import lib\n", unsupported=True)
 
     def test_stub_allocator(self):
         stub = """from typing_extensions import Self

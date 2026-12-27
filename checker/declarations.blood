@@ -88,14 +88,14 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let grouped = from && l.accept("(")
     let reserved = " list dict tuple IO Mapping Generator Final Any "
     let legacy = " List Dict Tuple Optional Union "
-    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex type_check_only "
+    let stub_forms = " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only "
     loop {
         let name = l.name()?
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (legacy.contains(" $name ") || " overload Callable Literal TypeVar TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (legacy.contains(" $name ") || " Self overload Callable Literal TypeVar Generic TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
@@ -128,10 +128,16 @@ priv fn declare_variable(mut l: Line, mut m: Module, module_name: str) fails { U
     require(l.accept("("))?
     let label = l.take()?
     require(quoted(label) && label[1..label.len() - 1] == name)?
-    let _ = l.accept(",")
+    let key = "%$module_name:$name"
+    if l.accept(",") && l.peek() != ")" {
+        let variance = l.name()?
+        require((variance == "covariant" || variance == "contravariant") && l.accept("=") && l.accept("True"))?
+        m.variance.insert(key.clone(), variance)
+        let _ = l.accept(",")
+    }
     require(l.accept(")") && l.peek().is_empty())?
     let _ = m.typing_names.insert("TypeVar")
-    m.aliases.insert(name.clone(), "%$module_name:$name")
+    m.aliases.insert(name.clone(), key)
 }
 
 priv fn typing_form(m: Module, name: str) -> str {
@@ -205,22 +211,22 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
     result
 }
 
-// Only accept defaults whose compatibility is known without evaluating expressions.
-fn literal_default(value: str, typ: str, stub: bool) -> bool {
-    if stub && value == "..." { return true }
-    if typ.contains(" | ") {
-        for arm in typ.split(" | ") {
-            if literal_default(value, arm, stub) { return true }
-        }
-        return false
+// Capture only literal evidence here. Imports and later classes are not bound yet.
+priv fn default_value(mut l: Line, mut p: Param, placeholder: bool) fails { Unsupported } {
+    if placeholder && l.accept("...") { return }
+    p.default_col = l.column()?
+    p.default_row = l.tokens[l.pos].row
+    let start = l.pos
+    if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
+    let token = l.peek()
+    if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
+        let _ = l.take()?
+        p.default_type = "float"
+        return
     }
-    if typ.starts_with("Literal[") { return typ == literal_type(value) }
-    if typ == "str" { return quoted(value) }
-    if typ == "bool" { return value == "True" || value == "False" }
-    if typ == "None" { return value == "None" }
-    if !digit(value.byte(0)) { return false }
-    if value.contains(".") { return typ == "float" }
-    (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
+    l.pos = start
+    let value = l.literal_value()?
+    p.default_type = if value == "None" { "None" } else { literal_type(value) }
 }
 
 priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
@@ -241,7 +247,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    let instance = method && (getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_unary_method(name))))
+    let truth = method && m.stub && name == "__bool__"
+    let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_unary_method(name))))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
@@ -292,12 +299,12 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 comment_row = token.row
             }
             let has_default = l.accept("=")
+            let param = Param { name: arg, typ, type_col: token.col, comment_row, keyword_only, has_default }
             if has_default {
-                let value = if typ.contains("Literal[") && l.peek() != "..." { l.literal_value()? } else { l.take()? }
-                require(literal_default(value, typ, m.stub || variant))?
+                default_value(mut l, mut param, m.stub || variant)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
-            params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
+            params.push(move param)
             if l.accept(")") { break }
             require(l.accept(","))?
             if l.accept(")") { break }
@@ -319,9 +326,14 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         m.attributes.insert("$owner@$name", result.clone())
         let _ = m.properties.insert("$owner@$name")
     }
+    let result_col = l.tokens[l.pos - 1].col
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
+    }
+    if truth {
+        require(decorator.is_empty() && params.len() == 1 && result == "bool")?
+        m.uses_bool_method = true
     }
     if instance || allocator {
         require(result != "*")?
@@ -359,10 +371,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
-        let empty_body = (continuing || getter) && l.pos + 2 == l.tokens.len() &&
+        let empty_body = (continuing || getter || (class_method && !m.stub)) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
-        m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row, col, variants, empty_body })
+        m.functions.insert(key.clone(), Signature { params, result, result_col, abstract_method, allocator, class_method, row, col, variants, empty_body })
     }
     key
 }
@@ -586,7 +598,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     decorator_row = row
                     continue
                 }
-                if !m.stub && !(in_class && form == "property") {
+                if !m.stub && !(in_class && (form == "property" || form == "classmethod") && binding.is_empty()) {
                     fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
                 }
                 group = ""
@@ -777,7 +789,22 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             let first = l.name()?
                             base = l.qualified(first)?
                         }
-                        if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
+                        if l.peek() == "[" {
+                            require(!type_only && !disjoint && !m.private_members.contains(base))?
+                            let spec = ClassSpec {}
+                            if typing_form(m, base) == "@typing.Generic" {
+                                spec.params = l.class_arguments()?
+                                base = "object"
+                            } else {
+                                spec.arguments = l.class_arguments()?
+                                if l.accept(",") {
+                                    let marker = l.name()?
+                                    require(typing_form(m, l.qualified(marker)?) == "@typing.Generic")?
+                                    spec.params = l.class_arguments()?
+                                }
+                            }
+                            m.classes.insert(name.clone(), move spec)
+                        } else if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
                             require(!sealed && !type_only && !disjoint)?
                             let _ = m.typing_names.insert("TypedDict")
                             let shape = m.typed_dicts.get(base) ?? DictShape {}

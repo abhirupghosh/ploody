@@ -69,6 +69,96 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_stub_truth(self):
+        files = {
+            "lib.pyi": """class Root:
+    def __bool__(self) -> bool: ...
+class Left(Root): ...
+class Right(Root):
+    def __bool__(self, /) -> bool: ...
+class Leaf(Left, Right): ...
+""",
+            "api.pyi": "from lib import Leaf as Leaf\n",
+            "main.py": """from api import Leaf as Flag
+def f(x: Flag) -> bool:
+    if x:
+        reveal_type(x)
+    if not x:
+        reveal_type(x.__bool__())
+    if bool(x):
+        reveal_type(bool(x))
+    if x.__bool__():
+        reveal_type(x)
+    while x:
+        break
+    assert x
+    assert not x
+    reveal_type(not x)
+    return True if x else False
+""",
+        }
+        self.project(files, """main.py:4:21: note: Revealed type is "lib.Leaf"
+main.py:6:21: note: Revealed type is "bool"
+main.py:8:21: note: Revealed type is "bool"
+main.py:10:21: note: Revealed type is "lib.Leaf"
+main.py:15:17: note: Revealed type is "bool"
+""", oracle=True)
+        # A depth-first search would incorrectly select Root rather than Right.
+        files["main.py"] = """from api import Leaf as Flag
+def take(x: str) -> None: pass
+def f(x: Flag) -> str:
+    if x:
+        take(bool(x))
+    else:
+        take(x.__bool__())
+    x.__bool__(1)
+    return bool(x)
+"""
+        self.project(files, """main.py:5:14: error: Argument 1 to "take" has incompatible type "bool"; expected "str"  [arg-type]
+main.py:7:14: error: Argument 1 to "take" has incompatible type "bool"; expected "str"  [arg-type]
+main.py:8:5: error: Too many arguments for "__bool__" of "Right"  [call-arg]
+main.py:9:12: error: Incompatible return value type (got "bool", expected "str")  [return-value]
+""", oracle=True)
+
+    def test_stub_truth_boundaries(self):
+        valid = "class Flag:\n    def __bool__(self) -> bool: ...\n"
+        prefix = 'bad: int = "oops"\n'
+        for member in (
+            "def __bool__(self) -> int: ...",
+            "def __bool__(self, x: int = 1) -> bool: ...",
+            "def __bool__() -> bool: ...",
+            "def __bool__(self) -> bool: pass",
+            "def __bool__(self) -> bool: ...\n    bool: int",
+            "@classmethod\n    def __bool__(cls) -> bool: ...",
+            "@property\n    def __bool__(self) -> bool: ...",
+            "def __len__(self) -> int: ...",
+            "__bool__: bool",
+        ):
+            with self.subTest(member=member):
+                self.project({"lib.pyi": valid + "class Child(Flag):\n    " + member + "\n",
+                              "main.py": "from lib import Child\n" + prefix}, unsupported=True)
+        for stub, test in (
+            ("class Flag: ...\n", "if x:\n        pass"),
+            ("class Flag: ...\n", "bool(x)"),
+            (valid, "bool(x, x)"),
+            (valid, "bool(value=x)"),
+            (valid, "bool(x)\n    bool = 0"),
+            (valid, "x.__bool__"),
+            (valid, "reveal_type(x and x)"),
+        ):
+            with self.subTest(test=test):
+                self.project({"lib.pyi": stub,
+                              "main.py": "from lib import Flag\n" + prefix +
+                              "def f(x: Flag) -> None:\n    " + test + "\n"}, unsupported=True)
+        for dependencies in (
+            {"lib.py": valid},
+            {"lib.pyi": valid, "builtins.pyi": "class bool: ...\n"},
+            {"lib.pyi": "bool: int\n" + valid},
+            {"lib.pyi": "from typing import Literal\n" + valid.replace("-> bool", "-> Literal[True]")},
+        ):
+            self.project({**dependencies, "main.py": "from lib import Flag\n" + prefix},
+                         unsupported=True)
+
     def test_legacy_nested_annotations(self):
         self.project({"main.py": """from typing import (List as L, Tuple as T, Dict as D, Union as U, Optional as O,)
 import typing as t
@@ -616,6 +706,138 @@ class Bad(Slot): pass
                 self.project({"api.pyi": api, "main.py": source}, unsupported=True)
         self.project({"api.pyi": marker + body, "main.py": source,
                       "typing_extensions.pyi": "disjoint_base: int\n"}, unsupported=True)
+
+    def test_source_class_factory_diagnostics(self):
+        files = {"api.py": """from typing import Self
+class Base:
+    def __init__(self, n: int) -> None: pass
+    @classmethod
+    def make(cls, n: int) -> Self:
+        return cls(n)
+    @classmethod
+    def other(cls, n: int) -> Base:
+        return cls.make(n)
+    @classmethod
+    def wrong(cls) -> Self:
+        return Base(1)
+    @classmethod
+    def bad(cls) -> int:
+        value: int = "bad"
+        return "bad"
+    @classmethod
+    def invalid(cls) -> Self:
+        return cls("x")
+""", "child.py": "from api import Base\nclass Child(Base): pass\n", "main.py": """from child import Child
+class Leaf(Child): pass
+a: Leaf = Leaf.make(1)
+reveal_type(a.make(2))
+reveal_type(Leaf.other(3))
+Leaf.make("x")
+Leaf.make()
+"""}
+        expected = """api.py:12:16: error: Incompatible return value type (got "Base", expected "Self")  [return-value]
+api.py:15:22: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+api.py:16:16: error: Incompatible return value type (got "str", expected "int")  [return-value]
+api.py:19:20: error: Argument 1 to "Base" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:13: note: Revealed type is "main.Leaf"
+main.py:5:13: note: Revealed type is "api.Base"
+main.py:6:11: error: Argument 1 to "make" of "Base" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:1: error: Missing positional argument "n" in call to "make" of "Base"  [call-arg]
+"""
+        self.project(files, expected, oracle=True)
+        files["main.py"] += "factory = Leaf.make\n"
+        self.project(files, unsupported=True, oracle=True, reference=expected)
+
+    def test_inherited_source_factory_and_getter(self):
+        base = """from typing import Self
+class Base:
+    @classmethod
+    def make(cls) -> Self: return cls()
+    @property
+    def size(self) -> int: return 1
+"""
+        caller = """from api import Base
+class Child(Base): pass
+item = Child.make()
+reveal_type(item)
+reveal_type(item.size)
+"""
+        reveals = """main.py:4:13: note: Revealed type is "main.Child"
+main.py:5:13: note: Revealed type is "int"
+"""
+        self.project({"api.py": base, "main.py": caller}, reveals, oracle=True)
+        invalid = base.replace("import Self", "import Self, Literal").replace(
+            "make(cls)", 'make(cls, mode: Literal["ok"] = "bad")')
+        self.project({"api.py": invalid, "main.py": caller}, """api.py:4:41: error: Incompatible default for parameter "mode" (default has type "Literal['bad']", parameter has type "Literal['ok']")  [assignment]
+""" + reveals, oracle=True)
+        for extra in (
+            "    def ordinary(self) -> int: return 1",
+            "    @classmethod\n    def size(cls) -> int: return 1",
+            "    @property\n    def make(self) -> int: return 1",
+            "    @property\n    @classmethod\n    def both(cls) -> int: return 1",
+        ):
+            with self.subTest(extra=extra):
+                self.project({"api.py": base + extra + "\n",
+                              "main.py": "bad: str = 1\n" + caller}, unsupported=True)
+
+    def test_source_class_factory_override(self):
+        self.project({"api.py": """from typing import Self as Result
+class Base:
+    @classmethod
+    def make(klass, n: int) -> Result: return klass()
+""", "child.py": """from typing import Self
+from api import Base
+class Child(Base):
+    @classmethod
+    def make(cls, n: float = 0) -> Self: return cls()
+    @classmethod
+    def default(cls) -> Self: return cls.make()
+""", "main.py": """import child
+class Leaf(child.Child): pass
+a: Leaf = Leaf.default()
+b: child.Child = child.Child.make(n=1.5)
+"""}, oracle=True)
+
+    def test_source_class_factory_rejections(self):
+        source = """from typing import Self
+class Base:
+    @classmethod
+    def make(cls) -> Self: return cls()
+"""
+        self.project({"main.py": source + """class Child(Base):
+    @classmethod
+    def make(cls, n: int) -> Self: return cls()
+"""}, unsupported=True, oracle=True, reference="""main.py:7:5: error: Signature of "make" incompatible with supertype "Base"  [override]
+main.py:7:5: note:      Superclass:
+main.py:7:5: note:          @classmethod
+main.py:7:5: note:          def make(cls) -> Child
+main.py:7:5: note:      Subclass:
+main.py:7:5: note:          @classmethod
+main.py:7:5: note:          def make(cls, n: int) -> Child
+""")
+        self.project({"main.py": source.replace("return cls()", "return cls")},
+                     unsupported=True, oracle=True,
+                     reference='main.py:4:35: error: Incompatible return value type (got "type[Self]", expected "Self")  [return-value]\n')
+        self.project({"main.py": source.replace("return cls()", "...")},
+                     "main.py:4:5: error: Missing return statement  [empty-body]\n", oracle=True)
+        self.project({"main.py": source.replace(" return cls()", "\n        value = cls()\n        return value")},
+                     unsupported=True, oracle=True)
+        for body in ("cls = Base", "return cls.missing()", "return int(1)"):
+            with self.subTest(body=body):
+                self.project({"main.py": source.replace(" return cls()", "\n        " + body)},
+                             unsupported=True)
+        for other in ("builtins.pyi", "typing.pyi"):
+            self.project({"main.py": source, other: "x: int\n"}, unsupported=True)
+        for invalid in (
+            source.replace("cls)", ")"), source.replace("cls)", "cls: int)"),
+            source.replace("    @", "    classmethod: int\n    @"),
+            source.replace("class Base", "classmethod: int\nclass Base"),
+            source.replace("    @", "    Self: int\n    @"),
+            source.replace("    @", "    @staticmethod\n    @"),
+            source + "class Child(Base):\n    def make(self) -> Base: return Base()\n",
+        ):
+            with self.subTest(invalid=invalid):
+                self.project({"main.py": invalid}, unsupported=True)
 
     def test_inherited_class_factories(self):
         files = {"api.pyi": """from typing import Self as Result

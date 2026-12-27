@@ -113,6 +113,18 @@ main.py:7:26: error: Generator has incompatible item type "int"; expected "str" 
 main.py:8:17: note: Revealed type is "int"
 ''')
 
+    def test_conditional_generator_scope(self):
+        source = '''def show(x: int) -> str: return str(x)
+def render(xs: list[object], x: str) -> str:
+    labels = "".join(show(x) if isinstance(x, int) else "-" for x in xs)
+    return labels + x
+'''
+        self.check(source)
+        reversed_guard = source.replace("if isinstance", "if not isinstance")
+        self.check(reversed_guard,
+                   'main.py:3:27: error: Argument 1 to "show" has incompatible type "object"; expected "int"  [arg-type]\n')
+        self.check(reversed_guard.replace("in xs)", "in xs if x)"), None)
+
     def test_generator_expression_diagnostics(self):
         self.check('''def render(nums: list[int], words: list[str]) -> int:
     "".join(n for n in nums)

@@ -1,7 +1,7 @@
 # ploody
 
 **28/46 basic mypy cases and 11 selected module cases match exactly.
-0/16 Python files supported in
+1/16 Python files supported in isolation (initializer only; whole package unsupported) in
 [PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
 These are specific workloads, not estimates of general Python coverage.
 
@@ -45,6 +45,55 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## Simple f-strings
+
+Single- and triple-quoted f-strings produce `str`. Both quote styles,
+uppercase F, doubled braces and the ordinary string escapes below work.
+Each replacement must fit on one physical line. The checker looks up ASCII
+names, including those inside widths, and checks decimal indexing on
+strings and typed lists. Calls to resolved functions with positional name
+arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature
+checking. A nested width may subtract `len(name)`, as in
+`f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
+
+Specs support optional right alignment, decimal or nested widths and
+decimal precision ending in `g`, `f` or `%`, or a bare `g`. This checks operands, not
+runtime formatting validity. Other expressions and specs, conversions,
+debug syntax, raw prefixes, field-free strings and unresolved forward
+references remain unsupported. F-strings are not static literals for
+annotations, defaults or exports.
+
+The one-argument builtin `type(value)` supports `.__name__`, `.__qualname__`
+and `.__module__` reads as `str`. Ordinary expressions check the operand
+as usual; formatted fields require a positional name, as in
+`f"{type(obj).__qualname__}"`. Other members, shadowed `type` metadata
+reads and other arities are unsupported, not assumed to be strings.
+
+## Typed instance attributes
+
+A named instance supports one attribute read in expressions and formatted
+fields, including nested widths. The checker follows single inheritance and
+keeps imported class identities distinct. Declare fields with a bare class
+annotation or an annotated assignment in a checked constructor. A direct
+copy of a typed constructor parameter can also supply the field type.
+
+```python
+class Badge:
+    caption: str
+
+    def __init__(self, caption: str, width: int) -> None:
+        self.caption = caption
+        self.width = width
+
+def render(badge: Badge) -> str:
+    return f"{badge.caption:>{badge.width}}"
+```
+
+Constructor writes must be unconditional and use the first parameter as
+receiver. Missing or dynamic fields, redeclarations, inherited overrides,
+method calls and chains are unsupported. This does not check definite
+initialization or implement `Final` inference.
+
 ## Typed containers
 
 For simple module or checked function variables, use an initialized annotation
@@ -67,7 +116,7 @@ result: dict[str, int] = scores([1], labels={"red": 2})
 ```
 
 Literals without a matching container context (including unknown keywords),
-standalone generic variable declarations, mutable defaults, nested containers,
+standalone generic variable declarations in implementations, mutable defaults, nested containers,
 comprehensions, unpacking, indexing and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -75,6 +124,24 @@ To compare the offline cases with mypy 1.20.2 after building:
 
 ```sh
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
+```
+
+## Synchronous context managers
+
+One manager per indented `with` is supported, optionally binding a fresh
+simple name. A local or imported class must directly derive from `object`
+and define both `__enter__(self) -> T` (known, non-dynamic T) and
+`__exit__(self, kind: object, value: object, tb: object) -> None`.
+The checker checks the manager expression and the suite in the enclosing
+scope; `as` binds T, not the manager. Suites use the conservative guard
+rules (no returns or new inferred assignments). Use `--check-untyped-defs`
+for unannotated test functions. Unknown managers, async or multiple managers,
+destructuring and exception suppression are unsupported, not skipped.
+
+Replay the bad call and repair against mypy after building:
+
+```sh
+VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
 ```
 
 ## Changing the checker
@@ -124,13 +191,17 @@ access. It downloads two checksum-pinned packaging snapshots into a temporary
 directory, applies the real changes to metadata, tags and version, then reverts.
 The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
 
-| State | mypy errors | ploody files supported |
+| State | mypy errors | Frozen pilot files supported |
 | --- | ---: | ---: |
 | Parent | 5 | 0/16 |
 | Patch | 1 | 0/16 |
 | Revert | 5 | 0/16 |
 
-The command verifies today's baseline, **not parity**. Both revisions exit 1
+The command checks the frozen pilot, **not parity**. It now flags the
+initializer on the first probe: its copyright f-string checks cleanly,
+matching isolated mypy on parent, patch and revert. The other 15 files
+and the combined invocation still return unsupported in all three states.
+Both revisions exit 1
 in mypy. The four disappearing errors are in metadata; the missing
 `_manylinux` import remains. See [diagnostics](evidence/raw.json) and
 [replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
@@ -142,6 +213,10 @@ including status, locations, codes, messages and notes in order within each
 file. Do not skip imports, call mypy from the checker or count unsupported
 as clean. The challenge flags changed probes for review; add a diagnostic
 comparison before replacing the unsupported baseline.
+
+**Cross-file development replay:** `make crossfile` reproduces [Tomli-W](evidence/crossfile/README.md)'s
+0 → 3 → 0 mypy errors after a keyword rename and restoration. Ploody returns
+unsupported in every state; only an empty initializer passes individually.
 
 ## License
 
@@ -170,6 +245,22 @@ Use --fixture instead of --cli for the unit fixture's main module/line-only form
 Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
 
+To investigate exit 3, add `--explain-unsupported` before the paths in either
+mode. For example, `./check --cli --explain-unsupported examples/unsupported.py`
+leaves stdout empty and prints these two lines to stderr:
+
+```text
+UNSUPPORTED
+examples/unsupported.py:2:17: unexpected trailing tokens
+```
+
+The second line describes the first failure **in checker order**, not necessarily
+the earliest line: scanning precedes body checking, and imports can fail inside
+a dependency. Locations use the physical file, one-based row and one-based
+UTF-8 byte column of the token or enclosing construct. Unknown locations are
+omitted. The explanation is not a type diagnostic. Exit codes and supported
+results are unchanged; no partial diagnostics are published.
+
 For ordinary functions without a return annotation, a typed parameter is
 enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
 to check fully unannotated bodies too, including parameterless tests and
@@ -186,10 +277,16 @@ after `make build`. The normal test suite uses fixed expectations offline.
 
 The lexer joins lines inside matched `()`, `[]` and `{}` or after a backslash,
 retaining physical rows and one-based UTF-8 byte columns. Matching delimiters
-does not enable container literals, indexing or generic types. A standalone
-unprefixed string can open a module, class or function body. Triple-quoted
-docstrings may span lines and escape quotes or backslashes; triple-quoted
-expressions elsewhere remain unsupported.
+does not enable indexing or generics beyond the typed containers above. A standalone
+unprefixed string can open a module, class or function body. Unprefixed
+single- and triple-quoted literals are also checked as str values. Triple
+quotes allow physical newlines, including backslash-newline joins. Both
+forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
+and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
+apart from the simple f-strings above, adjacent literals and physical joins
+inside short strings are unsupported.
+Replay the focused comparisons after building with
+`VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
 The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
@@ -208,6 +305,41 @@ it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+A decimal argument may have one unary sign, as in `start(-1)`.
+A single numeric addition with at least one `float` operand yields `float`.
+Other arithmetic, signed defaults and signed container items remain unsupported.
+
+Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
+(`bool`, `int`, `float`) and string pairs. Mixing strings and numbers is
+an operator error. Checked functions can use such a comparison in an
+indented `if` with an optional `else`. Both suites are checked in source
+order and accept calls and `pass`. The first suite may end in a bare
+`return` in a function returning `None`. Scalar `!=` also works as a
+non-narrowing comparison. Assignments in these suites, nesting,
+`elif` and compound conditions need flow analysis and remain unsupported.
+
+The [CLI starter replay](evidence/starter/README.md) exercises the
+module-level `if __name__ == "__main__":` guard (calls or `pass`),
+`import sys` with optional alias, `sys.argv` as `list[str]` and integer
+indexing of that attribute. Positional `print`, `len` of strings or typed
+containers and `float` of strings or numbers are supported. A top-level
+`try` in a function returning `None` may assign fresh locals, with exactly
+one `except ValueError:` containing calls or `pass` and ending in a bare
+`return`. Those locals are available after the handler, not inside it.
+
+Unannotated parameters in checked functions and their dynamic results
+support attribute reads and positional method calls. The receiver supplies
+no signature, but arguments (including items in list literals) are checked.
+This does not infer pytest fixture types. Explicit `Any` receivers, shadowed
+module aliases and project-local replacements for `sys` are unsupported.
+
+Checked function bodies accept `assert predicate()` for calls returning
+`bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands.
+Both operands and the optional message use the ordinary expression checker,
+including nested calls and single-positional-argument `str(value)` conversions.
+This checks types, not whether the assertion will pass. Bare truth tests,
+union comparisons, chained comparisons and narrowing guards are unsupported.
+
 `from __future__ import annotations` is accepted at the start of a module,
 after an optional simple docstring and before ordinary imports or statements.
 With or without the directive, annotations can name later classes or imported
@@ -215,14 +347,28 @@ types, including quoted dotted names like `"models.Item"`. Unknown types still
 require a diagnostic or an unsupported result. This does not defer class bases
 or model Python's runtime annotation evaluation.
 
+Parameter, return and variable annotations accept flat unions of distinct
+unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
+`compare_to: float | None = None` accepts integers, floats and `None`.
+Every possible source type must fit at least one destination member.
+Other unions (including class names, quoted members and type comments),
+union aliases and runtime bitwise OR remain unsupported.
+
+At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
+or `if TYPE_CHECKING:` uses normal project import resolution. The guard must
+come from a preceding `import typing` or `from typing import TYPE_CHECKING`;
+both accept aliases. Shadowed guards, compound conditions, nested suites
+and `else` branches are unsupported. This is static checking, not a check
+that guarded names exist at runtime.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for generics, overloaded
+typing runtime or typeshed. There is no support for user-defined generics, overloaded
 calls, most methods, plugins, caches or arbitrary Python.
 
-### Local imports
+### Import roots
 
 The checker follows top-level imports using each explicit file’s directory
 in command-line order, walking up through regular packages with `__init__.py` or
@@ -231,6 +377,34 @@ initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
+
+For a src layout, pass repeatable directories **before** the input files:
+
+```sh
+./check --cli --source-root src --dependency-root path/to/stubs tests/client.py
+```
+
+Inferred file roots come first, then source roots, then dependency roots,
+in order within each group. The first regular top-level package wins; split
+packages are unsupported. These flags don't enumerate files or change fixture
+mode. Every imported source goes through normal body checking. External
+directories accept supported `.pyi` interfaces or regular packages with a
+top-level `py.typed` marker for `.py` files. An unmarked implementation
+stops the check (unsupported, not mypy's `import-untyped` diagnostic).
+
+External stubs use the **same parser and checks** as local stubs, including
+simple functions, classes and module-level flat container annotations without
+initializers. There is no partial extraction from complex stubs. For example,
+with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
+`ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
+unsupported (version conditionals, decorators and advanced annotations).
+The checker doesn't interpret distribution metadata or typeshed version
+ranges; supply roots appropriate for the target. No stubs are bundled.
+Run the real-interface tests and compare diagnostics with mypy separately:
+
+```sh
+PLOODY_COMPARE_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_roots.py
+```
 
 Parameter names survive aliases and re-exports. For example, changing
 `def send(data: str, /, *, width: int = 4) -> None: pass` to use `thickness`
@@ -249,9 +423,18 @@ After `make test`, compare the keyword examples directly with mypy:
 PLOODY_COMPARE_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_modules.py
 ```
 
-This is a local, acyclic subset: no site-packages, namespace packages, wildcard
-imports or full stub export rules. Stub imports are private unless explicitly
-re-exported with a same-name alias. Missing simple modules produce
+One top-level `__all__` list or tuple of literal identifier strings selects
+names for `from api import *` in Python implementations. It does not create
+missing definitions or hide other names from direct Python imports. Stub
+imports are private unless listed or re-exported with a same-name alias.
+Calls through aliases retain their defining module and signature.
+Computed or mutated lists, reading the sequence as a value, wildcard imports
+without a static list or tuple, and wildcard imports of module objects are
+unsupported. Missing direct imports with possible spelling hints may also
+return unsupported.
+
+This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
+full stub export rules. Missing simple modules produce
 `import-not-found` and a single help note. A dotted import with an unresolved
 parent, an unmodeled standard library import, or a dependency available only
 as an external fixture stub is unsupported rather than assumed missing.

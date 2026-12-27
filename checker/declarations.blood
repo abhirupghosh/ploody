@@ -293,17 +293,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 if l.accept(")") { break }
             }
             let variadic = false
-            if l.accept("*") {
-                if l.accept("*") {
-                    let first = l.tokens[l.pos - 2].clone()
-                    require(first.row == l.tokens[l.pos - 1].row && first.end_col == l.tokens[l.pos - 1].col)?
-                    keyword_only = true
-                    variadic = true
-                } else {
-                    require(!keyword_only)?
-                    if l.accept(",") { keyword_only = true }
-                    else { variadic = true }
-                }
+            if l.accept("**") {
+                keyword_only = true
+                variadic = true
+            } else if l.accept("*") {
+                require(!keyword_only)?
+                if l.accept(",") { keyword_only = true }
+                else { variadic = true }
             }
             if variadic {
                 require(!variant && !continuing && l.annotation.is_empty())?

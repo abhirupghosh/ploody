@@ -551,6 +551,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let constructor = c.module.bases.contains(class_head(target))
     if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
         !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
+        if target == "pow" && !constructor {
+            check_builtin(c, target)?
+            require(!c.module.excluded.contains(target))?
+            return builtin_power(mut c, args, row, col, end_row)?
+        }
         if target == "divmod" && !constructor {
             check_builtin(c, target)?
             require(!c.module.excluded.contains(target) && args.len() == 2)?
@@ -656,9 +661,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
     // Even an explicit operator call gets an operator diagnostic on the
     // actual receiver, after arity errors, not an argument-type error.
-    if !op.is_empty() && !args.is_empty() {
-        let v = args[0].value.clone()
-        if !c.module.subtype(v.typ, sig.params[1].typ) {
+    if !op.is_empty() {
+        for i in 0..args.len() {
+            if i + 1 >= sig.params.len() { break }
+            let v = args[i].value.clone()
+            if c.module.subtype(v.typ, sig.params[i + 1].typ) { continue }
             let left = c.diagnostics.display(if reflected { v.typ } else { receiver })
             let right = c.diagnostics.display(if reflected { receiver } else { v.typ })
             let msg = "Unsupported operand types for $op (\"$left\" and \"$right\")"
@@ -1493,9 +1500,50 @@ priv fn accepts_operand(m: Module, target: str, arg: str) -> bool fails { Unsupp
     m.subtype(arg, sig.params[1].typ)
 }
 
+// Unlike **, builtins.pow uses structural overloads, not reflected dispatch.
+priv fn builtin_power(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 2 || args.len() == 3)?
+    for arg in args {
+        let t = arg.value.typ.clone()
+        require(!arg.value.void_call && (t == "None" || c.module.bases.contains(t)))?
+    }
+    let base = args[0].value.typ.clone()
+    let exponent = args[1].value.typ.clone()
+    let modular = args.len() == 3 && args[2].value.typ != "None"
+    if orderable(base) {
+        require(base != "str" && !modular)?
+        if !binary_target(c.module, exponent, "__pow__")?.is_empty() { return "*" }
+        require(!binary_target(c.module, exponent, "__rpow__")?.is_empty())?
+    } else {
+        let target = binary_target(c.module, base, "__pow__")?
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        require(!modular || sig.params.len() == 3)?
+        let bad_exp = !c.module.subtype(exponent, sig.params[1].typ)
+        let bad_mod = modular && !c.module.subtype(args[2].value.typ, sig.params[2].typ)
+        if !bad_exp && !bad_mod {
+            return if sig.returns_self { base } else { sig.result.clone() }
+        }
+        // Numeric exponents also match the non-modular float fallback.
+        if !modular && c.module.subtype(exponent, "float") { return "*" }
+        return power_inference_error(mut c, bad_exp, bad_mod, row, col, end_row)
+    }
+    power_inference_error(mut c, true, false, row, col, end_row)
+}
+
+priv fn power_inference_error(mut c: Context, bad_exp: bool, bad_mod: bool, row: u64, col: u64, end_row: u64) -> str {
+    if bad_exp {
+        c.diagnostics.range_error(row, col, end_row, "Cannot infer value of type parameter \"_E_contra\" of \"pow\"", "misc")
+    }
+    if bad_mod {
+        c.diagnostics.range_error(row, col, end_row, "Cannot infer value of type parameter \"_M_contra\" of \"pow\"", "misc")
+    }
+    "<error>"
+}
+
 priv fn binary_stem(op: str) -> str fails { Unsupported } {
     if op == "+" { return "add" }
     if op == "*" { return "mul" }
+    if op == "**" { return "pow" }
     if op == "/" { return "truediv" }
     if op == "//" { return "floordiv" }
     if op == "%" { return "mod" }
@@ -1526,6 +1574,8 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
     let reflected = accepts_operand(c.module, reverse, a)?
     let use_reverse = reflected && (!direct || priority)
     if !direct && !reflected {
+        // Failed builtin powers would require rendering the numeric overload set.
+        require(op != "**" || !orderable(a) || a == "str")?
         // Builtins cannot accept these nominal classes. With two failed candidates
         // mypy reports the first error but discards both result types.
         let has_left = !forward.is_empty() || (orderable(a) && (a != "str" || op == "+" || op == "*"))
@@ -2034,6 +2084,13 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
     while value.typ == "str" && l.accept("[") {
         string_subscript(mut l, mut c, depth + 1)?
         value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
+    // Power binds tighter than a sign on its left, but accepts a signed
+    // right operand. Recursing here also makes chained powers associate right.
+    if l.accept("**") {
+        let right = primary(mut l, mut c, depth + 1, revealing)?
+        let typ = binary_result(mut c, value, right, "**")?
+        return Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
     }
     value
 }

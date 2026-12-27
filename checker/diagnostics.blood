@@ -29,7 +29,9 @@ fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic, once_per_line: boo
 }
 fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
     let ignore = d.ignores.get(row) ?? ""
-    ignore == "*" || ignore.contains(",$code,")
+    // Both overload diagnostics are subcodes of misc in mypy 1.20.2.
+    ignore == "*" || ignore.contains(",$code,") ||
+        ((code == "overload-cannot-match" || code == "overload-overlap") && ignore.contains(",misc,"))
 }
 fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
     d.range_error(row, col, row, msg, code)

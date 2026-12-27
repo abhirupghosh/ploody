@@ -951,6 +951,41 @@ else:
         self.write(path, prefix + inactive * 4096 + LIBRARY["typing.pyi"])
         self.check(None)
 
+    def test_contract_directive_locations(self):
+        signature = "    def get(self, key: Key, default: Value, /) -> Value: ...  # type: ignore[misc]"
+        lines = ["    def get(self, key: Key,", "        default:", "        Value, /", "    ) -> Value: ..."]
+        for row in range(len(lines)):
+            changed = lines.copy()
+            changed[row] += "  # type: ignore[override, misc]"
+            self.write(self.lib / "typing.pyi", LIBRARY["typing.pyi"].replace(signature, "\n".join(changed)))
+            with self.subTest(row=row):
+                self.check("" if row == 1 else None)
+        valid = ("misc", "misc,override", "override,assignment,misc,overload-cannot-match")
+        invalid = ("override", "overload-cannot-match", "misc-extra", "misc,unknown",
+                   "misc,override,assignment,misc,misc", "misc" + ",overload-cannot-match" * 3)
+        for code in valid + invalid:
+            self.write(self.lib / "typing.pyi", LIBRARY["typing.pyi"].replace("ignore[misc]", f"ignore[{code}]"))
+            with self.subTest(code=code):
+                self.check("" if code in valid else None)
+
+    def test_directives_do_not_prove_guards_or_edges(self):
+        system = "version_info: tuple[int, int]  # type: ignore[misc]\n"
+        facade = "from typing import Mapping as Mapping  # type: ignore[override,misc]\n"
+        self.write(self.lib / "sys.pyi", system)
+        self.write(self.lib / "collections/__init__.pyi", facade)
+        self.check()
+        for bad in (system.replace("int", "str"), system.replace("[misc]", ""),
+                    system.replace("[misc]", "[misc"), system.replace("[misc]", "[unknown]"),
+                    system + "def unrelated() -> Missing: ...  # type: ignore[misc]\n"):
+            self.write(self.lib / "sys.pyi", bad)
+            self.check(None)
+        self.write(self.lib / "sys.pyi", system)
+        for bad in (facade.replace("typing", "missing"), facade + "class Extra: ...  # type: ignore[misc]\n"):
+            self.write(self.lib / "collections/__init__.pyi", bad)
+            self.check(None, reverse=True)
+        self.write(self.lib / "collections/__init__.pyi", facade)
+        self.check(reverse=True)
+
     def test_complete_contract_and_restore(self):
         for name, old, new in (
             ("abc.pyi", "-> Cls", "-> type"),

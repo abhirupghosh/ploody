@@ -1055,6 +1055,14 @@ the completed provider contracts before publishing any capabilities.
 A missing facade provides no operations. This is not an alternative
 custom-typeshed bootstrap for mypy, which requires sys and collections.abc.
 
+Inline filters never establish a declaration or resolve an import. The closed
+contract permits inert filters on verified sys fields and forwarding imports;
+the covariant `Mapping.get` overload requires `misc` on the default parameter's
+name line. These filters accept at most four codes (`assignment`, `override`,
+`misc`, `overload-cannot-match`) and 64 bytes including normalized comma
+delimiters. Ordinary checked overloads also recognize `misc` as the parent of
+`overload-cannot-match` and `overload-overlap` on the diagnostic line.
+
 Shared roots are bounded to 128 modules, 4 MiB total, 256 KiB per module,
 4,096 imports and 4,096 logical lines per module. Unsupported or unused
 invalid declarations, ambiguous providers and split trees refuse the whole

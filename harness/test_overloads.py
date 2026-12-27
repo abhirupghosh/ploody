@@ -152,6 +152,9 @@ main.py:6:30: error: Incompatible return value type (got "str", expected "int") 
                      "main.py:2:2: error: Single overload definition, multiple required  [misc]\n")
 
     def test_order(self):
+        overlap = GROUP.replace("x: str", "x: object") + IMPL
+        self.compare(overlap.replace("int: ...", "int: ...  # type: ignore[misc]"))
+        self.compare(overlap.replace("str: ...", "str: ...  # type: ignore[misc]"), OVERLAP)
         self.compare(GROUP.replace("str", "bool") + IMPL,
                      "main.py:5:1: error: Overloaded function signature 2 will never be matched: signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n")
         self.compare(GROUP.replace("x: str", "x: object") + IMPL,

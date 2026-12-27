@@ -435,6 +435,96 @@ main.py:7:17: note: Revealed type is "collections.Counter[str]"
         self.write("interfaces/typing.pyi", "class Any: ...")
         self.check(prefix, unsupported=True)
 
+    def test_deque_imports_and_callers(self):
+        self.write("interfaces/types_api.pyi", "from typing import Deque as Deque\n")
+        self.write("interfaces/facade.pyi", "from types_api import Deque as Deque\n")
+        self.write("interfaces/api.pyi", """from facade import Deque as Queue
+def get() -> Queue[int]: ...
+def consume(q: Queue[int]) -> None: ...
+def wide(q: Queue[object]) -> None: ...
+def seq(q: list[int]) -> None: ...
+""")
+        self.check("""from api import get, consume
+from typing import Deque as Queue
+from facade import Deque
+import typing as t
+import facade
+def forward(q: Queue[int]) -> facade.Deque[int]:
+    consume(q)
+    return q
+def size(q: t.Deque[int]) -> int:
+    return len(q)
+items: Deque[int] = forward(get())
+size(items)
+""")
+        self.check("""from api import get, consume, wide, seq
+from facade import Deque as Q
+import typing as t
+import facade
+def check(q: Q[bool], items: list[int], r: t.Deque[str]) -> facade.Deque[object]:
+    reveal_type(get())
+    reveal_type(q)
+    for item in q:
+        reveal_type(item)
+    consume(q)
+    consume(items)
+    consume([1])
+    consume(r)
+    seq(get())
+    wide(get())
+    bad: Q[float] = get()
+    return get()
+""", """main.py:6:17: note: Revealed type is "collections.deque[int]"
+main.py:7:17: note: Revealed type is "collections.deque[bool]"
+main.py:9:21: note: Revealed type is "bool"
+main.py:10:13: error: Argument 1 to "consume" has incompatible type "deque[bool]"; expected "deque[int]"  [arg-type]
+main.py:11:13: error: Argument 1 to "consume" has incompatible type "list[int]"; expected "deque[int]"  [arg-type]
+main.py:12:13: error: Argument 1 to "consume" has incompatible type "list[int]"; expected "deque[int]"  [arg-type]
+main.py:13:13: error: Argument 1 to "consume" has incompatible type "deque[str]"; expected "deque[int]"  [arg-type]
+main.py:14:9: error: Argument 1 to "seq" has incompatible type "deque[int]"; expected "list[int]"  [arg-type]
+main.py:15:10: error: Argument 1 to "wide" has incompatible type "deque[int]"; expected "deque[object]"  [arg-type]
+main.py:16:21: error: Incompatible types in assignment (expression has type "deque[int]", variable has type "deque[float]")  [assignment]
+main.py:17:12: error: Incompatible return value type (got "deque[int]", expected "deque[object]")  [return-value]
+""")
+        self.check("from api import Queue\n",
+                   'main.py:1:1: error: Module "api" does not explicitly export attribute "Queue"  [attr-defined]\n')
+
+    def test_deque_boundaries(self):
+        prefix = "from typing import Deque as Q\nreveal_type(1)\n"
+        for body, error in (
+            ("x: Q[int, str]", "type-arg"),
+            ("x: Q[Missing]", "name-defined"),
+            ("class Q: pass", "no-redef"),
+            ("def f(Q: int) -> None:\n    x: Q[int]", "valid-type"),
+            ("def f(int: str) -> None:\n    x: Q[int]", "valid-type"),
+            ("class C:\n    Q: int\n    x: Q[int]", "valid-type"),
+            ("def f(x: Q[int]) -> None: x.missing()", "attr-defined"),
+        ):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", unsupported=True, oracle_code=error)
+        for body in ("x: Q", "x: Q[list[int]]", "x: Q[int] = Q()",
+                     "def f(x: Q[int]) -> int: return x.popleft()",
+                     "def f(x: Q[int]) -> None: x.append(1)"):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", 'main.py:2:13: note: Revealed type is "Literal[1]?"\n',
+                           unsupported=True, oracle_clean=True)
+        self.write("interfaces/api.pyi", "from typing import Deque as Deque\n")
+        self.check("from api import Deque as Local\nclass Local: pass\n", unsupported=True)
+        self.check("import typing as t\nt = 1\nx: t.Deque[int]\n", unsupported=True)
+
+    def test_deque_dependency_identity(self):
+        self.write("interfaces/api.pyi", "from typing import Deque as Deque\n")
+        for path in ("src/typing.pyi", "site/builtins.pyi", "interfaces/collections.pyi",
+                     "src/collections/__init__.py"):
+            with self.subTest(path=path):
+                self.write(path, "class deque: ...\nclass Deque: ...\n")
+                for source in ("from api import Deque as D\nx: D[int]",
+                               "import typing as t\nx: t.Deque[int]"):
+                    self.check("reveal_type(1)\n" + source + "\n", unsupported=True)
+                (self.cwd / path).unlink()
+        self.write("interfaces/api.pyi", "class Deque: ...\n")
+        self.check("from api import Deque\nx: Deque[int]\n", unsupported=True, oracle_code="type-arg")
+
     def test_abstract_set_stub(self):
         self.write("interfaces/groups.pyi", """from typing import AbstractSet as Set
 def keys() -> Set[int]: ...
@@ -4342,7 +4432,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:45:11: unsupported typing import\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:47:16: unsupported typing import\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

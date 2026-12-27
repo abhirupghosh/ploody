@@ -1081,7 +1081,7 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -
     if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" { return "str" }
     if typ == "bytes" { return "int" }
-    let element = abstract_set_item(typ)
+    let element = scalar_iterable_item(typ)
     if !element.is_empty() { return element }
     let item = stream_item(typ)
     if !item.is_empty() { return item }
@@ -1797,7 +1797,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             return atom_value(mut l, mut c, depth + 1, diagnose, expected)?
         }
         if l.peek() == "[" || l.peek() == "{" {
-            require(special_map(expected) || container_type(expected) || !abstract_set_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
+            require(special_map(expected) || container_type(expected) || !scalar_iterable_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
             return container_literal(mut l, mut c, depth, expected)?
         }
         let value = if expected.contains("Literal[") && whole_call(l) {
@@ -1920,7 +1920,7 @@ priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> 
 
 priv fn known_length(m: Module, arg: str) -> bool {
     arg == "str" || special_map(arg) || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
-        !tuple_shape(m, arg).is_empty() || !abstract_set_item(arg).is_empty()
+        !tuple_shape(m, arg).is_empty() || !scalar_iterable_item(arg).is_empty()
 }
 
 priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {

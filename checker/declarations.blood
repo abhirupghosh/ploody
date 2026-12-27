@@ -86,13 +86,13 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
-    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
+    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex TypeVar type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (name == "overload" || name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -179,7 +179,7 @@ priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Un
     l.annotation_type(m.aliases)?
 }
 
-priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str) -> str fails { Unsupported } {
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64) -> str fails { Unsupported } {
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod"
     let name = l.name()?
@@ -191,7 +191,12 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     require(!class_method || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
-    require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
+    let variant = decorator_row != 0
+    let continuing = key == group
+    require((continuing || !m.functions.contains(key)) && (method || !m.bases.contains(key)))?
+    if variant || continuing {
+        require(!name.starts_with("__") && !abstract_method && !class_method && l.annotation.is_empty())?
+    }
     require(l.accept("("))?
     let params = Vec.new<Param>()
     let names = Set.new<str>()
@@ -227,7 +232,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             let has_default = l.accept("=")
             if has_default {
                 let value = if typ.contains("Literal[") && l.peek() != "..." { l.literal_value()? } else { l.take()? }
-                require(literal_default(value, typ, m.stub))?
+                require(literal_default(value, typ, m.stub || variant))?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
@@ -255,7 +260,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         require(result != "*")?
         if allocator { require(identifier(result) && result != "None")? }
         for p in params { require(p.typ != "*")? }
-        if m.stub { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
+        if m.stub && !variant { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
     } else if protocol {
         require((m.bases.get(owner) ?? "") == "object")?
         if name == "__enter__" {
@@ -273,7 +278,24 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row: l.tokens[0].row, col: l.tokens[0].col })
+    let row = l.tokens[0].row
+    let col = l.tokens[0].col
+    let variants = Vec.new<Variant>()
+    if continuing {
+        let previous = m.functions.get(key) ?? { fail Unsupported {} }
+        require(previous.declaration_only)?
+        variants = previous.variants.clone()
+    }
+    if variant {
+        for p in params { require(p.typ != "*" && p.comment_row == 0)? }
+        variants.push(Variant { params, result, row, col, decorator_row })
+        m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
+    } else {
+        let empty_body = continuing && l.pos + 2 == l.tokens.len() &&
+            (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
+        require(!continuing || !m.stub || empty_body)?
+        m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row, col, variants, empty_body })
+    }
     key
 }
 
@@ -369,7 +391,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let pending_type_only = false
     let decorator = ""
     let decorator_indent: u64 = 0
-    let lines = logical_lines(src, mut d, m.stub)?
+    let group = ""
+    let decorator_row: u64 = 0
+    let variant_body = false
+    let lines = logical_lines(src, mut d)?
     for l in move lines {
         if !m.guarded_imports {
             for i in 2..l.tokens.len() {
@@ -385,6 +410,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         }
         let row = l.row
         try {
+            if variant_body {
+                require(l.indent > decorator_indent && l.tokens.len() == 1 && l.annotation.is_empty())?
+                require(l.peek() == "..." || l.peek() == "pass")?
+                variant_body = false
+                continue
+            }
             let suite_start = first_line || pending
             first_line = false
             if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
@@ -425,6 +456,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             let head = l.peek()
+            if head != "def" && head != "@" { group = "" }
             if context.conflict {
                 require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
                 continue
@@ -449,8 +481,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(l.indent == decorator_indent && (head == "class" || head == "@"))?
             }
             let method_decorator = decorator.clone()
+            let variant = decorator == "@typing.overload"
             if !decorator.is_empty() {
-                require(l.indent == decorator_indent && in_class && head == "def")?
+                require(l.indent == decorator_indent && (in_class || (variant && root)) && head == "def")?
                 decorator = ""
                 if method_decorator == "property" {
                     property_getter(mut l, context.owner, mut m)?
@@ -458,12 +491,23 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             }
             if head == "@" {
-                require(m.stub && l.annotation.is_empty() && l.accept("@"))?
+                require(l.annotation.is_empty() && l.accept("@"))?
                 let first = l.name()?
                 let form = l.qualified(first)?
                 require(l.peek().is_empty())?
                 decorator_indent = l.indent
                 let binding = m.aliases.get(form) ?? ""
+                let qualified = form == "$first.overload" && (m.aliases.get(first) ?? "") == "@typing"
+                if binding == "@typing.overload" || qualified {
+                    require((root || in_class) && !sealed && !type_only && !disjoint)?
+                    require(!in_class || (!m.attributes.contains("${context.owner}@$first") && !m.functions.contains("${context.owner}@$first")))?
+                    m.guarded_imports = true
+                    decorator = "@typing.overload"
+                    decorator_row = row
+                    continue
+                }
+                if !m.stub { fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col } }
+                group = ""
                 if root {
                     if binding == "@final" {
                         require(!sealed)?
@@ -664,8 +708,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
-                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator)? } catch {
+                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator, group, decorator_row)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
+                    }
+                    decorator_row = 0
+                    group = if variant { child.scope.clone() } else { "" }
+                    if variant {
+                        require(l.accept(":"))?
+                        variant_body = l.peek().is_empty()
+                        if !variant_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
+                        continue
                     }
                 } else {
                     require(!in_class)?
@@ -715,12 +767,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
                 } else {
-                    let empty = l.accept("pass") || (m.stub && l.accept("..."))
-                    require(empty && l.pos == l.tokens.len())?
+                    let placeholder = m.stub
                     if head == "def" && !m.stub {
                         let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
-                        require(sig.result == "*" || sig.result == "None")?
+                        placeholder = sig.empty_body
+                        require(placeholder || sig.result == "*" || sig.result == "None")?
                     }
+                    require((l.accept("pass") || (placeholder && l.accept("..."))) && l.pos == l.tokens.len())?
                 }
             } else if head == "import" || head == "from" {
                 require(l.annotation.is_empty())?
@@ -798,7 +851,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
+    require(!pending && !variant_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?

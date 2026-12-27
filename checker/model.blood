@@ -16,7 +16,9 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
+struct Variant { params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
+    variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }

@@ -187,6 +187,124 @@ priv fn abstract_attributes(names: Vec<str>) -> str {
     "attributes \"$first\" and \"${names[n - 1]}\""
 }
 
+// Probe without diagnostics: a rejected candidate is not a failed call.
+priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64) -> bool {
+    let bound = Set.new<u64>()
+    for i in 0..args.len() {
+        let kw = args[i].keyword.clone()
+        let index = i + offset
+        if !kw.is_empty() {
+            index = params.len()
+            for j in offset..params.len() {
+                if !params[j].positional_only && params[j].name == kw { index = j }
+            }
+        }
+        if index >= params.len() || !bound.insert(index) { return false }
+        if kw.is_empty() && params[index].keyword_only { return false }
+        let actual = args[i].value.clone()
+        actual.contextualize(params[index].typ)
+        if !m.subtype(actual.typ, params[index].typ) { return false }
+    }
+    for j in offset..params.len() {
+        if !bound.contains(j) && !params[j].has_default { return false }
+    }
+    true
+}
+
+priv fn select_variant(m: Module, variants: Vec<Variant>, args: Vec<Argument>, offset: u64, dynamic: bool) -> str {
+    let result = ""
+    for v in variants {
+        if accepts(m, v.params, args, offset) {
+            if !dynamic { return v.result.clone() }
+            if !result.is_empty() && result != v.result { return "*" }
+            result = v.result.clone()
+        }
+    }
+    result
+}
+
+priv fn variant_note(d: Diagnostics, v: Variant, name: str, offset: u64) -> str {
+    let items = Vec.new<str>()
+    if offset == 1 { items.push("self") }
+    let keyword = false
+    for i in offset..v.params.len() {
+        let p = v.params[i].clone()
+        if !keyword && p.keyword_only {
+            keyword = true
+            items.push("*")
+        }
+        let field = d.display(p.typ)
+        if !p.positional_only { field = "${p.name}: $field" }
+        if p.has_default { field.push(" = ...") }
+        items.push(move field)
+        if p.positional_only && (i + 1 == v.params.len() || !v.params[i + 1].positional_only) { items.push("/") }
+    }
+    let params = std.text.join(items, ", ")
+    let result = if v.result == "*" || v.result == "Any" { "Any" } else { d.display(v.result) }
+    "    def $name($params) -> $result"
+}
+
+priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let dynamic = false
+    let union_index = args.len()
+    for i in 0..args.len() {
+        let t = args[i].value.typ.clone()
+        require(t != "<error>" && (!t.contains("[") || t.starts_with("Literal[")))?
+        if c.module.is_dynamic(t) { dynamic = true }
+        if t.contains(" | ") {
+            require(union_index == args.len())?
+            union_index = i
+        }
+    }
+    if union_index < args.len() {
+        require(!dynamic)?
+        let results = Vec.new<str>()
+        let split = args.clone()
+        for arm in args[union_index].value.typ.split(" | ") {
+            split[union_index].value.typ = arm.clone()
+            let result = select_variant(c.module, variants, split, offset, false)
+            require(!result.is_empty())?
+            for t in result.split(" | ") {
+                if !results.contains(t) { results.push(t.clone()) }
+            }
+        }
+        if results.len() == 1 { return results[0].clone() }
+        let minimal = Vec.new<str>()
+        for t in results {
+            require(!c.module.is_dynamic(t))?
+            let covered = false
+            for other in results {
+                // Numeric promotion to float is not nominal subtyping.
+                if other != t && other != "float" && c.module.subtype(t, other) { covered = true }
+            }
+            if !covered { minimal.push(t.clone()) }
+        }
+        let joined = std.text.join(minimal, " | ")
+        require(c.module.known(joined))?
+        return joined
+    }
+    let selected = select_variant(c.module, variants, args, offset, dynamic)
+    if !selected.is_empty() { return selected }
+    require(row == end_row && !c.diagnostics.ignores.contains(row) && variants.len() >= 2)?
+    let types = Vec.new<str>()
+    for arg in args {
+        let t = if c.module.is_dynamic(arg.value.typ) { "Any" } else { c.diagnostics.display(arg.value.typ) }
+        types.push("\"$t\"")
+    }
+    let noun = if args.len() == 1 { "type" } else { "types" }
+    let shown = std.text.join(types, ", ")
+    let msg = if args.is_empty() { "All overload variants of \"$name\" require at least one argument" }
+              else { "No overload variant of \"$name\" matches argument $noun $shown" }
+    c.diagnostics.error(row, col, msg, "call-overload")
+    c.diagnostics.add(Diagnostic { row, col, msg: "Possible overload variants:" })
+    let function_name = name.split("\"")[0].clone()
+    for v in variants {
+        let note = variant_note(c.diagnostics, v, function_name, offset)
+        c.diagnostics.add(Diagnostic { row, col, msg: note })
+    }
+    "<error>"
+}
+
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -232,8 +350,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
     }
     let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
-    require(!bound_method || !named || sig.class_method)?
+    require(!bound_method || !named || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
+    if !sig.variants.is_empty() {
+        return overloaded_call(mut c, sig.variants, name, args, offset, row, col, end_row)?
+    }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
     let check_types = check_partial || named || args.len() + offset == sig.params.len()
@@ -431,6 +552,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
 // Literals and generator expressions need the bound parameter for context.
 fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
     let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    require(sig.variants.is_empty())?
     if keyword.is_empty() {
         let index = if m.bases.contains(target) || target.contains("@") { position + 1 } else { position }
         require(index < sig.params.len() && !sig.params[index].keyword_only)?

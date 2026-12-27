@@ -105,6 +105,10 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         // Protocol methods travel with the nominal class, not as module members.
         if key != name && !name.contains("@") { e.names.insert(name.clone(), key.clone()) }
         let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+        for variant in mut sig.variants {
+            variant.result = c.module.external(id, variant.result)
+            for param in mut variant.params { param.typ = c.module.external(id, param.typ) }
+        }
         sig.result = c.module.external(id, sig.result)
         for param in mut sig.params {
             if name.ends_with("@__exit__") && param.typ.ends_with(" | None") { continue }

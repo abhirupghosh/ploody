@@ -2,7 +2,7 @@ namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
     let binding = m.aliases.get(name) ?? ""
-    binding == "@typing.Literal" || binding == "@typing" || (m.dynamic && name == "Any") ||
+    binding == "@typing.Literal" || binding == "@typing.overload" || binding == "@typing" || (m.dynamic && name == "Any") ||
         ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
@@ -449,8 +449,95 @@ priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+// Every call admitted by the narrower signature must bind in the broader one.
+priv fn covers(m: Module, broad: Vec<Param>, narrow: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    if broad.len() < narrow.len() { return false }
+    for i in offset..broad.len() {
+        let b = broad[i].clone()
+        if i >= narrow.len() {
+            if !b.has_default { return false }
+            continue
+        }
+        let n = narrow[i].clone()
+        if n.keyword_only && b.name != n.name { fail Unsupported {} }
+        if !n.positional_only && (b.positional_only || n.name != b.name) { return false }
+        if (!n.keyword_only && b.keyword_only) || (n.has_default && !b.has_default) { return false }
+        if !m.subtype(n.typ, b.typ) { return false }
+    }
+    true
+}
+
+priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    if a.len() > b.len() { return intersect(m, b, a, offset)? }
+    for i in a.len()..b.len() {
+        if !b[i].has_default { return false }
+    }
+    for i in offset..a.len() {
+        let p = a[i].clone()
+        let q = b[i].clone()
+        if p.has_default && q.has_default { continue }
+        if p.keyword_only || q.keyword_only {
+            require(p.name == q.name && !p.positional_only && !q.positional_only)?
+        }
+        let common = false
+        for x in p.typ.split(" | ") {
+            for y in q.typ.split(" | ") {
+                if m.subtype(x, y) || m.subtype(y, x) { common = true }
+            }
+        }
+        if !common { return false }
+    }
+    true
+}
+
+priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool) fails { Unsupported } {
+    let offset: u64 = if method { 1 } else { 0 }
+    let first = sig.variants[0].clone()
+    if sig.variants.len() == 1 {
+        require(!sig.declaration_only)?
+        d.error(first.decorator_row, first.col + 1, "Single overload definition, multiple required", "misc")
+    } else if !m.stub && sig.declaration_only {
+        d.error(first.decorator_row, first.col + 1, "An overloaded function outside a stub file must have an implementation", "no-overload-impl")
+    }
+    if m.stub && !sig.declaration_only {
+        d.error(sig.row, sig.col, "An implementation for an overloaded function is not allowed in a stub file", "misc")
+    }
+    for v in mut sig.variants {
+        v.result = m.resolve_name(v.result)
+        require(m.known(v.result) && !generator_type(v.result))?
+        for p in mut v.params {
+            p.typ = m.resolve_name(p.typ)
+            require(m.known(p.typ) && !m.is_dynamic(p.typ))?
+            for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
+        }
+    }
+    for i in 0..sig.variants.len() {
+        let a = sig.variants[i].clone()
+        let n = i + 1
+        for j in n..sig.variants.len() {
+            let b = sig.variants[j].clone()
+            let k = j + 1
+            if covers(m, a.params, b.params, offset)? {
+                d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
+            } else if !m.subtype(a.result, b.result) && intersect(m, a.params, b.params, offset)? {
+                require(covers(m, b.params, a.params, offset)?)?
+                d.error(a.row, a.col, "Overloaded function signatures $n and $k overlap with incompatible return types", "overload-overlap")
+            }
+        }
+        if !sig.declaration_only && !m.stub {
+            if !covers(m, sig.params, a.params, offset)? {
+                d.error(sig.row, sig.col, "Overloaded function implementation does not accept all possible parameters of signature $n", "misc")
+            }
+            if !m.subtype(a.result, sig.result) && !m.subtype(sig.result, a.result) {
+                d.error(sig.row, sig.col, "Overloaded function implementation cannot produce return type of signature $n", "misc")
+            }
+        }
+    }
+}
+
 priv fn compatible_override(m: Module, child: Signature, parent: Signature) fails { Unsupported } {
     require(child.class_method == parent.class_method && (!parent.returns_self || child.returns_self))?
+    require(child.variants.is_empty() && parent.variants.is_empty())?
     require(child.params.len() == parent.params.len() && m.subtype(child.result, parent.result))?
     for i in 1..parent.params.len() {
         let p = parent.params[i].clone()
@@ -507,7 +594,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                require(!base.is_empty() || sig.class_method || abstract_owners.contains(owner) || comparison_method(name))?
+                require(!base.is_empty() || !sig.variants.is_empty() || sig.class_method || abstract_owners.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }
@@ -876,7 +963,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if generator_type(sig.result) {
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
-            let _ = required.insert(scope.clone())
+            if sig.empty_body {
+                if !m.subtype("None", sig.result) { diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body") }
+            } else { let _ = required.insert(scope.clone()) }
         }
         for i in 0..sig.params.len() {
             // Nullable exit slots have a protocol-specific domain, checked
@@ -897,6 +986,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!typing_binding(m, p.name))?
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
         }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"))? }
         m.functions.insert(scope.clone(), move sig)
     }
     check_methods(mut m)?
@@ -942,6 +1032,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if sig.class_method {
             require(!c.module.attributes.contains("$owner@classmethod") && !c.module.functions.contains("$owner@classmethod"))?
         }
+        for v in sig.variants { validate_container(c, v.result, owner)? }
         validate_container(c, sig.result, owner)?
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }

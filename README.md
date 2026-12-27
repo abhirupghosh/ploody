@@ -597,8 +597,8 @@ Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for user-defined generics, overloaded
-calls, most methods, plugins, caches or arbitrary Python.
+typing runtime or typeshed. There is no support for user-defined generics,
+most methods, plugins, caches or arbitrary Python.
 
 ### Import roots
 
@@ -660,12 +660,25 @@ does not satisfy `Literal[1]`, and an ordinary `str` variable does not
 satisfy `Literal["n"]` even if initialized to `"n"`. Bytes, enum members,
 computed parameters and nested `Literal` forms are unsupported.
 
+Source and stub functions and ordinary instance methods can use consecutive
+`@typing.overload` signatures (including direct imports and aliases) with
+`...` or `pass` bodies. A source implementation is checked separately:
+its signature must cover the variants and its body is checked against its
+own annotations. It never serves as a fallback for calls. Only the ordered
+variants participate in positional and keyword binding, including defaults,
+scalar literals and nominal types across imports. An ambiguous `Any` argument
+with different result types gives `Any`; one union argument can distribute
+across variants. Multiple union arguments, container parameters, nontrivial
+variant bodies, overload overrides and uncertain overlaps are unsupported.
+Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
+after building and setting up the pinned harness.
+
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
 The checker also recognizes imports of `Generic`, `NamedTuple`,
-`NoReturn`, `SupportsIndex`, `TypeVar` and `overload`,
+`NoReturn`, `SupportsIndex` and `TypeVar`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
@@ -709,7 +722,7 @@ direct imports and aliases) and an inline ellipsis body. A class call reports
 Positional calls on typed variables check the nearest signature, including
 nullable class references. The checker declines incompatible overrides,
 method/field collisions, shadowed decorators, replacement intrinsic modules,
-setter pairs, stacked or called method decorators and `@overload`. This is not
+setter pairs and stacked or called method decorators. This is not
 general method support. The tests use isolated getters from `datetime` and
 `_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
 the complete `datetime` stub is still unsupported.

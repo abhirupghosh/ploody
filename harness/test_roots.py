@@ -46,6 +46,104 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_specialized_dicts(self):
+        self.write("interfaces/kinds.pyi", """from typing import Counter as Counter, DefaultDict as DefaultDict, OrderedDict as OrderedDict
+""")
+        self.write("interfaces/api.pyi", """from kinds import Counter as Counter, DefaultDict as DefaultDict, OrderedDict as OrderedDict
+def counts(x: Counter[str]) -> Counter[str]: ...
+def defaults(x: DefaultDict[str, int]) -> None: ...
+def ordered(x: OrderedDict[str, int]) -> None: ...
+""")
+        self.check("""from api import Counter as C, DefaultDict as D, OrderedDict as O, counts, defaults, ordered
+from typing import Mapping
+import typing as t
+def accept(x: dict[str, int]) -> None: pass
+def valid(c: t.Counter[str], d: t.DefaultDict[str, int], o: t.OrderedDict[str, int], x: dict[str, int]) -> Mapping[str, float]:
+    c["a"] = len(o)
+    d["b"] = c["a"]
+    o["c"] = d["b"]
+    accept(c)
+    accept(d)
+    accept(o)
+    counts(C("abc"))
+    defaults(D(int, x))
+    ordered(O(x))
+    return counts(c)
+""")
+        self.check("""from api import Counter as C, DefaultDict as D, OrderedDict as O, counts, defaults, ordered
+def f(c: C[str], d: D[str, int], o: O[str, int], x: dict[str, int], v: D[str, bool]) -> None:
+    reveal_type(C(x))
+    reveal_type(D(int, x))
+    reveal_type(O(x))
+    reveal_type(counts(c)[1])
+    c[1] = "s"
+    d[1] = "s"
+    o[1] = "s"
+    counts(d)
+    counts(x)
+    defaults(o)
+    defaults(v)
+    ordered(c)
+    bad: dict[str, float] = c
+    for k in c:
+        reveal_type(k)
+""", """main.py:3:17: note: Revealed type is "collections.Counter[str]"
+main.py:4:17: note: Revealed type is "collections.defaultdict[str, int]"
+main.py:5:17: note: Revealed type is "collections.OrderedDict[str, int]"
+main.py:6:17: note: Revealed type is "int"
+main.py:6:27: error: Invalid index type "int" for "Counter[str]"; expected type "str"  [index]
+main.py:7:7: error: Invalid index type "int" for "Counter[str]"; expected type "str"  [index]
+main.py:7:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:8:7: error: Invalid index type "int" for "defaultdict[str, int]"; expected type "str"  [index]
+main.py:8:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:9:7: error: Invalid index type "int" for "OrderedDict[str, int]"; expected type "str"  [index]
+main.py:9:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:10:12: error: Argument 1 to "counts" has incompatible type "defaultdict[str, int]"; expected "Counter[str]"  [arg-type]
+main.py:11:12: error: Argument 1 to "counts" has incompatible type "dict[str, int]"; expected "Counter[str]"  [arg-type]
+main.py:12:14: error: Argument 1 to "defaults" has incompatible type "OrderedDict[str, int]"; expected "defaultdict[str, int]"  [arg-type]
+main.py:13:14: error: Argument 1 to "defaults" has incompatible type "defaultdict[str, bool]"; expected "defaultdict[str, int]"  [arg-type]
+main.py:14:13: error: Argument 1 to "ordered" has incompatible type "Counter[str]"; expected "OrderedDict[str, int]"  [arg-type]
+main.py:15:29: error: Incompatible types in assignment (expression has type "Counter[str]", variable has type "dict[str, float]")  [assignment]
+main.py:17:21: note: Revealed type is "str"
+""")
+        self.write("interfaces/kinds.pyi", "from typing import Counter, DefaultDict, OrderedDict\n")
+        for name in ("Counter", "DefaultDict", "OrderedDict"):
+            self.check(f"from kinds import {name}",
+                       f'main.py:1:1: error: Module "kinds" does not explicitly export attribute "{name}"  [attr-defined]\n')
+
+    def test_specialized_dict_boundaries(self):
+        prefix = "from typing import Counter as C, DefaultDict as D, OrderedDict as O\nreveal_type(1)\n"
+        for source, code in (
+            ("class C: pass", "no-redef"),
+            ("def f(D: int) -> None:\n    x: D[str, int]", "valid-type"),
+            ("def f(x: C[str, int]) -> None: pass", "type-arg"),
+            ("def f(x: D[str]) -> None: pass", "type-arg"),
+            ("def f(x: O[int]) -> None: pass", "type-arg"),
+            ("def f(x: C[str]) -> None: x.most_common('bad')", "arg-type"),
+            ("def f(x: O[str, int]) -> None: x.move_to_end(1)", "arg-type"),
+            ("def f(x: D[str, int]) -> None: x.default_factory = str", "assignment"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True, oracle_code=code)
+        for source in (
+            "class Custom(C[str]): pass",
+            "def f(x: dict[str, str]) -> None: C(x)",
+            "def f(x: dict[str, str]) -> None: D(int, x)",
+            "def f(x: C[int]) -> None: x + x",
+            "def f(x: D[str, list[int]]) -> None: pass",
+            "def f(x: C[str]) -> None:\n    x[1] = 'bad'\n    x.clear()",
+            "def f(int: str, x: dict[str, int]) -> None: D(int, x)",
+            "def f(x: O[str, int]) -> None: O()",
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True)
+        self.write("interfaces/bad.pyi", "from typing import Counter as Counter\ndef unused(x: Missing) -> int: ...")
+        self.check("reveal_type(1)\nfrom bad import Counter", unsupported=True)
+        for module in ("typing", "builtins"):
+            self.write(f"interfaces/{module}.pyi", "class Counter: ...")
+            self.check(prefix + "def f(c: C[str]) -> int: return c['a']", unsupported=True)
+            (self.cwd / f"interfaces/{module}.pyi").unlink()
+
     def test_chain_map(self):
         self.write("interfaces/kinds.pyi", "from typing import ChainMap as ChainMap\n")
         self.write("interfaces/api.pyi", """from kinds import ChainMap as ChainMap

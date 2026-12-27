@@ -715,6 +715,15 @@ more dict or chain layers with identical concrete types. Indexing, indexed
 writes, key iteration and `len` are checked. Empty construction, mixed
 layer types and chain-specific methods are unsupported.
 
+`Counter[K]`, `DefaultDict[K, V]` and `OrderedDict[K, V]` from `typing`
+are distinct dict subclasses with invariant scalar arguments. Counts are
+always `int`. They support the same indexed operations, iteration and
+length checks as chains. A counter can count text, bytes, a typed list or
+a mapping with integer counts. Ordered dicts require a concrete mapping;
+default dicts also require a matching builtin scalar factory. Empty
+construction, custom subclasses, specialized methods and arithmetic are
+outside this subset.
+
 The built-in constraint on `typing.AnyStr` is supported separately. Fixed
 function parameters share one solution per call: text or bytes. Mixed
 text and bytes produce a type-variable error; a dynamic argument propagates

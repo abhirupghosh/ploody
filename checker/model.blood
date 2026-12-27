@@ -111,7 +111,18 @@ fn new_module() -> Module {
     m
 }
 
-fn chain_map(t: str) -> bool { t.starts_with("typing:ChainMap[") && t.ends_with("]") }
+fn special_map_head(key: str) -> str {
+    if key == "@typing.Counter" { return "typing:Counter" }
+    if key == "@typing.DefaultDict" { return "typing:defaultdict" }
+    if key == "@typing.OrderedDict" { return "typing:OrderedDict" }
+    if key == "@typing.ChainMap" { return "typing:ChainMap" }
+    ""
+}
+
+fn special_map(t: str) -> bool {
+    t.ends_with("]") && (t.starts_with("typing:ChainMap[") || t.starts_with("typing:Counter[") ||
+        t.starts_with("typing:defaultdict[") || t.starts_with("typing:OrderedDict["))
+}
 
 fn abstract_set_item(t: str) -> str {
     let prefix = "typing:AbstractSet["
@@ -121,7 +132,7 @@ fn abstract_set_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter DefaultDict OrderedDict TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -155,7 +166,12 @@ fn container_type(t: str) -> bool {
 }
 
 fn container_args(t: str) -> Vec<str> {
-    let start: u64 = if chain_map(t) { "typing:ChainMap[".len() } else if t.starts_with("Mapping[") { 8 } else { 5 }
+    if special_map(t) {
+        let fields = tuple_fields(t, class_head(t).len() + 1)
+        if t.starts_with("typing:Counter[") { fields.push("int") }
+        return fields
+    }
+    let start: u64 = if t.starts_with("Mapping[") { 8 } else { 5 }
     // Keys are scalar; any later commas belong to the value type.
     let end = t.len() - 1
     if !t.starts_with("list[") {
@@ -313,7 +329,7 @@ fn Module.known(m: Module, t: str) -> bool {
         }
         return true
     }
-    if chain_map(t) || !abstract_set_item(t).is_empty() { return true }
+    if special_map(t) || !abstract_set_item(t).is_empty() { return true }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
@@ -455,7 +471,7 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
     }
     // Both slots are writable; only the Mapping projection below widens values.
-    if chain_map(expected) { return actual == expected }
+    if special_map(expected) { return actual == expected }
     // Read-only sets are covariant, unlike mutable list and dict.
     let item = abstract_set_item(expected)
     if !item.is_empty() {
@@ -471,7 +487,10 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     // Any inside an exported signature belongs to the defining module.
     if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
         let readonly = expected.starts_with("Mapping[")
-        if !actual.starts_with("dict[") && !(readonly && (actual.starts_with("Mapping[") || chain_map(actual))) { return false }
+        if special_map(actual) {
+            // ChainMap implements MutableMapping but is not a dict subclass.
+            if !readonly && actual.starts_with("typing:ChainMap[") { return false }
+        } else if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
         let got = container_args(actual)
         let want = container_args(expected)
         if !invariant_match(got[0], want[0]) && !(overload && m.subtype(got[0], want[0], overload)) { return false }
@@ -534,12 +553,14 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let head = m.resolve_name(spelling)
         let args = tuple_fields(name, root.len() + 1)
         let parts = spelling.split(".")
-        if head == "@typing.ChainMap" {
-            if args.len() != 2 { return "" }
+        let mapping = special_map_head(head)
+        if !mapping.is_empty() {
+            let arity: u64 = if head == "@typing.Counter" { 1 } else { 2 }
+            if args.len() != arity { return "" }
             for arg in args {
                 if !" bool int float str bytes object ".contains(" $arg ") || m.aliases.contains(arg) || !m.bases.contains(arg) { return "" }
             }
-            return applied("typing:ChainMap", args)
+            return applied(mapping, args)
         }
         if head == "@typing.AbstractSet" || (parts.len() == 2 && parts[1] == "AbstractSet" && (m.aliases.get(parts[0]) ?? "") == "@typing") {
             if args.len() != 1 { return "" }
@@ -608,7 +629,10 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         return std.text.join(arms, " | ")
     }
     let parts = name.split(".")
-    if parts.len() == 2 && (parts[1] == "AnyStr" || parts[1] == "ChainMap") && (m.aliases.get(parts[0]) ?? "") == "@typing" { return "@typing.${parts[1]}" }
+    if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
+        let key = typing_key(parts[1], m.stub)
+        if key == "@typing.AnyStr" || !special_map_head(key).is_empty() { return key }
+    }
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     let resolved = m.aliases.get(name) ?? name.clone()
     if resolved == "@typing.Any" { return if m.private_members.contains(name) { "" } else { "*" } }

@@ -8,6 +8,10 @@ fn ordering_operator(name: str) -> str {
     ""
 }
 
+fn numeric_unary_method(name: str) -> bool {
+    name == "__abs__" || name == "__neg__" || name == "__pos__"
+}
+
 fn comparison_method(name: str) -> bool {
     name == "__hash__" || name == "__eq__" || name == "__ne__" || !ordering_operator(name).is_empty()
 }

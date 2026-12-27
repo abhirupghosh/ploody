@@ -601,6 +601,9 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if !key.contains("@") || key.contains("@#") { continue }
         let parts = key.split("@")
         let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if numeric_unary_method(parts[1]) {
+            require(sig.params.len() == 1 && sig.result != "None" && !m.is_dynamic(sig.result))?
+        }
         if comparison_method(parts[1]) {
             if parts[1] == "__hash__" {
                 require(sig.params.len() == 1 && sig.result == "int")?
@@ -1066,10 +1069,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // Check overrides against the declaring class, but bind Self at call time.
         let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
         require(!sig.allocator || self_result)?
-        if self_result && (sig.allocator || sig.class_method) {
+        let member = scope.split("@")
+        if self_result && (sig.allocator || sig.class_method || (member.len() == 2 && numeric_unary_method(member[1]))) {
             let owner = scope.split("@")[0].clone()
             require(!m.attributes.contains("$owner@${sig.result}") && !m.functions.contains("$owner@${sig.result}"))?
-            sig.returns_self = sig.class_method
+            sig.returns_self = !sig.allocator
             sig.result = owner.clone()
         }
         // Classify before resolution: even an annotation resolving to Any counts.

@@ -156,10 +156,10 @@ class UntypedBodies(unittest.TestCase):
 
     def test_signed_argument_boundaries(self):
         self.project(
-            "n = 1\ntake(-n)\ntake(+True)\ntake(--1)\ntake(-(1))\ntake(1-2)\n",
-            CHECK, None, reference="",
+            "n = 1\ntake(-n)\ntake(+True)\ntake(--1)\ntake(-(1))\n",
+            CHECK, "",
         )
-        for arg in ("-n", "+True", "--1", "-(1)", "1-2", "-1()", "-01", "-1e2", "-"):
+        for arg in ("1-2", "-1()", "-01", "-1e2", "-"):
             with self.subTest(arg=arg):
                 self.project(
                     f"n = 1\ntake(-1.5)\ntake({arg})\n", CHECK, None,

@@ -20,7 +20,7 @@ API = {
     ),
     "model": (
         "Binding Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
-        "new_module comparison_method ordering_operator Module.is_dynamic sequence_union "
+        "new_module numeric_unary_method comparison_method ordering_operator Module.is_dynamic sequence_union "
         "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",

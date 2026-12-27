@@ -76,7 +76,7 @@ priv fn invariant_match(a: str, b: str) -> bool {
     if !container_type(a) || !container_type(b) || a[0..4] != b[0..4] { return false }
     let left = container_args(a)
     let right = container_args(b)
-    if left.len() == 2 && left[0] != right[0] { return false }
+    if left.len() == 2 && !invariant_match(left[0], right[0]) { return false }
     invariant_match(left[left.len() - 1], right[right.len() - 1])
 }
 
@@ -94,7 +94,7 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
         let got = container_args(actual)
         let want = container_args(expected)
-        if got[0] != want[0] { return false }
+        if !invariant_match(got[0], want[0]) { return false }
         return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
     }
     // Distribute the source first: different arms can match different targets.

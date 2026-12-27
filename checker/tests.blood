@@ -370,3 +370,10 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
 }
+
+test "bare dict is concrete with dynamic keys and values" {
+    let src = "data: dict = {0: [{'a': []}]}\nreveal_type(data)\nreveal_type(data[0])\ndata = 1\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[Any, Any]\"\nmain:3: note: Revealed type is \"Any\"\nmain:4: error: Incompatible types in assignment (expression has type \"int\", variable has type \"dict[Any, Any]\")\n"
+    let shadow = try render_source("bad: int = 'x'\ndict = 1\ndata: dict = {}", "main.py", true, false)
+    assert shadow.is_err()
+}

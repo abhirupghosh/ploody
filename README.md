@@ -111,6 +111,12 @@ calls to imported functions. A matching parameter or return annotation supplies
 the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
 
+Bare `dict` means `dict[Any, Any]` without importing `Any`. It still requires a
+dictionary, but keys and values are dynamic: a read like `data[0]`, iterating
+keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
+dictionary to a typed dictionary variable preserves its declared key and
+value checks. Shadowing the builtin in the annotation scope is unsupported.
+
 Import `Mapping` directly from `collections.abc` or `typing` for a read-only
 view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:
 values are covariant, keys invariant. Both `dict` and `Mapping` also accept
@@ -137,7 +143,7 @@ use `--check-untyped-defs` to check the body.
 Uncontextualized empty containers, standalone list inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, unpacking, indexing and mutation are unsupported.
+comprehensions, unpacking, indexing other than bare dictionary reads and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -415,7 +421,8 @@ This does not infer pytest fixture types. Explicit `Any` receivers, shadowed
 module aliases and project-local replacements for `sys` are unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
-`bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands.
+`bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands,
+as well as equality between two dictionaries.
 Both operands and the optional message use the ordinary expression checker,
 including nested calls and single-positional-argument `str(value)` conversions.
 This checks types, not whether the assertion will pass. Bare truth tests,

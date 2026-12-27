@@ -655,6 +655,97 @@ main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expec
             'main.py:8:5: error: Argument 1 to "use" has incompatible type "dict[bool, int]"; expected "Mapping[int, int]"  [arg-type]\n',
         )
 
+    def test_bare_dict_callers(self):
+        api = """from typing import Mapping, Any
+def echo(data: dict) -> dict:
+    return data
+def consume(data: Mapping[str, Any]) -> None: pass
+def strict(data: dict[str, int]) -> None: pass
+"""
+        self.check("""from api import echo, consume, strict
+def check():
+    data: dict = {"rows": [{"a": [1, 2]}, {}], 0: None}
+    consume(data)
+    strict(data)
+    data = {"nested": data, "empty": []}
+    assert echo(data) == data
+    nums: dict[str, int] = {}
+    echo(nums)
+    loose: list[dict] = [data, {}]
+    typed: list[dict[str, int]] = loose
+    copied: dict = {data[1]: data[2]}
+""", dependency=api, flags=("--check-untyped-defs",))
+        self.check("""from api import echo, consume, strict
+def check(data: dict, nums: dict[str, int]) -> None:
+    reveal_type(data)
+    reveal_type(data[0])
+    for key in data:
+        reveal_type(key)
+    for k, v in echo(data).items():
+        reveal_type(k)
+        reveal_type(v)
+        copied: dict = {k: v}
+    nums = data
+    reveal_type(nums)
+    number: int = 1
+    number = data['count']
+    reveal_type(number)
+    number = 'bad'
+    data = 2
+    echo(False)
+    consume({1: 0})
+    strict({'n': 'bad'})
+    assert echo(42) == data
+    bad: str = echo({})
+def invalid() -> dict:
+    return 1
+""", '''main.py:3:17: note: Revealed type is "dict[Any, Any]"
+main.py:4:17: note: Revealed type is "Any"
+main.py:6:21: note: Revealed type is "Any"
+main.py:8:21: note: Revealed type is "Any"
+main.py:9:21: note: Revealed type is "Any"
+main.py:12:17: note: Revealed type is "dict[str, int]"
+main.py:15:17: note: Revealed type is "int"
+main.py:16:14: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:17:12: error: Incompatible types in assignment (expression has type "int", variable has type "dict[Any, Any]")  [assignment]
+main.py:18:10: error: Argument 1 to "echo" has incompatible type "bool"; expected "dict[Any, Any]"  [arg-type]
+main.py:19:14: error: Dict entry 0 has incompatible type "int": "int"; expected "str": "Any"  [dict-item]
+main.py:20:13: error: Dict entry 0 has incompatible type "str": "str"; expected "str": "int"  [dict-item]
+main.py:21:17: error: Argument 1 to "echo" has incompatible type "int"; expected "dict[Any, Any]"  [arg-type]
+main.py:22:16: error: Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "str")  [assignment]
+main.py:24:12: error: Incompatible return value type (got "int", expected "dict[Any, Any]")  [return-value]
+''', api)
+
+    def test_dynamic_dict_items_keep_other_checks(self):
+        self.check("""def f(data: dict) -> None:
+    x: dict[str, int] = {'k': data[0]}
+    y: dict[str, int] = {data[0]: 'bad'}
+    z: dict[str, int] = {0: data['k']}
+    v: list[int] = [data['key']]
+""", """main.py:3:26: error: Dict entry 0 has incompatible type "Any": "str"; expected "str": "int"  [dict-item]
+main.py:4:26: error: Dict entry 0 has incompatible type "int": "Any"; expected "str": "int"  [dict-item]
+""")
+
+    def test_bare_dict_fallback_is_atomic(self):
+        for tail in (
+            "dict = 1\nx: dict = {}",
+            "x: dict = {}\ndict = 1",
+            "class dict: pass\nx: dict = {}",
+            "def dict() -> int: return 1\ndef f(x: dict) -> None: pass",
+            "import typing as dict\nx: dict = {}",
+            "def f(dict: int) -> None:\n    x: dict = {}",
+            "def f() -> None:\n    x: dict = {}\n    dict = 1",
+            "class Box:\n    dict: int\n    data: dict",
+            "d: dict = {}\nx: Any = 1",
+            "d: dict = {}\nx: dict[str, Any] = {}",
+            "d: dict = {'nested': [{'key': unknown()}]}",
+            "d: dict = {}\nx = d[unknown()]",
+            "d: dict = {}\nd[1] = 2",
+            "d: dict = {}\nd.update({})",
+        ):
+            with self.subTest(tail=tail):
+                self.check("bad: int = 'oops'\nreveal_type(bad)\n" + tail, None)
+
     def test_unannotated_dictionary_callers(self):
         self.check(
             "from api import write, numbers\n"

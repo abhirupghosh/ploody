@@ -673,7 +673,10 @@ that guarded names exist at runtime.
 
 Direct imports of `IO`, `Any` and `Final` from `typing` also work inside these
 guards. `Any` is dynamic. `IO[str]` and `IO[bytes]` are distinct across calls,
-assignments and returns. A named stream's `write` accepts one positional
+assignments and returns. Directly imported `TextIO` and `BinaryIO` (including
+aliases) are subtypes of those respective specializations, not synonyms.
+Stub imports such as `from typing import IO as IO` explicitly re-export the
+stream type. Iteration yields `str` or `bytes` respectively. A named stream's `write` accepts one positional
 argument, checks concrete scalar types and returns `int`. Other stream methods,
 unknown buffer types and dynamic write arguments are unsupported.
 
@@ -681,7 +684,7 @@ Use `Final[T]` on initialized names and constructor fields. A constructor
 field can also use bare `Final` when copying a typed parameter. The checker
 validates initializers and reports reassignment, including writes to imported
 final names. It does not infer literal types for bare final variables or
-support aliases of these typing imports.
+support aliases of `Final`, `Any` or renamed generic `IO`.
 
 For generic functions, declare an unconstrained module-level
 `T = TypeVar("T")` after importing `TypeVar` from `typing`. A bare variable

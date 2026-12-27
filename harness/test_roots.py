@@ -46,6 +46,87 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_stream_stub_calls(self):
+        self.write("interfaces/api.pyi", """from typing import (IO as IO, TextIO as Text, BinaryIO as BinaryIO)
+def text() -> Text: ...
+def raw() -> BinaryIO: ...
+def take(s: IO[str], b: IO[bytes]) -> None: ...
+def named(s: Text, b: BinaryIO) -> None: ...
+def plain() -> IO[str]: ...
+""")
+        self.check("""from api import IO, BinaryIO as Raw, text, raw, take
+def send(s: IO[str], b: Raw, packet: bytes) -> None:
+    s.write("ok")
+    b.write(packet)
+    take(s, b)
+take(text(), raw())
+""")
+        self.check("""import api
+s = api.text()
+b = api.raw()
+reveal_type(s)
+reveal_type(b)
+s.write(1)
+b.write("a")
+api.take(s, b)
+api.take(b, s)
+api.named(api.plain(), b)
+reveal_type(api.plain())
+""", """main.py:4:13: note: Revealed type is "typing.TextIO"
+main.py:5:13: note: Revealed type is "typing.BinaryIO"
+main.py:6:9: error: Argument 1 to "write" of "IO" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:1: error: No overload variant of "write" of "IO" matches argument type "str"  [call-overload]
+main.py:7:1: note: Possible overload variants:
+main.py:7:1: note:     def write(self, Buffer, /) -> int
+main.py:7:1: note:     def write(self, bytes, /) -> int
+main.py:9:10: error: Argument 1 to "take" has incompatible type "BinaryIO"; expected "IO[str]"  [arg-type]
+main.py:9:13: error: Argument 2 to "take" has incompatible type "TextIO"; expected "IO[bytes]"  [arg-type]
+main.py:10:11: error: Argument 1 to "named" has incompatible type "IO[str]"; expected "TextIO"  [arg-type]
+main.py:11:13: note: Revealed type is "typing.IO[str]"
+""")
+        self.check("import api\ndef f(x: api.Text) -> None: pass\n",
+                   unsupported=True, oracle_code="name-defined")
+        self.check("from api import Text\n",
+                   'main.py:1:1: error: Module "api" does not explicitly export attribute "Text"  [attr-defined]\n')
+
+    def test_stream_identity_and_iteration(self):
+        self.write("interfaces/api.pyi", """from typing import TextIO, BinaryIO
+def text() -> TextIO: ...
+def raw() -> BinaryIO: ...
+""")
+        self.check("""from api import text, raw
+def read() -> None:
+    for line in text():
+        reveal_type(line)
+    for data in raw():
+        reveal_type(data)
+""", """main.py:4:21: note: Revealed type is "str"
+main.py:6:21: note: Revealed type is "bytes"
+""")
+        self.check("""from api import text
+class TextIO: pass
+x: TextIO = text()
+""", 'main.py:3:13: error: Incompatible types in assignment (expression has type "typing.TextIO", variable has type "main.TextIO")  [assignment]\n')
+
+    def test_stream_rejections(self):
+        self.write("interfaces/nested.pyi", "def invalid() -> Missing: ...\n")
+        for stub in (
+            "from typing import IO as Other",
+            "from typing import BinaryIO, TextIO as BinaryIO",
+            "from typing import TextIO as T\nclass T: ...",
+            "from typing import TextIO\ndef bad(TextIO: int) -> None: ...",
+            "from typing import TextIO\ndef bad() -> TextIO[int]: ...",
+            "from typing import BinaryIO\ndef bad() -> Unknown: ...",
+            "from typing import IO as IO\nimport nested",
+        ):
+            with self.subTest(stub=stub):
+                self.write("interfaces/api.pyi", stub + "\n")
+                self.check("import api\n", unsupported=True)
+        self.write("interfaces/api.pyi", "from typing import TextIO\ndef text() -> TextIO: ...\n")
+        self.check("from api import text\ns = text()\ns.unknown()\n", unsupported=True)
+        self.write("src/typing.pyi", "class TextIO: ...\n")
+        self.check("import api\n", unsupported=True)
+
     def test_generic_class_calls(self):
         self.write("src/boxes.py", """import typing as t
 T = t.TypeVar('T')

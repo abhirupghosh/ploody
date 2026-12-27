@@ -87,6 +87,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         return applied(root, args)
     }
     if t.contains(":") { return t.replace(":", ".") }
+    if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
@@ -899,9 +900,10 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -
     if generator_type(typ) { return generator_item(typ) }
     if typ == "dict[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
     if container_type(typ) { return container_args(typ)[0].clone() }
-    if typ == "str" || typ == "IO[str]" { return "str" }
+    if typ == "str" { return "str" }
     if typ == "bytes" { return "int" }
-    if typ == "IO[bytes]" { return "bytes" }
+    let item = stream_item(typ)
+    if !item.is_empty() { return item }
     if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
     if yield_col != 0 {
         require(" int float bool object None ".contains(" $typ "))?
@@ -1375,7 +1377,7 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
     let t = arg.typ.clone()
     if t == "<error>" { return "int" }
     require(" str bytes bool int float ".contains(" $t "))?
-    if receiver == "IO[str]" {
+    if stream_item(receiver) == "str" {
         if t != "str" {
             c.diagnostics.range_error(arg.row, arg.col, arg.end_row, "Argument 1 to \"write\" of \"IO\" has incompatible type \"$t\"; expected \"str\"", "arg-type")
         }
@@ -2082,7 +2084,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     c.diagnostics.range_error(row, col, end_row, "\"$receiver\" has no attribute \"encode\"$hint", "attr-defined")
                     return Value { typ: "<error>", row, col, end_row }
                 }
-                require(parts[1] == "write" && (receiver == "IO[str]" || receiver == "IO[bytes]"))?
+                require(parts[1] == "write" && !stream_item(receiver).is_empty())?
                 let arg = expression(mut l, mut c, depth + 1)?
                 let _ = l.accept(",")
                 require(!arg.void_call && l.accept(")"))?

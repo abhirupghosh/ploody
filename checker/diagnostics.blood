@@ -88,6 +88,7 @@ fn decode_literals(t: str) -> str {
 }
 
 fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ == "@typing.TextIO" || typ == "@typing.BinaryIO" { return typ.split(".")[1].clone() }
     if typ.contains("Literal[") {
         let values = Vec.new<str>()
         let others = Vec.new<str>()
@@ -138,6 +139,7 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
 fn Diagnostics.contrast(d: Diagnostics, typ: str, other: str) -> str {
     let display = d.display(typ)
     if display != d.display(other) { return display }
+    if typ == "@typing.TextIO" || typ == "@typing.BinaryIO" { return "typing.$display" }
     if typ.contains(":") { return typ.replace(":", ".") }
     "${d.module_name}.$typ"
 }

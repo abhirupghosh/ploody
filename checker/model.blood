@@ -98,6 +98,12 @@ fn new_module() -> Module {
     m
 }
 
+fn stream_item(t: str) -> str {
+    if t == "@typing.TextIO" || t == "IO[str]" { return "str" }
+    if t == "@typing.BinaryIO" || t == "IO[bytes]" { return "bytes" }
+    ""
+}
+
 fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
 
 fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
@@ -269,6 +275,7 @@ fn Module.known(m: Module, t: str) -> bool {
         }
         return true
     }
+    if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
@@ -326,6 +333,10 @@ fn Module.protocol_member(m: Module, actual: str, expected: str, name: str) -> s
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    // The named streams inherit IO, not the reverse.
+    if expected == "IO[str]" || expected == "IO[bytes]" {
+        if stream_item(actual) == stream_item(expected) { return true }
+    }
     // Distribute before inspecting generic prefixes, even for list-first unions.
     if actual.contains(" | ") {
         for arm in actual.split(" | ") {
@@ -526,7 +537,9 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     }
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
-    m.aliases.get(name) ?? name.clone()
+    let resolved = m.aliases.get(name) ?? name.clone()
+    if m.private_members.contains(name) && !stream_item(resolved).is_empty() { return "" }
+    resolved
 }
 
 struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false }

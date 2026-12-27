@@ -264,7 +264,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         for root in p.roots { require(locate(root, "abc")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "abc")?.is_empty())? }
     }
-    if m.uses_property {
+    if m.uses_property || m.tuple_bases.len() != 0 {
         for root in p.roots { require(locate(root, "builtins")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "builtins")?.is_empty())? }
     }
@@ -301,6 +301,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     for edge in edges {
         // A dotted import also binds its top-level package in Python.
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
+        if m.tuple_bases.len() != 0 { require(!edge.alias.starts_with("tuple."))? }
         let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
         require(binding != "@final" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
         let loaded = Vec.new<u64>()

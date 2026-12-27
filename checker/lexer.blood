@@ -420,6 +420,19 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     t
 }
 
+priv fn Line.fixed_tuple(mut l: Line, dynamic: bool = false) -> str fails { Unsupported } {
+    require(l.accept("["))?
+    let fields = Vec.new<str>()
+    loop {
+        fields.push(if dynamic && l.accept("Any") { "Any" } else { scalar_parameter(mut l)? })
+        if l.accept("]") { break }
+        require(l.accept(","))?
+    }
+    require(fields.len() >= 2)?
+    let record = std.text.join(fields, ", ")
+    "tuple[$record]"
+}
+
 fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 32)?
     if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" {
@@ -427,6 +440,7 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
         return l.type_name(true)?
     }
     let kind = l.name()?
+    if kind == "tuple" { return l.fixed_tuple()? }
     if kind == "Generator" {
         require(l.accept("["))?
         let item = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
@@ -448,16 +462,7 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
     }
     let nested = l.peek() == "dict" || l.peek() == "Mapping" || (kind != "list" && l.peek() == "list")
     if kind == "list" && l.accept("tuple") {
-        require(l.accept("["))?
-        let fields = Vec.new<str>()
-        loop {
-            fields.push(if l.accept("Any") { "Any" } else { scalar_parameter(mut l)? })
-            if l.accept("]") { break }
-            require(l.accept(","))?
-        }
-        require(fields.len() >= 2)?
-        let record = std.text.join(fields, ", ")
-        args.push("tuple[$record]")
+        args.push(l.fixed_tuple(true)?)
     } else if nested {
         let value = l.annotation_type(depth + 1)?
         require(value.contains("["))?

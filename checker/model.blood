@@ -23,6 +23,7 @@ struct Signature {
 struct Module {
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
+    tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
@@ -35,6 +36,7 @@ struct Module {
 fn new_module() -> Module {
     let m = Module {
         obligations: Map.new<str, Vec<str>>(),
+        tuple_bases: Map.new<str, str>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
@@ -97,7 +99,7 @@ fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
-    if sequence_union(t) { return true }
+    if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
             if arm != "None" && !m.bases.contains(arm) { return false }
@@ -144,6 +146,7 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         return false
     }
     if expected.starts_with("tuple[") {
+        if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }
         if !actual.starts_with("tuple[") { return false }
         if expected == "tuple[Any, ...]" { return true }
         if actual == "tuple[Any, ...]" { return false }

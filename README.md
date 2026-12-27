@@ -620,7 +620,7 @@ annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
 The checker also recognizes imports of `Generic`, `Literal`, `NamedTuple`,
-`NoReturn`, `SupportsIndex`, `TypeVar`, `overload` and `type_check_only`,
+`NoReturn`, `SupportsIndex`, `TypeVar` and `overload`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
@@ -630,13 +630,23 @@ one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
 
+A direct stub import of `typing.type_check_only` (including an alias) can
+decorate a class alone or together with `@final` in either order. The
+marker preserves static class behavior; it makes no runtime guarantee.
+Final type-only classes may derive from a fixed `tuple` of two or more
+scalar fields. They retain their nominal identity and properties while
+matching compatible fixed tuples, not the reverse. The checker supports
+`len`, literal indices, and, for homogeneous fields, integer indices and
+iteration. It declines slices, variadic bases and constructor arguments.
+The isolated `_IsoCalendarDate` test copies only the import and class.
+
 Stubs can declare typed instance methods with `@abc.abstractmethod` (also
 direct imports and aliases) and an inline ellipsis body. A class call reports
 `[abstract]` until a concrete override implements each inherited method.
 Positional calls on typed variables check the nearest signature, including
 nullable class references. The checker declines incompatible overrides,
 method/field collisions, shadowed decorators, replacement intrinsic modules,
-setter pairs, stacked or called decorators and `@overload`. This is not
+setter pairs, stacked or called method decorators and `@overload`. This is not
 general method support. The tests use isolated getters from `datetime` and
 `_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
 the complete `datetime` stub is still unsupported.
@@ -654,8 +664,8 @@ one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. With the unmodified
-mypy 1.20.2 stdlib root, parsing passes both methods on `timezone` but
-stops at `@type_check_only` on line 45 of `datetime.pyi`, before resolving
+mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` but
+stops at `@disjoint_base` on line 54 of `datetime.pyi`, before resolving
 imports or checking those signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

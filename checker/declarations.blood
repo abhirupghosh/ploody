@@ -326,6 +326,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let imported_sys = false
+    let pending_final = false
+    let pending_type_only = false
     let decorator = ""
     let decorator_indent: u64 = 0
     let lines = logical_lines(src, mut d, m.stub)?
@@ -385,39 +387,50 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if docstring { continue }
             }
             allow_future = false
-            let sealed = decorator == "final"
+            let sealed = pending_final
+            let type_only = pending_type_only
+            if sealed || type_only {
+                require(l.indent == decorator_indent && (head == "class" || head == "@"))?
+            }
             let abstract_method = decorator == "@abc.abstractmethod"
             if !decorator.is_empty() {
-                require(l.indent == decorator_indent)?
+                require(l.indent == decorator_indent && in_class && head == "def")?
                 decorator = ""
-                if !sealed && !abstract_method {
+                if !abstract_method {
                     property_getter(mut l, context.owner, mut m)?
                     continue
                 }
-                require(if sealed { head == "class" } else { head == "def" && in_class })?
             }
             if head == "@" {
                 require(m.stub && l.annotation.is_empty() && l.accept("@"))?
                 let first = l.name()?
-                decorator = l.qualified(first)?
+                let form = l.qualified(first)?
                 require(l.peek().is_empty())?
                 decorator_indent = l.indent
-                let binding = m.aliases.get(decorator) ?? ""
-                if in_class {
+                let binding = m.aliases.get(form) ?? ""
+                if root {
+                    if binding == "@final" {
+                        require(!sealed)?
+                        pending_final = true
+                    } else {
+                        require(!type_only && binding == "@typing.type_check_only")?
+                        pending_type_only = true
+                    }
+                } else {
+                    require(in_class)?
                     let key = "${context.owner}@$first"
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
-                }
-                if binding == "@abc.abstractmethod" {
-                    require(in_class)?
-                    decorator = binding.clone()
-                } else if decorator == "property" {
-                    require(in_class && binding.is_empty())?
-                    m.uses_property = true
-                } else {
-                    require(root && decorator == "final" && (m.aliases.get("final") ?? "") == "@final")?
+                    if binding == "@abc.abstractmethod" { decorator = binding.clone() }
+                    else {
+                        require(form == "property" && binding.is_empty())?
+                        decorator = form.clone()
+                        m.uses_property = true
+                    }
                 }
                 continue
             }
+            pending_final = false
+            pending_type_only = false
             let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
             if (version_if && (root || in_class)) || (version_arm && (head == "elif" || head == "else")) {
                 require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
@@ -555,8 +568,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
-                        let first = l.name()?
-                        base = l.qualified(first)?
+                        if type_only && l.peek() == "tuple" {
+                            // Keep the nominal class for member lookup, and the fixed
+                            // record separately for structural tuple operations.
+                            require(sealed)?
+                            let shape = l.annotation_type()?
+                            require(shape.starts_with("tuple["))?
+                            m.tuple_bases.insert(name.clone(), move shape)
+                        } else {
+                            let first = l.name()?
+                            base = l.qualified(first)?
+                        }
                         require(l.accept(")"))?
                         // Check finality in source order once imported bases have identities.
                         let header = l.clone()
@@ -699,7 +721,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending && decorator.is_empty())?
+    require(!pending && decorator.is_empty() && !pending_final && !pending_type_only)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?

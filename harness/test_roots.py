@@ -508,7 +508,92 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:45:1: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:54:1: unsupported declaration\n"))
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_isolated_typeshed_calendar_class(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Only the typing import and the decorated class, not a datetime check.
+        self.write("interfaces/calendar_shape.pyi", "\n".join([lines[3], *lines[43:52]]))
+        self.check("""from calendar_shape import _IsoCalendarDate as Day
+def consume(day: tuple[int, int, int]) -> None: pass
+def show(day: Day, i: int) -> None:
+    consume(day)
+    reveal_type(day)
+    reveal_type(day[i])
+    reveal_type(day.week)
+    reveal_type(day.weekday)
+    reveal_type(len(day))
+    day.year = 7
+    wrong: tuple[str, int, int] = day
+    for part in day:
+        reveal_type(part)
+class Child(Day): pass
+""", 'main.py:5:17: note: Revealed type is "tuple[int, int, int, fallback=calendar_shape._IsoCalendarDate]"\n'
+     'main.py:6:17: note: Revealed type is "int"\n'
+     'main.py:7:17: note: Revealed type is "int"\n'
+     'main.py:8:17: note: Revealed type is "int"\n'
+     'main.py:9:17: note: Revealed type is "int"\n'
+     'main.py:10:5: error: Property "year" defined in "_IsoCalendarDate" is read-only  [misc]\n'
+     'main.py:11:35: error: Incompatible types in assignment (expression has type "_IsoCalendarDate", variable has type "tuple[str, int, int]")  [assignment]\n'
+     'main.py:13:21: note: Revealed type is "int"\n'
+     'main.py:14:1: error: Cannot inherit from final class "_IsoCalendarDate"  [misc]\n')
+
+    def test_type_only_reexports(self):
+        self.write("interfaces/pairs.pyi", """from typing import type_check_only as static, final
+@static
+@final
+class Pair(tuple[str, int]): ...
+@static
+class Label:
+    text: str
+def pair() -> Pair: ...
+""")
+        self.write("interfaces/api.pyi", "from pairs import pair as pair, Pair as Pair, Label as Label\n")
+        self.check("""from api import pair, Pair as Slot, Label
+class Child(Label): pass
+def inspect(label: Child, raw: tuple[str, int]) -> None:
+    value: Slot = pair()
+    reveal_type(label.text)
+    reveal_type(value[0])
+    reveal_type(value[-1])
+    reveal_type(value[2])
+    bad: Slot = raw
+class Derived(Slot): pass
+""", 'main.py:5:17: note: Revealed type is "str"\n'
+     'main.py:6:17: note: Revealed type is "str"\n'
+     'main.py:7:17: note: Revealed type is "int"\n'
+     'main.py:8:17: error: Tuple index out of range  [misc]\n'
+     'main.py:8:17: note: Revealed type is "Any"\n'
+     'main.py:9:17: error: Incompatible types in assignment (expression has type "tuple[str, int]", variable has type "Pair")  [assignment]\n'
+     'main.py:10:1: error: Cannot inherit from final class "Pair"  [misc]\n')
+
+    def test_type_only_declines_atomically(self):
+        self.write("interfaces/other.pyi", "static: int\ntuple: int\n")
+        self.write("interfaces/static/__init__.pyi", "")
+        self.write("interfaces/static/helper.pyi", "")
+        caller = "bad: str = 1\nimport shapes"
+        imports = "from typing import final, type_check_only as static\n"
+        body = "@final\n@static\nclass Pair(tuple[str, int]): ...\n"
+        for source in (
+            "from typing import final\nfrom other import static\n" + body,
+            imports + "static: int\n" + body, imports + "class static: ...\n" + body,
+            imports + "import static.helper\n" + body, imports + "from other import tuple\n" + body,
+            imports + "tuple: int\n" + body, imports + "class tuple: ...\n" + body,
+            imports + "@static\n", imports + "@static\ndef fn() -> int: ...",
+            imports + "@static\n" + body, imports + "@final\n" + body,
+            imports + body.replace("@static", "@static()"),
+            imports + body.replace("str", "Missing"), imports + body.replace("int", "..."),
+            imports + body.replace("...", "\n    illegal: Missing"),
+            imports + body + "value: static",
+        ):
+            with self.subTest(source=source):
+                self.write("interfaces/shapes.pyi", source)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/shapes.pyi", imports + body)
+        self.write("interfaces/typing.pyi", "type_check_only: int\nfinal: int")
+        self.check(caller, unsupported=True)
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed_abstract_interface(self):
@@ -673,6 +758,10 @@ class Theme:
         # Ask mypy about the stub itself; it may silence dependency errors.
         for declaration, code in (
             ("from typing import NotThere", "attr-defined"),
+            ("from typing import final, type_check_only\n@final\n@type_check_only\n"
+             "class Pair(tuple[int, Missing]): ...", "name-defined"),
+            ("from typing import type_check_only as static\nstatic: int\n"
+             "@static\nclass Hidden: ...", "no-redef"),
             ("class Data:\n    x: ClassVar[Missing]", "name-defined"),
             ("def invalid(v: ClassVar[int]) -> None: ...", "misc"),
         ):

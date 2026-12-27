@@ -902,7 +902,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:190:26: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:200:38: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -3297,6 +3297,154 @@ main.py:4:17: note: Revealed type is "str"
 main.py:5:17: note: Revealed type is "str"
 main.py:6:23: error: Argument 2 to "__format__" of "Decimal" has incompatible type "int"; expected "Context | None"  [arg-type]
 main.py:7:5: error: Too many arguments for "format"  [call-arg]
+""")
+
+    def test_mapping_atomic(self):
+        prefix = 'from items import Ledger\nbad: str = 1\nreveal_type(1)\n'
+        for key in ("Missing", "type[Missing]", "type[Key, Key]", "type[Any]",
+                    "type[list[Key]]", "Key | str", "Any", "list[Key]", "type"):
+            with self.subTest(key=key):
+                self.write("interfaces/items.pyi", f"""from typing import Any
+class Key: ...
+class Ledger:
+    entries: dict[{key}, bool]
+""")
+                self.check(prefix, unsupported=True)
+        for target in ("type[Missing]", "type[Key] | None", "type[Alias]", "Any"):
+            with self.subTest(target=target):
+                self.write("interfaces/items.pyi", f"""from typing import Any, TypeAlias
+class Key: ...
+Alias: TypeAlias = {target}
+class Ledger:
+    entries: dict[Alias, bool]
+""")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/items.pyi", """class Key: ...
+class Ledger:
+    entries: dict[type[Key], bool]
+""")
+        for statement in ("x.entries[Key] += 1", "x.entries[Key][1] = 2",
+                          "x.entries = {**x.entries}", "x.entries.pop(Key)",
+                          "x.entries[Key] = True; x.entries[Key] = False"):
+            with self.subTest(statement=statement):
+                self.check("from items import Key\n" + prefix + "def f(x: Ledger) -> None:\n"
+                           + "    x.entries[Key] = 1\n    " + statement + "\n", unsupported=True)
+        self.check("""from items import Key
+def f(Key: int) -> None:
+    data: dict[type[Key], int] = {}
+""", unsupported=True, oracle_code="valid-type")
+
+    def test_mapping_fields(self):
+        self.write("interfaces/keys.pyi", """from typing import TypeAlias
+Key: TypeAlias = type[Event]
+class Event: ...
+class Alarm(Event): ...
+class Other: ...
+""")
+        self.write("interfaces/items.pyi", """from keys import Key, Event
+class Base:
+    flags: dict[Key, bool]
+    ranks: dict[Event, int]
+class Child(Base): ...
+""")
+        self.check("""from items import Child
+from keys import Alarm, Event, Other
+def f(x: Child, key: type[Event], bad: type[Other], event: Alarm, other: Other) -> None:
+    reveal_type(x.flags)
+    reveal_type(x.ranks)
+    reveal_type(x.flags[Alarm])
+    x.flags[Event] = True
+    x.flags[Alarm] = False
+    x.flags[key] = False
+    x.ranks[event] = 1
+    reveal_type(x.ranks[event])
+    flags = x.flags
+    flags[Alarm] = True
+    reveal_type(flags[key])
+    x.flags[Other] = 1
+    x.flags[event] = True
+    x.flags[bad] = False
+    x.ranks[other] = "bad"
+    reveal_type(x.flags["bad"])
+    wrong: str = x.flags[key]
+    x.flags = {Alarm: True}
+    x.flags = {Other: False}
+    x.flags = {Event: 1}
+    x.flags = x.ranks
+    x.flags = {}
+    x.flags = {key: True}
+""", """main.py:4:17: note: Revealed type is "dict[type[keys.Event], bool]"
+main.py:5:17: note: Revealed type is "dict[keys.Event, int]"
+main.py:6:17: note: Revealed type is "bool"
+main.py:11:17: note: Revealed type is "int"
+main.py:14:17: note: Revealed type is "bool"
+main.py:15:13: error: Invalid index type "type[Other]" for "dict[type[Event], bool]"; expected type "type[Event]"  [index]
+main.py:15:22: error: Incompatible types in assignment (expression has type "int", target has type "bool")  [assignment]
+main.py:16:13: error: Invalid index type "Alarm" for "dict[type[Event], bool]"; expected type "type[Event]"  [index]
+main.py:17:13: error: Invalid index type "type[Other]" for "dict[type[Event], bool]"; expected type "type[Event]"  [index]
+main.py:18:13: error: Invalid index type "Other" for "dict[Event, int]"; expected type "Event"  [index]
+main.py:18:22: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:19:17: note: Revealed type is "bool"
+main.py:19:25: error: Invalid index type "str" for "dict[type[Event], bool]"; expected type "type[Event]"  [index]
+main.py:20:18: error: Incompatible types in assignment (expression has type "bool", variable has type "str")  [assignment]
+main.py:22:16: error: Dict entry 0 has incompatible type "type[Other]": "bool"; expected "type[Event]": "bool"  [dict-item]
+main.py:23:16: error: Dict entry 0 has incompatible type "type[Event]": "int"; expected "type[Event]": "bool"  [dict-item]
+main.py:24:15: error: Incompatible types in assignment (expression has type "dict[Event, int]", variable has type "dict[type[Event], bool]")  [assignment]
+""")
+
+    def test_mapping_annotations(self):
+        self.write("interfaces/items.pyi", """class Note: ...
+class Special(Note): ...
+class Ledger:
+    notes: dict[type[Note], int]
+def read(data: dict[type[Note], int]) -> int: ...
+""")
+        self.check("""from items import Note, Special as S, Ledger, read
+def f(x: Ledger, sub: dict[type[S], int], key: type[Note]) -> None:
+    data: dict[type[Note], int] = x.notes
+    data[S] = 3
+    reveal_type(read(x.notes))
+    reveal_type(data[key])
+    read(sub)
+    x.notes = sub
+def shadow(x: Ledger, Note: int) -> None:
+    x.notes[Note] = 0
+""", """main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "int"
+main.py:7:10: error: Argument 1 to "read" has incompatible type "dict[type[Special], int]"; expected "dict[type[Note], int]"  [arg-type]
+main.py:8:15: error: Incompatible types in assignment (expression has type "dict[type[Special], int]", variable has type "dict[type[Note], int]")  [assignment]
+main.py:10:13: error: Invalid index type "int" for "dict[type[Note], int]"; expected type "type[Note]"  [index]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_mapping_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias, = (line for line in lines if line.startswith("_TrapType:"))
+        fields = [line for line in lines if line.startswith(("    traps:", "    flags:"))]
+        self.assertEqual(len(fields), 2)
+        self.write("interfaces/shape.pyi", f"""from typing_extensions import TypeAlias
+{alias}
+class DecimalException: ...
+class Overflow(DecimalException): ...
+class Context:
+{fields[0]}
+{fields[1]}
+""")
+        self.check("""from shape import Context, DecimalException, Overflow
+def f(ctx: Context, exc: DecimalException) -> None:
+    reveal_type(ctx.traps)
+    reveal_type(ctx.flags[Overflow])
+    ctx.traps[Overflow] = True
+    ctx.flags[DecimalException] = False
+    ctx.flags[Overflow] = 2
+    ctx.traps[exc] = True
+    ctx.traps[int] = False
+""", """main.py:3:17: note: Revealed type is "dict[type[shape.DecimalException], bool]"
+main.py:4:17: note: Revealed type is "bool"
+main.py:7:27: error: Incompatible types in assignment (expression has type "int", target has type "bool")  [assignment]
+main.py:8:15: error: Invalid index type "DecimalException" for "dict[type[DecimalException], bool]"; expected type "type[DecimalException]"  [index]
+main.py:9:15: error: Invalid index type "type[int]" for "dict[type[DecimalException], bool]"; expected type "type[DecimalException]"  [index]
 """)
 
     def test_stub_unary_numeric(self):

@@ -163,6 +163,13 @@ calls to imported functions. A matching parameter or return annotation supplies
 the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
 
+Top-level `dict` annotations also accept nominal keys and `type[T]` keys,
+including imported stub aliases. Inherited dictionary fields support reads,
+item writes and replacement. In `flags: dict[type[Event], bool]` a subclass
+object is a valid key, but its instance is not. A whole dictionary with a
+narrower key type is not interchangeable. Nested nominal keys, generic
+key classes and unions of class-object keys remain unsupported.
+
 Bare `dict` means `dict[Any, Any]` without importing `Any`. It still requires a
 dictionary, but keys and values are dynamic: a read like `data[0]`, iterating
 keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
@@ -851,8 +858,9 @@ at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
 at `118:20`. Complex conversion reached the first `Decimal.__round__`
 overload at `120:18`. Rounding reached `Decimal.__reduce__` at `172:19`.
 Class-object tuple returns reached `Decimal.__copy__` at `173:17`.
-Copy protocols reached `Decimal.__format__` at `175:19`. Formatting now
-reaches the `Context.traps` declaration at `190:26`,
+Copy protocols reached `Decimal.__format__` at `175:19`. Formatting reached
+the `Context.traps` declaration at `190:26`. Class-object dictionary keys
+reach the `flags` union in `Context.__init__` at `200:38`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.

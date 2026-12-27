@@ -83,6 +83,37 @@ class StubCycles(unittest.TestCase):
                         self.write({f"m{i}.pyi": imports + "class X: ...\n"})
                     self.check(["m0.pyi"], "" if count == 64 else None, compare=False)
 
+    def test_divmod_component_and_shadowing(self):
+        self.write({"a.pyi": """from b import B
+class A:
+    def __divmod__(self, n: int) -> tuple[A, B]: ...
+    def __rdivmod__(self, n: int) -> tuple[B, A]: ...
+""", "b.pyi": """from a import A
+from typing import TextIO
+class B:
+    def stream(self) -> TextIO: ...
+def divmod(x: A, y: int) -> str: ...
+""", "main.py": """from a import A
+def f(x: A) -> None:
+    reveal_type(divmod(x, 1))
+    reveal_type(divmod(1, x))
+"""})
+        self.check(["main.py"], """main.py:3:17: note: Revealed type is "tuple[a.A, b.B]"
+main.py:4:17: note: Revealed type is "tuple[b.B, a.A]"
+""")
+        self.write({"main.py": """from a import A
+from b import divmod
+def f(x: A) -> None:
+    reveal_type(divmod(x, 1))
+"""})
+        self.check(["main.py"], 'main.py:4:17: note: Revealed type is "str"\n')
+        self.write({"main.py": """from a import A
+bad: int = "x"
+def f(x: A, divmod: int) -> None:
+    reveal_type(divmod(x, 1))
+"""})
+        self.check(["main.py"], None, invalid=True)
+
     def test_stream_reexports_in_component(self):
         peer = """from typing import BinaryIO as BinaryIO, IO
 from a import TextIO

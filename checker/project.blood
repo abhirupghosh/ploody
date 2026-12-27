@@ -11,6 +11,7 @@ struct PendingStub {
 struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
+    local_forms: Set<str> = Set.new<str>(),
     special: Map<str, str> = Map.new<str, str>(),
     extension_fallback: bool = false,
     contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
@@ -570,7 +571,14 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         units.insert(id.clone(), move unit)
     }
     try { p.shared = shared_interfaces(units, p.private_typing, cast, mut p.target)? } catch {
-        e => fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
+        e => {
+            // Diagnostic identities only; never seed the declaration or linking tables.
+            for key in special.keys_view() {
+                let member = special.get(key) ?? { fail Unsupported {} }
+                let _ = p.local_forms.insert("typing:$member")
+            }
+            fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
+        }
     }
     p.special = move special
 }
@@ -1253,6 +1261,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
                 let identity = p.identities.get(query) ?? "unresolved"
                 let visibility = p.private_visibility(query)
                 let detail = if visibility.is_empty() { "" } else { " [$visibility type-only class; local contract only]" }
+                if p.local_forms.contains(identity) { detail = "$detail [special form provider; local contract only]" }
                 if !p.root_failure.reason.is_empty() && p.root_failure.reason != e.reason {
                     detail = "$detail [supplied roots: ${p.root_failure.reason}]"
                 }

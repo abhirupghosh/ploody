@@ -694,3 +694,17 @@ test "nullable mapping signatures retain arguments, defaults and pending alias o
     assert m.resolve_name(sig.result) == "dict[str, Any]"
     assert m.subtype("None", sig.params[0].typ) && !m.subtype("int", sig.params[0].typ)
 }
+
+test "guarded typing imports preserve separate product and visibility identities" {
+    let m = new_module()
+    m.stub = true
+    m.special.insert("@typing.Concatenate", "Concatenate")
+    m.special.insert("@typing.TypeGuard", "TypeGuard")
+    let d = new_diagnostics("forms.pyi", "forms", true)
+    let src = "import sys\nif sys.version_info >= (3, 10):\n    from typing import (Concatenate as Join, TypeGuard as TypeGuard)\nelse:\n    from typing import Future as Future\n"
+    let _ = declarations(src, mut m, mut d)?
+    assert (m.aliases.get("Join") ?? "") == "@typing.Concatenate"
+    assert (m.aliases.get("TypeGuard") ?? "") == "@typing.TypeGuard"
+    assert m.hidden.contains("Join") && !m.hidden.contains("TypeGuard")
+    assert !m.aliases.contains("Future") && !m.typing_names.contains("Future")
+}

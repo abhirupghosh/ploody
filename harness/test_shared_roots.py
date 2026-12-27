@@ -117,6 +117,17 @@ else:
 """,
 }
 
+GUARDED_FORMS = """import sys
+if sys.version_info >= (3, 10):
+    from typing import (
+        Concatenate as Concatenate,
+        TypeGuard as TypeGuard,
+        Literal as Literal,
+    )
+else:
+    from typing import Absent as Absent
+"""
+
 FALLBACK = """import abc
 from _collections_abc import dict_items, dict_keys, dict_values
 from _typeshed import AnnotationForm
@@ -562,6 +573,65 @@ def read(r: Row) -> int:
                                        "--cache-dir=/dev/null", "main.py")
         self.assertEqual((code, err), (1, ""))
         self.assertIn("[type-arg]", out)
+
+    def test_guarded_forms(self):
+        source = self.special_library()
+        facade = self.lib / "typing_extensions.pyi"
+        self.write(facade, GUARDED_FORMS)
+        client = "from typing_extensions import Concatenate as C, TypeGuard as G, Literal as L\n"
+        self.write("main.py", client + "x: L[1] = 2\n")
+        self.check('main.py:2:11: error: Incompatible types in assignment (expression has type "Literal[2]", '
+                   'variable has type "Literal[1]")  [assignment]\n', platform="linux")
+        for operation in ("x = C[int]", "x: G[int]", "x = G(1)", "x = C | G", "reveal_type(C)"):
+            with self.subTest(operation=operation):
+                self.write("main.py", client + operation + "\n")
+                self.check(None, platform="linux")
+        self.write("main.py", "from typing_extensions import Concatenate\n")
+        for peer in ("Missing as Missing", "TypeGuard as Concatenate", "ParamSpecArgs as ParamSpecArgs"):
+            with self.subTest(peer=peer):
+                self.write(facade, GUARDED_FORMS.replace("TypeGuard as TypeGuard", peer))
+                self.check(None, platform="linux")
+        self.write(facade, GUARDED_FORMS.replace("Concatenate as Concatenate", "TypeGuard as Concatenate"))
+        self.check('main.py:1:1: error: Module "typing_extensions" does not explicitly export attribute '
+                   '"Concatenate"  [attr-defined]\n', platform="linux")
+        self.write(facade, GUARDED_FORMS)
+        for replacement in ("Concatenate: _Final", "Concatenate = 0", "Concatenate: _SpecialForm  # type: ignore"):
+            with self.subTest(replacement=replacement):
+                self.write(self.lib / "typing.pyi", source.replace("Concatenate: _SpecialForm", replacement))
+                self.check(None, platform="linux")
+
+    def test_guarded_forms_failed_peer(self):
+        source = self.special_library()
+        self.write(self.lib / "sys.pyi", "version_info: tuple[int, int]\nplatform: int\n")
+        self.write("main.py", "from typing_extensions import Literal\n")
+        self.write(self.lib / "typing_extensions.pyi", GUARDED_FORMS)
+        self.check(None, platform="linux")
+
+        def explain(name):
+            code, out, err = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                                           "--platform", "linux", "--explain-interface",
+                                           f"typing_extensions:{name}", "earlier.py", "main.py")
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("unsupported sys.platform declaration at row 2", err)
+            return err
+
+        self.assertIn("[special form provider; local contract only]", explain("Concatenate"))
+        self.write(self.lib / "typing.pyi", source + "class Peer: ...\n")
+        for member in ("Concatenate", "TypeGuard", "LiteralString", "Never"):
+            with self.subTest(member=member):
+                group = GUARDED_FORMS.replace("Concatenate as Concatenate", f"{member} as Alias")
+                self.write(self.lib / "typing_extensions.pyi", group.replace("TypeGuard as TypeGuard", "Peer as Peer"))
+                self.check(None, platform="linux")
+                err = explain("Alias")
+                self.assertIn(f"typing_extensions:Alias -> typing:{member}", err)
+                self.assertIn("[special form provider; local contract only]", err)
+                self.assertIn("typing_extensions.pyi:4:", err)
+                self.assertNotIn("local contract only", explain("Peer"))
+        self.write(self.lib / "typing_extensions.pyi", GUARDED_FORMS)
+        self.write(self.lib / "typing.pyi", source.replace("Concatenate: _SpecialForm", "Concatenate: _Final"))
+        err = explain("Concatenate")
+        self.assertIn("typing_extensions.pyi:4:21: unsupported typing import", err)
+        self.assertNotIn("local contract only", err)
 
     def test_special_imports(self):
         source = self.special_library()

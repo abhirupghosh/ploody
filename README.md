@@ -973,7 +973,8 @@ guarded builtins cannot independently establish `sys.version_info`. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
-The interface query reports both failures;
+The interface query reports both failures and labels local special-form
+provider evidence without making it available to the declaration pass;
 mypy accepts the writer. No writer or project parity is claimed.
 
 Stub signatures now accept nullable dictionary and Mapping annotations.

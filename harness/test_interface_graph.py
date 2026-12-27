@@ -213,6 +213,8 @@ def unrelated() -> Unknown: ...
         self.assertEqual(probe(stdlib), REFUSAL)
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
+                             ("typing_extensions:Concatenate", "typing:Concatenate"),
+                             ("typing_extensions:ParamSpecArgs", "typing:ParamSpecArgs"),
                              ("typing_extensions:cast", "typing:cast"),
                              ("typing_extensions:_TypedDict", "typing_extensions:_TypedDict"),
                              ("typing_extensions:TypedDict", "typing:TypedDict"),
@@ -233,6 +235,8 @@ def unrelated() -> Unknown: ...
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
             self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
+            if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
+                self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         # An unbound annotation cannot establish a platform fact.
         system = changed / "sys/__init__.pyi"
@@ -308,6 +312,13 @@ def unrelated() -> Unknown: ...
                 operator(changed, False)
         typing.write_text(source)
         operator(changed, True)
+        typing.write_text(source.replace("Concatenate: _SpecialForm", "Concatenate: _Final"))
+        self.assertEqual(probe(changed), REFUSAL)
+        code, out, err = probe(changed, "--explain-interface", "typing_extensions:Concatenate")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
+        self.assertNotIn("special form provider", err)
+        typing.write_text(source)
         for old, new in (("typeargs: Any) -> Any", "typeargs: Any) -> bytes"),
                          ("@type_check_only\nclass _Alias", "@final\nclass _Alias"),
                          ("func_or_cls: _FT) -> _FT", "func_or_cls: _FT) -> Any"),

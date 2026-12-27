@@ -81,7 +81,7 @@ reads and other arities are unsupported, not assumed to be strings.
 ## Typed instance attributes
 
 A named instance supports one attribute read in expressions and formatted
-fields, including nested widths. The checker follows single inheritance and
+fields, including nested widths. The checker follows the class resolution order and
 keeps imported class identities distinct. Declare fields with a bare class
 annotation or an annotated assignment in a checked constructor. A direct
 copy of a typed constructor parameter or a simple product of two single-token
@@ -472,7 +472,7 @@ not supported. See the [fastparse replay](harness/README.md) for the pinned subs
 
 A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
-statements in module and function scopes. Rules include nominal single inheritance,
+statements in module and function scopes. Rules include nominal inheritance,
 simple quoted references, simple variable and function type comments, positional
 and keyword calls, limited literal inference, assignments and returns. The subset recognizes
 the built-in nominal primitives directly and selected imports from `typing`;
@@ -694,8 +694,9 @@ check before body analysis. With `--explain-unsupported`, a local
 `from decimal import Decimal` without a search root stops at the import;
 with the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
-now reaches `decimal.pyi:60:40` (the second base of `DivisionByZero`).
-This is a declaration stop, not a successful check of `DecimalTuple`.
+reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
+base lists, parsing now stops at `decimal.pyi:73:46` in `Decimal.__new__`.
+This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
 
@@ -744,13 +745,23 @@ now rejects the covariant `_KT_co` declaration (68:28) before reaching
 `FunctionType`. Earlier builds reached `__code__` (76:13) without validating
 the TypeVar declarations. The nullable getter is tested separately.
 
+Stub classes can derive from multiple named nominal classes. After imports
+resolve, the checker merges parent orders and the direct base list using
+Python's C3 rule. The same order governs subtyping, inherited constructors,
+fields, methods and abstract obligations, including across re-exports.
+The first method must be compatible with every later declaration. Duplicate
+identities, inconsistent orders, disjoint or final base conflicts, competing
+fields and mixed allocator/initializer chains stop the whole check without
+publishing partial diagnostics. This does not implement metaclasses,
+parameterized bases or multiple TypedDict inheritance.
+
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the
 nearest marker across module boundaries and re-exports. Two unrelated
 markers rule out a common subclass. The checker uses this when narrowing
 imported unions with `isinstance` and diagnoses incompatible two-base
-classes with only `pass` in Python callers. It does not construct a multiple
-inheritance hierarchy: compatible pairs, intersections requiring a shared
+classes with only `pass` in Python callers. Source classes still decline
+compatible pairs. Intersections requiring a shared
 subclass, wholly unreachable tests, and uses of the invalid class still
 decline. This does not infer markers from slots or support the full
 `datetime` dependency.
@@ -765,8 +776,8 @@ matching compatible fixed tuples, not the reverse. The checker supports
 iteration. It declines slices, variadic bases and constructor arguments.
 The isolated `_IsoCalendarDate` test copies only the import and class.
 
-Stubs can declare typed instance methods with `@abc.abstractmethod` (also
-direct imports and aliases) and an inline ellipsis body. A class call reports
+Stubs can declare typed instance methods with an inline ellipsis body,
+optionally marked `@abc.abstractmethod` (also direct imports and aliases). A class call reports
 `[abstract]` until a concrete override implements each inherited method.
 Positional calls on typed variables check the nearest signature, including
 nullable class references. The checker declines incompatible overrides,

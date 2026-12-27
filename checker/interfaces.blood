@@ -113,6 +113,8 @@ priv fn Interface.method(mut env: Interface, owner: str, mut l: Line) fails { Un
     let h = env.classes.get(owner) ?? { fail Unsupported {} }
     require(l.accept("def"))?
     let name = l.name()?
+    // A class-local method can mask a type used by later annotations.
+    require(name != "int" && !env.symbols.contains(name))?
     require(!env.members.contains("$owner.$name") && l.accept("(") && l.accept("self"))?
     let unary = !l.accept(",")
     if name.starts_with("__") {

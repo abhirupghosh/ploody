@@ -159,6 +159,8 @@ class Interfaces(unittest.TestCase):
             (stub.replace("Literal = 0", "class Literal: pass"), ERROR.strip()),
             (stub.replace("Literal = 0", "Literal = 1"), ERROR.strip()),
             (stub + "\nLiteral = str\n", 'expression has type "type[str]"'),
+            (stub + "\nclass Extra(Generic[T]):\n    def T(self) -> int: ...\n"
+                    "    def read(self) -> T: ...\n", 'Function "typing.Extra.T" is not valid as a type'),
             (stub.replace("Literal = 0", "from missing import Literal"), "Cannot find implementation"),
         ):
             errors = oracle(PROGRAM, changed)

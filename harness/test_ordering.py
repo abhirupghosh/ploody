@@ -117,6 +117,113 @@ main.py:11:12: error: Incompatible return value type (got "str | int", expected 
 """, None, reference="""main.py:2:31: error: Argument 2 to "isinstance" has incompatible type "int"; expected "_ClassInfo"  [arg-type]
 """)
 
+    def test_short_circuit_refinements(self):
+        self.check("""def positive(n: int) -> bool: return n > 0
+def text(s: str) -> bool: return s != ""
+def f(x: int | str, y: str | int, b: bool) -> None:
+    if isinstance(x, int) and positive(x) and not text(x):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+    if isinstance(x, int) or text(x) or positive(x):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+    if not (isinstance(x, int) or not isinstance(y, str)):
+        reveal_type(x)
+        reveal_type(y)
+    if b and isinstance(x, int):
+        reveal_type(b)
+        reveal_type(x)
+    else:
+        reveal_type(b)
+        reveal_type(x)
+    reveal_type(x)
+def g(z: int | str | None) -> None:
+    if isinstance(z, str) or isinstance(z, int):
+        reveal_type(z)
+        return
+    reveal_type(z)
+""", """main.py:4:56: error: Argument 1 to "text" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:21: note: Revealed type is "int"
+main.py:7:21: note: Revealed type is "int | str"
+main.py:8:50: error: Argument 1 to "positive" has incompatible type "str"; expected "int"  [arg-type]
+main.py:9:21: note: Revealed type is "int | str"
+main.py:11:21: note: Revealed type is "str"
+main.py:13:21: note: Revealed type is "str"
+main.py:14:21: note: Revealed type is "str"
+main.py:16:21: note: Revealed type is "Literal[True]"
+main.py:17:21: note: Revealed type is "int"
+main.py:19:21: note: Revealed type is "bool"
+main.py:20:21: note: Revealed type is "int | str"
+main.py:21:17: note: Revealed type is "int | str"
+main.py:24:21: note: Revealed type is "int | str"
+main.py:26:17: note: Revealed type is "None"
+""")
+
+    def test_guard_joins_and_zero_trip_loop(self):
+        self.check("""def take(n: int) -> None: pass
+def check(x: int | str, ys: list[int], flag: bool) -> None:
+    for y in ys:
+        if not isinstance(x, int) or not flag:
+            return
+        take(x)
+        reveal_type(flag)
+    reveal_type(x)
+    reveal_type(flag)
+def choose(x: int | str, flag: bool) -> int:
+    if isinstance(x, int) and x > 0 or flag:
+        return x
+    return 0
+def ordered(n: int, s: str) -> None:
+    if not n < s and (n > 0 or s < 1):
+        take(s)
+""", """main.py:7:21: note: Revealed type is "Literal[True]"
+main.py:8:17: note: Revealed type is "int | str"
+main.py:9:17: note: Revealed type is "bool"
+main.py:12:16: error: Incompatible return value type (got "int | str", expected "int")  [return-value]
+main.py:15:16: error: Unsupported operand types for < ("int" and "str")  [operator]
+main.py:15:36: error: Unsupported operand types for < ("str" and "int")  [operator]
+main.py:16:14: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_tomli_w_compound_shapes(self):
+        # Guard probes only: replace elif with if and the all-generator with a typed call.
+        source = """def is_aot(v: str) -> bool: return v != ""
+def suitable(v: str) -> bool: return v != ""
+def write(v: str, inside_aot: bool, name: str, literals: list[str], tables: list[int]) -> None:
+""" + "\n" * 72 + """    if is_aot(v) and not suitable(v):
+        pass
+
+
+
+    if inside_aot or name and (literals or not tables):
+        pass
+"""
+        self.check(source)
+        bad = source.replace("not suitable(v)", "not suitable(1)").replace("pass", "suitable(1)")
+        self.check(bad, "".join(
+            f'main.py:{loc}: error: Argument 1 to "suitable" has incompatible type '
+            '"int"; expected "str"  [arg-type]\n' for loc in ("76:35", "77:18", "82:18")
+        ))
+        self.check(source.replace("suitable(v)", "all(suitable(t) for t in v)"), None, reference="")
+
+    def test_compound_boundaries(self):
+        prefix = "bad: int = 'oops'\ndef run(x: object, b: bool, n: int) -> None:\n"
+        for guard in (
+            "b and False", "b or True", "b and x", "b and not", "b or or b",
+            "not (b or b)", "n < 1 and missing()", "b and (n < 1 or x is None)",
+            "isinstance(x, str) or isinstance(x, int)", "not isinstance(n, int)",
+            "b and isinstance(x, (str, int))", "b and int()", "not (n < 1 < 2)",
+        ):
+            with self.subTest(guard=guard):
+                self.check(prefix + f"    if {guard}:\n        pass\n", None)
+        self.check(prefix + "    return b and n\n", None)
+        self.check(prefix + "    if " + "not " * 65 + "b:\n        pass\n", None)
+
+    def test_typed_truth_operand(self):
+        self.check(HEADER + "    if n < 1 and s:\n        take(s)\n", f"main.py:4:14: {ARG}")
+
     def test_instance_branches_and_join(self):
         self.check("""def integer(n: int) -> None: pass
 def text(s: str) -> None: pass
@@ -373,7 +480,7 @@ main.py:14:24: error: Name "missing" is not defined  [name-defined]
         ):
             with self.subTest(tail=tail):
                 self.check(prefix + tail + "\n", None)
-        for guard in ("n", "n < 1 < 2", "n < 1 and s", "n is None", "None < n", "n <"):
+        for guard in ("n", "n < 1 < 2", "n < 1 and", "n is None", "None < n", "n <"):
             with self.subTest(guard=guard):
                 self.check(HEADER + f"    if {guard}:\n        take(s)\n", None)
         for annotation in ("object", "int | str", "list[int]", "Any"):

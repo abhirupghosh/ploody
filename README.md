@@ -405,7 +405,17 @@ order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
 non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements, `elif` and compound conditions remain unsupported.
+directly nested `if` statements and `elif` remain unsupported.
+
+Checked function guards can combine comparisons and the scalar tests below
+with `not`, `and` and `or` (in decreasing precedence) and parentheses.
+Within a compound guard, typed local booleans, strings and containers
+can be tested for truth, as can direct calls to local boolean functions.
+The right operand sees the left operand's true path for `and`, false path
+for `or`. Alternate paths merge per local; `not` exchanges the two paths.
+Boolean locals can narrow to `Literal[True]` or `Literal[False]`. Joins
+requiring new unions outside the input type, constant truth operands,
+generator predicates and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,

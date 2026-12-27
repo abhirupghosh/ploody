@@ -705,6 +705,107 @@ Ticket()
         self.write("interfaces/typing_extensions.pyi", "class Self: ...")
         self.check(caller, unsupported=True)
 
+    def test_stub_unary_numeric(self):
+        self.write("interfaces/quantity.pyi", """from typing import Self
+class Quantity:
+    def __abs__(self) -> int: ...
+    def __neg__(self, /) -> Self: ...
+    def __pos__(self) -> str: ...
+class Amount(Quantity): ...
+""")
+        source = """from quantity import Amount as A
+def f(x: A) -> None:
+    reveal_type(abs(-x))
+    reveal_type(+x)
+    reveal_type(-x)
+    reveal_type(x.__abs__())
+"""
+        notes = """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "quantity.Amount"
+main.py:6:17: note: Revealed type is "int"
+"""
+        self.check(source, notes)
+        self.check(source + """    bad: str = abs(x)
+    wrong: int = +x
+    invalid: int = -x
+    x.__neg__(1)
+""", notes + """main.py:7:16: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:8:18: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:9:20: error: Incompatible types in assignment (expression has type "Amount", variable has type "int")  [assignment]
+main.py:10:5: error: Too many arguments for "__neg__" of "Quantity"  [call-arg]
+""")
+
+    def test_unary_numeric_override(self):
+        self.write("interfaces/base.pyi", """class Base:
+    def __abs__(self) -> object: ...
+    def __neg__(self) -> Base: ...
+""")
+        self.write("interfaces/derived.pyi", """from base import Base
+class Child(Base):
+    def __abs__(self) -> str: ...
+""")
+        self.check("""from derived import Child
+def f(c: Child) -> str:
+    reveal_type(-c)
+    return abs(c)
+""", 'main.py:3:17: note: Revealed type is "base.Base"\n')
+        self.write("interfaces/derived.pyi", """from base import Base
+class Child(Base):
+    def __neg__(self) -> str: ...
+""")
+        self.check("from derived import Child\n", unsupported=True)
+
+    def test_unary_numeric_builtin_and_shadowing(self):
+        self.check("""def f(n: int, b: bool, x: float) -> None:
+    a: int = abs(-n) * +b
+    c: float = -abs(x)
+    reveal_type(--1)
+    reveal_type(-(2))
+""", """main.py:4:17: note: Revealed type is "Literal[1]?"
+main.py:5:17: note: Revealed type is "Literal[-2]?"
+""")
+        self.check("""def abs(n: int) -> str: return "shadow"
+s: str = abs(1)
+""")
+        self.write("interfaces/custom.pyi", "def magnitude(n: int) -> str: ...\n")
+        self.check("from custom import magnitude as abs\ns: str = abs(1)\n")
+        self.check("""class Plain: pass
+def f(x: Plain) -> None:
+    a: int = -x
+    b: int = +x
+""", """main.py:3:14: error: Unsupported operand type for unary - ("Plain")  [operator]
+main.py:4:14: error: Unsupported operand type for unary + ("Plain")  [operator]
+""")
+
+    def test_unary_numeric_rejection(self):
+        prefix = 'bad: int = "x"\nreveal_type(1)\n'
+        for suffix in ("abs()", "abs(1, 2)", "abs(x=1)", "abs('x')",
+                       "def f(abs: int) -> int: return abs(1)",
+                       "def g() -> int:\n    v = abs(1)\n    abs = 1\n    return v",
+                       "class X:\n    def __pos__(self) -> int: return 1"):
+            with self.subTest(suffix=suffix):
+                self.check(prefix + suffix, unsupported=True)
+        for method in ("__abs__(self)", "__neg__(self, n: int) -> int",
+                       "__pos__(self) -> Missing", "__abs__(self) -> None"):
+            with self.subTest(method=method):
+                self.write("interfaces/custom.pyi", f"class X:\n    def {method}: ...\n")
+                self.check("from custom import X\n" + prefix, unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_isolated_decimal_unary(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        methods = [line for line in lines if line.startswith(("    def __abs__(", "    def __neg__(", "    def __pos__("))]
+        self.assertEqual(len(methods), 3)
+        self.write("interfaces/decimal_shape.pyi", "\n".join(["class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from decimal_shape import Decimal, Price
+def f(p: Price) -> Decimal:
+    return abs(-p)
+def g(p: Price) -> Price:
+    return +p
+""", 'main.py:5:12: error: Incompatible return value type (got "Decimal", expected "Price")  [return-value]\n')
+
     def test_inherited_comparison_in_loop_handler(self):
         self.write("interfaces/keys.pyi", """class Key:
     def __lt__(self, other: Key, /) -> bool: ...

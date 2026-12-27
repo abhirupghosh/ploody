@@ -494,7 +494,9 @@ interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
 not validation of the Python runtime or the complete builtins environment.
 CLI search roots still cannot replace intrinsic typing.
 
-A decimal argument may have one unary sign, as in `start(-1)`.
+Unary `+`, unary `-` and the unshadowed builtin `abs` return `int` for
+`int` or `bool` and `float` for `float`. Signs bind after calls and before
+multiplication; repeated signs preserve integer literal reveals.
 Numeric products and sums yield `float` with a `float` operand and `int`
 otherwise (including two booleans). Strings concatenate with strings and
 repeat with `int` or `bool` on either side. Multiplication binds more tightly
@@ -821,6 +823,15 @@ check the nearest inherited signature, including defaults and keyword
 arguments. A direct `Self` return follows the receiver's static class;
 an explicit base return stays the base. Method values, stacked decorators,
 and changes of binding kind in overrides remain unsupported.
+
+Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
+an implicit receiver and an annotated, non-dynamic, non-None result.
+`abs(x)`, `+x`, `-x` and explicit calls on typed variables use the nearest
+inherited signature. A direct `Self` result follows the receiver; a named
+base result does not. A missing sign method reports an operator error;
+unmodeled `abs` operands return unsupported rather than guessing a result.
+The isolated decimal test uses only these three signatures, not the full
+stdlib dependency graph.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

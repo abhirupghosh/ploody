@@ -12,6 +12,7 @@ struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     special: Map<str, str> = Map.new<str, str>(),
+    extension_fallback: bool = false,
     contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
     decorators: Set<str> = Set.new<str>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
@@ -370,6 +371,8 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         m.missing_import(edge.row, target)
         m.bind_name(edge.alias, "*")?
         return
+    } else if p.extension_fallback && target == "typing_extensions" && edge.member != "TypedDict" {
+        fail Unsupported { reason: "unpublished mapping fallback member" }
     } else if p.opening.contains(target) {
         require(m.stub)?
         deferred.push(edge.clone())
@@ -704,6 +707,76 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
     }
 }
 
+// Resolve the dependencies of a type-only Mapping independently of the
+// public factory. A local proof never authorizes a caller on its own.
+priv fn Project.fallback_rows(p: Project, id: str, idx: InterfaceIndex) -> MappingFallback fails { Unsupported } {
+    require((p.identities.get("$id:abc") ?? "") == "module:abc")?
+    for slot in ["abc:ABCMeta", "typing:Mapping", "builtins:str", "builtins:bool", "builtins:object",
+                 "builtins:frozenset", "builtins:tuple", "builtins:dict"] {
+        let parts = slot.split(":")
+        let peer = p.interfaces.get(parts[0]) ?? { fail Unsupported {} }
+        require(peer.classes.contains(parts[1]) && (p.identities.get(slot) ?? "") == slot)?
+        if parts[0] == "builtins" { require(!p.identities.contains("$id:${parts[1]}"))? }
+    }
+    for symbol in ["Mapping", "type_check_only", "Any", "ClassVar", "Self", "Never", "overload"] {
+        require((p.identities.get("$id:$symbol") ?? "") == "typing:$symbol")?
+    }
+    require((p.identities.get("$id:AnnotationForm") ?? "") == "typing:Any")?
+    let views = p.interfaces.get("_collections_abc") ?? { fail Unsupported {} }
+    for view in ["dict_keys", "dict_values", "dict_items"] {
+        require(views.classes.contains(view) && (p.identities.get("$id:$view") ?? "") == "_collections_abc:$view")?
+    }
+    let factories = Set.new<str>()
+    for edge in idx.edges {
+        if (p.identities.get("$id:${edge.alias}") ?? "") == "typing:TypeVar" {
+            let _ = factories.insert(edge.alias.clone())
+        }
+    }
+    require(!factories.is_empty())?
+    let proof = mapping_fallback(idx.source, idx.selected, factories)?
+    let key = "$id:${proof.name}"
+    require(idx.classes.contains(proof.name) && !idx.listed.contains(proof.name) && (p.identities.get(key) ?? "") == key)?
+    proof
+}
+
+// Admit a closed facade only after checking every selected edge. None
+// of the private dependencies are themselves forwarded to the client.
+priv fn Project.close_fallback(p: Project, id: str, idx: InterfaceIndex, proof: MappingFallback) fails { Unsupported } {
+    // mypy looks up this private slot by name, never by structural likeness.
+    require(id == "typing_extensions" && proof.name == "_TypedDict")?
+    require(p.shared.contains("@mapping-fallback") && !idx.explicit && idx.guards.is_empty())?
+    require((p.identities.get("$id:TypedDict") ?? "") == "typing:TypedDict")?
+    let views = p.interfaces.get("_collections_abc") ?? { fail Unsupported {} }
+    let provider = p.interfaces.get("typing") ?? { fail Unsupported {} }
+    for peer in [idx.path.clone(), views.path.clone()] {
+        require((std.path.parent(peer) ?? "") == (std.path.parent(provider.path) ?? ""))?
+    }
+    let covered = proof.rows.clone()
+    let _ = covered.insert(proof.variable_row)
+    let published = false
+    for edge in idx.edges {
+        let alias = edge.alias.clone()
+        if alias == "TypedDict" {
+            require(edge.reexport && edge.target == "typing" && edge.member == alias)?
+            published = true
+        } else {
+            require(!edge.reexport)?
+            if alias == "abc" { require(edge.target == "abc" && edge.member.is_empty())? }
+            else if alias == proof.factory { require(edge.target == "typing" && edge.member == "TypeVar")? }
+            else {
+                require(alias == edge.member)?
+                if alias == "Mapping" { require(edge.target == "typing" || edge.target == "collections.abc" && p.shared.contains("collections.abc:Mapping"))? }
+                else if alias == "AnnotationForm" { require(edge.target == "_typeshed")? }
+                else if " dict_keys dict_items dict_values ".contains(" $alias ") { require(edge.target == "_collections_abc")? }
+                else { require(edge.target == "typing" && " type_check_only Any ClassVar Self Never overload ".contains(" $alias "))? }
+            }
+        }
+        let _ = covered.insert(edge.row)
+    }
+    require(published)?
+    validate_views(views.source, idx.source, covered, proof)?
+}
+
 fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
     if p.active.len() >= 64 { fail Unsupported { reason: "import depth limit" } }
     if !p.active.insert(id.clone()) { fail Unsupported { reason: "cyclic import" } }
@@ -724,8 +797,25 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let module_name = if id.is_empty() { "__main__" } else { id.clone() }
     let diagnostics = new_diagnostics(display, module_name, p.cli)
-    let body = try { declarations(src, mut m, mut diagnostics, p.target)? } catch {
-        e => fail e.context("unsupported declaration")
+    let proof = MappingFallback {}
+    if p.interfaces.lookup(id) is .Some(idx) {
+        require(m.stub)?
+        proof = p.fallback_rows(id, idx) ?? MappingFallback {}
+        if !proof.rows.is_empty() && p.root_failure.reason.is_empty() {
+            try { p.close_fallback(id, idx, proof)? } catch {
+                e => fail e.context("unproven mapping fallback dependencies")
+            }
+            p.extension_fallback = true
+            m.aliases.insert("TypedDict", "@typing.TypedDict")
+            let _ = m.typing_names.insert("TypedDict")
+        }
+    }
+    let body = Vec.new<Statement>()
+    if proof.rows.is_empty() || !p.root_failure.reason.is_empty() {
+        body = try { declarations(src, mut m, mut diagnostics, p.target, proof.rows)? } catch {
+            e => fail e.context("unsupported declaration")
+        }
+        if !proof.rows.is_empty() { fail p.root_failure.clone() }
     }
     let edges = Vec.new<Import>()
     for stmt in mut body {
@@ -785,6 +875,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
+        if m.extension_factories.contains(edge.alias) {
+            require(p.extension_fallback && edge.target == "typing_extensions" && edge.member == "TypedDict" &&
+                (m.aliases.get(edge.alias) ?? "") == "@typing.TypedDict" &&
+                (p.identities.get("typing_extensions:TypedDict") ?? "") == "typing:TypedDict")?
+        }
         if p.verified_cast && p.interfaces.contains(id) {
             require((m.aliases.get(edge.alias) ?? "") != "*")?
         }
@@ -798,6 +893,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     }
     if !p.shared.is_empty() {
+        if !m.typed_dicts.is_empty() && m.typing_names.contains("TypedDict") {
+            require(p.shared.contains("@typed-dict-base") || (!m.uses_typing_dict && p.extension_fallback && !m.extension_factories.is_empty()))?
+        }
         if m.uses_abc {
             for alias in m.aliases.keys_view() {
                 let binding = m.aliases.get(alias) ?? ""

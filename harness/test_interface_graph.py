@@ -214,6 +214,12 @@ def unrelated() -> Unknown: ...
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:cast", "typing:cast"),
+                             ("typing_extensions:_TypedDict", "typing_extensions:_TypedDict"),
+                             ("typing_extensions:TypedDict", "typing:TypedDict"),
+                             ("typing_extensions:Mapping", "typing:Mapping"),
+                             ("typing_extensions:abc", "module:abc"),
+                             ("typing_extensions:AnnotationForm", "typing:Any"),
+                             ("typing_extensions:dict_keys", "_collections_abc:dict_keys"),
                              ("typing_extensions:no_type_check_decorator", "typing:no_type_check_decorator"),
                              ("typing_extensions:LiteralString", "typing:LiteralString"),
                              ("typing_extensions:no_type_check", "typing:no_type_check"),
@@ -224,7 +230,7 @@ def unrelated() -> Unknown: ...
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("typing_extensions.pyi:233:25: unsupported declaration", err)
+            self.assertIn("typing_extensions.pyi:273:51: unsupported function signature", err)
             self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
@@ -242,7 +248,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
             if visibility:
-                self.assertIn("typing_extensions.pyi:233:25:", err)
+                self.assertIn("typing_extensions.pyi:273:51:", err)
                 self.assertIn(f"[{visibility} type-only class; local contract only]", err)
             else:
                 self.assertIn("typing_extensions.pyi:61:11:", err)
@@ -274,7 +280,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_SpecialForm -> typing:_SpecialForm", err)
             self.assertEqual("hidden type-only class; local contract only" in err, proved)
-            position = "233:25" if proved else "62:17"
+            position = "273:51" if proved else "62:17"
             self.assertIn(f"typing_extensions.pyi:{position}:", err)
 
         operator(stdlib, True)
@@ -309,6 +315,18 @@ def unrelated() -> Unknown: ...
         private(changed)
         extension = changed / "typing_extensions.pyi"
         original = extension.read_text()
+        for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
+                         ("def copy(self) -> Self", "def copy(self) -> Any"),
+                         ("    Mapping as Mapping,", "    Sequence as Mapping,"),
+                         ("def __delitem__(self, k: Never)", "def __delitem__(self, k: str)")):
+            with self.subTest(change=old):
+                self.assertIn(old, original)
+                extension.write_text(original.replace(old, new, 1))
+                self.assertEqual(probe(changed), REFUSAL)
+                code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
+                self.assertEqual((code, out), (3, ""))
+                self.assertIn("typing_extensions.pyi:233:25:", err)
+                self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

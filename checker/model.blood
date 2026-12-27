@@ -113,6 +113,8 @@ struct Module {
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     special: Map<str, str> = Map.new<str, str>(),
+    uses_typing_dict: bool = false,
+    extension_factories: Set<str> = Set.new<str>(),
     extension_decorators: Map<str, str> = Map.new<str, str>(),
     decorators: Set<str> = Set.new<str>(), overrides: Set<str> = Set.new<str>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),

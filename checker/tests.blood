@@ -666,3 +666,15 @@ test "bare dict is concrete with dynamic keys and values" {
     let shadow = try render_source("bad: int = 'x'\ndict = 1\ndata: dict = {}", "main.py", true, false)
     assert shadow.is_err()
 }
+
+test "a provisional extension factory can describe keys but is not an exported alias" {
+    let m = new_module()
+    m.special.insert("@typing.TypedDict", "TypedDict")
+    let d = new_diagnostics("main.py", "main", true)
+    let src = "from typing_extensions import TypedDict as Record\nclass Row(Record):\n    value: int\n"
+    let body = declarations(src, mut m, mut d)?
+    let shape = m.typed_dicts.get("Row") ?? { fail Unsupported {} }
+    assert shape.items.len() == 1 && shape.items[0].name == "value" && shape.items[0].typ == "int"
+    assert !m.aliases.contains("Record") && m.extension_factories.contains("Record")
+    assert !body.is_empty() && body[0].line.peek() == "from"
+}

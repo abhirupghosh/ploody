@@ -117,6 +117,41 @@ else:
 """,
 }
 
+FALLBACK = """import abc
+from _collections_abc import dict_items, dict_keys, dict_values
+from _typeshed import AnnotationForm
+from collections.abc import Mapping
+from typing import Any, ClassVar, Self, Never, overload, type_check_only, TypeVar as _TypeVar, TypedDict as TypedDict
+_T = _TypeVar("_T")
+@type_check_only
+class _TypedDict(Mapping[str, object], metaclass=abc.ABCMeta):
+    __required_keys__: ClassVar[frozenset[str]]
+    __optional_keys__: ClassVar[frozenset[str]]
+    __total__: ClassVar[bool]
+    __orig_bases__: ClassVar[tuple[Any, ...]]
+    __readonly_keys__: ClassVar[frozenset[str]]
+    __mutable_keys__: ClassVar[frozenset[str]]
+    __closed__: ClassVar[bool | None]
+    __extra_items__: ClassVar[AnnotationForm]
+    def copy(self) -> Self: ...
+    def setdefault(self, k: Never, default: object) -> object: ...
+    def pop(self, k: Never, default: _T = ...) -> object: ...
+    def update(self, m: Self, /) -> None: ...
+    def items(self) -> dict_items[str, object]: ...
+    def keys(self) -> dict_keys[str, object]: ...
+    def values(self) -> dict_values[str, object]: ...
+    def __delitem__(self, k: Never) -> None: ...
+    @overload
+    def __or__(self, value: Self, /) -> Self: ...
+    @overload
+    def __or__(self, value: dict[str, Any], /) -> dict[str, object]: ...
+    @overload
+    def __ror__(self, value: Self, /) -> Self: ...
+    @overload
+    def __ror__(self, value: dict[str, Any], /) -> dict[str, object]: ...
+    def __ior__(self, value: Self, /) -> Self: ...  # type: ignore[misc]
+"""
+
 CLIENTS = {
     "left.pyi": """import sys
 from right import Right
@@ -251,6 +286,156 @@ Annotated: _SpecialForm
         self.write(self.lib / "typing.pyi", source)
         self.write("other.py", "")
         return source
+
+    def fallback_library(self):
+        self.write(self.lib / "typing.pyi", self.special_library() + self.private_declaration("_Alias"))
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"] + """C = TypeVar("C", covariant=True)
+class frozenset(Generic[C]): ...
+""")
+        self.write(self.lib / "_typeshed.pyi", LIBRARY["_typeshed.pyi"] + """from typing import Any, TypeAlias
+AnnotationForm: TypeAlias = Any
+""")
+        self.write(self.lib / "_collections_abc.pyi", """from typing import Generic, TypeVar, Iterable
+K = TypeVar("K", covariant=True)
+V = TypeVar("V", covariant=True)
+class dict_items(Generic[K, V]): ...
+class dict_keys(Generic[K, V], Iterable[K]): ...
+class dict_values(Generic[K, V], Iterable[V]): ...
+""")
+        self.write(self.lib / "typing_extensions.pyi", FALLBACK)
+        self.write("main.py", """from typing_extensions import TypedDict as Record
+class Row(Record):
+    value: int
+def read(r: Row) -> None:
+    reveal_type(r["value"])
+    reveal_type(r["missing"])
+    r["value"] = "bad"
+""")
+
+    def test_mapping_fallback(self):
+        self.fallback_library()
+        expected = """main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "Any"
+main.py:6:19: error: TypedDict "Row" has no key "missing"  [typeddict-item]
+main.py:7:18: error: Value of "value" has incompatible type "str"; expected "int"  [typeddict-item]
+"""
+        self.check(expected, platform="linux")
+        renamed = FALLBACK.replace("_TypeVar", "_Var").replace("_T =", "_Item =").replace('"_T"', '"_Item"')
+        self.write(self.lib / "typing_extensions.pyi", renamed)
+        self.check(expected, reverse=True, platform="linux")
+        self.write("main.py", (self.cwd / "main.py").read_text().replace("typing_extensions", "typing"))
+        # The reduced typing provider has no fallback of its own.
+        self.check(None, platform="linux")
+        self.write("main.py", """from typing_extensions import TypedDict
+Row = TypedDict("Row", {"value": int})
+def read(r: Row) -> int:
+    return r["value"]
+""")
+        self.check(platform="linux")
+        self.write("main.py", "from typing_extensions import _TypedDict\n")
+        self.check(None, platform="linux")
+
+    def test_mapping_fallback_factory_origin(self):
+        self.fallback_library()
+        for declaration in ('class Row(Record):\n    value: int', 'Row = Record("Row", {"value": int})'):
+            for source in ("from typing import TypedDict as Record", "import typing"):
+                factory = "typing.TypedDict" if source == "import typing" else "Record"
+                self.write("main.py", "from typing_extensions import TypedDict as Unused\n"
+                           + source + "\n" + declaration.replace("Record", factory) + "\n")
+                for reverse in (False, True):
+                    self.check(None, platform="linux", reverse=reverse)
+
+    def test_mapping_fallback_in_typing(self):
+        src = LIBRARY["typing.pyi"] + """TypedDict = 0
+NoReturn = 0
+class _TypedDict(Mapping[str, object]):
+    def __iter__(self) -> Iterator[str]: ...
+    def copy(self: Other) -> Other: ...
+    def setdefault(self, k: NoReturn, default: object) -> object: ...
+    def pop(self, k: NoReturn, default: Other = ...) -> object: ...
+    def update(self: Other, __m: Other) -> None: ...
+    def __delitem__(self, k: NoReturn) -> None: ...
+"""
+        self.write(self.lib / "typing.pyi", src)
+        self.write("other.py", "")
+        self.write("main.py", """from typing import TypedDict
+class Row(TypedDict):
+    value: int
+def read(r: Row) -> int:
+    return r["value"]
+""")
+        self.check()
+        for altered in (src.split("class _TypedDict")[0], src.replace("k: NoReturn", "k: int"),
+                        src.replace("Mapping[str, object]", "Mapping[str, int]")):
+            self.write(self.lib / "typing.pyi", altered)
+            self.check(None)
+
+    def test_mapping_fallback_closed(self):
+        self.fallback_library()
+        for module, old, new in (
+            ("typing_extensions", "Mapping[str, object]", "Mapping[int, object]"),
+            ("typing_extensions", "abc.ABCMeta", "abc.ABC"),
+            ("typing_extensions", "ClassVar[bool]", "ClassVar[int]"),
+            ("typing_extensions", "__mutable_keys__", "__readonly_keys__"),
+            ("typing_extensions", "copy(self) -> Self", "copy(self) -> Any"),
+            ("typing_extensions", "default: _T", "default: Any"),
+            ("typing_extensions", "k: Never", "k: str"),
+            ("typing_extensions", "m: Self, /", "m: Self"),
+            ("typing_extensions", "-> dict_keys", "-> dict_items"),
+            ("typing_extensions", "def __ror__", "def __or__"),
+            ("typing_extensions", "ignore[misc]", "ignore"),
+            ("typing_extensions", "# type: ignore[misc]", ""),
+            ("typing_extensions", "class _TypedDict", "class _Other"),
+            ("typing_extensions", "TypedDict as TypedDict", "TypedDict"),
+            ("typing_extensions", "_TypeVar(\"_T\")", "_TypeVar(\"_T\", bound=int)"),
+            ("typing_extensions", "import abc", "import abc\nimport absent"),
+            ("typing_extensions", "import abc", "import abc\n    bad: int"),
+            ("typing_extensions", "from collections.abc import Mapping", "from typing import Sequence as Mapping"),
+            ("_collections_abc", "Iterable[V]", "Iterable[K]"),
+            ("_collections_abc", "from typing import Generic",
+             "from typing_extensions import TypedDict\nfrom typing import Generic"),
+            ("collections/abc", "import sys", "import sys\nfrom typing_extensions import TypedDict"),
+            ("_collections_abc", "dict_items", "Other"),
+            ("_typeshed", "TypeAlias = Any", "TypeAlias = int"),
+            ("typing", "key: Key) -> Value", "key: Key) -> Any"),
+            ("builtins", "frozenset(Generic[C])", "frozenset(Generic[V])"),
+            ("abc", "ABCMeta(type)", "ABCMeta(object)"),
+        ):
+            with self.subTest(module=module, old=old, new=new):
+                path = self.cwd / self.lib / f"{module}.pyi"
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1))
+                try:
+                    self.check(None, platform="linux")
+                finally:
+                    path.write_text(original)
+
+    @unittest.skipUnless(os.getenv("VERIFY_MYPY") == "1", "requires pinned mypy")
+    def test_mapping_fallback_wheel_body(self):
+        import mypy
+        self.fallback_library()
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        source = (stdlib / "typing_extensions.pyi").read_text()
+        marker = "@type_check_only\nclass _TypedDict"
+        body = source[source.index(marker):source.index("\nOrderedDict = _Alias()")]
+        path = self.lib / "typing_extensions.pyi"
+        reduced = FALLBACK[:FALLBACK.index(marker)] + body
+        self.write(path, reduced)
+        self.write("main.py", """from typing_extensions import TypedDict
+class Row(TypedDict):
+    value: int
+def read(r: Row) -> int:
+    return r["value"]
+""")
+        self.check(platform="linux")
+        self.write(path, reduced.replace("Mapping[str, object]", "Mapping[str]"))
+        self.check(None, platform="linux")
+        code, out, err = self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--custom-typeshed-dir",
+                                       "reduced", "--no-silence-site-packages", "--no-incremental",
+                                       "--cache-dir=/dev/null", "main.py")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("[type-arg]", out)
 
     def test_special_imports(self):
         source = self.special_library()

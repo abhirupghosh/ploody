@@ -226,7 +226,9 @@ priv fn functional_dict(mut l: Line, mut m: Module) fails { Unsupported } {
     require(!m.bases.contains(name) && !m.functions.contains(name) && !m.aliases.contains(name))?
     require(l.annotation.is_empty() && l.accept("="))?
     let first = l.name()?
-    require(typing_form(m, l.qualified(first)?) == "@typing.TypedDict")?
+    let factory = l.qualified(first)?
+    require(typing_form(m, factory) == "@typing.TypedDict")?
+    if !m.extension_factories.contains(factory) { m.uses_typing_dict = true }
     require(l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
     let _ = l.take()?
     require(l.accept(",") && l.accept("{"))?
@@ -564,15 +566,19 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
     let _ = m.properties.insert(key)
 }
 
-// Reserve only direct marker imports for decorators in this pass. Project
+// Reserve direct decorator and factory imports for the declaration pass. Project
 // resolution still validates the whole edge, including module shadowing.
-priv fn reserve_extension_decorators(mut l: Line, mut m: Module, mut candidates: Map<str, str>) fails { Unsupported } {
+priv fn reserve_extension_forms(mut l: Line, mut m: Module, mut candidates: Map<str, str>) fails { Unsupported } {
     require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
     if l.peek() == "*" { return }
     let grouped = l.accept("(")
     loop {
         let member = l.name()?
         let alias = if l.accept("as") { l.name()? } else { member.clone() }
+        if member == "TypedDict" && m.special.contains("@typing.TypedDict") {
+            require(!m.aliases.contains(alias) && m.extension_factories.insert(alias.clone()))?
+            m.aliases.insert(alias.clone(), "@typing.TypedDict")
+        }
         if m.decorators.contains(member) {
             require(!candidates.contains(alias) && !m.aliases.contains(alias))?
             candidates.insert(alias.clone(), "@typing.$member")
@@ -586,7 +592,7 @@ priv fn reserve_extension_decorators(mut l: Line, mut m: Module, mut candidates:
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
-fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}) -> Vec<Statement> fails { Unsupported } {
+fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>()) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
@@ -609,6 +615,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
+        if checked.contains(l.row) {
+            require(m.stub && !pending && !pending_final && !pending_type_only && !pending_disjoint && decorator.is_empty())?
+            let _ = d.ignores.remove(l.row)
+            continue
+        }
         if !m.uses_sets || !m.uses_builtin_protocol {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value
@@ -1028,6 +1039,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         } else if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
                             require(!sealed && !type_only && !disjoint)?
                             let _ = m.typing_names.insert("TypedDict")
+                            if !m.typed_dicts.contains(base) && !m.extension_factories.contains(base) {
+                                m.uses_typing_dict = true
+                            }
                             let shape = m.typed_dicts.get(base) ?? DictShape {}
                             shape.total = dict_total(mut l)?
                             require(l.peek() == ")")?
@@ -1152,9 +1166,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         e => fail l.problem(e, "unsupported typing import")
                     }
                 } else {
-                    if root && (m.stub || !m.decorators.is_empty()) && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
+                    if root && (m.stub || !m.decorators.is_empty() || m.special.contains("@typing.TypedDict")) && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
                         let probe = l.clone()
-                        reserve_extension_decorators(mut probe, mut m, mut candidates)?
+                        reserve_extension_forms(mut probe, mut m, mut candidates)?
                     }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
@@ -1254,6 +1268,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             require(m.unshadowed_typing_name(alias))?
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
+    }
+    for alias in m.extension_factories.items_view() {
+        require((m.aliases.remove(alias) ?? "") == "@typing.TypedDict")?
     }
     body
 }

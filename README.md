@@ -331,7 +331,7 @@ statements in module and function scopes. Rules include nominal single inheritan
 simple quoted references, simple variable and function type comments, positional
 and keyword calls, limited literal inference, assignments and returns. The subset recognizes
 the built-in nominal primitives directly and selected imports from `typing`;
-it does not load typeshed. A narrow set of non-narrowing guards is
+it does not load typeshed. A narrow set of guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
@@ -351,6 +351,15 @@ order and accept calls and `pass`. Either suite may end in a checked
 Scalar `!=` also works as a
 non-narrowing comparison. Assignments in these suites, nesting,
 `elif` and compound conditions need flow analysis and remain unsupported.
+
+The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
+on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
+`str`, `bytes`) must be unshadowed builtins. An `object` narrows on a match;
+flat scalar unions lose matching members on the other path. An integer is
+not a runtime float. After the guard, both continuing paths restore the
+entry type; a return or raise leaves only the other path. Dynamic values,
+statically impossible arms, some overlapping numeric unions, tuple tests
+and user-defined classes remain unsupported.
 
 Checked functions can raise an unshadowed builtin class or its direct
 construction with positional arguments: `BaseException`, `Exception`,
@@ -380,7 +389,7 @@ Checked function bodies accept `assert predicate()` for calls returning
 Both operands and the optional message use the ordinary expression checker,
 including nested calls and single-positional-argument `str(value)` conversions.
 This checks types, not whether the assertion will pass. Bare truth tests,
-union comparisons, chained comparisons and narrowing guards are unsupported.
+union comparisons, chained comparisons and narrowing assertions are unsupported.
 
 `from __future__ import annotations` is accepted at the start of a module,
 after an optional simple docstring and before ordinary imports or statements.

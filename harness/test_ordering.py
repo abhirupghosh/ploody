@@ -36,6 +36,79 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_instance_branches_and_join(self):
+        self.check("""def integer(n: int) -> None: pass
+def text(s: str) -> None: pass
+def test(x: int | str) -> None:
+    if isinstance(x, int):
+        integer(x)
+        text(x)
+    else:
+        text(x)
+        integer(x)
+    text(x)
+def narrow(x: object) -> str:
+    if not isinstance(x, str):
+        return x
+    return x
+def narrow_else(x: str | None) -> str:
+    if isinstance(x, str):
+        text(x)
+    else:
+        return x
+    return x
+""", """main.py:6:14: error: Argument 1 to "text" has incompatible type "int"; expected "str"  [arg-type]
+main.py:9:17: error: Argument 1 to "integer" has incompatible type "str"; expected "int"  [arg-type]
+main.py:10:10: error: Argument 1 to "text" has incompatible type "int | str"; expected "str"  [arg-type]
+main.py:13:16: error: Incompatible return value type (got "object", expected "str")  [return-value]
+main.py:19:16: error: Incompatible return value type (got "None", expected "str")  [return-value]
+""")
+
+    def test_instance_types(self):
+        for typ, target, yes, no in (
+            ("object", "bool", "bool", "object"),
+            ("object", "bytes", "bytes", "object"),
+            ("int", "bool", "bool", "int"),
+            ("bool | str", "int", "bool", "str"),
+            ("int | float", "float", "float", "int"),
+            ("int | str | None", "str", "str", "int | None"),
+        ):
+            with self.subTest(typ=typ, target=target):
+                self.check(f"""def run(x: {typ}) -> None:
+    if isinstance(x, {target}):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+    reveal_type(x)
+""", f"""main.py:3:21: note: Revealed type is "{yes}"
+main.py:5:21: note: Revealed type is "{no}"
+main.py:6:17: note: Revealed type is "{typ}"
+""")
+
+    def test_instance_boundaries(self):
+        self.check("""def run(x: object, str: int) -> None:
+    if isinstance(x, str):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+""", None, reference="""main.py:2:22: error: Argument 2 to "isinstance" has incompatible type "int"; expected "_ClassInfo"  [arg-type]
+main.py:5:21: note: Revealed type is "object"
+""")
+        prefix = "bad: int = 'oops'\n"
+        guard = "    if isinstance(x, str):\n        pass\n"
+        header = "def f(x: object) -> None:\n"
+        for src in (
+            "def f(x: object, isinstance: int) -> None:\n" + guard,
+            "def isinstance(x: object, t: object) -> bool: return False\n" + header + guard,
+            header + guard + "    str = 1\n", "isinstance = 1\n" + header + guard,
+            "def f(x: str) -> None:\n" + guard, "def f(x: int) -> None:\n" + guard,
+            header + guard + "    else:\n        int(1)\n",
+            header + guard + "        x = 1\n", header + guard.replace("str", "(str, int)"),
+            header + guard.replace("x,", "x.value,"), header + guard.replace("str", "unknown"),
+        ):
+            with self.subTest(src=src):
+                self.check(prefix + src, None)
+
     def test_product_matrix(self):
         names = {"n": "int", "b": "bool", "f": "float", "s": "str", "None": "None"}
         results = (

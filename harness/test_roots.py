@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-ROOT_FAILURE = "sys/__init__.pyi:469:1: unsupported sys record _asyncgen_hooks: unproved structseq element _AsyncgenHook"
+ROOT_FAILURE = "sys/__init__.pyi:9:1: unsupported sys annotation import typing_extensions:deprecated"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")

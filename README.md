@@ -973,9 +973,10 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 on Linux and win32 the record pass handles `_flags` and `_thread_info`.
-Linux stops at `sys/__init__.pyi:469:1` (unproved `_AsyncgenHook`
-element); win32 stops at 401:1 (`_WinVersion` lacks selected
-`__match_args__` and has more getters than tuple slots). The private
+On win32 it also validates `_WinVersion` (five tuple slots and five
+attribute-only getters). Both targets check the callback record locally,
+then stop at `sys/__init__.pyi:9:1` (unsupported annotation import
+`typing_extensions:deprecated`). The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -1455,7 +1456,15 @@ In that case, version guards select 2–32 ordered properties, not a fixed
 tuple length. Pattern names and getters must agree, and each getter must
 return the element type (or `bool` for `int`). With the same mixin, fixed
 tuples may also use earlier private string `Literal` aliases and nullable
-slots. Each getter must repeat its slot's alias or scalar and nullability.
+slots. Each positional getter must repeat its slot's alias or scalar and
+nullability. A fixed mixin record without pattern metadata is accepted
+only for an unguarded property list longer than the tuple (32 getters
+maximum). The ordered prefix must match the base; remaining getters
+return a slot type or a flat fixed tuple of 1–32 such types. They add
+neither positions nor pattern names. Direct struct sequences may repeat
+an earlier private `Callable` alias in their element, slots and getters.
+This checks the annotation and its dependencies, not callable behavior.
+Neither kind of record grants clients indexing or pattern matching.
 Nullable alias declarations require a grounded `types.UnionType`; these
 local aliases do not become consumer operations. References to records may
 precede them, but they cannot establish target facts. These declarations

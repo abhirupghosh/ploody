@@ -2034,6 +2034,80 @@ else:
             self.write(self.lib / peer, LIBRARY[peer])
         self.check()
 
+    def check_callback_records(self, typing, system, path, peer, types, extended):
+        callback_lib = typing + """Send = TypeVar("Send", contravariant=True)
+class AsyncGenerator(Generic[Value, Send]): ...
+"""
+        self.write(self.lib / "typing.pyi", callback_lib)
+        abc = self.lib / "collections/abc.pyi"
+        exports = "from typing import AsyncGenerator as AsyncGenerator, Callable as Callable\n"
+        self.write(abc, LIBRARY["collections/abc.pyi"] + exports)
+        dependencies = "from types import FrameType\nfrom typing import AsyncGenerator, Callable\n"
+        alias = "_Notify: TypeAlias = Callable[[AsyncGenerator[Any, Any]], None] | None\n"
+        pair = """@final
+@type_check_only
+class _Events(structseq[_Notify], tuple[_Notify, _Notify]):
+    if sys.version_info >= (3, 10):
+        __match_args__: Final = ("start", "stop")
+    @property
+    def start(self) -> _Notify: ...
+    @property
+    def stop(self) -> _Notify: ...
+events: _Events
+"""
+        hooks = dependencies + alias + pair
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                for valid in (hooks + extended, extended + hooks,
+                              hooks.replace("from typing import", "from collections.abc import"),
+                              hooks.replace("_Notify", "_Handler").replace("_Events", "_Pair"),
+                              hooks.replace("[[AsyncGenerator[Any, Any]], None] | None", "[[int, str], bool]")):
+                    self.write(path, system + valid)
+                    self.check(platform=target, reverse=reverse)
+                for bad in (
+                    hooks + extended.replace("-> bool", "-> _Notify"),
+                    hooks.replace("-> _Notify", "-> _Other").replace(alias, alias + alias.replace("_Notify", "_Other")),
+                    hooks.replace("AsyncGenerator[Any, Any]", "AsyncGenerator[Any, _Notify]"),
+                    hooks.replace("-> _Notify", "-> _Notify[int]"),
+                    hooks.replace("stop(self)", "start(self)"),
+                    hooks.replace("stop(self)", "stop(self, extra: int)"),
+                    hooks + extended.replace("bounds", "count"),
+                    extended.replace("bounds", "total") + hooks,
+                    alias + dependencies + pair, dependencies + pair + alias, dependencies + alias * 2 + pair,
+                    hooks.replace("AsyncGenerator, Callable", "AsyncGenerator, Any as Callable"),
+                    hooks.replace("AsyncGenerator, Callable", "Sequence as AsyncGenerator, Callable"),
+                    hooks.replace("Callable\n", "Callable as Other\n"),
+                    hooks.replace("AsyncGenerator,", "AsyncGenerator as Other,"),
+                    hooks.replace("AsyncGenerator[Any, Any]", "AsyncGenerator[Any]"),
+                    hooks.replace("Any, Any", "Any, Missing"),
+                    hooks.replace("[[AsyncGenerator[Any, Any]]", "[...]"),
+                    hooks.replace("]], None", "]], Missing"), hooks.replace("| None", "| int"),
+                    hooks.replace("_Notify,", "int,"), hooks.replace("-> _Notify", "-> Any"),
+                    hooks.replace("-> _Notify", "-> _Notify | None"),
+                    hooks.replace("structseq[_Notify]", "structseq[Any]"),
+                    hooks.replace("events:", "other: _Notify\nevents:"),
+                    hooks + "late: Missing\n",
+                ):
+                    with self.subTest(target=target, reverse=reverse, mutation=bad):
+                        self.write(path, system + bad)
+                        self.check(None, platform=target, reverse=reverse)
+                self.write(path, system + hooks)
+                self.write(peer, "class FrameType: ...\n")
+                self.check(None, platform=target, reverse=reverse)
+                self.write(peer, types)
+                self.write(self.lib / "typing.pyi", callback_lib.replace("contravariant=True", "covariant=True"))
+                self.check(None, platform=target, reverse=reverse)
+                self.write(self.lib / "typing.pyi", callback_lib)
+                self.write(path, system + hooks + extended)
+                for use in ("events.start(1)", "events.stop", "events[0](1)", "_Notify(1)"):
+                    symbol = "_Notify" if use.startswith("_") else "events"
+                    self.write("main.py", f"from sys import {symbol}\n{use}\n")
+                    self.check(None, platform=target, reverse=reverse)
+                self.write("main.py", CLIENTS["main.py"])
+                self.check(platform=target, reverse=reverse)
+        self.write(abc, LIBRARY["collections/abc.pyi"])
+        self.write(self.lib / "typing.pyi", typing)
+
     def test_structseq_version_provider(self):
         typing = self.special_library()
         typing = typing[:typing.index("if sys.version_info >= (3, 11)")] + """Self: _SpecialForm
@@ -2076,9 +2150,64 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         path = self.lib / "sys.pyi"
         self.write(path, system)
         self.check()
+        extended = """@final
+@type_check_only
+class _Reading(_Base, tuple[str, int]):
+    @property
+    def label(self) -> str: ...
+    @property
+    def total(self) -> int: ...
+    @property
+    def stable(self) -> bool: ...
+    @property
+    def bounds(self) -> tuple[int, str]: ...
+reading: _Reading
+"""
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                self.write(path, system + extended)
+                self.check(platform=target, reverse=reverse)
+                self.write(path, system + extended.replace("tuple[str, int]", "tuple[str, int, bool]"))
+                self.check(platform=target, reverse=reverse)
+                for old, new in (
+                    ("tuple[str, int]", "tuple[int, str]"), ("-> int:", "-> bool:"),
+                    ("tuple[str, int]", "tuple[str, int, bool, int]"),
+                    ("    @property\n    def stable(self) -> bool: ...\n    @property\n"
+                     "    def bounds(self) -> tuple[int, str]: ...\n", ""),
+                    ("tuple[str, int]", "tuple[str, ...]"), ("stable", "total"),
+                    ("bounds", "stable"), ("bounds", "count"), ("stable", "index"),
+                    ("bounds", "__getitem__"), ("stable", "n_fields"), ("label", "count"),
+                    ("stable", "label"), ("bounds", "total"), ("stable", "__match_args__"), ("stable", "tuple"),
+                    ("bounds(self)", "bounds(self, x: int)"), ("-> bool", "-> Missing"),
+                    ("tuple[int, str]", "tuple[int, Missing]"), ("tuple[int, str]", "tuple[int, ...]"),
+                    ("tuple[int, str]", "tuple[]"), ("tuple[int, str]", "tuple[int, tuple[str]]"),
+                    ("tuple[int, str]", "tuple[" + ", ".join(["int"] * 33) + "]"),
+                    ("reading:", "".join(f"    @property\n    def extra{i}(self) -> int: ...\n"
+                                        for i in range(29)) + "reading:"),
+                    ("-> bool: ...", "-> bool: return True"),
+                    ("    @property\n    def stable", "    def stable"),
+                    ("    @property\n    def label",
+                     '    __match_args__: Final = ("label", "total")\n    @property\n    def label'),
+                    ("reading:", "later: Missing\nreading:"),
+                ):
+                    with self.subTest(target=target, reverse=reverse, mutation=(old, new)):
+                        self.assertIn(old, extended)
+                        self.write(path, system + extended.replace(old, new))
+                        self.check(None, platform=target, reverse=reverse)
+                        self.write(path, system + extended)
+                        self.check(platform=target, reverse=reverse)
+                for use in ("reading[0]", "reading[2]", "reading.stable", "_Reading.__match_args__",
+                            "match reading:\n    case _Reading(a, b): pass"):
+                    symbol = "reading, _Reading" if use.startswith("match") else (
+                        "_Reading" if use.startswith("_") else "reading")
+                    self.write("main.py", f"from sys import {symbol}\n{use}\n")
+                    self.check(None, platform=target, reverse=reverse)
+                self.write("main.py", CLIENTS["main.py"])
+                self.check(platform=target, reverse=reverse)
         peer = self.lib / "types.pyi"
         types = "class FrameType: ...\nclass UnionType: ...\n"
         self.write(peer, types)
+        self.check_callback_records(typing, system, path, peer, types, extended)
         fixed = """from types import FrameType
 _Mode: TypeAlias = Literal["read", "write"]
 _Policy: TypeAlias = Literal["strict", "lazy"] | None

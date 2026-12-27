@@ -14,7 +14,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 CHECK = ROOT.parent / "check"
 COMPARE = os.environ.get("VERIFY_MYPY") == "1"
 WRITER = os.environ.get("TOMLI_W_ROOT")
-RECORD_FAILURE = "unsupported sys record _asyncgen_hooks: unproved structseq element _AsyncgenHook"
+SYS_FAILURE = "unsupported sys annotation import typing_extensions:deprecated"
 REFUSAL = (3, "", "UNSUPPORTED\n")
 
 
@@ -210,7 +210,7 @@ def unrelated() -> Unknown: ...
                 self.assertIn("builtins:tuple -> builtins:tuple", err)
 
         # Platform inequality passes, but the complete sys provider does not.
-        next_failure = RECORD_FAILURE
+        next_failure = SYS_FAILURE
         probe(stdlib, next_failure)
         root = shutil.copytree(stdlib, self.cwd / "copy")
         operators = root / "builtins.pyi"
@@ -289,10 +289,18 @@ def unrelated() -> Unknown: ...
             return self.run_tool(CHECK, "--cli", "--check-untyped-defs", "--source-root", "src",
                                  "--dependency-root", root, "--platform", target, *options, source, cwd=WRITER)
 
-        failures = {
-            "linux": f"469:1: {RECORD_FAILURE}",
-            "win32": "401:1: unsupported sys record _WinVersion: missing selected __match_args__ before getters",
-        }
+        # Oracle only: provider validation does not implement consumer indexing.
+        (self.cwd / "view.py").write_text(
+            "import sys\nv = sys.getwindowsversion()\nreveal_type(v[4])\n"
+            "reveal_type(v.platform_version)\nreveal_type(v.service_pack_major)\nv[5]\n")
+        self.assertEqual(self.run_tool(
+            MYPY, *FLAGS, "--platform", "win32", "--custom-typeshed-dir", typeshed,
+            "--no-incremental", "--cache-dir=/dev/null", "view.py"), (1,
+            'view.py:3:13: note: Revealed type is "str"\n'
+            'view.py:4:13: note: Revealed type is "tuple[int, int, int]"\n'
+            'view.py:5:13: note: Revealed type is "int"\n'
+            'view.py:6:1: error: Tuple index out of range  [misc]\n', ""))
+        failures = dict.fromkeys(("linux", "win32"), f"9:1: {SYS_FAILURE}")
         for target, failure in failures.items():
             cases = [(writer, "")]
             for filename, module in (("caller.py", "tomli_w"), ("client.py", "tomli_w._writer")):
@@ -335,7 +343,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 469]", err)
+            self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 9]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -345,10 +353,30 @@ def unrelated() -> Unknown: ...
         original = system.read_text()
         renamed = original.replace("_flags", "_Settings").replace("_UninstantiableStructseq", "_Mixin")
         renamed = renamed.replace("_ThreadInfoName", "_Backend").replace("_ThreadInfoLock", "_Lock")
+        renamed = renamed.replace("_WinVersion", "_Release").replace("platform_version", "coordinates")
+        renamed = renamed.replace("_AsyncgenHook", "_Notify").replace("_asyncgen_hooks", "_callbacks")
         system.write_text(renamed)
         for target in ("linux", "win32"):
             self.assertEqual(probe(changed, "--explain-unsupported", target=target),
                              (3, "", f"UNSUPPORTED\n{system}:{failures[target]}\n"))
+        system.write_text(renamed.replace("def coordinates(self) -> tuple[int, int, int]",
+                                          "def coordinates(self) -> tuple[int, Missing, int]"))
+        self.assertEqual(probe(changed, "--explain-unsupported", target="win32"),
+                         (3, "", f"UNSUPPORTED\n{system}:401:1: unsupported sys record _Release\n"))
+        self.assertEqual(probe(changed, "--explain-unsupported", target="linux"),
+                         (3, "", f"UNSUPPORTED\n{system}:{failures['linux']}\n"))
+        for old, new, failure in (
+            ("AsyncGenerator[Any, Any]", "AsyncGenerator[Any]", "464:1: unsupported sys record alias _Notify"),
+            ("Callable, Sequence", "Callable as Other, Sequence", "464:1: unsupported sys record alias _Notify"),
+            ("-> _Notify:", "-> Any:", "469:1: unsupported sys record _callbacks"),
+        ):
+            for target in failures:
+                with self.subTest(mutation=new, target=target):
+                    self.assertIn(old, renamed)
+                    system.write_text(renamed.replace(old, new))
+                    self.assertEqual(probe(changed, target=target), REFUSAL)
+                    self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                     (3, "", f"UNSUPPORTED\n{system}:{failure}\n"))
         system.write_text(renamed.replace("def lock(self) -> _Lock", "def lock(self) -> _Backend"))
         for target in failures:
             self.assertEqual(probe(changed, target=target), REFUSAL)
@@ -456,7 +484,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 469]", err)
+        self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 9]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -468,7 +496,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 469]", err)
+                self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 9]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

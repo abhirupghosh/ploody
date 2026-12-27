@@ -221,6 +221,26 @@ def parse() -> None:
       'main.py:13:17: note: Revealed type is "str"\n'
       'main.py:14:17: note: Revealed type is "float"\n', oracle=True)
 
+    def test_sequence_bindings_across_handlers(self):
+        self.project({"main.py": """def strict(xs: list[int]) -> None: pass
+def use(xs: tuple | list, ys: list[int]) -> None:
+    try:
+        items = xs
+    except TypeError:
+        raise
+    reveal_type(items)
+    strict(items)
+    try:
+        values = ys
+    except ValueError:
+        values = ys
+    reveal_type(values)
+    strict(values)
+"""}, """main.py:7:17: note: Revealed type is "tuple[Any, ...] | list[Any]"
+main.py:8:12: error: Argument 1 to "strict" has incompatible type "tuple[Any, ...] | list[Any]"; expected "list[int]"  [arg-type]
+main.py:13:17: note: Revealed type is "list[int]"
+""", oracle=True)
+
     def test_try_continuations(self):
         self.project({"main.py": """def key(part: str) -> str:
     try:

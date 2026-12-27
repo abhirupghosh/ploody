@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-EXTENSION_FAILURE = "typing_extensions.pyi:57:10: unsupported typing import"
+EXTENSION_FAILURE = "typing_extensions.pyi:61:11: unsupported typing import"
 
 
 class Roots(unittest.TestCase):
@@ -435,6 +435,131 @@ main.py:7:17: note: Revealed type is "collections.Counter[str]"
         self.check("from other import Any\nfrom api import Any", unsupported=True, oracle_code="assignment")
         self.write("interfaces/typing.pyi", "class Any: ...")
         self.check(prefix, unsupported=True)
+
+    def test_type_alias_callers(self):
+        self.write("interfaces/kinds.pyi", "from typing import Type as Type\n")
+        self.write("interfaces/api.pyi", """from kinds import Type as Type
+import typing as t
+class Base:
+    def __init__(self, label: str) -> None: ...
+class Child(Base): ...
+class Other: ...
+def accept(cls: Type[Base]) -> Base: ...
+def narrow(cls: t.Type[Child]) -> Child: ...
+def get() -> Type[Child]: ...
+def instance(b: Base) -> None: ...
+""")
+        self.check("""import api as a
+from api import accept, Base, Child, Type as F
+from typing import Type
+class Local(Child): pass
+def make(c: Type[Child]) -> F[Base]:
+    x: F[Base] = a.Child
+    y: type[Base] = c
+    accept(cls=Local)
+    accept(Base)
+    accept(a.Child)
+    accept(y)
+    return Child
+""")
+        self.check("""from api import Type as Factory, accept, narrow, get, instance, Base, Child, Other
+import typing as t
+from typing import Type
+def check(c: Factory[Child], b: t.Type[Base], o: Type[Other], x: Base) -> type[Child]:
+    reveal_type(get())
+    reveal_type(accept(Child))
+    reveal_type(c("ok"))
+    accept(c)
+    accept(Other)
+    accept(x)
+    accept(Child("hi"))
+    narrow(Base)
+    narrow(b)
+    accept(o)
+    instance(Child)
+    c(42)
+    a: Factory[Base] = Other
+    bad: type[Child] = b
+    return Base
+""", """main.py:5:17: note: Revealed type is "type[api.Child]"
+main.py:6:17: note: Revealed type is "api.Base"
+main.py:7:17: note: Revealed type is "api.Child"
+main.py:9:12: error: Argument 1 to "accept" has incompatible type "type[Other]"; expected "type[Base]"  [arg-type]
+main.py:10:12: error: Argument 1 to "accept" has incompatible type "Base"; expected "type[Base]"  [arg-type]
+main.py:11:12: error: Argument 1 to "accept" has incompatible type "Child"; expected "type[Base]"  [arg-type]
+main.py:12:12: error: Argument 1 to "narrow" has incompatible type "type[Base]"; expected "type[Child]"  [arg-type]
+main.py:13:12: error: Argument 1 to "narrow" has incompatible type "type[Base]"; expected "type[Child]"  [arg-type]
+main.py:14:12: error: Argument 1 to "accept" has incompatible type "type[Other]"; expected "type[Base]"  [arg-type]
+main.py:15:14: error: Argument 1 to "instance" has incompatible type "type[Child]"; expected "Base"  [arg-type]
+main.py:16:7: error: Argument 1 to "Child" has incompatible type "int"; expected "str"  [arg-type]
+main.py:17:24: error: Incompatible types in assignment (expression has type "type[Other]", variable has type "type[Base]")  [assignment]
+main.py:18:24: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "type[Child]")  [assignment]
+main.py:19:12: error: Incompatible return value type (got "type[Base]", expected "type[Child]")  [return-value]
+""")
+        self.check("""from api import Base, Child, accept, Type as T
+def check(Child: Base, c: T[Child]) -> None:
+    accept(Child)
+    wrong: Base = Base
+    reveal_type(c)
+""", """main.py:3:12: error: Argument 1 to "accept" has incompatible type "Base"; expected "type[Base]"  [arg-type]
+main.py:4:19: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "Base")  [assignment]
+main.py:5:17: note: Revealed type is "type[api.Child]"
+""")
+        self.check("""from typing import Type
+def take(c: Type[int]) -> None: pass
+take(bool)
+take(int)
+take(str)
+take(True)
+take(1)
+x: Type[int] = str
+""", """main.py:5:6: error: Argument 1 to "take" has incompatible type "type[str]"; expected "type[int]"  [arg-type]
+main.py:6:6: error: Argument 1 to "take" has incompatible type "bool"; expected "type[int]"  [arg-type]
+main.py:7:6: error: Argument 1 to "take" has incompatible type "int"; expected "type[int]"  [arg-type]
+main.py:8:16: error: Incompatible types in assignment (expression has type "type[str]", variable has type "type[int]")  [assignment]
+""")
+        self.check("""from api import Base, Child, Type
+def f(x: Type[Base]) -> None:
+    x = Child
+    reveal_type(x)
+""", 'main.py:4:17: note: Revealed type is "def (label: str) -> api.Child"\n',
+                   unsupported=True, oracle_clean=True)
+
+    def test_type_alias_boundaries(self):
+        prefix = "from typing import Type as T\nreveal_type(1)\n"
+        for body, code in (
+            ("x: T[int, str]", "valid-type"),
+            ("x: T[Missing]", "name-defined"),
+            ("class T: pass", "no-redef"),
+            ("def f(T: int) -> None:\n    x: T[int]", "valid-type"),
+            ("def f(int: str) -> None:\n    x: T[int]", "valid-type"),
+            ("class C:\n    T: int\n    x: T[int]", "valid-type"),
+        ):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", unsupported=True, oracle_code=code)
+        for body in ("x: T", "x: T[list[int]]", "def f(x: T[int]) -> int: return x()"):
+            self.check(prefix + body + "\n", 'main.py:2:13: note: Revealed type is "Literal[1]?"\n',
+                       unsupported=True, oracle_clean=True)
+        self.check("import typing as t\nt = 1\nx: t.Type[int]\n", unsupported=True)
+        self.check("from typing_extensions import Type\nx: Type[int]\n", unsupported=True)
+
+    def test_type_alias_dependencies(self):
+        source = "reveal_type(1)\nfrom kinds import Type as T\nx: T[int] = bool\n"
+        export = "from typing import Type as Type\n"
+        for body in ("class Type: ...", export + "class Type: ...", export + "Type = bytes"):
+            self.write("interfaces/kinds.pyi", body + "\n")
+            self.check(source, unsupported=True)
+        self.write("interfaces/kinds.pyi", "from typing import Type\n")
+        self.check("from kinds import Type\n",
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Type"  [attr-defined]\n')
+        self.write("interfaces/kinds.pyi", export)
+        self.check("from kinds import Type as T\nclass T: pass\n", unsupported=True)
+        for path in ("src/typing.py", "interfaces/typing.pyi", "site/builtins.pyi"):
+            with self.subTest(path=path):
+                self.write(path, "class Type: ...\nclass type: ...\n")
+                self.check(source, unsupported=True)
+                self.check("import typing as t\nx: t.Type[int]\n", unsupported=True)
+                (self.cwd / path).unlink()
 
     def test_text_alias_callers(self):
         self.write("interfaces/kinds.pyi", "from typing import Text as Text\n")

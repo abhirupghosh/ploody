@@ -385,6 +385,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             if binding.optional { want.push(" | None") }
             c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
         } else if declared.is_empty() && v.typ != "<error>" {
+            // Rebinding to a bare class narrows to its constructor callable.
+            require(!v.typ.starts_with("type[") || v.name.is_empty())?
             if conditional {
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()

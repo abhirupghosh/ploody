@@ -1529,7 +1529,8 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
     if l.peek().is_empty() { return }
     require(l.accept("="))?
     let key = ""
-    if quoted(l.tokens[start].value) {
+    let literal_key = quoted(l.tokens[start].value)
+    if literal_key {
         for i in start..l.pos - 2 { key.push(l.tokens[i].decoded) }
     }
     let v = expression(mut l, mut c, 0, expected)?
@@ -1537,7 +1538,7 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
-        let subject = if key.is_empty() { "Argument 2 to \"__setitem__\"" } else { "Value of \"$key\"" }
+        let subject = if literal_key { "Value of \"$key\"" } else { "Argument 2 to \"__setitem__\"" }
         c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")?
     }
 }

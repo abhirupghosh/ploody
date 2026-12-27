@@ -421,6 +421,12 @@ def read(row: Revision, key: str) -> int:
             prefix,
             prefix + errors,
             functional,
+            """from typing import TypedDict
+Entry = TypedDict("Entry", {"": int}, total=False)
+entry = Entry()
+entry[""] = "bad"
+reveal_type(entry[""])
+""",
             """import typing as t
 Point = t.TypedDict("Point", {"x": int, "y": t.NotRequired[str]}, total=True)
 Pair = t.TypedDict("Pair", {"p": Point})

@@ -14,7 +14,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 CHECK = ROOT.parent / "check"
 COMPARE = os.environ.get("VERIFY_MYPY") == "1"
 WRITER = os.environ.get("TOMLI_W_ROOT")
-SYS_FAILURE = "unsupported sys annotation import typing_extensions:deprecated"
+SYS_FAILURE = "cyclic sys forwarding of typing:LiteralString"
 REFUSAL = (3, "", "UNSUPPORTED\n")
 
 
@@ -399,6 +399,24 @@ def unrelated() -> Unknown: ...
         self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
         system.write_text(original)
+
+        # Split just this forwarding edge on a copy, not on the writer replay.
+        direct = original.replace("from typing_extensions import LiteralString, TypeAlias, deprecated",
+                                  "from typing import LiteralString\nfrom typing_extensions import TypeAlias, deprecated")
+        system.write_text(direct)
+        for target in failures:
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{system}:12:1: unsupported sys binding _T\n"))
+        system.write_text(original)
+        extension = changed / "typing_extensions.pyi"
+        provider = extension.read_text()
+        signature = "def __call__(self, arg: _T, /) -> _T:"
+        self.assertIn(signature, provider)
+        extension.write_text(provider.replace(signature, signature.replace("-> _T", "-> int")))
+        for target in failures:
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{system}:9:1: unproved sys decorator typing_extensions:deprecated\n"))
+        extension.write_text(provider)
 
         def private(root, visibility="hidden"):
             code, out, err = probe(root, "--explain-interface", "typing_extensions:_Alias")

@@ -597,6 +597,10 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         for name in ["int", "str", "object", "type", "property", "tuple", "bool", "dict"] {
             if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
         }
+        if id == "typing_extensions" {
+            unit.cyclic_forward = p.reaches(id, "sys")
+            if p.identities.contains("$id:Warning") { let _ = unit.shadows.insert("Warning") }
+        }
         if id == "typing" {
             unit.products = products.clone()
             unit.decorators = decorators.clone()

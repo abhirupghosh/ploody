@@ -975,8 +975,11 @@ to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 on Linux and win32 the record pass handles `_flags` and `_thread_info`.
 On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
-then stop at `sys/__init__.pyi:9:1` (unsupported annotation import
-`typing_extensions:deprecated`). The private
+then stop at `sys/__init__.pyi:9:1`: `LiteralString` is forwarded through
+a cycle. The same import's `deprecated` class passes a local shape check,
+not full provider validation. Neither Python 3.12 target selects the
+3.13 decorator uses. Importing `LiteralString` directly on a scratch copy
+exposes another unsupported binding, `_T`. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -986,6 +989,12 @@ mypy accepts the writer and `dumps({"a": 1}, indent=4)` through both
 `tomli_w` and `tomli_w._writer`, but reports
 `arg-type` for `indent="bad"`. Native checking refuses all of these on
 both targets. No writer or project parity is claimed.
+
+Reduced shared roots can prove one literal-message decorator class from
+`typing_extensions` with a generic identity call. Its imports, type variable,
+constructor, fields, warning hierarchy and remaining provider declarations
+must all validate. Only single literal applications on independently checked
+plain functions are accepted; this grants no client operations.
 
 Stub signatures now accept nullable dictionary and Mapping annotations.
 The declaration pass keeps an imported value type unresolved until linking.

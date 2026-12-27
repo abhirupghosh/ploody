@@ -742,6 +742,74 @@ else:
             self.write(self.lib / "typing_extensions.pyi", invalid)
             self.check(None, platform="linux")
 
+    def test_sys_message_decorator(self):
+        self.annotation_library()
+        base = self.lib / "builtins.pyi"
+        builtins = (self.cwd / base).read_text() + "class Exception(BaseException): ...\nclass Warning(Exception): ...\n"
+        self.write(base, builtins)
+        extension = self.lib / "typing_extensions.pyi"
+        provider = """from typing import LiteralString as LiteralString, TypeVar as TypeVar
+_Item = TypeVar("_Item")
+class notice:
+    message: LiteralString
+    category: type[Warning] | None
+    stacklevel: int
+    def __init__(self, message: LiteralString, /, *, category: type[Warning] | None = ..., stacklevel: int = 1) -> None: ...
+    def __call__(self, value: _Item, /) -> _Item: ...
+"""
+        path = self.lib / "sys.pyi"
+        original = (self.cwd / path).read_text()
+        binding = "from typing_extensions import notice as mark\n"
+        method = 'def legacy(value: int) -> str: ...\n'
+        use = '@mark("use replacement")\n' + method
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(extra, source=provider, expected=None):
+                    self.write(extension, source)
+                    self.write(path, original + extra)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(binding + use, expected="")
+                check(binding + method, expected="")
+                check(binding + use, "import sys\n" + provider)
+                for selected in ("linux", "win32"):
+                    guarded = f'if sys.platform == "{selected}":\n    @mark(0)\n    ' + method
+                    check(binding + guarded, expected=None if selected == target else "")
+                check(binding + 'if sys.version_info >= (3, 12):\n    @mark("legacy")\n    ' + method, expected="")
+                for client in ('from sys import legacy\nlegacy("bad")\n',
+                               'from typing_extensions import notice\nnotice(1)\n', 'import sys\nsys.mark("x")\n'):
+                    self.write("main.py", client)
+                    check(binding + use)
+                self.write("main.py", CLIENTS["main.py"])
+                check(binding.replace("notice", "Warning") + use, provider.replace("notice", "Warning"))
+                check(binding + use, provider.replace('_Item = TypeVar("_Item")\n', '') + '_Item = TypeVar("_Item")\n')
+                check(binding + use, provider.replace("notice", "notice(int)"))
+                check(binding.replace("notice", "retire") + use, provider.replace("notice", "retire"), "")
+                for old, new in (
+                    ("-> _Item", "-> int"), ("value: _Item", "value: str"),
+                    ("message: LiteralString", "message: int"), ("stacklevel: int", "stacklevel: str"),
+                    ("class notice:", "@unknown\nclass notice:"),
+                    ("_Item = TypeVar", "_Item = Missing"), ("TypeVar as TypeVar", "Any as TypeVar"),
+                    ("LiteralString as LiteralString", "Any as LiteralString"),
+                    ("_Item = TypeVar(\"_Item\")", "_Item = TypeVar(\"_Item\", bound=int)"),
+                ):
+                    with self.subTest(target=target, reverse=reverse, mutation=new):
+                        check(binding + use, provider.replace(old, new))
+                check(binding, provider + "late: Missing\n")
+                check(binding + use, provider + "class Other: ...\n")
+                for bad in ("@mark(1)", "@mark(b'x')", "@mark(f'x')", "@mark", "@mark(message='x')", "@other('x')",
+                            "@mark('x', 'y')", "@mark('x')\n@mark('y')"):
+                    check(binding + bad + "\n" + method)
+                for bad in (use + binding, binding + use.replace("int", "Missing"),
+                            binding + use.replace("...", "return 1"), binding + use + method,
+                            binding + "item: mark\n", binding + '@mark("x")\nitem: int\n',
+                            binding + "mark: int\n" + use):
+                    check(bad)
+                self.write(base, builtins.replace("class Warning(Exception): ...", ""))
+                check(binding + use)
+                self.write(base, builtins)
+                check(binding + use, expected="")
+
     def annotation_library(self):
         # Start with an acyclic target, then add return edges independently.
         typing = self.special_library().replace("import sys\n", "").replace("else:\n    Never: Invalid\n", "")

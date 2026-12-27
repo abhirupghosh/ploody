@@ -807,6 +807,10 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
         variance = "="
     } else if owner == "bool" {
         expected = "int"
+    } else if m.shared && owner == "Exception" {
+        expected = "BaseException"
+    } else if m.shared && owner == "Warning" {
+        expected = "Exception"
     } else {
         require(" str type bytes function float complex ellipsis BaseException ".contains(" $owner "))?
     }
@@ -1561,7 +1565,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
         require(m.symbols.contains(name) && !m.variance.contains(name))?
     }
     for name in m.variance.keys_view() {
-        require(!" object str int type bool bytes float complex list dict tuple function ellipsis BaseException ".contains(" $name "))?
+        require(!" object str int type bool bytes float complex list dict tuple function ellipsis BaseException Exception Warning ".contains(" $name "))?
         let _ = m.symbols.remove(name)
     }
     m.symbols.clone()
@@ -1612,6 +1616,63 @@ priv fn deprecated_member(mut l: Line, variable: str) -> str fails { Unsupported
         else { require(name == "stacklevel" && l.accept("int"))? }
     }
     name
+}
+
+// A literal-message constructor with a universally quantified identity
+// call. Local evidence never discharges the rest of the provider.
+struct MarkerProof {
+    identity: str = "",
+    rows: Set<u64> = Set.new<u64>()
+}
+
+priv fn message_marker(unit: RootUnit, target: Target, name: str) -> Set<u64> fails { Unsupported } {
+    require(unit.shadows.is_empty() && !unit.wildcard && !name.starts_with("_"))?
+    let d = new_diagnostics("", "", false)
+    let lines = unit.declarations(target, mut d)?
+    let rows = Set.new<u64>()
+    let members = Set.new<str>()
+    let variables = Map.new<str, u64>()
+    let factories = Set.new<str>()
+    let literal = false
+    let variable = ""
+    let body = false
+    let indent: u64 = 0
+    let decorated = false
+    for l in move lines {
+        if l.indent == 0 {
+            if body { break }
+            if unit.imports.lookup(l.row) is .Some(bindings) {
+                for local in bindings.keys_view() {
+                    if (unit.fixed.get(local) ?? "") == "typing:TypeVar" &&
+                        (unit.sources.get(local) ?? "") == "typing:TypeVar" {
+                        let _ = factories.insert(local.clone())
+                    }
+                }
+                if (bindings.get("LiteralString") ?? "") == "typing:LiteralString" &&
+                    (unit.after_version.get("LiteralString") ?? "") == "typing:LiteralString" { literal = true }
+            } else if matches_line(l, "class $name :") {
+                require(!decorated && literal && !d.ignores.contains(l.row) && rows.insert(l.row))?
+                body = true
+            } else if !decorated && private_name(l.peek()) && l.tokens.len() == 6 &&
+                factories.contains(l.tokens[2].value) &&
+                l.tokens[1].value == "=" && l.tokens[3].value == "(" && quoted(l.tokens[4].value) &&
+                l.tokens[4].decoded == l.peek() && l.tokens[5].value == ")" && !d.ignores.contains(l.row) {
+                variables.insert(l.peek(), l.row)
+            }
+            decorated = l.peek() == "@"
+        } else if body {
+            if indent == 0 { indent = l.indent }
+            require(indent == l.indent && !d.ignores.contains(l.row) && rows.insert(l.row))?
+            if l.tokens.len() > 7 && l.tokens[1].value == "__call__" {
+                variable = l.tokens[7].value.clone()
+                let row = variables.get(variable) ?? { fail Unsupported {} }
+                require(rows.insert(row))?
+            }
+            require(members.insert(deprecated_member(mut l, variable)?) && l.peek().is_empty())?
+        }
+    }
+    require(members.len() == 5 && !variable.is_empty())?
+    rows
 }
 
 // Closed alternative to a pure forwarding stub. No other dependencies,
@@ -1701,13 +1762,17 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
 
 // No ordinary declarations can hide in a forwarding peer. All paths must
 // terminate in a proved symbol, even when the import is unused.
-priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, target: Target, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
+priv fn RootUnit.verify(unit: RootUnit, marker: MarkerProof, id: str, providers: Map<str, Set<str>>, target: Target, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
     let facade = id != "sys" && !providers.contains(id)
     require(!unit.invalid_forward && (facade || !unit.wildcard))?
+    if id == "typing_extensions" && !marker.rows.is_empty() {
+        require(!unit.cyclic_forward)?
+    }
     if facade {
         let d = new_diagnostics("", "", false)
         let lines = unit.declarations(target, mut d)?
         for l in move lines {
+            if id == "typing_extensions" && marker.rows.contains(l.row) { continue }
             require(l.indent == 0)?
             if l.accept("__all__") {
                 // The index parsed the literal. An extension would also
@@ -1742,6 +1807,7 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
             if identity == "module:sys" { continue }
             let parts = identity.split(":")
             require(parts.len() == 2 && parts[0] != id && !parts[1].starts_with("_"))?
+            if id == "sys" && identity == marker.identity { continue }
             let symbols = providers.get(parts[0]) ?? { fail Unsupported {} }
             require(symbols.contains(parts[1]))?
             if facade {
@@ -2620,7 +2686,7 @@ priv fn provider_binding(name: str) fails { Unsupported } {
     require(!" __name__ __doc__ __package__ __spec__ __file__ __builtins__ __annotations__ __path__ ".contains(" $name "))?
 }
 
-priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool, mut rules: Map<str, Vec<str>>) -> Target fails { Unsupported } {
+priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool, mut rules: Map<str, Vec<str>>) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -2733,10 +2799,26 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
             }
         }
     }
+    let marker_name = ""
+    let decorated = false
     for l in move selected {
+        if decorated && (l.peek() != "def" || facts.contains(l.row)) {
+            fail Unsupported { reason: "unsupported sys decorator target", row: l.row, col: 1 }
+        }
+        decorated = false
         if facts.contains(l.row) { continue }
         require(l.indent == 0)?
+        if l.accept("@") {
+            if marker_name.is_empty() || !l.accept(marker_name) || !l.accept("(") || !quoted(l.peek()) {
+                fail Unsupported { reason: "unsupported sys decorator use", row: l.row, col: 1 }
+            }
+            let _ = l.take()?
+            require(l.accept(")") && l.peek().is_empty())?
+            decorated = true
+            continue
+        }
         if unit.imports.lookup(l.row) is .Some(bindings) {
+            let cyclic = false
             for local in bindings.keys_view() {
                 let identity = bindings.get(local) ?? { fail Unsupported {} }
                 if identity == "module:sys" { continue }
@@ -2745,10 +2827,26 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
                     identity == "typing:TypeAlias" || identity == "typing:final" ||
                     identity == "typing:type_check_only") { continue }
                 if identity == "typing:overload" || identity == "typing:Protocol" || identity == "typing:TypeVar" { continue }
+                if identity.starts_with("typing_extensions:") {
+                    let extension = units.get("typing_extensions") ?? { fail Unsupported {} }
+                    let symbol = identity.split(":")[1].clone()
+                    try {
+                        require(proof.identity.is_empty() && (unit.sources.get(local) ?? "") == identity &&
+                            (unit.after_version.get(local) ?? "") == identity && product)?
+                        proof.rows = message_marker(extension, proved, symbol)?
+                    } catch {
+                        _ => fail Unsupported { reason: "unproved sys decorator $identity", row: l.row, col: 1 }
+                    }
+                    proof.identity = identity.clone()
+                    marker_name = local.clone()
+                    rules.insert(identity.clone(), ["typing:TypeVar", "typing:LiteralString", "builtins:Warning",
+                        "builtins:type", "builtins:int", "builtins:str", "types:UnionType"])
+                    continue
+                }
                 if identity != "builtins:object" && !external_annotation(identity) && !identity.starts_with("typing:") {
                     fail Unsupported { reason: "unsupported sys annotation import $identity", row: l.row, col: 1 }
                 }
-                if identity == "typing:LiteralString" { require(!unit.cyclic_forward)? }
+                if identity == "typing:LiteralString" { cyclic = unit.cyclic_forward }
                 if identity.starts_with("typing:") {
                     let name = identity.split(":")[1].clone()
                     require(" Any Mapping Sequence Iterable Iterator Optional AsyncGenerator TextIO ".contains(" $name ") ||
@@ -2758,10 +2856,16 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
                 require(!imported.contains(local))?
                 imported.insert(local.clone(), move identity)
             }
+            if cyclic {
+                fail Unsupported { reason: "cyclic sys forwarding of typing:LiteralString", row: l.row, col: 1 }
+            }
             continue
         }
         let function = l.accept("def")
         let name = l.name()?
+        if !function && l.peek() != ":" {
+            fail Unsupported { reason: "unsupported sys binding $name", row: l.row, col: 1 }
+        }
         provider_binding(name)?
         if function {
             require(!name.starts_with("__") && functions.insert(name))?
@@ -2777,6 +2881,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         } else { provider_type(mut l, imported)? }
         require(l.peek().is_empty())?
     }
+    require(!decorated)?
     proved
 }
 
@@ -2817,6 +2922,7 @@ test "binding closure needs every input, not a seeded neighbour in the same comp
 // Canonical identities are solved before this pass. Validate every provider
 // against the same closure; never publish provisional forms or guard facts.
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
+    let proof = MarkerProof {}
     let proved = Target { supplied: true }
     let descriptors = false
     let inequality = Map.new<str, str>()
@@ -2825,7 +2931,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         try { version_builtins(units, mut inequality)? } catch {
             _ => fail Unsupported { reason: "unproven unconditional builtin version operators" }
         }
-        try { proved = guard_target(system, target, units, mut descriptors, !inequality.is_empty(), mut rules)? } catch {
+        try { proved = guard_target(system, target, mut proof, units, mut descriptors, !inequality.is_empty(), mut rules)? } catch {
             e => {
                 if e.row != 0 && e.path.is_empty() {
                     fail Unsupported { reason: e.reason.clone(), path: system.path.clone(), row: e.row, col: e.col }
@@ -2872,7 +2978,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     for id in units.keys_view() {
         let _ = forms.insert("module:$id")
         let unit = units.get(id) ?? { fail Unsupported {} }
-        unit.verify(id, providers, proved, mut rules)?
+        unit.verify(proof, id, providers, proved, mut rules)?
         for name in unit.sources.keys_view() {
             let source = unit.sources.get(name) ?? { fail Unsupported {} }
             rules.insert("$id:$name", [source])

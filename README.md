@@ -111,6 +111,12 @@ calls to imported functions. A matching parameter or return annotation supplies
 the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
 
+Bare `dict` means `dict[Any, Any]` without importing `Any`. It still requires a
+dictionary, but keys and values are dynamic: a read like `data[0]`, iterating
+keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
+dictionary to a typed dictionary variable preserves its declared key and
+value checks. Shadowing the builtin in the annotation scope is unsupported.
+
 Import `Mapping` directly from `collections.abc` or `typing` for a read-only
 view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:
 values are covariant, keys invariant. Both `dict` and `Mapping` also accept
@@ -134,10 +140,21 @@ annotations can contain mappings. An imported `Mapping[str, Any]` still
 checks outer keys and parses every nested item. In unannotated functions
 use `--check-untyped-defs` to check the body.
 
-Uncontextualized empty containers, standalone list inference, mixed joins
+A named list supports standalone positional `append(value)`. In a checked
+function, a fresh local `out = []` can infer its element type from a first
+append, including one in a loop that may run zero times. Later appends
+check that type rather than widening it. An unresolved empty list or a
+read before inference rejects the check. Fixed-width tuple elements with
+scalar or imported `Any` fields support append and flat loop unpacking.
+`extend(expr for name in source)` checks a single generator over a list
+or dynamic source; the name does not escape. In a loop, a dynamic
+`isinstance(value, Mapping)` test can precede a boolean `elif` including
+`and not all(predicate(x) for x in source)`.
+
+Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, unpacking, indexing and mutation are unsupported.
+comprehensions, literal unpacking, indexing other than bare dictionary reads and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -162,6 +179,8 @@ A generator expression such as `", ".join(str(n) for n in numbers)` checks
 the source using the same iteration rules as a loop. The target shadows
 an outer variable only inside the item expression. The item must match
 `str` for a join or `T` for a `Generator[T, None, None]` parameter.
+Builtin `all(predicate(x) for x in xs)` checks the body, accepts any
+supported item type and returns `bool`, even on a body argument error.
 Only one synchronous clause with a single name is supported. Filters,
 unpacking, multiple clauses and standalone generator expressions are
 unsupported.
@@ -169,7 +188,7 @@ unsupported.
 For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
 checks both targets against the ordered pair K, V. The receiver can also
 be a checked call. Flat tuple and list targets work, including arity
-diagnostics. Other unpacking sources, starred, repeated and nested
+diagnostics. Apart from named lists of tuples, other unpacking sources, starred, repeated and nested
 targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
@@ -386,17 +405,18 @@ order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
 non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements and `elif` remain unsupported.
+directly nested `if` statements and `elif` outside loops remain unsupported.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
 Within a compound guard, typed local booleans, strings and containers
-can be tested for truth, as can direct calls to local boolean functions.
+can be tested for truth, as can direct calls to local boolean functions
+and the supported builtin `all` form.
 The right operand sees the left operand's true path for `and`, false path
 for `or`. Alternate paths merge per local; `not` exchanges the two paths.
 Boolean locals can narrow to `Literal[True]` or `Literal[False]`. Joins
 requiring new unions outside the input type, constant truth operands,
-generator predicates and value-producing boolean expressions are unsupported.
+filtered generators and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
@@ -440,7 +460,8 @@ This does not infer pytest fixture types. Explicit `Any` receivers, shadowed
 module aliases and project-local replacements for `sys` are unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
-`bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands.
+`bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands,
+as well as equality between two dictionaries.
 Both operands and the optional message use the ordinary expression checker,
 including nested calls and single-positional-argument `str(value)` conversions.
 This checks types, not whether the assertion will pass. Bare truth tests,

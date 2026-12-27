@@ -4,7 +4,7 @@ priv fn typing_binding(m: Module, name: str) -> bool {
     (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
-fn validate_container(c: Context, typ: str) fails { Unsupported } {
+fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
         require_builtin(c, generator_item(typ))?
@@ -16,11 +16,25 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
     } else {
         let kind = typ[0..4].clone()
         require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
+        if !owner.is_empty() {
+            require(!c.module.attributes.contains("$owner@$kind") && !c.module.functions.contains("$owner@$kind"))?
+        }
         require_builtin(c, kind)?
     }
+    // Only bare dict produces an implicit Any key; no typing import is needed.
+    if typ == "dict[Any, Any]" { return }
     for arg in container_args(typ) {
+        if arg.starts_with("tuple[") {
+            require_builtin(c, "tuple")?
+            require(!c.module.bases.contains("tuple") && !c.module.functions.contains("tuple"))?
+            for field in tuple_fields(arg) {
+                if field == "Any" { require(c.module.dynamic)? }
+                require_builtin(c, field)?
+            }
+            continue
+        }
         if container_type(arg) {
-            validate_container(c, arg)?
+            validate_container(c, arg, owner)?
             continue
         }
         if arg == "Any" { require(c.module.dynamic)? }
@@ -49,6 +63,15 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
     }
+}
+
+// A gradual dictionary assigned to the same container kind must not
+// erase concrete parameters, including those of nested dictionaries.
+priv fn assigned_type(declared: str, actual: str) -> str {
+    if actual.contains("dict[Any, Any]") && container_type(declared) && declared[0..4] == actual[0..4] {
+        return declared.clone()
+    }
+    actual.clone()
 }
 
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bool) fails { Unsupported } {
@@ -149,8 +172,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
             } else if binding.final_name.is_empty() && !c.module.is_dynamic(binding.declared) {
-                require(!c.module.is_dynamic(v.typ))?
-                binding.current = v.typ.clone()
+                if v.dynamic_item {
+                    require(!binding.optional && !binding.declared.contains(" | "))?
+                    binding.current = binding.declared.clone()
+                } else {
+                    require(!c.module.is_dynamic(v.typ))?
+                    binding.current = assigned_type(binding.declared, v.typ)
+                }
             }
         }
     } else { require(!declared.is_empty() && l.annotation.is_empty())? }
@@ -202,14 +230,25 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
         let msg = "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")"
         if errors.insert(msg.clone()) { c.diagnostics.error(l.row, l.tokens[0].col, msg, "assignment") }
     } else if !c.module.is_dynamic(binding.declared) && !c.module.is_dynamic(item) && item != "<error>" {
-        binding.current = item.clone()
+        binding.current = assigned_type(binding.declared, item)
     }
     c.vars.insert(key, move binding)
     frame
 }
 
 priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
-    // Only items() yields a modeled fixed-width record. Check the receiver
+    if l.pos + 2 == l.tokens.len() {
+        let source = expression(mut l, mut c, 0)?
+        require(source.typ.starts_with("list[") && l.accept(":"))?
+        let item = container_args(source.typ)[0].clone()
+        require(item.starts_with("tuple["))?
+        let fields = tuple_fields(item)
+        for field in mut fields {
+            if field == "Any" { field = "*" }
+        }
+        return fields
+    }
+    // Mapping item pairs also have a fixed width. Check the receiver
     // as an expression, including arguments to mapping-producing calls.
     require(l.pos + 5 < l.tokens.len())?
     let receiver = Line { row: l.row, indent: l.indent, tokens: [] }
@@ -223,6 +262,7 @@ priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupport
     require(source.typ.starts_with("dict[") || source.typ.starts_with("Mapping["))?
     let fields = container_args(source.typ)
     // An imported signature can contain Any without a local typing import.
+    if fields[0] == "Any" { fields[0] = "*" }
     if fields[1] == "Any" { fields[1] = "*" }
     fields
 }
@@ -356,7 +396,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 struct Paths { entry: str, yes: str, no: str }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    loop_depth: u64 = 0, alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
+    loop_depth: u64 = 0, chained: bool = false, alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
 }
 
 // Join only alternatives representable inside the original domain. Preserve
@@ -461,7 +501,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false) -
                     paths.insert(key, Paths { entry: "bool", yes: "Literal[True]", no: "Literal[False]" })
                 } else { require(value.typ == "str" || container_type(value.typ))? }
             } else {
-                require(value.typ == "bool" && l.tokens[1].value == "(" && c.module.functions.contains(l.peek()))?
+                require(value.typ == "bool" && l.tokens[1].value == "(" && (c.module.functions.contains(l.peek()) || l.peek() == "all"))?
             }
         }
     }
@@ -549,8 +589,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
-        validate_container(c, sig.result)?
-        for param in sig.params { validate_container(c, param.typ)? }
+        let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
+        validate_container(c, sig.result, owner)?
+        for param in sig.params { validate_container(c, param.typ, owner)? }
     }
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }
@@ -559,7 +600,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
         typ = c.module.resolve_name(typ)
         require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))?
-        validate_container(c, typ)?
+        validate_container(c, typ, parts[0])?
         let base = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
         while base != "object" {
             require(!c.module.attributes.contains("$base@${parts[1]}") && !c.module.functions.contains("$base@${parts[1]}"))?
@@ -568,6 +609,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         c.module.attributes.insert(key.clone(), typ)
     }
     let iterations = Vec.new<Iteration>()
+    let partial = Set.new<str>()
     let looping = Set.new<str>()
     let ended = Set.new<str>()
     let fresh = Vec.new<str>()
@@ -578,6 +620,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        if l.peek() == "elif" {
+            // An elif can start from the entry state only without negative refinement.
+            for key in flow.paths.keys_view() {
+                let p = flow.paths.get(key) ?? { fail Unsupported {} }
+                require(flow.scope == c.scope && flow.indent == l.indent && p.no == p.entry)?
+            }
+        }
         let alternate = l.peek() == "else" && flow.scope == c.scope && flow.indent == l.indent
         if flow.paths.len() != 0 {
             if !alternate && (flow.scope != c.scope || l.indent <= flow.indent) {
@@ -597,7 +646,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let frame = iterations.pop() ?? { fail Unsupported {} }
             c.vars.insert(frame.key, frame.after)
         }
-        if stmt.branch_exit && flow.paths.len() != 0 && iterations.len() == flow.loop_depth {
+        // A previous arm can still reach the join after an elif exits.
+        if stmt.branch_exit && !flow.chained && flow.paths.len() != 0 && iterations.len() == flow.loop_depth {
             if flow.alternate { flow.no_exit = true }
             else { flow.yes_exit = true }
         }
@@ -711,7 +761,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered {
-            let paths = try { guard(l, mut c)? } catch {
+            let chained = l.accept("elif")
+            let condition = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
+            let paths = try { guard(condition, mut c, 0, chained)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
             if paths.len() != 0 {
@@ -726,7 +778,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                     refine(mut c, key, p.yes)?
                 }
-                flow = GuardFlow { paths, scope: c.scope.clone(), indent: l.indent, loop_depth: iterations.len() }
+                flow = GuardFlow { paths, chained, scope: c.scope.clone(), indent: l.indent, loop_depth: iterations.len() }
             }
             continue
         } else if stmt.guard {
@@ -776,9 +828,25 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
+        } else if !stmt.conditional && !c.scope.is_empty() && l.tokens.len() == 4 &&
+            l.tokens[1].value == "=" && l.tokens[2].value == "[" && l.tokens[3].value == "]" &&
+            l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
+            // No binding until a first append. Reads before inference and
+            // lists still unresolved at scope end must not get an Any pass.
+            let name = l.name()?
+            require(!c.module.stub && name != "_" && !typing_binding(c.module, name) && !c.module.aliases.contains(name))?
+            require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
+            require(partial.insert("${c.scope}:$name"))?
+            continue
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
-            let _ = expression(mut l, mut c, 0)?
+            try {
+                if !list_mutation(mut l, mut c, mut partial)? {
+                    let _ = expression(mut l, mut c, 0)?
+                }
+            } catch {
+                e => fail l.problem(e, "unsupported call statement")
+            }
         } else {
             try { assignment(mut l, mut c, stmt.conditional, !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
@@ -796,7 +864,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }
         }
     }
-    require(needs_yield.len() == 0)?
+    require(partial.len() == 0 && needs_yield.len() == 0)?
     if required.len() != 0 {
         for scope in scopes {
             if required.contains(scope) {
@@ -825,8 +893,9 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
     while depth > 0 && l.accept(")") { depth = depth - 1 }
     if l.accept("==") {
         let right = expression(mut l, mut c, depth)?
-        require((equality_scalar(left.typ) || c.module.is_dynamic(left.typ)) &&
-            (equality_scalar(right.typ) || c.module.is_dynamic(right.typ)))?
+        let dictionaries = left.typ.starts_with("dict[") && right.typ.starts_with("dict[")
+        require(dictionaries || ((equality_scalar(left.typ) || c.module.is_dynamic(left.typ)) &&
+            (equality_scalar(right.typ) || c.module.is_dynamic(right.typ))))?
     } else {
         // A predicate call, not a truth test that refines a local binding.
         require(call && left.typ == "bool")?
@@ -836,6 +905,48 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
         let message = expression(mut l, mut c, 0)?
         require(!message.void_call)?
     }
+}
+
+priv fn list_mutation(mut l: Line, mut c: Context, mut partial: Set<str>) -> bool fails { Unsupported } {
+    if l.tokens.len() < 5 || l.tokens[1].value != "." { return false }
+    let extend = l.tokens[2].value == "extend"
+    if !extend && l.tokens[2].value != "append" { return false }
+    let name = l.tokens[0].value.clone()
+    let key = "${c.scope}:$name"
+    let infer = partial.contains(key)
+    let expected = ""
+    if infer { require(!c.vars.contains(key))? }
+    else {
+        let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
+        if !binding.current.starts_with("list[") { return false }
+        require(!binding.optional && !binding.discard)?
+        require(c.vars.contains(key) || !c.assignments.contains(key))?
+        expected = container_args(binding.current)[0].clone()
+    }
+    l.pos = 3
+    require(l.accept("(") && l.pos < l.tokens.len())?
+    let row = l.tokens[l.pos].row
+    let col = l.column()?
+    let item = if extend { extension_item(mut l, mut c, expected)? }
+        else { list_element(mut l, mut c, expected)? }
+    let end = l.tokens[l.pos - 1].end_row
+    if !extend { let _ = l.accept(",") }
+    require(l.accept(")"))?
+    if infer {
+        require((item.starts_with("tuple[") && !item.contains("Mapping[")) ||
+            (item == "Any" && c.module.dynamic) || " bool int float str object ".contains(" $item "))?
+        let _ = partial.remove(key)
+        c.vars.insert(key, Binding { declared: "list[$item]", current: "list[$item]" })
+    } else if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
+        if extend {
+            let msg = "Generator has incompatible item type \"$item\"; expected \"$expected\""
+            c.diagnostics.range_error(row, col, end, msg, "misc")
+            return true
+        }
+        let msg = "Argument 1 to \"append\" of \"list\" has incompatible type \"$item\"; expected \"$expected\""
+        c.diagnostics.range_error(row, col, end, msg, "arg-type")
+    }
+    true
 }
 
 fn is_call(l: Line) -> bool {

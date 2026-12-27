@@ -5,6 +5,14 @@ test "generator expressions shadow only while checking the item" {
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
 }
 
+test "loop append fixes the partial element type without requiring a trip" {
+    let src = "def f(items: list[int]) -> list[int]:\n    out = []\n    for item in items:\n        out.append(item)\n    out.append('bad')\n"
+    let bad = "m.py:5:16: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    assert render_source("$src    return out\n", "m.py", true, false)? == bad
+    let late = try render_source("$src    out.append(*items)\n    return out\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "string joins check the item type and return str" {
     let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
@@ -388,4 +396,11 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
+}
+
+test "bare dict is concrete with dynamic keys and values" {
+    let src = "data: dict = {0: [{'a': []}]}\nreveal_type(data)\nreveal_type(data[0])\ndata = 1\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[Any, Any]\"\nmain:3: note: Revealed type is \"Any\"\nmain:4: error: Incompatible types in assignment (expression has type \"int\", variable has type \"dict[Any, Any]\")\n"
+    let shadow = try render_source("bad: int = 'x'\ndict = 1\ndata: dict = {}", "main.py", true, false)
+    assert shadow.is_err()
 }

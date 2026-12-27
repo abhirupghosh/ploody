@@ -11,6 +11,12 @@ from common import FLAGS, ROOT
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
 EXTENSION_FAILURE = "typing_extensions.pyi:61:11: unsupported typing import"
 
+ORDERED_DICT = """from typing import TypeVar
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+class OrderedDict(dict[_K, _V]): ...
+"""
+
 
 class Roots(unittest.TestCase):
     def setUp(self):
@@ -46,6 +52,102 @@ class Roots(unittest.TestCase):
                 self.assertIn(f"[{oracle_code}]", ref.stdout)
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
+
+    def test_verified_ordered_dict_callers(self):
+        self.write("site/collections/__init__.pyi", ORDERED_DICT)
+        self.check("""from collections import OrderedDict as OD
+from typing import Mapping, OrderedDict as Alias
+class Child(OD[str, int]): pass
+def take(x: OD[str, int]) -> int:
+    return x["a"]
+def use(x: OD[str, int], z: dict[str, int], c: Child) -> Mapping[str, float]:
+    take(Child())
+    take(c)
+    take(OD(z))
+    a: Alias[str, int] = x
+    take(a)
+    d: dict[str, int] = c
+    c["a"] = take(x)
+    reveal_type(x)
+    reveal_type(c["a"])
+    return c
+""", """main.py:14:17: note: Revealed type is "collections.OrderedDict[str, int]"
+main.py:15:17: note: Revealed type is "int"
+""")
+        self.check("""from collections import OrderedDict as OD
+class Child(OD[str, int]): pass
+def take(x: OD[str, int]) -> int:
+    return x["a"]
+def use(x: OD[str, int], y: OD[str, bytes], z: dict[str, int], c: Child, narrower: OD[str, bool]) -> None:
+    take(y)
+    take(z)
+    take(narrower)
+    x["a"] = "bad"
+    c["a"] = "bad"
+    reveal_type(c[1])
+    wrong: Child = x
+""", """main.py:6:10: error: Argument 1 to "take" has incompatible type "OrderedDict[str, bytes]"; expected "OrderedDict[str, int]"  [arg-type]
+main.py:7:10: error: Argument 1 to "take" has incompatible type "dict[str, int]"; expected "OrderedDict[str, int]"  [arg-type]
+main.py:8:10: error: Argument 1 to "take" has incompatible type "OrderedDict[str, bool]"; expected "OrderedDict[str, int]"  [arg-type]
+main.py:9:14: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:10:14: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:11:17: note: Revealed type is "int"
+main.py:11:19: error: Invalid index type "int" for "Child"; expected type "str"  [index]
+main.py:12:20: error: Incompatible types in assignment (expression has type "OrderedDict[str, int]", variable has type "Child")  [assignment]
+""")
+
+    def test_ordered_dict_target_reexport(self):
+        self.write("site/collections/__init__.pyi", ORDERED_DICT)
+        bridge = """from collections import OrderedDict as OrderedDict
+class Child(OrderedDict[str, int]): ...
+def take(x: OrderedDict[str, int]) -> int: ...
+"""
+        self.write("interfaces/bridge.pyi", bridge)
+        self.check("""from bridge import Child, take, OrderedDict
+def use(x: OrderedDict[str, int], y: Child) -> int:
+    take(x)
+    return take(y)
+""")
+        self.write("interfaces/bridge.pyi", bridge.replace(" as OrderedDict", ""))
+        self.check("from bridge import OrderedDict",
+                   'main.py:1:1: error: Module "bridge" does not explicitly export attribute "OrderedDict"  [attr-defined]\n')
+
+    def test_ordered_dict_target_boundaries(self):
+        path = "site/collections/__init__.pyi"
+        direct = "reveal_type(1)\nfrom collections import OrderedDict as OD\n"
+        alias = direct.replace("from collections", "from typing")
+        self.check(direct, unsupported=True)
+        for stub in (
+            "", "class OrderedDict: ...", "OrderedDict = _Alias()",
+            ORDERED_DICT.replace("dict[", "Mapping["),
+            ORDERED_DICT.replace("_K, _V", "_K, _K"),
+            ORDERED_DICT.replace("_K, _V", "_K, Unknown"),
+            ORDERED_DICT.replace('"_V"', '"_K"'),
+            ORDERED_DICT.replace('"_V"', '"_V", covariant=True'),
+            ORDERED_DICT.replace("from typing ", "from other "),
+            ORDERED_DICT.replace(": ...", ":\n    def __getitem__(self, k: _K) -> bytes: ..."),
+            ORDERED_DICT + "class Extra: ...\n",
+            ORDERED_DICT + "OrderedDict = dict\n",
+            ORDERED_DICT + "# type: ignore\n",
+        ):
+            with self.subTest(stub=stub):
+                self.write(path, stub)
+                self.check(direct, unsupported=True)
+                self.check(alias, unsupported=True)
+        self.write(path, ORDERED_DICT)
+        for conflict in ("interfaces/collections.pyi", "src/collections.py", "site/collections.pyi",
+                         "site/typing.pyi", "interfaces/builtins.pyi"):
+            with self.subTest(conflict=conflict):
+                self.write(conflict, ORDERED_DICT)
+                self.check(direct, unsupported=True)
+                (self.cwd / conflict).unlink()
+        for source in ("class OD: pass", "class Bad(OD[str]): pass",
+                       "def f(OD: int) -> None:\n    x: OD[str, int]",
+                       "class Bad(OD[str, int]):\n    def keys(self) -> int: return 1",
+                       "def f(x: OD[str, int]) -> None: x.move_to_end('a')",
+                       "from typing import _Alias", "from collections import Unknown"):
+            with self.subTest(source=source):
+                self.check(direct + source, unsupported=True)
 
     def test_specialized_dicts(self):
         self.write("interfaces/kinds.pyi", """from typing import Counter as Counter, DefaultDict as DefaultDict, OrderedDict as OrderedDict

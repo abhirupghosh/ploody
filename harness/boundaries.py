@@ -22,14 +22,14 @@ API = {
         "typing_key Module.unshadowed_typing_name Param.local_type Signature.variadic "
         "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head membership_item scalar_iterable_item stream_item generator_item generator_type "
         "new_module binary_operator conversion_result copy_method numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
-        "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.protocol_member Module.subtype"
+        "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.protocol_member Module.subtype"
     ),
     "stdlib": "stdlib_module",
     "bindings": (
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "deprecated_contract validate_interface validate_mapping_interface",
+    "interfaces": "deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

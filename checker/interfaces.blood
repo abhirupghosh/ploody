@@ -167,6 +167,39 @@ priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
     empty_suite(mut l)?
 }
 
+// The entire supplied module must prove a direct dict specialization.
+// Type variables are private, distinct and invariant; no overrides or aliases.
+fn validate_ordered_dict(src: str) fails { Unsupported } {
+    require(src.len() <= 65536)?
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0 && lines.len() == 4)?
+    let env = Interface {
+        symbols: Set.new<str>(), markers: Set.new<str>(), variance: Map.new<str, str>(),
+        classes: Map.new<str, Header>(), members: Map.new<str, str>()
+    }
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        require(l.indent == 0 && l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if i == 0 {
+            require(l.accept("from") && l.accept("typing") && l.accept("import") && l.accept("TypeVar"))?
+            let _ = env.markers.insert("TypeVar")
+        } else if i < 3 {
+            let name = l.name()?
+            require(name.starts_with("_") && !name.starts_with("__") && env.symbols.insert(name.clone()))?
+            env.assignment(name, mut l)?
+            require((env.variance.get(name) ?? "") == "invariant")?
+        } else {
+            require(l.accept("class") && l.accept("OrderedDict") && l.accept("(") && l.accept("dict"))?
+            let params = env.parameters(mut l)?
+            require(params.len() == 2 && l.accept(")") && l.accept(":"))?
+            empty_suite(mut l)?
+        }
+        require(l.peek().is_empty())?
+    }
+}
+
 fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
     if names.contains("TypeVar") {
         let exports = contract_module("typing", src,

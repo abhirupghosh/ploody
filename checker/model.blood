@@ -124,7 +124,7 @@ fn new_module() -> Module {
 fn special_map_head(key: str) -> str {
     if key == "@typing.Counter" { return "typing:Counter" }
     if key == "@typing.DefaultDict" { return "typing:defaultdict" }
-    if key == "@typing.OrderedDict" { return "typing:OrderedDict" }
+    if key == "@typing.OrderedDict" || key == "@collections.OrderedDict" { return "typing:OrderedDict" }
     if key == "@typing.ChainMap" { return "typing:ChainMap" }
     ""
 }
@@ -411,6 +411,13 @@ fn Module.protocol_member(m: Module, actual: str, expected: str, name: str) -> s
     ""
 }
 
+fn Module.mapping_view(m: Module, t: str) -> str {
+    if special_map(t) { return t.clone() }
+    let order = m.bases.get(t) ?? { return "" }
+    if order.len() == 3 && special_map(order[1]) { return order[1].clone() }
+    ""
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "@typing.NoReturn" || actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
@@ -509,6 +516,10 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     }
     if generator_type(expected) {
         return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
+    }
+    if special_map(expected) || expected.starts_with("Mapping[") || expected.starts_with("dict[") {
+        let view = m.mapping_view(actual)
+        if !view.is_empty() && view != actual { return m.subtype(view, expected, overload) }
     }
     // Mutable slots are invariant; only a read-only projection can widen them.
     if special_map(expected) || expected.starts_with("collections:deque[") { return actual == expected }

@@ -819,6 +819,17 @@ default dicts also require a matching builtin scalar factory. Empty
 construction, custom subclasses, specialized methods and arithmetic are
 outside this subset.
 
+A direct `from collections import OrderedDict` additionally requires a
+unique CLI dependency stub. The entire supported contract is a
+`from typing import TypeVar` import, two distinct private invariant
+type variables and an empty `class OrderedDict(dict[_K, _V]): ...`.
+Only this verified direct binding supports empty, single-level concrete
+subclasses for indexed reads, writes and calls. They retain their nominal
+identity while projecting to the parent, `dict` and read-only `Mapping`.
+A supplied collections module must also pass this check for the typing
+alias. This does not verify full typeshed collections, `_Alias()` or
+`typing_extensions.OrderedDict`.
+
 The built-in constraint on `typing.AnyStr` is supported separately. Fixed
 function parameters share one solution per call: text or bytes. Mixed
 text and bytes produce a type-variable error; a dynamic argument propagates

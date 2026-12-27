@@ -1075,7 +1075,58 @@ priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: 
     Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
 }
 
+priv fn invalid_string_index(mut c: Context, row: u64, col: u64, end_row: u64, actual: str) {
+    let bound = "SupportsIndex | None"
+    let expected = "SupportsIndex | slice[$bound, $bound, $bound]"
+    c.diagnostics.range_error(row, col, end_row, "Invalid index type \"$actual\" for \"str\"; expected type \"$expected\"", "index", true)
+}
+
+priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupported } {
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let types = ["None", "None", "None"]
+    let invalid = false
+    for i in 0..3 {
+        if l.peek() != ":" && l.peek() != "]" {
+            let part = expression(mut l, mut c, depth, "", true)?
+            require(!part.void_call && !c.module.is_dynamic(part.typ))?
+            // Nominal classes can implement __index__ outside our modeled builtins.
+            for arm in part.typ.split(" | ") {
+                require(" int bool str float bytes object None <error> ".contains(" $arm ") || container_type(arm))?
+            }
+            if i == 0 && l.accept("]") {
+                if !c.module.subtype(part.typ, "int") {
+                    invalid_string_index(mut c, part.row, part.col, part.end_row, part.typ)
+                }
+                return
+            }
+            types[i] = if part.typ == "<error>" { "Any" } else { part.typ.clone() }
+            if !c.module.subtype(part.typ, "int | None") {
+                invalid = true
+                c.diagnostics.range_error(part.row, part.col, part.end_row, "Slice index must be an integer, SupportsIndex or None", "misc", true)
+            }
+        }
+        if i > 0 && l.peek() == "]" { break }
+        require(i < 2 && l.accept(":"))?
+    }
+    let end_row = l.tokens[l.pos - 1].end_row
+    require(l.accept("]"))?
+    if invalid {
+        invalid_string_index(mut c, row, col, end_row, "slice[${types[0]}, ${types[1]}, ${types[2]}]")
+    }
+}
+
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let start = l.pos
+    let value = atom_value(mut l, mut c, depth, revealing)?
+    while value.typ == "str" && l.accept("[") {
+        string_subscript(mut l, mut c, depth + 1)?
+        value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
+    value
+}
+
+priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
         let text = string_value(mut l, mut c, revealing)?

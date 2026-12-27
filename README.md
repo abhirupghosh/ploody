@@ -45,6 +45,15 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## String reads
+
+String indexing and slicing return `str`, including chained reads like
+`s[1:][::-1]`. Indices accept integers (including booleans); each slice
+bound also accepts `None` or omission. The checker reports invalid scalar
+indices and bounds, but does not check runtime bounds or a zero step.
+Dynamic indices, user-defined `__index__`, multidimensional keys and writes
+remain unsupported.
+
 ## Simple f-strings
 
 Single- and triple-quoted f-strings produce `str`. Both quote styles,
@@ -154,7 +163,7 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary and
+comprehensions, literal unpacking, indexing other than string, bare dictionary and
 sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.

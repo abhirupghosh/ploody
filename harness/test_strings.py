@@ -38,6 +38,65 @@ class Strings(unittest.TestCase):
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_string_reads(self):
+        self.check('''def pick(s: str, n: int, end: int | None, flag: bool) -> str:
+    s[0]
+    s[1:end]
+    reveal_type(s[n])
+    reveal_type(s[-1])
+    reveal_type(s[flag])
+    reveal_type(s[::-1][:])
+    reveal_type(s[None:end:n])
+    reveal_type("abc"[1:])
+    return (s + "!")[n + 1:]
+
+reveal_type(pick("abc", 1, None, False)[0])
+''', ''.join(f'main.py:{line}:17: note: Revealed type is "str"\n' for line in range(4, 10))
+            + 'main.py:12:13: note: Revealed type is "str"\n')
+
+    def test_string_index_locations(self):
+        def index(site, actual):
+            return (f'main.py:{site}: error: Invalid index type "{actual}" for "str"; '
+                    'expected type "SupportsIndex | slice[SupportsIndex | None, '
+                    'SupportsIndex | None, SupportsIndex | None]"  [index]\n')
+
+        def bound(site):
+            return f'main.py:{site}: error: Slice index must be an integer, SupportsIndex or None  [misc]\n'
+
+        self.check('''def bad(s: str, key: str, n: int | None) -> int:
+    s[key]
+    s[None]
+    s[n]
+    reveal_type(s[1.5])
+    s[key:2]
+    s[:key]
+    s[1:2:key]
+    s[
+        1:
+        key:
+        3.0
+    ]
+    s[s[key]]
+    s[key:key:key]
+    return s[0]
+''', index("2:7", "str") + index("3:7", "None") + index("4:7", "int | None")
+            + 'main.py:5:17: note: Revealed type is "str"\n' + index("5:19", "float")
+            + bound("6:7") + index("6:7", "slice[str, int, None]")
+            + index("7:7", "slice[None, str, None]") + bound("7:8")
+            + index("8:7", "slice[int, int, str]") + bound("8:11")
+            + index("10:9", "slice[int, str, float]") + bound("11:9") + bound("12:9")
+            + index("14:7", "str") + bound("15:7") + index("15:7", "slice[str, str, str]")
+            + 'main.py:16:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_string_subscript_atomic_fallback(self):
+        prefix = 's = "hi"\nreveal_type(s[0])\n'
+        for tail, col in [("s[]", 7), ("s[1:2:3:4]", 12)]:
+            with self.subTest(tail=tail):
+                self.check(prefix + "x = " + tail, unsupported=True,
+                           site=f"3:{col}: unsupported expression")
+        self.check(prefix + "s[0, 1]", unsupported=True, oracle_code="index")
+        self.check(prefix + 's[0] = "x"', unsupported=True, oracle_code="index")
+
     def test_tomli_w_shapes(self):
         self.check(r'''
 escapes: dict[str, str] = {

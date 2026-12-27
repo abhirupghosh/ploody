@@ -88,7 +88,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let grouped = from && l.accept("(")
     let reserved = " list dict tuple IO Mapping Generator Final Any "
     let legacy = " List Dict Tuple Optional Union "
-    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex type_check_only "
+    let stub_forms = " TypeAlias ClassVar Generic NamedTuple NoReturn Self SupportsIndex type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
@@ -206,22 +206,22 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
     result
 }
 
-// Only accept defaults whose compatibility is known without evaluating expressions.
-fn literal_default(value: str, typ: str, stub: bool) -> bool {
-    if stub && value == "..." { return true }
-    if typ.contains(" | ") {
-        for arm in typ.split(" | ") {
-            if literal_default(value, arm, stub) { return true }
-        }
-        return false
+// Capture only literal evidence here. Imports and later classes are not bound yet.
+priv fn default_value(mut l: Line, mut p: Param, placeholder: bool) fails { Unsupported } {
+    if placeholder && l.accept("...") { return }
+    p.default_col = l.column()?
+    p.default_row = l.tokens[l.pos].row
+    let start = l.pos
+    if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
+    let token = l.peek()
+    if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
+        let _ = l.take()?
+        p.default_type = "float"
+        return
     }
-    if typ.starts_with("Literal[") { return typ == literal_type(value) }
-    if typ == "str" { return quoted(value) }
-    if typ == "bool" { return value == "True" || value == "False" }
-    if typ == "None" { return value == "None" }
-    if !digit(value.byte(0)) { return false }
-    if value.contains(".") { return typ == "float" }
-    (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
+    l.pos = start
+    let value = l.literal_value()?
+    p.default_type = if value == "None" { "None" } else { literal_type(value) }
 }
 
 priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
@@ -286,12 +286,12 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 comment_row = token.row
             }
             let has_default = l.accept("=")
+            let param = Param { name: arg, typ, comment_row, keyword_only, has_default }
             if has_default {
-                let value = if typ.contains("Literal[") && l.peek() != "..." { l.literal_value()? } else { l.take()? }
-                require(literal_default(value, typ, m.stub || variant))?
+                default_value(mut l, mut param, m.stub || variant)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
-            params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
+            params.push(move param)
             if l.accept(")") { break }
             require(l.accept(","))?
             if l.accept(")") { break }

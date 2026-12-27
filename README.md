@@ -695,7 +695,9 @@ check before body analysis. With `--explain-unsupported`, a local
 with the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
 reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
-base lists, parsing now stops at `decimal.pyi:73:46` in `Decimal.__new__`.
+base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default
+checks moves the parse stop to `decimal.pyi:80:17` in `Decimal.__bool__`, before
+signature checking. The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
@@ -834,7 +836,10 @@ Parameter names survive aliases and re-exports. For example, changing
 `def send(data: str, /, *, width: int = 4) -> None: pass` to use `thickness`
 instead of `width` makes `emit("x", width=2)` a `call-arg` error in the
 caller. The checker handles positional-only (`/`) and keyword-only (`*`)
-parameters, matching primitive literal defaults and stub ellipses. Variadic
+parameters and stub ellipses. Scalar literal defaults are checked once against
+resolved annotations, including stub `TypeAlias` declarations for scalar,
+nominal and Literal unions. Omission does not widen an explicit argument's
+type. Recursive aliases and arbitrary generic alias arms are unsupported. Variadic
 parameters, unpacking and computed defaults are unsupported. Diagnostics
 suggest up to three similar keyword names, preferring compatible types.
 Spelling comparison is limited to identifiers under 200 bytes. As in mypy,

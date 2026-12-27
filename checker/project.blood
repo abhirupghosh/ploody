@@ -129,14 +129,14 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
-    if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "disjoint_base") {
+    if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "TypeAlias" || edge.member == "disjoint_base") {
         p.require_intrinsic(target, true)?
         require(!edge.reexport && !m.public_names.contains(edge.alias))?
         require(!" list dict IO Any ".contains(" ${edge.alias} "))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias) && !edge.alias.starts_with("__"))?
-        if edge.member == "Self" {
+        if edge.member != "disjoint_base" {
             require(!m.aliases.contains(edge.alias))?
-            m.aliases.insert(edge.alias.clone(), "@typing.Self")
+            m.aliases.insert(edge.alias.clone(), "@typing.${edge.member}")
         } else {
             require((m.aliases.get(edge.alias) ?? "") == "@typing.disjoint_base")?
         }

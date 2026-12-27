@@ -529,6 +529,12 @@ parentheses. Plain runs reveal the combined decoded literal. A run with
 any supported f-string reveals `str` and checks every replacement field.
 Other escapes, prefixes apart from the simple f-strings above and physical
 joins inside short strings are unsupported.
+
+On a known `str`, `lower()`, `upper()`, `capitalize()`, `casefold()`,
+`swapcase()` and `title()` return `str`, including after calls and slices.
+They take no arguments. Same-named user methods keep their own signatures;
+binary strings are not covered by this rule.
+
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 

@@ -38,6 +38,49 @@ class Strings(unittest.TestCase):
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_case_chain(self):
+        self.check('''def fold(s: str) -> str:
+    reveal_type("MiX".lower())
+    reveal_type((s + "X").upper()[1:].casefold())
+    return s.title().swapcase().capitalize()
+''', 'main.py:2:17: note: Revealed type is "str"\n'
+            'main.py:3:17: note: Revealed type is "str"\n')
+        self.check('''def normalize(obj: object) -> str:
+    text = str(obj).lower()
+    return text
+''')
+
+    def test_case_arguments_and_result(self):
+        self.check('''def bad(s: str) -> int:
+    reveal_type(s.lower(1, 2).upper())
+    s.title(locale="de")
+    return s.casefold().swapcase(1)
+''', 'main.py:2:17: error: Too many arguments for "lower" of "str"  [call-arg]\n'
+            'main.py:2:17: note: Revealed type is "str"\n'
+            'main.py:3:5: error: Unexpected keyword argument "locale" for "title" of "str"  [call-arg]\n'
+            'main.py:4:12: error: Too many arguments for "swapcase" of "str"  [call-arg]\n'
+            'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_case_receiver(self):
+        self.check('''class Label:
+    def lower(self, count: int) -> int: return count
+def f(label: Label) -> int:
+    reveal_type(label.lower(1))
+    return label.lower("bad")
+''', 'main.py:4:17: note: Revealed type is "int"\n'
+            'main.py:5:24: error: Argument 1 to "lower" of "Label" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.check('def f(b: bytes) -> bytes: return b.lower()\n', unsupported=True)
+        self.check('def f(n: int) -> str: return n.lower()\n',
+                   unsupported=True, oracle_code="attr-defined")
+
+    def test_case_atomic_refusal(self):
+        prefix = 's = "X"\nreveal_type(s.lower())\nx: int = s.upper()\n'
+        expected = ('main.py:2:13: note: Revealed type is "str"\n'
+                    'main.py:3:10: error: Incompatible types in assignment '
+                    '(expression has type "str", variable has type "int")  [assignment]\n')
+        self.check(prefix, expected)
+        self.check(prefix + 's.casefold().strip()\n', expected, unsupported=True)
+
     def test_string_reads(self):
         self.check('''def pick(s: str, n: int, end: int | None, flag: bool) -> str:
     s[0]

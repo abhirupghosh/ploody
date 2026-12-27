@@ -746,6 +746,11 @@ construction accepts typed lists, scalar set views, deques and list
 literals, or no arguments with an element context. Set literals, algebra
 and other mutation methods remain unsupported.
 
+`typing.Text` is an alias of `str`, not `bytes` or a separate class.
+Explicit stub re-exports retain the verified alias, including in caller
+annotations and the supported `str` constructor forms. A same-named
+user class remains nominal.
+
 `typing.ForwardRef` is a nominal value type through direct and qualified
 imports, aliases and explicit stub re-exports. Its constructor checks one
 `str` argument (positional or `arg=`) without parsing or evaluating the
@@ -1170,7 +1175,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.Text` import (54:10). The datetime caller is still unsupported.
+at the `typing.Type` import (57:10). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

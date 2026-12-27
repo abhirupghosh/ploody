@@ -435,6 +435,91 @@ main.py:7:17: note: Revealed type is "collections.Counter[str]"
         self.write("interfaces/typing.pyi", "class Any: ...")
         self.check(prefix, unsupported=True)
 
+    def test_text_alias_callers(self):
+        self.write("interfaces/kinds.pyi", "from typing import Text as Text\n")
+        self.write("interfaces/api.pyi", """from kinds import Text as Text
+import typing as t
+def echo(x: Text) -> t.Text: ...
+def raw(x: bytes) -> bytes: ...
+def many(x: list[Text]) -> list[str]: ...
+""")
+        self.check("""from typing import Text
+from api import Text as Label, echo, many
+import typing as t
+def check(x: str, y: Text, z: t.Text) -> str:
+    plain: str = y
+    name: Label = plain
+    pair: tuple[Text, Label] = (z, x)
+    names: list[Text] = many([x, name])
+    return echo(name)
+""")
+        self.check("""import typing as t
+from typing import Text as Name
+from api import Text as Label, echo, raw, many
+import kinds
+def check(x: Name, y: t.Text, z: kinds.Text, data: bytes) -> Label:
+    reveal_type(echo(x))
+    reveal_type(many([z]))
+    reveal_type(Label(42))
+    echo(data)
+    raw(y)
+    a: Name = data
+    b: bytes = echo(z)
+    return data
+""", """main.py:6:17: note: Revealed type is "str"
+main.py:7:17: note: Revealed type is "list[str]"
+main.py:8:17: note: Revealed type is "str"
+main.py:9:10: error: Argument 1 to "echo" has incompatible type "bytes"; expected "str"  [arg-type]
+main.py:10:9: error: Argument 1 to "raw" has incompatible type "str"; expected "bytes"  [arg-type]
+main.py:11:15: error: Incompatible types in assignment (expression has type "bytes", variable has type "str")  [assignment]
+main.py:12:16: error: Incompatible types in assignment (expression has type "str", variable has type "bytes")  [assignment]
+main.py:13:12: error: Incompatible return value type (got "bytes", expected "str")  [return-value]
+""")
+        self.check("""from typing import Text as T, FrozenSet
+import typing as t
+def check(x: FrozenSet[T], d: dict[t.Text, str], p: tuple[T, ...]) -> frozenset[str]:
+    a: dict[str, str] = d
+    b: tuple[str, ...] = p
+    return x
+""")
+        self.write("interfaces/kinds.pyi", "class Text: ...\n")
+        self.check('from api import echo\necho("word")\n',
+                   'main.py:2:6: error: Argument 1 to "echo" has incompatible type "str"; expected "Text"  [arg-type]\n')
+
+    def test_text_alias_scope(self):
+        prefix = "from typing import Text as T\nreveal_type(1)\n"
+        for body, code in (
+            ("def f(T: int) -> None:\n    x: T", "valid-type"),
+            ("def f(T: int) -> None: T(1)", "operator"),
+            ("class C:\n    T: int\n    x: T", "valid-type"),
+            ("class T: pass", "no-redef"),
+            ("x: T[int]", "type-arg"),
+        ):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", unsupported=True, oracle_code=code)
+        self.check("import typing as t\nt = 1\nx: t.Text\n", unsupported=True)
+        self.write("interfaces/kinds.pyi", "from typing import Text\n")
+        self.check("from kinds import Text\n",
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Text"  [attr-defined]\n')
+
+    def test_text_alias_dependencies(self):
+        source = "reveal_type(1)\nfrom kinds import Text as T\nx: T = 'ok'\n"
+        export = "from typing import Text as Text\n"
+        for change in ("Text = bytes", "class Text: ...", "from typing import Unknown"):
+            with self.subTest(change=change):
+                self.write("interfaces/kinds.pyi", export + change + "\n")
+                self.check(source, unsupported=True)
+        self.write("interfaces/kinds.pyi", export)
+        for path, body in (("src/typing.py", "Text = bytes"),
+                           ("interfaces/typing.pyi", "class Text: ..."),
+                           ("site/builtins.pyi", "class str: ...")):
+            with self.subTest(path=path):
+                self.write(path, body + "\n")
+                self.check(source, unsupported=True)
+                self.check("import typing as t\nx: t.Text\n", unsupported=True)
+                (self.cwd / path).unlink()
+        self.check("from typing_extensions import Text\nx: Text\n", unsupported=True)
+
     def test_frozen_set_callers(self):
         self.write("interfaces/kind.pyi", """from typing import FrozenSet as FrozenSet, Set as Set
 """)
@@ -4959,7 +5044,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:54:10: unsupported typing import\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:57:10: unsupported typing import\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

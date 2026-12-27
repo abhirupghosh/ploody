@@ -1,9 +1,14 @@
 # ploody
 
+**28/46 basic mypy cases and 11 selected module cases match exactly.
+0/16 Python files supported in
+[PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
+These are specific workloads, not estimates of general Python coverage.
+
 ploody is an **experimental Python type checker** written in
 [Blood](https://github.com/anomalyco/blood). It reads Python source without
 running it. Try it on small examples; keep mypy as your authority. Even a
-supported result can be wrong. It follows some [local imports](#local-imports),
+supported result can be wrong. It follows some [imports](#import-roots),
 but does not check arbitrary Python projects.
 
 ## Try a Linux archive
@@ -69,7 +74,9 @@ done
 | [demo.py](examples/demo.py) | `SUPPORTED` | 1 | Type errors; read stdout |
 | [unsupported.py](examples/unsupported.py) | `UNSUPPORTED` | 3 | No result; check with mypy |
 
-The last example uses `list[int]` and indexing, outside the subset. An unreadable
+The last example fails on `items[0]`, not its `list[int]` annotation.
+Try `"$checker" --cli --explain-unsupported examples/unsupported.py`
+to see where checking stopped. An unreadable
 file, unknown option or conflicting module paths can also give exit 3. Check your invocation
 before reporting missing support. There is no syntax-error reporting mode.
 
@@ -91,10 +98,10 @@ of partial diagnostics. Don't count it as clean or as a type error.
 
 Run these independently from the source checkout root after `make demo` (not from the archive):
 
-| Command | Additional requirements | What a successful run confirms |
+| Command | Additional requirements | What to expect |
 | --- | --- | --- |
 | `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 28/46 exact matches and six separate controls |
-| `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): mypy errors go 5 → 1 → 5; ploody supports 0/16 files in every state |
+| `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): **expected nonzero exit** on the parent probe (1/16 vs frozen 0/16); see [why it stops](CONTRIBUTING.md#replay-a-real-change) |
 
 These are **development examples, not blind tests** or estimates of Python
 coverage. The 46 cases come from one basic mypy test file. Of 18 misses,
@@ -105,8 +112,9 @@ case earns a point.
 `make test` also replays [11 selected module cases](harness/modules.json) and
 [10 supplemental inference and reveal cases](harness/reveals.json). These are
 separate regression checks, not scores for entire upstream suites.
-The challenge passes when it reproduces the [recorded unsupported
-results](evidence/raw.json), not when ploody matches mypy.
+The packaging challenge is a comparison with the [frozen pilot](evidence/raw.json),
+not a passing test for this revision. Only the initializer is supported
+in isolation; the package as a whole still returns `UNSUPPORTED`.
 
 For a broader view, see the [8,022-node fixture inventory](harness/suite/README.md).
 It lists unsupported, unadapted and skipped cases alongside matches. Those
@@ -135,6 +143,26 @@ SHA-256 sidecar to `dist/`; neither publishes anything.
 For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
 Clang 18.1.3); system linker, libc and compression tool changes can affect
 the digest. Run `make test` separately before handing off a new revision.
+
+## Packaging reference: 5 → 1 → 5
+
+The following table is historical. **`make challenge` stops on the first difference**
+and does not reach patch or revert on this checker. Run it with [uv](https://docs.astral.sh/uv/) and network
+access. It downloads two checksum-pinned packaging snapshots into a temporary
+directory, applies the real changes to metadata, tags and version, then reverts.
+The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
+
+| State | mypy errors | ploody files supported |
+| --- | ---: | ---: |
+| Parent | 5 | 0/16 |
+| Patch | 1 | 0/16 |
+| Revert | 5 | 0/16 |
+
+The command verifies today's baseline, **not parity**. Both revisions exit 1
+in mypy. The four disappearing errors are in metadata; the missing
+`_manylinux` import remains. See [diagnostics](evidence/raw.json) and
+[replay notes](evidence/Replay.md). Daemon timings compare mypy with dmypy,
+not ploody.
 
 ## Checker options
 

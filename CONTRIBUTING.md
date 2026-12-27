@@ -69,13 +69,23 @@ Never rank tools on timings for work they didn't both perform.
 
 With [uv](https://docs.astral.sh/uv/) and network access, run `make challenge`.
 It fetches two checksum-pinned packaging snapshots into a temporary directory
-and checks parent, patch and revert. Expect these final lines:
+and compares the probes with the frozen pilot. **Expect a nonzero exit**
+on this revision. Look for:
 
 ```text
-parent: mypy 5 errors; ploody 0/16 files
-patch: mypy 1 errors; ploody 0/16 files
-revert: mypy 5 errors; ploody 0/16 files
+parent: mypy 5 errors; ploody 1/16 files
+parent: ploody differs from pilot; review probes:
 ```
+
+The second line continues with the actual probes. The initializer now returns
+`SUPPORTED` with exit 0, while the other 15 files and the combined invocation
+return `UNSUPPORTED` with exit 3. This is a baseline difference, not a
+successful replay. A download failure, changed mypy diagnostics or a different
+probe mismatch needs separate investigation.
+
+The command stops before patch and revert. To inspect the **recorded** parent
+and patch diagnostics, see [the raw pilot](evidence/raw.json). Its reference
+sequence was 5 → 1 → 5 errors across parent, patch and revert.
 
 The reference is mypy 1.20.2 with Python 3.12 defaults, not project settings.
 Four errors disappear in metadata; the missing `_manylinux` import remains.

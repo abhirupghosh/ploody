@@ -685,7 +685,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             if v.operand_self { v.params[1].typ = receiver.clone() }
             if v.returns_self { v.result = receiver.clone() }
         }
-        return overloaded_call(mut c, sig.variants, name, op == "-", args, offset, row, col, end_row)?
+        return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
     let slots = sig.slots(offset, named)

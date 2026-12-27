@@ -889,7 +889,7 @@ instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
 The checker also recognizes imports of `NamedTuple` and `SupportsIndex`
 but does not implement their uses. Stub `NoReturn` results are supported
-only for subtraction overloads. These bindings are not substitutes for
+only for subtraction and division overloads. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
 
@@ -1052,12 +1052,13 @@ check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
 
-Stub `__sub__` and `__rsub__` can have ordered overloads. The first
+Stub `__sub__`, `__floordiv__`, `__truediv__` and their reflected methods
+can have ordered overloads. The first
 matching variant of the selected method supplies the result. Both operand
 and result `Self` bind to the actual receiver, including through inheritance.
 A `NoReturn` result displays as `Never` and is compatible with any return
 or assignment target. An explicit call returning `Never` ends straight-line
-flow (later statements in that scope are unsupported); an infix subtraction
+flow (later statements in that scope are unsupported); an infix operation
 does not. Overloaded overrides and unsafe reflected overlaps remain unsupported.
 
 Stub `__pow__` and `__rpow__` take one required positional operand and
@@ -1079,11 +1080,11 @@ one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. Separate isolated probes
-use five date factories and the three `date.__sub__` variants. With the
-unmodified mypy 1.20.2 stdlib root, parsing passes those declarations
-but stops at overloaded `timedelta.__floordiv__` in `datetime.pyi` (228:21),
-before resolving imports or checking signatures. The datetime caller is
-still unsupported.
+use five date factories, three `date.__sub__` variants and four
+`timedelta` division variants. With the unmodified mypy 1.20.2 stdlib
+root, parsing passes those declarations but stops at the stacked
+`@deprecated` on `datetime.utcfromtimestamp` (285:5), before resolving
+imports or checking signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

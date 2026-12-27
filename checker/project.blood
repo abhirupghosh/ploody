@@ -465,6 +465,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc { p.require_intrinsic("abc")? }
+    if m.typing_names.contains("Deque") {
+        p.require_intrinsic("collections")?
+        p.require_intrinsic("builtins")?
+    }
     if m.uses_builtin_conversion || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
         m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }

@@ -735,6 +735,12 @@ unknown buffer types and dynamic write arguments are unsupported.
 re-exports retain the same covariant type. Calls, returns, iteration and
 `len` are checked; set literals, set operators and methods are unsupported.
 
+`typing.Deque[T]` retains its invariant `collections.deque[T]` identity
+through aliases, qualified imports and explicit stub re-exports. It is not
+a `list[T]`. Calls, assignments, returns, iteration and `len` support one
+builtin scalar element type (including `object`); construction, indexing,
+methods and replacement `collections` interfaces are unsupported.
+
 A stub can explicitly re-export supported typing names, for example
 `from typing import Any as Any, Mapping as Mapping`. An unaliased stub
 import is private. Same-name imports through another stub keep their
@@ -1130,7 +1136,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.Deque` import (45:11). The datetime caller is still unsupported.
+at the `typing.ForwardRef` import (47:16). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

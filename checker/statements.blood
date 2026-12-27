@@ -146,7 +146,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         }
         return
     }
-    let element = abstract_set_item(typ)
+    let element = scalar_iterable_item(typ)
     if !element.is_empty() {
         annotation_binding(c, element, owner, row)?
         return

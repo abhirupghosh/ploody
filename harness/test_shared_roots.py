@@ -1371,6 +1371,24 @@ class Peer:
             self.write(self.lib / "typing_extensions.pyi", f"from typing import _Alias\nOrderedDict = {rhs}\n")
             self.check(None)
 
+    def test_independent_builtin_operators(self):
+        src = "import sys\n" + LIBRARY["builtins.pyi"]
+        branch = "if sys.version_info >= (3, 13):\n    from missing import Future\n"
+        for reverse in (False, True):
+            self.write(self.lib / "builtins.pyi", src + branch)
+            self.check(reverse=reverse)
+            for changed in (
+                src.replace("class str: ...", "if sys.version_info >= (3, 12):\n    class str: ..."),
+                src.replace('V = TypeVar("V")', 'if sys.version_info >= (3, 12):\n    V = TypeVar("V")'),
+                src.replace("__ge__", "__gt__"),
+                src.replace("def __eq__", "if sys.version_info >= (3, 12):\n        def __eq__"),
+                src.replace("def __eq__(self, other: object) -> bool", "def __eq__(self, other: object) -> int"),
+                src + branch.replace("13", "12").replace("from missing import Future", "unrelated: int"),
+                src + "tuple: int\n",
+            ):
+                self.write(self.lib / "builtins.pyi", changed + branch)
+                self.check(None, reverse=reverse)
+
     def test_both_directions(self):
         for reverse in (False, True):
             self.check(reverse=reverse)
@@ -1476,6 +1494,11 @@ else:
         self.write(path, system.replace("_Record", "_version_info"))
         self.check(reverse=True)
         builtins = LIBRARY["builtins.pyi"]
+        guarded = "import sys\n" + builtins + "if sys.version_info >= (3, 13):\n    from missing import Future\n"
+        self.write(self.lib / "builtins.pyi", guarded)
+        self.check()
+        self.write(self.lib / "builtins.pyi", guarded.replace("3, 13", "3, 12"))
+        self.check(None)
         relay = "from typing import Generic as Generic\n"
         self.write(self.lib / "builtins.pyi", builtins.replace(
             "from typing import TypeVar, Generic,", "from relay import Generic\nfrom typing import TypeVar,"))

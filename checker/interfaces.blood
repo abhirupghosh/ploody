@@ -1312,6 +1312,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    fixed: Map<str, str> = Map.new<str, str>(), shadows: Set<str> = Set.new<str>(),
     platform_dependent: bool = false, cyclic_forward: bool = false,
     decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
@@ -1635,6 +1636,188 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
     }
 }
 
+// These are prerequisites, not exports. Only unconditional declarations may
+// establish the operators needed to select a suite. The ordinary root pass
+// still has to check every selected declaration, including these classes.
+struct Foundation {
+    lines: Vec<Line>, slots: Map<str, u64> = Map.new<str, u64>(),
+    ignored: Set<u64> = Set.new<u64>()
+}
+
+priv fn foundation(unit: RootUnit) -> Foundation fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let result = Foundation { lines: contract_lines(unit.source, mut d)? }
+    require(!d.has_errors)?
+    for row in d.ignores.keys_view() { let _ = result.ignored.insert(row) }
+    for i in 0..result.lines.len() {
+        let l = result.lines[i]
+        if l.indent != 0 || !unit.selected.contains(l.row) { continue }
+        let key = if l.peek() == "class" || l.peek() == "def" { l.tokens[1].value.clone() } else { l.peek() }
+        // A group of overloads is not a single unconditional declaration.
+        result.slots.insert(key.clone(), if result.slots.contains(key) { result.lines.len() } else { i })
+    }
+    result
+}
+
+priv fn Foundation.declaration(f: Foundation, name: str, decorator: str = "") -> u64 fails { Unsupported } {
+    let i = f.slots.get(name) ?? { fail Unsupported {} }
+    require(i < f.lines.len() && !f.ignored.contains(f.lines[i].row))?
+    let start = i
+    if !decorator.is_empty() {
+        require(i > 0 && f.lines[i - 1].indent == 0 && matches_line(f.lines[i - 1], "@ $decorator"))?
+        start = i - 1
+        require(!f.ignored.contains(f.lines[start].row))?
+    }
+    require(start == 0 || f.lines[start - 1].indent != 0 || f.lines[start - 1].peek() != "@")?
+    i
+}
+
+priv fn Foundation.expect(f: Foundation, name: str, pattern: str, decorator: str = "") -> u64 fails { Unsupported } {
+    let i = f.declaration(name, decorator)?
+    require(matches_line(f.lines[i], pattern))?
+    i
+}
+
+priv fn Foundation.variable(f: Foundation, name: str, factory: str, options: str) fails { Unsupported } {
+    let l = f.lines[f.declaration(name)?]
+    require(l.tokens.len() > 4 && quoted(l.tokens[4].value) && l.tokens[4].decoded == name)?
+    require(matches_line(l, "$name = $factory ( ${l.tokens[4].value}$options )"))?
+}
+
+priv fn Foundation.identity(f: Foundation, name: str, factory: str, options: str) fails { Unsupported } {
+    let l = f.lines[f.declaration(name)?]
+    require(l.tokens.len() > 5)?
+    let arg = l.tokens[3].value
+    let variable = l.tokens[5].value
+    require(identifier(arg) && identifier(variable) && matches_line(l, "def $name ( $arg : $variable ) -> $variable : ..."))?
+    f.variable(variable, factory, options)?
+}
+
+// Check the whole scope for competing bindings, even inside a nested guard.
+// A method under a guard cannot be used, even if the target would select it.
+priv fn Foundation.methods(f: Foundation, start: u64, mut required: Map<str, str>, variable: str = "") fails { Unsupported } {
+    require(start + 1 < f.lines.len())?
+    let indent = f.lines[start + 1].indent
+    for i in (start + 1)..f.lines.len() {
+        let l = f.lines[i].clone()
+        if l.indent == 0 { break }
+        require(l.indent >= indent && l.peek() != "import" && l.peek() != "from")?
+        let _ = l.accept("async")
+        let method = l.accept("def")
+        if !method { let _ = l.accept("class") }
+        let name = l.peek()
+        require(!" int str tuple bool object property Callable Any ".contains(" $name ") && name != variable)?
+        if required.lookup(name) is .Some(signature) {
+            require(method && !signature.is_empty() && l.indent == indent && !f.ignored.contains(l.row))?
+            for token in l.tokens { require(token.annotation.is_empty())? }
+            require(l.tokens[0].value == "def" && l.annotation.is_empty())?
+            let getter = name == "__name__" || name == "__covariant__" || name == "__contravariant__"
+            if getter {
+                require(i > start + 1 && matches_line(f.lines[i - 1], "@ property") && !f.ignored.contains(f.lines[i - 1].row))?
+                require(f.lines[i - 1].indent == indent && f.lines[i - 2].peek() != "@")?
+            } else { require(f.lines[i - 1].peek() != "@")? }
+            require(l.accept(name) && l.accept("(") && l.accept("self") && (getter || l.accept(",")))?
+            if !getter && name != "__init__" {
+                let arg = l.name()?
+                require(arg != "self" && arg != "__debug__" && l.accept(":"))?
+            }
+            for token in signature.split(" ") { require(l.accept(token))? }
+            require(l.peek().is_empty())?
+            required.insert(name, "")
+        }
+    }
+    for name in required.keys_view() { require((required.get(name) ?? "").is_empty())? }
+}
+
+priv fn Foundation.ordering(f: Foundation, start: u64, operand: str, variable: str = "") fails { Unsupported } {
+    let methods = Map.new<str, str>()
+    for name in ["__lt__", "__le__", "__gt__", "__ge__"] {
+        methods.insert(name.clone(), "$operand , / ) -> bool : ...")
+    }
+    methods.insert("__eq__", "object , / ) -> bool : ...")
+    f.methods(start, mut methods, variable)?
+}
+
+priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
+    let unit = units.get("builtins") ?? { fail Unsupported {} }
+    let b = foundation(unit)?
+    let tuple = b.slots.get("tuple") ?? { fail Unsupported {} }
+    require(tuple < b.lines.len())?
+    let head = b.lines[tuple]
+    require(head.tokens.len() > 5)?
+    let slot = head.tokens[5].value
+    require(identifier(slot) && (unit.fixed.get("TypeVar") ?? "") == "typing:TypeVar")?
+    if matches_line(head, "class tuple ( Generic [ $slot ] ) :") {
+        // The reduced contract below checks every method and marker. Bind
+        // its bases independently of any version-selected definitions.
+        let _ = b.declaration("tuple")?
+        require((unit.fixed.get("Generic") ?? "") == "typing:Generic")?
+        b.variable(slot, "TypeVar", "")?
+        let equality = Map.new<str, str>()
+        equality.insert("__eq__", "object ) -> bool : ...")
+        b.methods(b.expect("object", "class object :")?, mut equality)?
+        let _ = b.expect("int", "class int :")?
+        if unit.shadows.contains("property") {
+            let init = Map.new<str, str>()
+            init.insert("__init__", "fget : Callable [ ... , Any ] ) -> None : ...")
+            b.methods(b.expect("property", "class property :")?, mut init)?
+            for name in ["Any", "Callable"] { require((unit.fixed.get(name) ?? "") == "typing:$name")? }
+        }
+        let operators = Map.new<str, str>()
+        for op in ["__lt__", "__le__", "__gt__", "__ge__"] {
+            operators.insert(op.clone(), "object ) -> bool : ...")
+        }
+        b.methods(tuple, mut operators, slot)?
+        let _ = b.expect("bool", "class bool ( int ) : ...")?
+        let _ = b.expect("str", "class str : ...")?
+        return
+    }
+    for name in ["Sequence", "Any", "Callable", "final"] {
+        require((unit.fixed.get(name) ?? "") == "typing:$name")?
+    }
+    require((unit.fixed.get("disjoint_base") ?? "") == "typing_extensions:disjoint_base")?
+    let provider = units.get("typing") ?? { fail Unsupported {} }
+    let ext = units.get("typing_extensions") ?? { fail Unsupported {} }
+    require(provider.shadows.is_empty() && ext.shadows.is_empty())?
+    let typing = foundation(provider)?
+    let decorators = foundation(ext)?
+    let marker = decorators.lines[decorators.declaration("disjoint_base")?]
+    require(marker.tokens.len() > 5)?
+    let bound = decorators.lines[decorators.declaration(marker.tokens[5].value)?]
+    require(bound.tokens.len() > 2)?
+    let factory = bound.tokens[2].value
+    require((ext.fixed.get(factory) ?? "") == "typing:TypeVar")?
+    decorators.identity("disjoint_base", factory, " , bound = type [ object ]")?
+    typing.identity("final", "TypeVar", "")?
+    let fields = Map.new<str, str>()
+    fields.insert("__name__", ") -> str : ...")
+    fields.insert("__covariant__", ") -> bool : ...")
+    fields.insert("__contravariant__", ") -> bool : ...")
+    typing.methods(typing.expect("TypeVar", "class TypeVar :", "final")?, mut fields)?
+    let _ = typing.expect("Any", "class Any : ...")?
+    let _ = typing.expect("_SpecialForm", "class _SpecialForm ( _Final ) :", "final")?
+    let _ = typing.expect("Callable", "Callable : _SpecialForm")?
+    let sequence = typing.lines[typing.declaration("Sequence")?]
+    require(sequence.tokens.len() > 5)?
+    let item = sequence.tokens[5].value
+    require(matches_line(sequence, "class Sequence ( Reversible [ $item ] , Collection [ $item ] ) :"))?
+    typing.variable(item, "TypeVar", " , covariant = True")?
+    let _ = typing.expect("Reversible", "class Reversible ( Iterable [ $item ] , Protocol [ $item ] ) :", "runtime_checkable")?
+    let _ = typing.expect("Collection", "class Collection ( Iterable [ $item ] , Container [ $item ] , Protocol [ $item ] ) :", "runtime_checkable")?
+    let _ = b.expect("object", "class object :", "disjoint_base")?
+    let _ = b.expect("type", "class type :", "disjoint_base")?
+    let _ = b.expect("bool", "class bool ( int ) :", "final")?
+    b.ordering(b.expect("int", "class int :", "disjoint_base")?, "int")?
+    b.ordering(b.expect("str", "class str ( Sequence [ str ] ) :", "disjoint_base")?, "str")?
+    let _ = b.declaration("tuple", "disjoint_base")?
+    require(matches_line(head, "class tuple ( Sequence [ $slot ] ) :"))?
+    b.variable(slot, "TypeVar", " , covariant = True")?
+    b.ordering(tuple, "tuple [ $slot , ... ]", slot)?
+    let init = Map.new<str, str>()
+    init.insert("__init__", "fget : Callable [ [ Any ] , Any ] | None = None , fset : Callable [ [ Any , Any ] , None ] | None = None , fdel : Callable [ [ Any ] , None ] | None = None , doc : str | None = None , ) -> None : ...")
+    b.methods(b.expect("property", "class property :", "disjoint_base")?, mut init)?
+}
+
 // The builtins root requires each primitive and container below. Imported
 // constructors must also resolve to the right provider, not just a spelling.
 priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { Unsupported } {
@@ -1809,7 +1992,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
             if !pair {
                 // The later root contracts prove tuple's generic base, scalar
                 // types and operators. Don't let the record select its own proof.
-                for id in ["builtins", "typing", "_typeshed"] {
+                for id in ["typing", "_typeshed"] {
                     if !descriptors && id == "_typeshed" { continue }
                     let peer = units.get(id) ?? { fail Unsupported {} }
                     if !peer.guards.is_empty() {
@@ -1869,6 +2052,9 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let proved = Target { equality_only: true }
     let descriptors = false
     if units.lookup("sys") is .Some(system) {
+        try { version_builtins(units)? } catch {
+            _ => fail Unsupported { reason: "unproven unconditional builtin version operators" }
+        }
         try { proved = guard_target(system, target, units, mut descriptors)? } catch {
             e => fail e.context("unsupported sys declaration contract")
         }

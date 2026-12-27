@@ -193,6 +193,59 @@ def unrelated() -> Unknown: ...
                 self.assertEqual(self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--no-incremental",
                                                "--cache-dir=/dev/null", "client.py"), (0, "", ""))
 
+    @unittest.skipUnless(COMPARE, "needs pinned mypy typeshed")
+    def test_unconditional_builtin_contract(self):
+        import mypy
+        self.assertEqual(version("mypy"), "1.20.2")
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        (self.cwd / "client.py").write_text("import sys\n")
+
+        def probe(root, expected):
+            for paths in permutations(("client.py", "early.py")):
+                self.assertEqual(self.native(*paths, roots=(root,), platform="linux"), REFUSAL)
+                code, out, err = self.native(*paths, roots=(root,), platform="linux", query="builtins:tuple")
+                self.assertEqual((code, out), (3, ""))
+                self.assertIn(expected, err)
+                self.assertIn("builtins:tuple -> builtins:tuple", err)
+
+        # Independent operators do not establish the guarded typing provider.
+        next_failure = "guarded typing cannot establish sys.version_info"
+        probe(stdlib, next_failure)
+        root = shutil.copytree(stdlib, self.cwd / "copy")
+        operators = root / "builtins.pyi"
+        source = operators.read_text()
+        operators.write_text(source.replace("_T_co", "_Renamed").replace("value: tuple[", "item: tuple["))
+        probe(root, next_failure)
+        operators.write_text(source)
+        for module, old, new in (
+            ("builtins", "class bool(int):", "class bool(str):"),
+            ("builtins", "class tuple(Sequence[_T_co]):", "class tuple(Sequence[int]):"),
+            ("builtins", 'TypeVar("_T_co", covariant=True)', 'TypeVar("_T_co", covariant=False)'),
+            ("builtins", "__le__(self, value: tuple[_T_co, ...], /) -> bool",
+             "__le__(self, value: tuple[_T_co, ...], /) -> int"),
+            ("builtins", "def __gt__(self, value: int, /)", "def __gt__(self, value: str, /)"),
+            ("builtins", "def __lt__(self, value: str, /)",
+             "if sys.version_info >= (3, 12):\n        def __lt__(self, value: str, /)"),
+            ("builtins", "fget: Callable[[Any], Any] | None = None", "fget: int = 0"),
+            ("typing", "class Sequence(Reversible[_T_co],", "class Sequence(Reversible[int],"),
+            ("typing", "def __covariant__(self) -> bool", "def __covariant__(self) -> int"),
+            ("typing_extensions", "def disjoint_base(cls: _TC) -> _TC", "def disjoint_base(cls: _TC) -> Any"),
+            ("typing", "class Any: ...", "class Any: ...\nbool: int"),
+            ("_collections_abc", "    Callable as Callable,", ""),
+        ):
+            with self.subTest(module=module, mutation=old):
+                path = root / f"{module}.pyi"
+                original = path.read_text()
+                self.assertIn(old, original)
+                changed = original.replace(old, new, 1)
+                if module == "_collections_abc":
+                    changed += "\nif sys.version_info >= (3, 12):\n    from typing import Callable as Callable\n"
+                path.write_text(changed)
+                try:
+                    probe(root, "unproven unconditional builtin version operators")
+                finally:
+                    path.write_text(original)
+
     @unittest.skipUnless(COMPARE and WRITER, "requires pinned Tomli-W checkout and mypy")
     def test_writer(self):
         import mypy
@@ -233,7 +286,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
+            self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -246,9 +299,9 @@ def unrelated() -> Unknown: ...
         self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
         # Changing just the release getter breaks the local shape again,
-        # before the independent builtins proof can even start.
+        # before the guarded typing check.
         system.write_text(original.replace("def releaselevel(self) -> _ReleaseLevel:",
-                                                     "def releaselevel(self) -> str:"))
+                                           "def releaselevel(self) -> str:"))
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
@@ -338,7 +391,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
+        self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -350,7 +403,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
+                self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

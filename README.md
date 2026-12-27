@@ -969,7 +969,7 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
-guarded builtins cannot independently establish `sys.version_info`. The private
+guarded typing cannot independently establish `sys.version_info`. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -993,6 +993,18 @@ of the typing forms and view providers. It does not export the private
 class as a factory. The wheel-body probe uses the intact class in reduced
 surroundings, not the complete library. Run it with
 `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_shared_roots.py -k mapping_fallback`.
+
+Before using a supplied sys version guard, the shared-root pass checks
+unconditional builtin declarations. It follows imports to local declarations
+(including explicit exports through a star) without letting a selected
+branch establish its own prerequisites. The reduced generic tuple and
+typeshed's covariant sequence tuple have different comparison contracts.
+For the latter, the check also covers scalar comparisons, property
+construction, and the supporting type variable and decorator signatures.
+This is a prerequisite, not a validated builtins module. The ordinary
+selected-declaration and import checks still gate publication. With
+`VERIFY_MYPY=1`, the interface graph tests distinguish this check from
+the subsequent sys refusal on the intact wheel and on mutated copies.
 
 For supplied shared roots, the checker validates the same callable-bounded
 type variable on both sides of `overload`, `no_type_check` and `override`.
@@ -1429,7 +1441,7 @@ form in the target provider, a selected import path back to that provider
 is unsupported: a canonical identity alone does not guarantee that the
 re-export is available during bootstrap. The bundled
 `platform: LiteralString` (row 48) has a canonical import candidate, but
-guarded builtins cannot independently prove the version record.
+guarded typing cannot independently prove the version record.
 
 In addition to `version_info: tuple[int, int]`, a reduced provider can
 annotate `version_info` with an earlier unconditional private class. The
@@ -1437,7 +1449,7 @@ simple form has only one base, `tuple[int, int, int, str, int]`, with exactly th
 uninitialized fields `major`, `minor`, `micro`, `releaselevel`, `serial`
 in slot order and with matching types. The supplied builtins and typing
 contracts must prove the scalar types, generic tuple and comparisons;
-for this form neither root nor a forwarder exporting Generic or TypeVar
+for this form neither typing nor a forwarder exporting Generic or TypeVar
 may use target guards. Shared version guards decline `!=` because the
 reduced contracts lack `__ne__`. This proves guard selection only, not
 field access or construction.
@@ -1449,7 +1461,7 @@ literals. Five unconditional property getters must agree with the slots;
 the 3.10 guard may supply only matching `__match_args__`. The mixin's
 covariance, count fields and constructor, the property initializer and
 both class decorators require checked peers. This form excludes guarded
-module-level declarations in builtins, typing and _typeshed, and guarded
+module-level declarations in typing and _typeshed, and guarded
 forwarders of the proof's dependencies. It does not validate the wheel's
 entire peer modules or its complete sys provider.
 

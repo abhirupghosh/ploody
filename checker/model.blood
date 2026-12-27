@@ -44,13 +44,13 @@ struct Module {
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
-    resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false,
+    resolved: bool = false, stub: bool = false, typing_names: Set<str>, dynamic: bool = false,
     local_guard_row: u64 = 0, version_guard: bool = false
 }
 
 fn new_module() -> Module {
     let m = Module {
-        obligations: Map.new<str, Vec<str>>(),
+        typing_names: Set.new<str>(), obligations: Map.new<str, Vec<str>>(),
         tuple_bases: Map.new<str, str>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
@@ -328,7 +328,8 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             let arm = m.resolve_name(part)
             if type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
                 (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
-                m.private_members.contains(part) || arms.contains(arm) { return "" }
+                m.private_members.contains(part) ||
+                (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
             arms.push(arm.clone())
         }
         return std.text.join(arms, " | ")

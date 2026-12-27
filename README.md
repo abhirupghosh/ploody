@@ -902,8 +902,10 @@ reached the `flags` union in `Context.__init__` at `200:38`. Membership
 unions reached the variadic tuple in `Context.__reduce__` at `203:58`.
 Nested variadic fields reached the `Context.__hash__` declaration at `209:13`.
 Disabled hash declarations let the declaration pass finish; import parsing
-then stops at the parenthesized `from _decimal import` at `3:22`,
-still before signature checking.
+then reached the parenthesized `from _decimal import` at `3:22`.
+Grouped imports now parse. Resolution stops because the supplied
+`typing_extensions.pyi` shadows an intrinsic, before checking the
+`_decimal` exports or signatures.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -1208,6 +1210,10 @@ names for `from api import *` in Python implementations. It does not create
 missing definitions or hide other names from direct Python imports. Stub
 imports are private unless listed or re-exported with a same-name alias.
 Calls through aliases retain their defining module and signature.
+A nonempty parenthesized `from` list can span lines and end with a comma.
+For example, `from .core import (Key as Key, read as fetch,)` in a stub
+re-exports `Key` but keeps `fetch` private unless listed in `__all__`.
+Missing and private member diagnostics point at the opening `from`.
 Computed or mutated lists, reading the sequence as a value, wildcard imports
 without a static list or tuple, and wildcard imports of module objects are
 unsupported. Missing direct imports with possible spelling hints may also

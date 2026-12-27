@@ -103,6 +103,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
         return
     }
+    let grouped = from && l.accept("(")
     let start = edges.len()
     loop {
         let first = l.name()?
@@ -113,9 +114,9 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         let target = if from { base.clone() } else { name.clone() }
         let member = if from { name.clone() } else { "" }
         edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
-        if !l.accept(",") { break }
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
-    require(l.peek().is_empty())?
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
     // Dependencies are visited backwards, but private names on the same
     // from-import share a diagnostic position and must retain source order.
     if from {

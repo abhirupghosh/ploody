@@ -987,6 +987,160 @@ main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match var
         self.check("bad: str = 1\n" + prefix + "def f(x: T) -> T: return x",
                    unsupported=True)
 
+    def test_grouped_cycle(self):
+        self.write("interfaces/front.pyi", """from back import (
+    make as make,
+    Item as Item,
+)
+class Key: ...
+""")
+        self.write("interfaces/back.pyi", """from front import (Key as K,)
+class Item: ...
+def make(k: K) -> Item: ...
+""")
+        self.check("""from front import (Key, Item, make)
+def f(k: Key) -> Item:
+    reveal_type(make(k))
+    make(1)
+    return make(k)
+""", """main.py:3:17: note: Revealed type is "back.Item"
+main.py:4:10: error: Argument 1 to "make" has incompatible type "int"; expected "Key"  [arg-type]
+""")
+
+    def test_grouped_reexports(self):
+        self.write("interfaces/tools/_core.pyi", """class Key: ...
+def lookup(key: Key, limit: int) -> str: ...
+LIMIT: int
+""")
+        self.write("interfaces/tools/__init__.pyi", """from ._core import (
+    Key as Key,
+    lookup as lookup,
+    LIMIT as LIMIT,
+)
+""")
+        self.check("""from tools import (
+    Key as Token,
+    lookup as find,
+    LIMIT as size,
+)
+import tools as api
+def f(k: Token) -> None:
+    reveal_type(find(k, size))
+    reveal_type(api.lookup(k, api.LIMIT))
+    find(1, size)
+    find(k, limit="bad")
+    bad: str = size
+""", """main.py:8:17: note: Revealed type is "str"
+main.py:9:17: note: Revealed type is "str"
+main.py:10:10: error: Argument 1 to "lookup" has incompatible type "int"; expected "Key"  [arg-type]
+main.py:11:19: error: Argument "limit" to "lookup" has incompatible type "str"; expected "int"  [arg-type]
+main.py:12:16: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+""")
+
+    def test_grouped_private(self):
+        self.write("interfaces/inner.pyi", "def read(x: int) -> str: ...\nVALUE: int\n")
+        self.write("interfaces/api.pyi", "from inner import (read as fetch, VALUE)\n")
+        self.check("""from api import (
+    fetch as get,
+    VALUE,
+)
+reveal_type(get(VALUE))
+get("bad")
+""", """main.py:1:1: error: Module "api" does not explicitly export attribute "fetch"  [attr-defined]
+main.py:1:1: error: Module "api" does not explicitly export attribute "VALUE"  [attr-defined]
+main.py:5:13: note: Revealed type is "str"
+main.py:6:5: error: Argument 1 to "read" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_grouped_missing(self):
+        self.write("interfaces/api.pyi", '__all__ = ["size"]\nsize: int\n')
+        self.check("""from api import (
+    unknown as a,
+    size,
+    absent,
+)
+reveal_type(size)
+""", """main.py:1:1: error: Module "api" has no attribute "unknown"  [attr-defined]
+main.py:1:1: error: Module "api" has no attribute "absent"  [attr-defined]
+main.py:6:13: note: Revealed type is "int"
+""")
+
+    def test_grouped_unresolved_module(self):
+        self.check("""from nowhere_xyz import (
+    limit as count,
+    read,
+)
+reveal_type(count)
+""", """main.py:1:1: error: Cannot find implementation or library stub for module named "nowhere_xyz"  [import-not-found]
+main.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports
+main.py:5:13: note: Revealed type is "Any"
+""")
+
+    def test_grouped_local(self):
+        self.write("interfaces/api.pyi", "def read(x: int) -> str: ...\n")
+        self.check("""def f(i: int) -> str:
+    from api import (
+        read as fetch,
+    )
+    fetch("bad")
+    return fetch(i)
+""", """main.py:5:11: error: Argument 1 to "read" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_grouped_shadowing(self):
+        self.write("interfaces/api.pyi", "def read(x: int) -> str: ...\nsize: int\n")
+        prefix = "from api import (read as get,)\n"
+        self.check(prefix + """def f(get: int) -> None:
+    reveal_type(get)
+reveal_type(get(1))
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:13: note: Revealed type is "str"
+""")
+        self.check(prefix + "def f(get: int) -> None:\n    get(1)\n",
+                   unsupported=True, oracle_code="operator")
+        self.check(prefix + "get = 1\nget(1)\n", unsupported=True, oracle_code="assignment")
+        self.check("from api import (read as int,)\nx: int = 1\n",
+                   unsupported=True, oracle_code="valid-type")
+        self.write("interfaces/typing_extensions.pyi", "Self: int\n")
+        self.write("interfaces/lib.pyi", "from typing_extensions import (Self,)\nclass Key: ...\n")
+        self.check("from lib import (Key,)\n", unsupported=True)
+
+    def test_grouped_boundaries(self):
+        malformed = "from api import (\n    size as ,\n)"
+        self.write("interfaces/api.pyi", "size: int\nlimit: int\n")
+        for stmt in ("from api import ()", "from api import (*)", "import (api)",
+                     "from api import (size),", "from api import (size,,limit)",
+                     "from api import size,", "from api import ((size))",
+                     "from api import (size as n, limit as n)",
+                     "def f() -> None:\n    from api import (size, limit)",
+                     malformed):
+            with self.subTest(stmt=stmt):
+                self.check("bad: str = 1\n" + stmt + "\n", unsupported=True)
+        self.write("main.py", "bad: str = 1\n" + malformed + "\n")
+        run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                              *self.args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (3, "", "UNSUPPORTED\nmain.py:3:13: expected identifier\n"))
+
+    def test_grouped_intrinsics(self):
+        self.write("interfaces/api.pyi", """from abc import (ABC, abstractmethod as required,)
+from typing_extensions import (Self,)
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+class Base(ABC):
+    @required
+    def clone(self) -> str: ...
+""")
+        self.check("""from api import (Base, Ticket)
+def f(x: Base) -> None:
+    reveal_type(x.clone())
+Base()
+reveal_type(Ticket(1))
+""", """main.py:3:17: note: Revealed type is "str"
+main.py:4:1: error: Cannot instantiate abstract class "Base" with abstract attribute "clone"  [abstract]
+main.py:5:13: note: Revealed type is "api.Ticket"
+""")
+
     def test_dependency_failure_before_intrinsic_shadow(self):
         self.write("interfaces/typing.pyi", "x: int\n")
         self.write("interfaces/resource.pyi", "@unknown\nclass Resource: ...\n")
@@ -1006,7 +1160,7 @@ main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match var
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:3:22: expected identifier"),
+            (["--dependency-root", stdlib], f"{stdlib}/typing_extensions.pyi: interface shadows intrinsic typing_extensions"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)

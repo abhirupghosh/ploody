@@ -64,6 +64,7 @@ priv fn abc_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let from = l.accept("from")
     if from { require(l.accept("abc"))? }
     require(l.accept("import"))?
+    let grouped = from && l.accept("(")
     loop {
         let name = l.name()?
         require(if from { name == "abstractmethod" || name == "ABC" } else { name == "abc" })?
@@ -75,9 +76,9 @@ priv fn abc_import(mut l: Line, mut m: Module) fails { Unsupported } {
             m.aliases.insert("$alias.ABC", "abc:ABC")
         } else if name == "ABC" { m.aliases.insert(alias.clone(), "abc:ABC") }
         else { m.aliases.insert(alias.clone(), "@abc.abstractmethod") }
-        if !from || !l.accept(",") { break }
+        if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
-    require(l.peek().is_empty())?
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
     m.bases.insert("abc:ABC", ["abc:ABC", "object"])
 }
 
@@ -549,6 +550,7 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
 priv fn reserve_extension_decorators(mut l: Line, mut m: Module) fails { Unsupported } {
     require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
     if l.peek() == "*" { return }
+    let grouped = l.accept("(")
     loop {
         let member = l.name()?
         let alias = if l.accept("as") { l.name()? } else { member.clone() }
@@ -556,8 +558,9 @@ priv fn reserve_extension_decorators(mut l: Line, mut m: Module) fails { Unsuppo
             require(!m.aliases.contains(alias))?
             m.aliases.insert(alias.clone(), "@typing.$member")
         }
-        if !l.accept(",") { break }
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {

@@ -757,6 +757,17 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 require(index.typ == "int" && l.accept("]"))?
                 typ = "str"
             }
+        } else if name == "all" && target == name && !c.module.functions.contains(name) &&
+            !c.module.bases.contains(name) && !c.module.aliases.contains(name) && l.accept("(") {
+            check_builtin(c, name)?
+            require(!c.module.excluded.contains(name))?
+            let clause = generator_clause(l)
+            require(clause.index < l.tokens.len())?
+            // all accepts any item type, but the body still needs checking.
+            let _ = generator_argument(mut l, mut c, depth + 1, clause, "object")?
+            if clause.wrapped { let _ = l.accept(",") }
+            require(l.accept(")"))?
+            typ = "bool"
         } else if l.accept("(") {
             require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {

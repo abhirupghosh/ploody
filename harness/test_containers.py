@@ -133,6 +133,55 @@ main.py:8:12: error: Incompatible return value type (got "str", expected "int") 
 main.py:8:20: error: Generator has incompatible item type "int"; expected "str"  [misc]
 ''')
 
+    def test_all_generator_predicate(self):
+        source = '''def is_suitable_inline_table(t: str, ctx: int) -> bool:
+    return True
+def check(v: list[str], ctx: int) -> bool:
+    return all(is_suitable_inline_table(t, ctx) for t in v)
+'''
+        self.check(source)
+        self.check(source.replace("list[str], ctx: int", "list[int], ctx: str"),
+                   '''main.py:4:41: error: Argument 1 to "is_suitable_inline_table" has incompatible type "int"; expected "str"  [arg-type]
+main.py:4:44: error: Argument 2 to "is_suitable_inline_table" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_all_generator_scope(self):
+        self.check('''def f(xs: list[str], x: int) -> bool:
+    reveal_type(all((xs for xs in xs),))
+    reveal_type(xs)
+    all(all(x for x in xs) for x in xs)
+    reveal_type(x)
+    all(n for n in xs)
+    reveal_type(n)
+    return all(x for x in xs)
+''', '''main.py:2:17: note: Revealed type is "bool"
+main.py:3:17: note: Revealed type is "list[str]"
+main.py:5:17: note: Revealed type is "int"
+main.py:7:17: error: Name "n" is not defined  [name-defined]
+main.py:7:17: note: Revealed type is "Any"
+''')
+
+    def test_all_generator_shadowing(self):
+        self.check("class all:\n    pass\nreveal_type(all())\n",
+                   'main.py:3:13: note: Revealed type is "main.all"\n')
+        self.check('''from typing import Generator
+def all(values: Generator[int, None, None]) -> str:
+    return "custom"
+def f(xs: list[str]) -> str:
+    return all(x for x in xs)
+''', '''main.py:5:16: error: Generator has incompatible item type "str"; expected "int"  [misc]
+''')
+
+    def test_all_generator_fallback(self):
+        for call in ("all()", "all(xs)", "all(x for x in xs,)",
+                     "all((x for x in xs), xs)", "all(x for x in xs if x)",
+                     "all(x for x in xs for y in xs)", "all(x for x, y in xs)",
+                     "all(all(x for x in xs) for all in xs)"):
+            with self.subTest(call=call):
+                self.check(f"error: int = 'bad'\ndef f(xs: list[str]) -> bool:\n    return {call}\n", None)
+        self.check("def f(all: int, xs: list[str]) -> bool:\n    return all(x for x in xs)\n", None)
+        self.check("all: int = 1\nxs: list[int] = [1]\nall(x for x in xs)\n", None)
+
     def test_generator_expression_parameter(self):
         self.check('''from typing import Generator
 def take(values: Generator[int, None, None]) -> int:

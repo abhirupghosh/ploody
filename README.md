@@ -151,6 +151,8 @@ A generator expression such as `", ".join(str(n) for n in numbers)` checks
 the source using the same iteration rules as a loop. The target shadows
 an outer variable only inside the item expression. The item must match
 `str` for a join or `T` for a `Generator[T, None, None]` parameter.
+Builtin `all(predicate(x) for x in xs)` checks the body, accepts any
+supported item type and returns `bool`, even on a body argument error.
 Only one synchronous clause with a single name is supported. Filters,
 unpacking, multiple clauses and standalone generator expressions are
 unsupported.

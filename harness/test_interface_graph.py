@@ -300,7 +300,7 @@ def unrelated() -> Unknown: ...
             'view.py:4:13: note: Revealed type is "tuple[int, int, int]"\n'
             'view.py:5:13: note: Revealed type is "int"\n'
             'view.py:6:1: error: Tuple index out of range  [misc]\n', ""))
-        failures = dict.fromkeys(("linux", "win32"), f"153:1: {ROOT_FAILURE}")
+        failures = dict.fromkeys(("linux", "win32"), f"446:1: {ROOT_FAILURE}")
         for target, failure in failures.items():
             cases = [(writer, "")]
             for filename, module in (("caller.py", "tomli_w"), ("client.py", "tomli_w._writer")):
@@ -326,6 +326,13 @@ def unrelated() -> Unknown: ...
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:Concatenate", "typing:Concatenate"),
                              ("typing_extensions:ParamSpecArgs", "typing:ParamSpecArgs"),
+                             ("typing_extensions:ParamSpecKwargs", "typing:ParamSpecKwargs"),
+                             ("typing:ParamSpec", "typing:ParamSpec"),
+                             ("typing:_ParamSpec", "typing_extensions:ParamSpec"),
+                             ("typing_extensions:NewType", "typing:NewType"),
+                             ("typing:List", "typing:List"),
+                             ("typing:TypeVarTuple", "typing:TypeVarTuple"),
+                             ("typing_extensions:TypeVarTuple", "typing_extensions:TypeVarTuple"),
                              ("typing_extensions:cast", "typing:cast"),
                              ("typing_extensions:_TypedDict", "typing_extensions:_TypedDict"),
                              ("typing_extensions:TypedDict", "typing:TypedDict"),
@@ -344,7 +351,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 153]", err)
+            self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 446]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -405,7 +412,7 @@ def unrelated() -> Unknown: ...
         # operand is rejected even though the consuming signature is later.
         renamed_alias = original.replace("_ExitCode", "_Status")
         for target in failures:
-            for value, stop in (("bytes | None", "typing.pyi:153:1: unsupported typing declaration"),
+            for value, stop in (("bytes | None", "typing.pyi:446:1: unsupported typing declaration"),
                                 ("str | Undefined | None", "sys/__init__.pyi:14:1: unsupported sys alias _Status")):
                 system.write_text(renamed_alias.replace("_Status: TypeAlias = str | int | None",
                                                         f"_Status: TypeAlias = {value}"))
@@ -446,6 +453,69 @@ def unrelated() -> Unknown: ...
         private(stdlib)
         typing = changed / "typing.pyi"
         source = typing.read_text()
+        # The metatype bound is also a bootstrap dependency. Its failure
+        # precedes declaration validation, even with a solved class identity.
+        typing.write_text(source.replace("bound=type[object]", "bound=type[str]", 1))
+        for target in failures:
+            self.assertEqual(probe(changed, target=target), REFUSAL)
+            code, out, err = probe(changed, "--explain-interface", "typing:NewType", target=target)
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("[supplied roots: unproven unconditional builtin version operators]", err)
+        typing.write_text(source)
+        prefix, marker, body = source.partition("class NewType:")
+        self.assertTrue(marker)
+        for old, new, row in (("@staticmethod", "@classmethod", 379),
+                              ("x: _T, /) -> _T", "x: _T, /) -> Any", 379),
+                              ("type | NewType", "type | object", 379),
+                              ("List = _Alias()", "List = _Alias(1)", 430),
+                              ('TypeVar("AnyStr", str, bytes)', 'TypeVar("AnyStr", str, str)', 444)):
+            self.assertIn(old, body.split("class _Generic:")[0])
+            typing.write_text(prefix + marker + body.replace(old, new, 1))
+            for target in failures:
+                self.assertEqual(probe(changed, target=target), REFUSAL)
+                self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                 (3, "", f"UNSUPPORTED\n{typing}:{row}:1: {ROOT_FAILURE}\n"))
+        typing.write_text(source)
+        prefix, marker, body = source.partition("class ParamSpecArgs:")
+        self.assertTrue(marker)
+        for old, new in (("origin: ParamSpec", "origin: Any"),
+                         ("ClassVar[None]", "ClassVar[bool]"),
+                         ("kwargs(self) -> ParamSpecKwargs", "kwargs(self) -> ParamSpecArgs")):
+            self.assertIn(old, body.split("class NewType:")[0])
+            typing.write_text(prefix + marker + body.replace(old, new, 1))
+            for target in failures:
+                self.assertEqual(probe(changed, target=target), REFUSAL)
+                self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                 (3, "", f"UNSUPPORTED\n{typing}:280:1: {ROOT_FAILURE}\n"))
+        typing.write_text(source)
+        prefix, marker, body = source.partition("class TypeVarTuple:")
+        self.assertTrue(marker)
+        for old, new in (("def __new__(cls, name: str) -> Self", "def __new__(cls, name: str) -> Any"),
+                         ("arg: Never, /) -> Never", "arg: Any, /) -> Never"),
+                         ("alias: Any, args: Any, /", "alias: Any, args: Any")):
+            self.assertIn(old, body.split("class ParamSpecArgs:")[0])
+            typing.write_text(prefix + marker + body.replace(old, new, 1))
+            for target in failures:
+                self.assertEqual(probe(changed, target=target), REFUSAL)
+                self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                 (3, "", f"UNSUPPORTED\n{typing}:257:1: {ROOT_FAILURE}\n"))
+        typing.write_text(source)
+        for target in failures:
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{typing}:{failures[target]}\n"))
+        for old, new in (("def __bound__(self) -> Any | None", "def __bound__(self) -> Any"),
+                         ("def __typing_subst__(self, arg: Any, /)", "def __typing_subst__(self, arg: Any)"),
+                         ("elif sys.version_info >= (3, 12):", "elif sys.version_info >= (3, 14):")):
+            self.assertIn(old, source)
+            typing.write_text(source.replace(old, new, 1))
+            for target in failures:
+                self.assertEqual(probe(changed, target=target), REFUSAL)
+                self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                 (3, "", f"UNSUPPORTED\n{changed}/typing_extensions.pyi:63:10: unsupported typing import\n"))
+        typing.write_text(source)
+        for target in failures:
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{typing}:{failures[target]}\n"))
         for old, new in (("def overload(func: _F) -> _F", "def overload(func: _F) -> Any"),
                          ("Callable: _SpecialForm", "Callable: object"),
                          ('_F = TypeVar("_F", bound=Callable[..., Any])', '_F = TypeVar("_F", bound=Callable[..., int])'),
@@ -516,7 +586,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 153]", err)
+        self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 446]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -528,7 +598,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 153]", err)
+                self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 446]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

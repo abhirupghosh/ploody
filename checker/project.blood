@@ -650,6 +650,9 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             if p.identities.contains("$id:Warning") { let _ = unit.shadows.insert("Warning") }
         }
         if id == "typing" {
+            for name in ["staticmethod", "bytes"] {
+                if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
+            }
             unit.canonical = canonical.clone()
             unit.products = products.clone()
             unit.decorators = decorators.clone()

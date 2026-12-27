@@ -83,6 +83,14 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
         for arm in typ.split(" | ") { names.push(d.display(arm)) }
         return std.text.join(names, " | ")
     }
+    if typ.starts_with("tuple[") && typ.contains(":") {
+        let fields = Vec.new<str>()
+        for field in typ[6..typ.len() - 1].clone().split(", ") {
+            fields.push(if field.contains(":") { d.display(field) } else { field.clone() })
+        }
+        let record = std.text.join(fields, ", ")
+        return "tuple[$record]"
+    }
     if typ.contains(":") { return typ.split(":")[1].clone() }
     if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
         return "${d.module_name}.$typ"

@@ -341,6 +341,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_indent: u64 = 0
     let lines = logical_lines(src, mut d, m.stub)?
     for l in move lines {
+        if !m.uses_tuple {
+            for i in 1..l.tokens.len() {
+                if l.tokens[i - 1].value == "tuple" && l.tokens[i].value == "[" { m.uses_tuple = true }
+            }
+        }
         let row = l.row
         try {
             let suite_start = first_line || pending
@@ -583,7 +588,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             // record separately for structural tuple operations.
                             require(sealed)?
                             let shape = l.annotation_type()?
-                            require(shape.starts_with("tuple["))?
+                            require(shape.starts_with("tuple[") && !shape.contains(" | ") && tuple_fields(shape).len() >= 2)?
                             m.tuple_bases.insert(name.clone(), move shape)
                         } else {
                             let first = l.name()?

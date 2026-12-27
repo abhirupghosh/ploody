@@ -21,6 +21,7 @@ struct Signature {
     abstract_method: bool = false, allocator: bool = false
 }
 struct Module {
+    uses_tuple: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
@@ -78,8 +79,14 @@ fn container_args(t: str) -> Vec<str> {
     [t[start..end].clone()]
 }
 
-// Split only at field boundaries: narrowed values can themselves be generic.
+fn repeated_tuple(t: str) -> bool { t.starts_with("tuple[") && t.ends_with(", ...]") }
+
+fn repeated_item(t: str) -> str { t[6..t.len() - 6].clone() }
+
+// Ellipsis describes cardinality, not a second field.
 fn tuple_fields(t: str) -> Vec<str> {
+    if repeated_tuple(t) { return [repeated_item(t)] }
+    if t == "tuple[()]" { return [] }
     let fields = Vec.new<str>()
     let depth: u64 = 0
     let start: u64 = 6
@@ -149,9 +156,16 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if expected.starts_with("tuple[") {
         if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }
         if !actual.starts_with("tuple[") { return false }
-        if expected == "tuple[Any, ...]" { return true }
-        if actual == "tuple[Any, ...]" { return false }
+        if expected == "tuple[Any, ...]" || actual == "tuple[Any, ...]" { return true }
         let got = tuple_fields(actual)
+        if repeated_tuple(expected) {
+            let item = repeated_item(expected)
+            for field in got {
+                if field != "Any" && !m.subtype(field, item) { return false }
+            }
+            return true
+        }
+        if repeated_tuple(actual) { return false }
         let want = tuple_fields(expected)
         if got.len() != want.len() { return false }
         for i in 0..got.len() {
@@ -183,6 +197,19 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
 
 fn Module.resolve_name(m: Module, name: str) -> str {
     if sequence_union(name) { return name.clone() }
+    if repeated_tuple(name) {
+        let item = repeated_item(name)
+        if item == "Any" && m.dynamic { return name.clone() }
+        if m.private_members.contains(item) { return "" }
+        let resolved = m.aliases.get(item) ?? item.clone()
+        if resolved != "None" && !m.bases.contains(resolved) { return "" }
+        return "tuple[$resolved, ...]"
+    }
+    if name.starts_with("tuple[") && name.ends_with(" | None") {
+        let shape = m.resolve_name(name[0..name.len() - 7].clone())
+        if !repeated_tuple(shape) { return "" }
+        return "$shape | None"
+    }
     if name == "tuple | list" { return "tuple[Any, ...] | list[Any]" }
     if name == "list | tuple" { return "list[Any] | tuple[Any, ...]" }
     if name.contains(" | ") {

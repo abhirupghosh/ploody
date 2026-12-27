@@ -440,13 +440,36 @@ fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fa
 }
 
 priv fn tuple_shape(m: Module, typ: str) -> str {
-    if typ.starts_with("tuple[") && !sequence_union(typ) { return typ.clone() }
+    if typ.starts_with("tuple[") && !typ.contains(" | ") { return typ.clone() }
     m.tuple_bases.get(typ) ?? ""
 }
 
 priv fn uniform_field(fields: Vec<str>) -> str fails { Unsupported } {
+    require(!fields.is_empty())?
     for field in fields { require(field == fields[0])? }
+    if fields[0] == "Any" { return "*" }
     fields[0].clone()
+}
+
+priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let shape = tuple_shape(c.module, typ)
+    require(!shape.is_empty())?
+    let fields = tuple_fields(shape)
+    let _ = l.take()?
+    let index = expression(mut l, mut c, depth + 1)?
+    require((index.typ == "int" || (repeated_tuple(shape) && index.typ == "bool")) && l.accept("]"))?
+    let end_row = l.tokens[l.pos - 1].row
+    if repeated_tuple(shape) || index.literal.is_empty() {
+        return Value { typ: uniform_field(fields)?, row, col, end_row }
+    }
+    for i in 0..fields.len() {
+        let reverse = fields.len() - i
+        if index.literal == "$i" || index.literal == "-$reverse" {
+            return Value { typ: fields[i].clone(), row, col, end_row }
+        }
+    }
+    c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
+    return Value { typ: "<error>", row, col, end_row }
 }
 
 fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
@@ -510,6 +533,7 @@ priv fn generator_clause(l: Line) -> GeneratorClause {
 }
 
 fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> str fails { Unsupported } {
+    let variable_width = (sequence_union(expected) || expected.starts_with("tuple[")) && tuple_literal(l)
     if !l.accept("(") {
         let v = expression(mut l, mut c, depth, expected)?
         require(!v.void_call)?
@@ -517,7 +541,6 @@ fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> s
         require(!v.typ.contains(":") && !v.typ.contains(" | "))?
         return v.typ.clone()
     }
-    let variable_width = sequence_union(expected)
     if variable_width && l.accept(")") { return "tuple[()]" }
     let fields = Vec.new<str>()
     loop {
@@ -525,7 +548,8 @@ fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> s
         require(!v.void_call)?
         if c.module.is_dynamic(v.typ) { fields.push("Any") }
         else {
-            require(v.typ == "Mapping[Any, Any]" || " bool int float str None object ".contains(" ${v.typ} "))?
+            require(v.typ == "Mapping[Any, Any]" || " bool int float str bytes None object ".contains(" ${v.typ} ") ||
+                (variable_width && c.module.bases.contains(v.typ)))?
             fields.push(v.typ.clone())
         }
         if l.accept(")") { break }
@@ -1222,7 +1246,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                         let args = Vec.new<Argument>()
                         if !l.accept(")") {
                             loop {
-                                let value = expression(mut l, mut c, depth + 1)?
+                                let expected = if tuple_literal(l) { parameter_type(c.module, "$owner@${parts[1]}", args.len() + 1, "")? } else { "" }
+                                let value = expression(mut l, mut c, depth + 1, expected)?
                                 require(!value.void_call)?
                                 args.push(Argument { keyword: "", value })
                                 if l.accept(")") { break }
@@ -1232,6 +1257,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                         }
                         let end_row = l.tokens[l.pos - 1].row
                         typ = c.call("$owner@${parts[1]}", args, row, col, end_row, true, receiver)?
+                        if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
                         return Value { void_call: typ == "None", typ, row, col, end_row }
                     }
                 }
@@ -1253,6 +1279,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 return Value { typ, row, col, end_row }
             }
             typ = attribute_type(c, receiver, parts[1])?
+            if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         if name != atom && !c.scope.is_empty() && !dynamic_member {
@@ -1335,22 +1362,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
     if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
-        let fields = tuple_fields(tuple_shape(c.module, typ))
-        let _ = l.take()?
-        let index = expression(mut l, mut c, depth + 1)?
-        require(index.typ == "int" && l.accept("]"))?
-        let end_row = l.tokens[l.pos - 1].row
-        if index.literal.is_empty() {
-            return Value { typ: uniform_field(fields)?, row, col, end_row }
-        }
-        for i in 0..fields.len() {
-            let reverse = fields.len() - i
-            if index.literal == "$i" || index.literal == "-$reverse" {
-                return Value { typ: fields[i].clone(), row, col, end_row }
-            }
-        }
-        c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
-        return Value { typ: "<error>", row, col, end_row }
+        return tuple_index(mut l, mut c, depth, typ, row, col)?
     }
     if (typ == "dict[Any, Any]" || sequence_union(typ)) && l.accept("[") {
         let index = expression(mut l, mut c, depth + 1)?

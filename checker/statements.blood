@@ -40,14 +40,19 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
         return
     }
     if typ.starts_with("tuple[") {
+        if typ.ends_with(" | None") {
+            validate_container(c, typ[0..typ.len() - 7].clone(), owner)?
+            return
+        }
         require_builtin(c, "tuple")?
         require(!c.module.bases.contains("tuple") && !c.module.functions.contains("tuple") && !c.module.excluded.contains("tuple"))?
         if !owner.is_empty() {
             require(!c.module.attributes.contains("$owner@tuple") && !c.module.functions.contains("$owner@tuple"))?
         }
         for field in tuple_fields(typ) {
+            if field == "Any" { require(c.module.dynamic)? }
             require_builtin(c, field)?
-            require(!c.module.functions.contains(field))?
+            require(!c.module.excluded.contains(field))?
             if !owner.is_empty() {
                 require(!c.module.attributes.contains("$owner@$field") && !c.module.functions.contains("$owner@$field"))?
             }
@@ -112,6 +117,17 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
 // A gradual value assigned to the same container kind must not
 // erase concrete parameters, including those of nested dictionaries.
 priv fn assigned_type(declared: str, actual: str) -> str {
+    if declared.starts_with("tuple[") && !declared.contains(" | ") {
+        if actual == "tuple[Any, ...]" { return declared.clone() }
+        if repeated_tuple(declared) && actual.starts_with("tuple[") && !repeated_tuple(actual) && actual.contains("Any") {
+            let fields = tuple_fields(actual)
+            for field in mut fields {
+                if field == "Any" { field = repeated_item(declared) }
+            }
+            let record = std.text.join(fields, ", ")
+            return "tuple[$record]"
+        }
+    }
     if (actual == "list[Any]" || actual.contains("dict[Any, Any]")) && container_type(declared) && declared[0..4] == actual[0..4] {
         return declared.clone()
     }

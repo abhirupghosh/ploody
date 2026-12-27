@@ -19,7 +19,7 @@ API = {
         "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan_annotation"
     ),
     "model": (
-        "Binding Context Module Param Signature tuple_fields container_args container_type generator_item generator_type "
+        "Binding Context Module Param Signature tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
         "new_module comparison_method ordering_operator Module.is_dynamic sequence_union "
         "Module.known Module.resolve_name Module.subtype"
     ),

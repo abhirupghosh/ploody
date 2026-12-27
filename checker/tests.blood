@@ -1,5 +1,16 @@
 namespace checker
 
+test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
+    let m = new_module()
+    assert m.subtype("tuple[()]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, int, bool]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, ...]", "tuple[int, ...]")
+    assert !m.subtype("tuple[int, ...]", "tuple[int, int]")
+    assert !m.subtype("tuple[int, ...]", "tuple[bool, ...]")
+    assert !m.subtype("tuple[int, str]", "tuple[int, ...]")
+    assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
+}
+
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"

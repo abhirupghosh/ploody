@@ -60,6 +60,12 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         return "$head | None"
     }
     if name.contains(" | ") || name == "<error>" { return name.clone() }
+    if repeated_tuple(name) {
+        let item = repeated_item(name)
+        if item == "Any" { return name.clone() }
+        let external = m.external(id, item)
+        return "tuple[$external, ...]"
+    }
     if name == "Any" && m.dynamic { return "*" }
     if name.starts_with("tuple[") || name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"

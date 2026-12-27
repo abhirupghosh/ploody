@@ -65,11 +65,135 @@ class Roots(unittest.TestCase):
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:53:27: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:54:28: unsupported declaration"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_real_types_lookup(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.write("main.py", "from types import FunctionType\n")
+        run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                              "--dependency-root", stdlib, "main.py"], cwd=self.cwd,
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:75:20: unsupported declaration\n"))
+
+    def test_repeated_tuples(self):
+        self.write("interfaces/api.pyi", """from typing import Any
+class Parts:
+    digits: tuple[int, ...]
+    @property
+    def cells(self) -> tuple[Cell, ...] | None: ...
+class Cell: ...
+def cells() -> tuple[Cell, ...]: ...
+def any_items() -> tuple[Any, ...]: ...
+def take(xs: tuple[int, ...]) -> tuple[int, ...]: ...
+def pair(xs: tuple[int, int]) -> None: ...
+""")
+        self.check("""from api import Parts, Cell, cells, any_items, take, pair
+def f(p: Parts, i: int, xs: tuple[bool, ...], mixed: tuple[int, str]) -> tuple[int, ...]:
+    take(())
+    take((1,))
+    take((1, True, 2))
+    take(xs)
+    take(mixed)
+    take((1, "bad"))
+    pair(p.digits)
+    reveal_type(p.digits)
+    reveal_type(p.cells)
+    reveal_type(take(xs)[-999])
+    reveal_type(len(xs))
+    for n in xs:
+        reveal_type(n)
+    items = cells()
+    reveal_type(items)
+    reveal_type(items[i])
+    reveal_type(any_items()[i])
+    pair(any_items())
+    return mixed
+def forward(x: tuple[Cell, ...]) -> tuple[Cell, ...]:
+    take(x)
+    take((x[0],))
+    return cells()
+def short(x: tuple[int], empty: tuple[()], y: tuple[int, ...]) -> tuple[int, ...]:
+    take(x)
+    take(empty)
+    a: tuple[int] = y
+    reveal_type(y[True])
+    return (3,)
+""", """main.py:7:10: error: Argument 1 to "take" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:8:10: error: Argument 1 to "take" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:9:10: error: Argument 1 to "pair" has incompatible type "tuple[int, ...]"; expected "tuple[int, int]"  [arg-type]
+main.py:10:17: note: Revealed type is "tuple[int, ...]"
+main.py:11:17: note: Revealed type is "tuple[api.Cell, ...] | None"
+main.py:12:17: note: Revealed type is "int"
+main.py:13:17: note: Revealed type is "int"
+main.py:15:21: note: Revealed type is "bool"
+main.py:17:17: note: Revealed type is "tuple[api.Cell, ...]"
+main.py:18:17: note: Revealed type is "api.Cell"
+main.py:19:17: note: Revealed type is "Any"
+main.py:21:12: error: Incompatible return value type (got "tuple[int, str]", expected "tuple[int, ...]")  [return-value]
+main.py:23:10: error: Argument 1 to "take" has incompatible type "tuple[Cell, ...]"; expected "tuple[int, ...]"  [arg-type]
+main.py:24:10: error: Argument 1 to "take" has incompatible type "tuple[Cell]"; expected "tuple[int, ...]"  [arg-type]
+main.py:29:21: error: Incompatible types in assignment (expression has type "tuple[int, ...]", variable has type "tuple[int]")  [assignment]
+main.py:30:17: note: Revealed type is "int"
+""")
+
+    def test_repeated_tuple_source_dependency(self):
+        self.write("src/source.py", """def identity(nums: tuple[int, ...]) -> tuple[int, ...]:
+    return nums
+def bad(nums: tuple[int, ...]) -> str:
+    return nums[0]
+""")
+        self.check("""from source import identity
+output = identity((1, 2, 3))
+reveal_type(output)
+""", """src/source.py:4:12: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:3:13: note: Revealed type is "tuple[int, ...]"
+""")
+
+    def test_repeated_tuple_operations(self):
+        self.write("interfaces/api.pyi", """from abc import ABC, abstractmethod
+class Parts(ABC):
+    digits: tuple[int, ...]
+    @abstractmethod
+    def convert(self, xs: tuple[int, ...]) -> tuple[str, ...]: ...
+""")
+        self.check("""from typing import Any
+from api import Parts
+def f(p: Parts, xs: tuple[Any, ...], nums: tuple[int, ...], item: Any) -> None:
+    reveal_type(p.digits[99])
+    reveal_type(p.convert((1, 2))[-1])
+    nums = xs
+    reveal_type(nums)
+    nums = (item, 1)
+    reveal_type(nums)
+""", """main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "str"
+main.py:7:17: note: Revealed type is "tuple[int, ...]"
+main.py:9:17: note: Revealed type is "tuple[int, int]"
+""")
+
+    def test_repeated_tuple_boundaries(self):
+        caller = "from api import items\nreveal_type(items())\n"
+        for typ in ("tuple[Missing, ...]", "tuple[Any, ...]", "tuple[int, ..., str]",
+                    "tuple[int, str, ...]", "tuple[..., int]", "tuple[list[int], ...]"):
+            with self.subTest(typ=typ):
+                self.write("interfaces/api.pyi", f"def items() -> {typ}: ...")
+                self.check(caller, unsupported=True)
+        stub = "def items() -> tuple[int, ...]: ...\n"
+        self.write("interfaces/api.pyi", stub)
+        self.check(caller, 'main.py:2:13: note: Revealed type is "tuple[int, ...]"\n')
+        self.check(caller + "bad: str = items()[0]\nitems()[1:]\n", unsupported=True)
+        self.write("interfaces/api.pyi", "tuple: int\n" + stub)
+        self.check(caller, unsupported=True)
+        self.write("interfaces/api.pyi", stub)
+        self.write("interfaces/builtins.pyi", "class tuple: ...")
+        self.check(caller, unsupported=True)
 
     def test_instance_owners_across_imports(self):
         self.write("src/labels.py", "class Item:\n    value: str\n")

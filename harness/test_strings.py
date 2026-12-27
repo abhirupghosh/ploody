@@ -294,8 +294,67 @@ def show(label: Label, text: str) -> str:
         self.check("x: int = '''a\nb''' # type: ignore[assignment]\n"
                    "xs: list[int] = ['''a\nb'''] # type: ignore[list-item]\n")
 
+    def test_literal_runs(self):
+        self.check(r'''"""one""" """two"""
+reveal_type('a'"b" "" '\x63')
+reveal_type("a"  # comment
+            """é
+b""" '\n')
+reveal_type("a" \
+            'b')
+reveal_type("a" "b" + "c")
+reveal_type("a" "b" * 2)
+reveal_type("" "")
+x: int = ("a"
+          "b") # type: ignore[assignment]
+xs: list[str] = ["a" "b", "c"]
+ys: dict[str, str] = {"a" "b": "c" "d"}
+''', r'''main.py:2:13: note: Revealed type is "Literal['abc']?"
+main.py:3:13: note: Revealed type is "Literal['aé\nb\n']?"
+main.py:6:13: note: Revealed type is "Literal['ab']?"
+main.py:8:13: note: Revealed type is "str"
+main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "Literal['']?"
+''')
+
+    def test_mixed_run_diagnostics(self):
+        self.check(r'''def take(n: int, flag: bool) -> None: pass
+def wrong() -> int:
+    return "a" "b"
+take("é" f"{absent}" f"{absent}", 3)
+bad: int = ("a"
+            f"{lost}"
+            f"{lost:>{width}}")
+reveal_type(f"{unknown}" "tail")
+reveal_type("a" f"{bad}" "b")
+def label(n: int) -> str: return "ok"
+s = "oops"
+text = f"{bad}" " = " f"{label(s)}" "!"
+''', r'''main.py:3:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:4:6: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:13: error: Name "absent" is not defined  [name-defined]
+main.py:4:36: error: Argument 2 to "take" has incompatible type "int"; expected "bool"  [arg-type]
+main.py:5:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:6:15: error: Name "lost" is not defined  [name-defined]
+main.py:7:15: error: Name "lost" is not defined  [name-defined]
+main.py:7:22: error: Name "width" is not defined  [name-defined]
+main.py:8:13: note: Revealed type is "str"
+main.py:8:15: error: Name "unknown" is not defined  [name-defined]
+main.py:9:13: note: Revealed type is "str"
+main.py:12:32: error: Argument 1 to "label" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_unchecked_suffix_discards_run_and_prior_output(self):
+        for suffix in ('f"{n.upper()}"', 'f"{n!r}"', 'r"raw"', 'int(1)', '\n"separate"'):
+            with self.subTest(suffix=suffix):
+                self.check('n = "name"\nreveal_type(n)\nx = f"{n}" "tail" ' + suffix,
+                           'main.py:2:13: note: Revealed type is "str"\n', unsupported=True,
+                           site="3:19: unexpected trailing tokens" if suffix == "int(1)" else None)
+        self.check('reveal_type(1)\nx = "head" f"{missing}" f"{n!r}"',
+                   unsupported=True, site="2:27: unsupported f-string")
+
     def test_valid_but_unsupported(self):
-        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' 'b'", r"'\101'",
+        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' r'b'", r"'\101'",
                         r"'\N{SPACE}'", r"'\u2603'", "'a\\\nb'"]:
             with self.subTest(literal=literal):
                 self.check(f"reveal_type(1)\nx = {literal}\n",

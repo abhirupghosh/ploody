@@ -258,7 +258,8 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
 fn scalar_literal(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
     let atom = l.peek()
     require(!atom.is_empty())?
-    require(quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None")?
+    if quoted(atom) { return string_value(mut l, mut c, false, true)? }
+    require(digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None")?
     let start = l.pos
     let v = expression(mut l, mut c, 0)?
     require(l.pos == start + 1)?
@@ -526,22 +527,24 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     Value { typ, row: left.row, col: left.col, end_row: right.end_row, ordered: true }
 }
 
-priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
-    require(depth < 64)?
-    let col = l.column()?
+priv fn starts_string(l: Line) -> bool {
+    l.pos < l.tokens.len() && (quoted(l.tokens[l.pos].value) || !l.tokens[l.pos].fields.is_empty())
+}
+
+priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: bool = false) -> Value fails { Unsupported } {
     let row = l.tokens[l.pos].row
-    let atom = l.take()?
-    if atom == "(" {
-        let inner = parse_value(mut l, mut c, depth + 1, revealing)?
-        require(l.accept(")"))?
-        return inner
-    }
-    let typ = ""
-    let literal = ""
-    let void_call = false
-    if !l.tokens[l.pos - 1].fields.is_empty() {
-        let seen = Map.new<str, str>()
-        for field in l.tokens[l.pos - 1].fields {
+    let col = l.column()?
+    let decoded = ""
+    let formatted = false
+    // One logical expression, including mypy's per-row duplicate name suppression.
+    let seen = Map.new<str, str>()
+    while starts_string(l) {
+        if !l.tokens[l.pos].fields.is_empty() {
+            require(!static_only)?
+            formatted = true
+        }
+        if revealing && !formatted { decoded.push(l.tokens[l.pos].decoded) }
+        for field in l.tokens[l.pos].fields {
             // Mypy anchors the root expression at '{', but operands at their own spans.
             let subtract = !field.length.is_empty()
             let at = if field.indexed || subtract { field.name_col } else { field.col }
@@ -580,11 +583,27 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 } else { require(c.module.subtype(value, "float"))? }
             }
         }
-        typ = "str"
-    } else if quoted(atom) {
-        typ = "str"
-        if revealing { literal = string_repr(l.tokens[l.pos - 1].decoded) }
-    } else if digit(atom.byte(0)) || atom == "-" || atom == "+" {
+        l.pos = l.pos + 1
+    }
+    let literal = if revealing && !formatted { string_repr(decoded) } else { "" }
+    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
+}
+
+priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    if starts_string(l) { return string_value(mut l, mut c, revealing)? }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let atom = l.take()?
+    if atom == "(" {
+        let inner = parse_value(mut l, mut c, depth + 1, revealing)?
+        require(l.accept(")"))?
+        return inner
+    }
+    let typ = ""
+    let literal = ""
+    let void_call = false
+    if digit(atom.byte(0)) || atom == "-" || atom == "+" {
         let signed = atom == "-" || atom == "+"
         let number = if signed { l.take()? } else { atom.clone() }
         require(digit(number.byte(0)))?

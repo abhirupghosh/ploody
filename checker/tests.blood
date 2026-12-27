@@ -7,12 +7,23 @@ test "interpolation looks up fields and yields str, not a literal" {
     assert render_source(escaped, "m.py", true, false)?.is_empty()
 }
 
+test "adjacent strings preserve token boundaries and check the whole run" {
+    let src = "n = 1\ns: str = (f'{n}' 'more'\n          f'{missing}')"
+    let d = new_diagnostics("m.py", "m", true)
+    let lines = logical_lines(src, mut d)?
+    let tokens = lines[1].tokens.clone()
+    assert tokens[5].row == 2 && tokens[5].col == 11
+    assert tokens[6].decoded == "more"
+    assert tokens[7].end_row == 3 && tokens[7].end_col == 23
+    assert render_source(src, "m.py", true, false)? == "m.py:3:13: error: Name \"missing\" is not defined  [name-defined]\n"
+}
+
 test "unsupported interpolations discard earlier diagnostics" {
     for tail in [
         "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
         "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
         "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
-        "f'{n}' 'more'", "f'{len}'", "f'{later}'\nlater = 1"
+        "f'{n}' 'more' f'{unknown(n)}'", "f'{len}'", "f'{later}'\nlater = 1"
     ] {
         let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
         assert attempt.is_err()
@@ -253,7 +264,7 @@ test "module class and function docs do not hide later errors" {
 }
 
 test "reject unterminated docs, misplaced standalone strings and unmodeled string expressions" {
-    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'a' f'{missing}'", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
         let result = try check_source(src, "m.py", true, false)
         assert result.is_err()
     }

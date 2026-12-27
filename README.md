@@ -312,9 +312,12 @@ unprefixed string can open a module, class or function body. Unprefixed
 single- and triple-quoted literals are also checked as str values. Triple
 quotes allow physical newlines, including backslash-newline joins. Both
 forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
-and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
-apart from the simple f-strings above, adjacent literals and physical joins
-inside short strings are unsupported.
+and fixed-width x/u/U hex escapes for ASCII. Adjacent strings on one
+logical line form a single expression, including across comments inside
+parentheses. Plain runs reveal the combined decoded literal. A run with
+any supported f-string reveals `str` and checks every replacement field.
+Other escapes, prefixes apart from the simple f-strings above and physical
+joins inside short strings are unsupported.
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 

@@ -111,10 +111,13 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         }
         return
     }
-    if sequence_union(typ) {
-        for kind in ["tuple", "list"] {
-            annotation_binding(c, kind, owner, row)?
-            require(!c.module.bases.contains(kind))?
+    if typ.contains(" | ") && (typ.contains("tuple[") || typ.contains("list[")) {
+        for arm in typ.split(" | ") {
+            if arm == "tuple[Any, ...]" || arm == "list[Any]" {
+                let kind = class_head(arm)
+                annotation_binding(c, kind, owner, row)?
+                require(!c.module.bases.contains(kind))?
+            } else { validate_annotation(c, arm, owner, row)? }
         }
         return
     }
@@ -268,6 +271,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
     require(!typing_binding(c.module, name))?
     let key = "${c.scope}:$name"
+    require(!c.class_info.contains(key))?
     if c.scope.is_empty() && name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
         require(l.row == c.module.local_guard_row && !c.module.aliases.contains(name) && !c.vars.contains(key))?
     }
@@ -281,6 +285,15 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     require(binding.current != "<unbound>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
+    if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&
+        !builtin_name(name) && name != "_" {
+        let targets = class_info_rhs(mut l, c)?
+        if !targets.is_empty() {
+            require(!c.module.stub && !c.partials.contains(key))?
+            c.class_info.insert(key.clone(), move targets)
+            return
+        }
+    }
     let declared = l.annotation.clone()
     let type_col = l.tokens[0].col
     let type_row = l.tokens[0].row
@@ -322,6 +335,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
+        if declared.contains(" | ") && (declared.contains("list[") || declared.contains("tuple[")) {
+            require(l.peek() == "=" || sequence_union(declared) || declared.ends_with(" | None"))?
+        }
         validate_annotation(c, declared)?
         if type_variable(declared) {
             require(binding.current.is_empty())?
@@ -450,6 +466,7 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
     require(!c.module.known(name) && !typing_binding(c.module, name))?
     require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
     let key = "${c.scope}:$name"
+    require(!c.class_info.contains(key))?
     let binding = c.vars.get(key) ?? Binding { declared: item.clone(), current: item.clone(), discard: name == "_" }
     require(binding.final_name.is_empty() && !binding.optional && binding.current == binding.declared)?
     // The iterator may be empty. Narrow only on the edge into the body.
@@ -473,7 +490,7 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
 priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
     if l.pos + 2 == l.tokens.len() {
         let source = expression(mut l, mut c, 0)?
-        require(!sequence_union(source.typ) && source.typ.starts_with("list[") && l.accept(":"))?
+        require(!source.typ.contains(" | ") && source.typ.starts_with("list[") && l.accept(":"))?
         let item = container_args(source.typ)[0].clone()
         require(item.starts_with("tuple["))?
         let fields = tuple_fields(item)
@@ -535,7 +552,7 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
         let key = "${c.scope}:$name"
         require(name != "_" && name != "__all__" && !c.module.known(name))?
         require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
-        require(!c.vars.contains(key) && !c.vars.contains(":$name"))?
+        require(!c.vars.contains(key) && !c.vars.contains(":$name") && !c.class_info.contains(key))?
         c.vars.insert(key, Binding { declared: enter.result.clone(), current: enter.result.clone() })
     }
     require(l.accept(":"))?
@@ -2070,7 +2087,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
             require(!c.scope.is_empty() || !name.starts_with("__"))?
             require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(!c.partials.contains(key) && !attempt.protected && !attempt.handler)?
+            require(!c.partials.contains(key) && !c.class_info.contains(key) && !attempt.protected && !attempt.handler)?
             c.partials.insert(key, PartialContainer { name, row: l.row, col: l.tokens[0].col, mapping: l.tokens[2].value == "{" })
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && c.partials.contains("${c.scope}:${l.peek()}") {
@@ -2278,7 +2295,7 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
         require(!origin.mapping && !c.vars.contains(key))?
     } else {
         let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
-        if !binding.current.starts_with("list[") || sequence_union(binding.current) { return false }
+        if !binding.current.starts_with("list[") || binding.current.contains(" | ") { return false }
         require(!binding.optional && !binding.discard && (!inplace || binding.final_name.is_empty()))?
         require(c.vars.contains(key) || !c.assignments.contains(key))?
         expected = container_args(binding.current)[0].clone()

@@ -870,7 +870,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
 
 priv fn sequence_element(t: str) -> str {
     if t == "str" { return "str" }
-    if t.starts_with("list[") { return container_args(t)[0].clone() }
+    if t.starts_with("list[") && !t.contains(" | ") { return container_args(t)[0].clone() }
     if t.starts_with("Sequence[") { return t[9..t.len() - 1].clone() }
     ""
 }
@@ -1223,7 +1223,7 @@ fn extension_item(mut l: Line, mut c: Context, expected: str, inplace: bool) -> 
         return container_args(source.typ)[0].clone()
     }
     let source = expression(mut l, mut c, 0)?
-    require(!source.void_call && source.typ.starts_with("list[") && !sequence_union(source.typ))?
+    require(!source.void_call && source.typ.starts_with("list[") && !source.typ.contains(" | "))?
     let item = container_args(source.typ)[0].clone()
     if expected.is_empty() { return item }
     if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
@@ -1967,7 +1967,7 @@ priv fn field_error(mut c: Context, row: u64, col: u64, msg: str, code: str) {
 
 priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { Unsupported } {
     if sequence_union(typ) || typ == "list[Any]" { return "*" }
-    if typ.starts_with("list[") { return container_args(typ)[0].clone() }
+    if typ.starts_with("list[") && !typ.contains(" | ") { return container_args(typ)[0].clone() }
     if typ == "str" || typ == "<error>" || c.module.is_dynamic(typ) { return typ.clone() }
     require(" int float bool object None ".contains(" $typ "))?
     field_error(mut c, row, col, "Value of type \"$typ\" is not indexable", "index")
@@ -1990,6 +1990,12 @@ priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> 
 }
 
 priv fn known_length(m: Module, arg: str) -> bool {
+    if arg.contains(" | ") {
+        for arm in arg.split(" | ") {
+            if !known_length(m, arm) { return false }
+        }
+        return true
+    }
     arg == "str" || special_map(arg) || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
         !tuple_shape(m, arg).is_empty() || !scalar_iterable_item(arg).is_empty()
 }
@@ -2207,6 +2213,10 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
     require(!c.vars.contains(":$root") && !c.vars.contains("${c.scope}:$root"))?
     require(!c.assignments.contains(":$root") && !c.assignments.contains("${c.scope}:$root"))?
     require(!c.module.functions.contains(root) && !c.module.private_members.contains(name))?
+    if name == "list" || name == "tuple" {
+        require(!c.module.supplied_builtins && !c.module.aliases.contains(name) && !c.module.bases.contains(name))?
+        return if name == "list" { "list[Any]" } else { "tuple[Any, ...]" }
+    }
     if " bool int float str bytes ".contains(" $name ") {
         require(!c.module.aliases.contains(name))?
         return name
@@ -2217,9 +2227,61 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
     key
 }
 
+// A local binding hides a global even before the first local write.
+priv fn class_info(c: Context, name: str) -> Vec<str> {
+    let key = "${c.scope}:$name"
+    if c.vars.contains(key) || c.module.aliases.contains(name) { return [] }
+    if !c.assignments.contains(key) { key = ":$name" }
+    c.class_info.get(key) ?? Vec.new<str>()
+}
+
+priv fn instance_targets(mut l: Line, c: Context, first: str, tuple: bool) -> Vec<str> fails { Unsupported } {
+    let targets = Vec.new<str>()
+    let seen = Set.new<str>()
+    let target = first.clone()
+    loop {
+        let items = class_info(c, target)
+        if items.is_empty() { items.push(instance_target(mut l, c, target)?) }
+        for resolved in items {
+            require(seen.insert(resolved.clone()))?
+            targets.push(resolved.clone())
+        }
+        if !tuple || !l.accept(",") || l.peek() == ")" { break }
+        target = l.name()?
+    }
+    if tuple { require(l.accept(")"))? }
+    targets
+}
+
+// Capture identities here, not spellings to resolve again at the guard.
+fn class_info_rhs(mut l: Line, c: Context) -> Vec<str> fails { Unsupported } {
+    if l.peek() != "=" || l.pos + 1 >= l.tokens.len() { return [] }
+    if l.pos + 2 != l.tokens.len() && l.tokens[l.pos + 1].value != "(" { return [] }
+    let rhs = l.clone()
+    rhs.pos = rhs.pos + 1
+    let tuple = rhs.accept("(")
+    let first = rhs.peek()
+    if !identifier(first) { return [] }
+    if tuple {
+        if rhs.pos + 1 >= rhs.tokens.len() { return [] }
+        let next = rhs.tokens[rhs.pos + 1].value
+        if next != "," && next != "." { return [] }
+    }
+    if class_info(c, first).is_empty() && !" bool int float str bytes list tuple ".contains(" $first ") &&
+        !(tuple && c.module.aliases.contains(first)) { return [] }
+    let _ = rhs.name()?
+    let targets = instance_targets(mut rhs, c, first, tuple)?
+    require(rhs.peek().is_empty())?
+    l.pos = rhs.pos
+    targets
+}
+
 // Walk runtime bases only: assignment promotion does not make int a float.
 priv fn runtime_subclass(m: Module, child: str, parent: str) -> bool {
     if child == parent { return true }
+    if parent == "list[Any]" { return child.starts_with("list[") }
+    if parent == "tuple[Any, ...]" { return child.starts_with("tuple[") }
+    if parent == "object" { return true }
     let order = m.bases.get(child) ?? Vec.new<str>()
     order.contains(parent)
 }
@@ -2246,16 +2308,7 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
         }
     }
     require(!c.vars.contains(":isinstance"))?
-    let targets = Vec.new<str>()
-    let seen = Set.new<str>()
-    loop {
-        let resolved = instance_target(mut l, c, target)?
-        require(seen.insert(resolved.clone()))?
-        targets.push(resolved.clone())
-        if !tuple || !l.accept(",") || l.peek() == ")" { break }
-        target = l.name()?
-    }
-    if tuple { require(l.accept(")"))? }
+    let targets = instance_targets(mut l, c, target, tuple)?
     require(l.accept(")"))?
     let key = "${c.scope}:$name"
     let binding = c.vars.get(key) ?? { fail Unsupported {} }
@@ -2270,13 +2323,14 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let no = Vec.new<str>()
     for arm in arms {
         require(" object bool int float str bytes None ".contains(" $arm ") ||
+            arm.starts_with("list[") || arm.starts_with("tuple[") || c.module.is_dynamic(arm) ||
             (arm.contains(":") && c.module.bases.contains(arm)))?
         let covered = false
         for item in targets {
             if runtime_subclass(c.module, arm, item) {
                 covered = true
                 if !candidates.contains(arm) { candidates.push(arm.clone()) }
-            } else if runtime_subclass(c.module, item, arm) {
+            } else if c.module.is_dynamic(arm) || runtime_subclass(c.module, item, arm) {
                 if !candidates.contains(item) { candidates.push(item.clone()) }
             } else if arm.contains(":") && item.contains(":") {
                 // A shared layout or an unmarked mixin may require an intersection.
@@ -2432,7 +2486,7 @@ priv fn string_join(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64)
     let item = if generator_type(arg.typ) { generator_item(arg.typ) }
         else if sequence_union(arg.typ) || arg.typ == "list[Any]" { "*" }
         else {
-            require(arg.typ.starts_with("list["))?
+            require(arg.typ.starts_with("list[") && !arg.typ.contains(" | "))?
             container_args(arg.typ)[0].clone()
         }
     if !c.module.subtype(item, "str") {
@@ -2924,13 +2978,34 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                         return none_call(mut l, mut c, depth, row, col)?
                     }
                 }
-                if parts[1] == "encode" {
+                if parts[1] == "upper" || parts[1] == "encode" || parts[1] == "append" {
+                    let member = parts[1].clone()
+                    if member == "append" {
+                        let arg = expression(mut l, mut c, depth + 1)?
+                        require(!arg.void_call)?
+                        let _ = l.accept(",")
+                    }
                     require(l.accept(")"))?
                     let end_row = l.tokens[l.pos - 1].row
-                    if receiver == "str" { return Value { typ: "bytes", row, col, end_row } }
-                    require(" bytes bool int float object None ".contains(" $receiver "))?
-                    let hint = if receiver == "bytes" { "; maybe \"decode\"?" } else { "" }
-                    c.diagnostics.range_error(row, col, end_row, "\"$receiver\" has no attribute \"encode\"$hint", "attr-defined")
+                    if member == "upper" && (receiver == "str" || receiver == "bytes") {
+                        return Value { typ: receiver, row, col, end_row }
+                    }
+                    if member == "encode" && receiver == "str" { return Value { typ: "bytes", row, col, end_row } }
+                    let arms = receiver.split(" | ")
+                    for arm in arms {
+                        require(" bytes bool int float str object None ".contains(" $arm ") ||
+                            arm.starts_with("list[") || arm.starts_with("tuple["))?
+                        require(member != "append" || !arm.starts_with("list["))?
+                        require(member == "append" || (arm != "str" && !(arm == "bytes" && member == "upper")))?
+                        let hint = if member == "encode" && arm == "bytes" { "; maybe \"decode\"?" } else { "" }
+                        let label = c.diagnostics.display(arm)
+                        let msg = "\"$label\" has no attribute \"$member\"$hint"
+                        if arms.len() > 1 {
+                            let union = c.diagnostics.display(receiver)
+                            msg = "Item \"$label\" of \"$union\" has no attribute \"$member\"$hint"
+                        }
+                        c.diagnostics.range_error(row, col, end_row, msg, if arms.len() > 1 { "union-attr" } else { "attr-defined" })
+                    }
                     return Value { typ: "<error>", row, col, end_row }
                 }
                 require(parts[1] == "write" && !stream_item(receiver).is_empty())?
@@ -3087,11 +3162,22 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let item = mapping_index(mut l, mut c, typ, depth)?
         return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }
     }
-    if sequence_union(typ) && l.accept("[") {
+    if typ.contains(" | ") && (typ.contains("list[") || typ.contains("tuple[")) && l.accept("[") {
         let index = expression(mut l, mut c, depth + 1)?
         require(!index.void_call && l.accept("]"))?
         require(c.module.subtype(index.typ, "int") && !c.module.is_dynamic(index.typ))?
-        return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+        if sequence_union(typ) {
+            return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+        }
+        let items = Vec.new<str>()
+        for arm in typ.split(" | ") {
+            let item = if arm.starts_with("list[") { container_args(arm)[0].clone() }
+                else if repeated_tuple(arm) { repeated_item(arm) }
+                else { fail Unsupported {} }
+            require(" int str bytes ".contains(" $item "))?
+            if !items.contains(item) { items.push(item.clone()) }
+        }
+        return Value { typ: std.text.join(items, " | "), row, col, end_row: l.tokens[l.pos - 1].row }
     }
     if l.accept("(") {
         require(l.accept(")") && typ != "*" && !typ.contains(" | "))?

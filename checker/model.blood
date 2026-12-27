@@ -185,6 +185,29 @@ fn sequence_union(t: str) -> bool {
     t == "tuple[Any, ...] | list[Any]" || t == "list[Any] | tuple[Any, ...]"
 }
 
+priv fn sequence_arm(t: str) -> bool {
+    t.starts_with("list[") || t.starts_with("tuple[")
+}
+
+priv fn sequence_arms(name: str, dynamic: bool) -> str {
+    let arms = Vec.new<str>()
+    for part in name.split(" | ") {
+        let arm = part.clone()
+        if arm == "list" { arm = "list[Any]" }
+        if arm == "tuple" { arm = "tuple[Any, ...]" }
+        if sequence_arm(arm) {
+            let items = if arm.starts_with("tuple[") { tuple_fields(arm) } else { container_args(arm) }
+            for item in items {
+                if item == "Any" && part == arm && !dynamic { return "" }
+                if !" int str bool float bytes object Any ".contains(" $item ") { return "" }
+            }
+        } else if !" int str bool float bytes ".contains(" $arm ") { return "" }
+        if arms.contains(arm) { return "" }
+        arms.push(arm)
+    }
+    std.text.join(arms, " | ")
+}
+
 fn container_type(t: str) -> bool {
     !t.contains(" | ") && (t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping["))
 }
@@ -351,7 +374,7 @@ fn Module.known(m: Module, t: str) -> bool {
     if t.contains(" | ") {
         for arm in t.split(" | ") {
             if t.starts_with("dict[") && (arm.starts_with("dict[") || !membership_item(arm).is_empty()) { continue }
-            if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
+            if arm != "None" && !sequence_arm(arm) && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
         return true
     }
@@ -660,6 +683,17 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         return sig.callback_type()
     }
     if sequence_union(name) { return name.clone() }
+    if name.contains(" | ") && !name.starts_with("dict[") {
+        let parts = name.split(" | ")
+        if parts.len() == 2 && repeated_tuple(parts[0]) && parts[1] == "None" {
+            let shape = m.resolve_name(parts[0])
+            if !repeated_tuple(shape) { return "" }
+            return "$shape | None"
+        }
+        for arm in parts {
+            if arm == "list" || arm == "tuple" || sequence_arm(arm) { return sequence_arms(name, m.dynamic) }
+        }
+    }
     if repeated_tuple(name) {
         let item = repeated_item(name)
         if item == "Any" && m.dynamic { return name.clone() }
@@ -706,11 +740,6 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if m.protocols.contains(key) || m.excluded.contains(key) { return "" }
         return "dict[$key, ${args[1]}]"
     }
-    if name.starts_with("tuple[") && name.ends_with(" | None") {
-        let shape = m.resolve_name(name[0..name.len() - 7].clone())
-        if !repeated_tuple(shape) { return "" }
-        return "$shape | None"
-    }
     if name.starts_with("tuple[") && name != "tuple[()]" {
         let fields = tuple_fields(name)
         for item in mut fields {
@@ -725,8 +754,6 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         }
         return applied("tuple", fields)
     }
-    if name == "tuple | list" { return "tuple[Any, ...] | list[Any]" }
-    if name == "list | tuple" { return "list[Any] | tuple[Any, ...]" }
     if name.contains(" | ") {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
@@ -764,6 +791,7 @@ struct Binding { declared: str, current: str, final_name: str = "", optional: bo
 struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
+    class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     terminating_call: bool = false,
     partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),
     partial_reads: Set<str> = Set.new<str>(),

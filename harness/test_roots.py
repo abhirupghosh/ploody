@@ -348,6 +348,22 @@ class Device:
         self.write("interfaces/abc.pyi", "abstractmethod: int\n")
         self.check(caller, unsupported=True)
 
+    def test_inherited_allocator_after_handler(self):
+        self.write("interfaces/tickets.pyi", """from typing import Self
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+""")
+        self.check("""from tickets import Ticket
+class Priority(Ticket): pass
+def issue(code: int) -> Priority:
+    try:
+        item = Priority(code)
+    except ValueError:
+        item = Priority(0)
+    reveal_type(item)
+    return item
+""", 'main.py:8:17: note: Revealed type is "main.Priority"\n')
+
     def test_stub_allocator(self):
         stub = """from typing_extensions import Self
 class Ticket:
@@ -384,6 +400,23 @@ Ticket()
         self.write("interfaces/tickets.pyi", stub)
         self.write("interfaces/typing_extensions.pyi", "class Self: ...")
         self.check(caller, unsupported=True)
+
+    def test_inherited_comparison_in_loop_handler(self):
+        self.write("interfaces/keys.pyi", """class Key:
+    def __lt__(self, other: Key, /) -> bool: ...
+""")
+        source = """from keys import Key
+class Child(Key): pass
+def compare(k: Child, other: Key) -> bool:
+    while True:
+        try:
+            return k.__lt__(other)
+        except ValueError:
+            break
+    return k.__lt__(1)
+"""
+        self.check(source, 'main.py:9:21: error: Unsupported operand types for < ("Child" and "int")  [operator]\n')
+        self.check("bad: int = 'x'\n" + source.replace("k.__lt__(other)", "k < other"), unsupported=True)
 
     def test_stub_comparisons(self):
         self.write("interfaces/keys.pyi", """class Key:

@@ -181,7 +181,7 @@ def unrelated() -> Unknown: ...
         writer = "src/tomli_w/_writer.py"
         self.assertEqual(sha256((Path(WRITER) / writer).read_bytes()).hexdigest(),
                          "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b")
-        self.assertEqual(self.run_tool(MYPY, "--python-version", "3.12", "--check-untyped-defs",
+        self.assertEqual(self.run_tool(MYPY, "--python-version", "3.12", "--platform", "linux", "--check-untyped-defs",
                                        "--no-incremental", "--cache-dir=/dev/null", "--custom-typeshed-dir",
                                        typeshed, "--no-warn-unused-configs", "--no-error-summary", writer, cwd=WRITER), (0, "", ""))
 
@@ -197,7 +197,7 @@ def unrelated() -> Unknown: ...
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("typing_extensions.pyi:62:17: unsupported typing import", err)
+            self.assertIn("typing_extensions.pyi:63:10: unsupported typing import", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         def private(root, visibility="hidden"):
@@ -205,7 +205,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
             if visibility:
-                self.assertIn("typing_extensions.pyi:62:17:", err)
+                self.assertIn("typing_extensions.pyi:63:10:", err)
                 self.assertIn(f"[{visibility} type-only class; local contract only]", err)
             else:
                 self.assertIn("typing_extensions.pyi:61:11:", err)
@@ -214,6 +214,33 @@ def unrelated() -> Unknown: ...
         private(stdlib)
         typing = changed / "typing.pyi"
         source = typing.read_text()
+        def operator(root, proved):
+            self.assertEqual(probe(root), REFUSAL)
+            code, out, err = probe(root, "--explain-interface", "typing_extensions:_SpecialForm")
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("typing_extensions:_SpecialForm -> typing:_SpecialForm", err)
+            self.assertEqual("hidden type-only class; local contract only" in err, proved)
+            position = "63:10" if proved else "62:17"
+            self.assertIn(f"typing_extensions.pyi:{position}:", err)
+
+        operator(stdlib, True)
+        for old, new in (
+            ('__slots__ = ("__weakref__",)', '__slots__ = ("_changed",)'),
+            ("def final(f: _T) -> _T", "def final(f: _T) -> Any"),
+            ('_T = TypeVar("_T")', '_T = TypeVar("_T", bound=int)'),
+            ("@final\nclass _SpecialForm", "class _SpecialForm"),
+            ("class _SpecialForm(_Final)", "class _SpecialForm(_Missing)"),
+            ("parameters: Any) -> object", "parameters: Any) -> Any"),
+            ("def __or__(self, other: Any) -> _SpecialForm", "def __or__(self, other: int) -> _SpecialForm"),
+            ("def __ror__(self, other: Any) -> _SpecialForm: ...", ""),
+            ('"_name", "__doc__", "_getitem"', '"_name", "__doc__", "_name"'),
+        ):
+            with self.subTest(change=old):
+                self.assertIn(old, source)
+                typing.write_text(source.replace(old, new, 1))
+                operator(changed, False)
+        typing.write_text(source)
+        operator(changed, True)
         for old, new in (("typeargs: Any) -> Any", "typeargs: Any) -> bytes"),
                          ("@type_check_only\nclass _Alias", "@final\nclass _Alias"),
                          ("func_or_cls: _FT) -> _FT", "func_or_cls: _FT) -> Any"),

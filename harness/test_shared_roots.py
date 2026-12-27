@@ -218,6 +218,126 @@ class _Alias:
         self.write("other.py", "")
         return src
 
+    @unittest.skipUnless(os.getenv("VERIFY_MYPY") == "1", "requires pinned mypy")
+    def test_reduced_wheel_members(self):
+        # Exact class/decorator declarations; the surrounding library is reduced.
+        import ast
+        import mypy
+
+        self.assertEqual(version("mypy"), "1.20.2")
+        stub = (Path(mypy.__file__).parent / "typeshed/stdlib/typing.pyi").read_text()
+        rows = stub.splitlines(keepends=True)
+        declarations = {}
+        for node in ast.parse(stub).body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                name = node.name
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+            else:
+                continue
+            if name in {"_Final", "final", "_SpecialForm", "_T"}:
+                start = node.decorator_list[0] if getattr(node, "decorator_list", []) else node
+                declarations[name] = "".join(rows[start.lineno - 1:node.end_lineno])
+        self.assertEqual(len(declarations), 4)
+        self.write(self.lib / "typing.pyi", LIBRARY["typing.pyi"] + "import sys\n" + "".join(declarations.values()))
+        self.write("other.py", "")
+        self.write("main.py", """from typing import _SpecialForm as Token
+t = Token()
+reveal_type(t[int])
+reveal_type(t | t)
+reveal_type(t.__ror__(3))
+reveal_type(t.__getitem__(1))
+x: int = t[int]
+""")
+        self.check('main.py:3:13: note: Revealed type is "typing._SpecialForm"\n'
+                   'main.py:4:13: note: Revealed type is "typing._SpecialForm"\n'
+                   'main.py:5:13: note: Revealed type is "typing._SpecialForm"\n'
+                   'main.py:6:13: note: Revealed type is "object"\n'
+                   'main.py:7:10: error: Incompatible types in assignment (expression has type '
+                   '"<typing special form>", variable has type "int")  [assignment]\n', platform="linux")
+
+    def test_private_named_members(self):
+        source = self.private_library().replace(
+            "    def __getitem__(self, typeargs: Any) -> Any: ...",
+            "    def size(self) -> int: ...\n"
+            "    def paint(self, label: str, count: int) -> bytes: ...",
+        ).replace("_Alias", "_Palette")
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "proxy.pyi", "from typing import _Palette as Color\ndef palette() -> Color: ...\n")
+        self.write("main.py", """from proxy import palette
+p = palette()
+reveal_type(p.size())
+reveal_type(p.paint("red", 2))
+""")
+        notes = ('main.py:3:13: note: Revealed type is "int"\n'
+                 'main.py:4:13: note: Revealed type is "bytes"\n')
+        self.check(notes)
+        self.write(self.lib / "typing.pyi", source.replace("-> bytes", "-> str"))
+        self.check(notes.replace("bytes", "str"))
+        for change in ("-> Missing", "-> list[str]"):
+            self.write(self.lib / "typing.pyi", source.replace("-> bytes", change))
+            self.check(None)
+        self.write(self.lib / "typing.pyi", source.replace("def paint", "def renamed"))
+        self.check(None)
+        self.write(self.lib / "typing.pyi", source)
+        self.check(notes)
+
+    def test_private_operator_contract(self):
+        source = self.private_library() + '''import sys
+class _Anchor:
+    __slots__ = ("__weakref__",)
+def final(value: _V) -> _V: ...
+@final
+class _Expr(_Anchor):
+    __slots__ = ("_tag", "_payload")
+    def lookup(self, tag: int) -> str: ...
+    def __getitem__(self, key: Any) -> object: ...
+    if sys.version_info >= (3, 11):
+        def __ror__(self, operand: Any) -> _Expr: ...
+        def __or__(self, operand: Any) -> _Expr: ...
+_V = TypeVar("_V")
+'''
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "proxy.pyi", "from typing import _Expr as Node\ndef get() -> Node: ...\n")
+        prefix = "from proxy import get\na = get()\n"
+        self.write("main.py", prefix + '''reveal_type(a[int])
+reveal_type(a | 3)
+reveal_type(a.__ror__(1))
+reveal_type(a.lookup(1))
+''')
+        notes = ('main.py:3:13: note: Revealed type is "object"\n'
+                 'main.py:4:13: note: Revealed type is "typing._Expr"\n'
+                 'main.py:5:13: note: Revealed type is "typing._Expr"\n'
+                 'main.py:6:13: note: Revealed type is "str"\n')
+        self.check(notes, platform="linux")
+        for old, new in (
+            ("_Anchor):", "_Unknown):"), ("__weakref__", "_field"),
+            ("_payload", "_tag"), ("_payload", "_field-name"),
+            ("@final", "@other"), ("value: _V", "value: Any"),
+            ('TypeVar("_V")', 'TypeVar("_V", covariant=True)'),
+            ("key: Any", "key: str"), ("-> object", "-> Any"),
+            ("def __ror__", "def __or__"), ("operand: Any", "operand: str"),
+            ("-> _Expr", "-> _Anchor"), ("3, 11", "3, 13"),
+            ("import sys", ""), ("sys.version_info", "sys.unknown"),
+            ("    def __getitem__(self, key: Any) -> object: ...", ""),
+            ("        def __or__(self, operand: Any) -> _Expr: ...", ""),
+            ("-> str: ...", "-> str: ...  # type: ignore"),
+            ("-> str: ...", "-> str: ...\n    extra: Missing"),
+        ):
+            with self.subTest(change=(old, new)):
+                self.assertIn(old, source)
+                self.write(self.lib / "typing.pyi", source.replace(old, new))
+                self.check(None, platform="linux")
+        self.write(self.lib / "typing.pyi", source)
+        self.check(notes, reverse=True)
+        self.write("main.py", prefix + 'a.lookup("wrong")\nx: int = a[int]\na.__or__()\n')
+        self.check('main.py:3:10: error: Argument 1 to "lookup" of "_Expr" has incompatible type "str"; expected "int"  [arg-type]\n'
+                   'main.py:4:10: error: Incompatible types in assignment (expression has type "object", variable has type "int")  [assignment]\n'
+                   'main.py:5:1: error: Too few arguments for "__or__" of "_Expr"  [call-arg]\n')
+        for caller in ("a.missing(0)", "a | unknown", "a.lookup(*args)", "a._tag"):
+            self.write("main.py", prefix + "reveal_type(a)\n" + caller + "\n")
+            self.check(None)
+
     def test_private_value(self):
         self.private_library()
         self.write(self.lib / "proxy.pyi", "from typing import _Alias\nOrderedDict = _Alias()\n")

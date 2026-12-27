@@ -2278,6 +2278,16 @@ priv fn set_expression(mut l: Line, mut c: Context, depth: u64, revealing: bool,
     if level == 3 { return sum_value(mut l, mut c, depth, revealing)? }
     let op = ["|", "^", "&"][level]
     let left = set_expression(mut l, mut c, depth, revealing, level + 1)?
+    if op == "|" && left.typ.starts_with("typing:_") && l.peek() == "|" {
+        let method = c.module.functions.get("${left.typ}@__or__") ?? { fail Unsupported {} }
+        require(method.params.len() == 2 && method.params[1].typ == "*" && method.result == left.typ)?
+        while l.accept("|") {
+            let right = set_expression(mut l, mut c, depth, revealing, level + 1)?
+            require(!right.void_call && (right.typ == left.typ || " int bool str bytes float complex ".contains(" ${right.typ} ")))?
+            left = Value { typ: method.result.clone(), row: left.row, col: left.col, end_row: right.end_row }
+        }
+        return left
+    }
     if !concrete_set(left.typ) { return left }
     while l.accept(op) {
         let right = set_expression(mut l, mut c, depth, revealing, level + 1)?
@@ -3028,7 +3038,15 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     if l.peek() == "[" && c.module.functions.lookup("${value.typ}@__getitem__") is .Some(item) {
-        require(item.params.len() == 2 && item.params[1].typ == "*" && item.result == "*")?
+        require(item.params.len() == 2 && item.params[1].typ == "*")?
+        let result = item.result.clone()
+        if result != "*" { require(value.typ.starts_with("typing:_") && result == "object")? }
+        // mypy checkexpr.visit_index_with_type preserves the canonical form,
+        // unlike explicit __getitem__ calls and identical user declarations.
+        if value.typ == "typing:_SpecialForm" {
+            require(result == "object" && c.module.final_classes.contains(value.typ))?
+            result = value.typ.clone()
+        }
         let _ = l.take()?
         loop {
             if bare_class(mut l, c, ",")?.is_empty() {
@@ -3038,8 +3056,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
             if !l.accept(",") || l.peek() == "]" { break }
         }
         require(l.accept("]"))?
-        return Value { typ: item.result.clone(), row: value.row, col: value.col,
-            end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+        return Value { typ: result, row: value.row, col: value.col,
+            end_row: l.tokens[l.pos - 1].row, dynamic_item: item.result == "*" }
     }
     if l.peek() == "[" && !c.module.mapping_view(value.typ).is_empty() {
         let _ = l.take()?
@@ -3129,10 +3147,21 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
         }
         let name = l.qualified(atom)?
+        if name != atom && l.peek() == "(" {
+            let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
+            if binding.current.starts_with("typing:_") {
+                let parts = name.split(".")
+                require(parts.len() == 2)?
+                let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+                let method = method_target(c.module, receiver, parts[1])?
+                require(!method.is_empty() && l.accept("("))?
+                return method_call(mut l, mut c, depth, receiver, method, row, col)?
+            }
+        }
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
-                (callee.starts_with("typing:_") && c.module.bases.contains(callee) && c.module.functions.contains("$callee@__getitem__")) ||
+                (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
                 (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }

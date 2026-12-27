@@ -11,6 +11,7 @@ struct PendingStub {
 struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
+    contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
     private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
     identities: Map<str, str> = Map.new<str, str>(),
@@ -439,8 +440,8 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         sources.insert(name.clone(), idx.source.clone())
     }
     let provider = p.interfaces.get("typing") ?? { fail Unsupported {} }
-    let candidates = private_candidates(provider.source, provider.selected) ?? Set.new<str>()
-    for name in candidates.items_view() {
+    p.contracts = private_candidates(provider.source, provider.selected) ?? Map.new<str, PrivateClass>()
+    for name in p.contracts.keys_view() {
         let key = "typing:$name"
         if provider.classes.contains(name) && (p.identities.get(key) ?? "") == key {
             let _ = p.private_typing.insert(name.clone())
@@ -687,11 +688,22 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(p.shared.contains(name))?
             if m.private_typing.contains(name) {
                 let key = "typing:$name"
-                m.bases.insert(key.clone(), [key.clone(), "object"])
-                m.functions.insert("$key@__getitem__", Signature {
-                    params: [Param { name: "self", typ: key.clone() }, Param { name: "typeargs", typ: "*" }],
-                    result: "*", declaration_only: true
-                })
+                let cls = p.contracts.get(name) ?? { fail Unsupported {} }
+                let order: Vec<str> = [key.clone()]
+                if !cls.base.is_empty() {
+                    order.push("typing:${cls.base}")
+                    let _ = m.final_classes.insert(key.clone())
+                }
+                order.push("object")
+                m.bases.insert(key.clone(), move order)
+                for member in cls.methods.keys_view() {
+                    let method = cls.methods.get(member) ?? { fail Unsupported {} }
+                    let params: Vec<Param> = [Param { name: "self", typ: key.clone() }]
+                    for arg in method.params {
+                        params.push(Param { name: arg.name.clone(), typ: arg.typ.clone(), positional_only: member.starts_with("__") })
+                    }
+                    m.functions.insert("$key@$member", Signature { params, result: method.result.clone(), declaration_only: true })
+                }
             }
         }
         m.supplied_mapping = true

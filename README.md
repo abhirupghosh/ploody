@@ -808,8 +808,9 @@ parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 `decimal.pyi:87:16` in `Decimal.__add__`. Binary addition advances it to
 `88:19` in `Decimal.__divmod__`. Division and remainder methods with fixed
 tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
-`Decimal.__rsub__` at `105:17`. Subtraction now reaches `Decimal.__float__`
-at `110:18`, still before signature checking.
+`Decimal.__rsub__` at `105:17`. Subtraction reached `Decimal.__float__`
+at `110:18`. Receiver-only conversions advance to `Decimal.__complex__`
+at `118:20`, still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -940,6 +941,15 @@ instances in guards, assertions and conditional tests, or convert them
 with `bool(x)` and `not x`. Both branches remain possible; the test does
 not narrow the receiver. No default object truth, `__len__` fallback,
 literal returns or value-producing `and`/`or` are inferred.
+
+Imported stub classes can declare undecorated `__float__` returning `float`,
+or `__int__`, `__index__` and `__trunc__` returning `int`, with only the
+implicit receiver. Explicit calls use inherited signatures. For linked
+nominal instances, single positional `float(x)` and `int(x)` accept the
+corresponding method or `__index__`; Python 3.12's `int(x)` also accepts
+`__trunc__`. The intrinsic `operator.index(x)` requires `__index__` and
+does not replace a supplied module. This does not add general builtin
+`int` overloads, a base argument, or support for arbitrary index expressions.
 
 Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
 an implicit receiver and an annotated, non-dynamic, non-None result.

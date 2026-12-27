@@ -347,9 +347,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
     }
-    if truth {
-        require(decorator.is_empty() && params.len() == 1 && result == "bool")?
-        m.uses_bool_method = true
+    let conversion = if truth { "bool" } else { conversion_result(name) }
+    if method && !conversion.is_empty() {
+        require(m.stub && decorator.is_empty() && params.len() == 1 && result == conversion)?
+        m.uses_builtin_conversion = true
     }
     if instance || allocator {
         require(result != "*")?

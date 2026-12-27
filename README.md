@@ -1424,6 +1424,18 @@ re-export is available during bootstrap. The bundled
 `version_info: _version_info` (row 343) fails the initial pair check before
 the component can be proved.
 
+In addition to `version_info: tuple[int, int]`, a reduced provider can
+annotate `version_info` with an earlier unconditional private class. Its
+only base must be `tuple[int, int, int, str, int]`, with exactly the
+uninitialized fields `major`, `minor`, `micro`, `releaselevel`, `serial`
+in slot order and with matching types. The supplied builtins and typing
+contracts must prove the scalar types, generic tuple and comparisons;
+for this form neither root nor a forwarder exporting Generic or TypeVar
+may use target guards. Shared version guards decline `!=` because the
+reduced contracts lack `__ne__`. This proves guard selection only, not
+field access or construction.
+
+
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
 and shadowed `sys` are unsupported. Only the closed component above can

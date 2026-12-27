@@ -1227,6 +1227,80 @@ else:
             self.write(self.lib / "sys.pyi", invalid)
             self.check(None, platform="linux")
 
+    def test_tuple_version_provider(self):
+        path = self.lib / "sys.pyi"
+        record = """class _Record(tuple[int, int, int, str, int]):
+    major: int
+    minor: int
+    micro: int
+    releaselevel: str
+    serial: int
+"""
+        system = "import sys\n" + record + """version_info: _Record
+if sys.version_info > (3, 12):
+    unused: Missing
+else:
+    selected: int
+"""
+        self.write(path, system)
+        guard = "sys.version_info >= (3, 12)"
+        for op in (">=", "==", "<="):
+            self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", op))
+            self.check()
+        self.write("left.pyi", CLIENTS["left.pyi"].replace(guard, "sys.version_info != (3, 13)"))
+        self.check(None)
+        if os.getenv("VERIFY_MYPY") == "1":
+            oracle = self.run_tool(MYPY, *FLAGS, "--custom-typeshed-dir", "reduced",
+                                   "--no-silence-site-packages", "--no-incremental",
+                                   "--cache-dir=/dev/null", "main.py", "other.py")
+            self.assertEqual(oracle, (1, 'left.pyi:4:4: error: Unsupported left operand type for != '
+                                      '("_Record")  [operator]\n', ""))
+        self.write("left.pyi", CLIENTS["left.pyi"])
+        for old, new in (
+            ("version_info: _Record", "version_info: _Missing"),
+            ("version_info:", f"if {guard}:\n    version_info:"),
+            (record, f"if {guard}:\n" + "".join("    " + line for line in record.splitlines(True))),
+            ("tuple[", "Missing, tuple["), ("tuple[", "list["),
+            ("str, int]", "int, int]"), ("str, int]", "str]"),
+            ("major: int", "major: bool"), ("minor: int", "major: int"),
+            ("micro: int", "micro: int = 0"), ("serial: int", ""),
+            ("releaselevel: str", "releaselevel: Missing"),
+            ("serial: int", f"if {guard}:\n        serial: int"),
+            ("serial: int", "serial: int\n    def __gt__(self, other: object) -> bool: ..."),
+            ("class _Record", "@final\nclass _Record"),
+            ("class _Record", "tuple: int\nclass _Record"),
+            ("version_info:", "_Record: str\nversion_info:"),
+            ("selected: int", "int: str"), ("selected: int", "str: int"),
+            ("> (3, 12)", ">= (3, 12)"),
+        ):
+            with self.subTest(change=(old, new)):
+                self.write(path, system.replace(old, new))
+                self.check(None)
+
+        self.write(path, system.replace("_Record", "_version_info"))
+        self.check(reverse=True)
+        builtins = LIBRARY["builtins.pyi"]
+        relay = "from typing import Generic as Generic\n"
+        self.write(self.lib / "builtins.pyi", builtins.replace(
+            "from typing import TypeVar, Generic,", "from relay import Generic\nfrom typing import TypeVar,"))
+        self.write(self.lib / "relay.pyi", relay)
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "relay: 3.0-\n")
+        self.check()
+        self.write(self.lib / "relay.pyi", f"import sys\nif {guard}:\n    " + relay)
+        self.check(None)
+        for altered in (builtins.replace("__ge__", "__ne__"),
+                        builtins.replace("class tuple(Generic[V])", "class tuple"),
+                        builtins.replace("class str: ...", f"import sys\nif {guard}:\n    class str: ...")):
+            self.write(self.lib / "builtins.pyi", altered)
+            self.check(None)
+        self.write(self.lib / "builtins.pyi", builtins)
+        for peer in ("typing.pyi", "builtins.pyi", "_typeshed.pyi", "abc.pyi"):
+            (self.cwd / self.lib / peer).unlink()
+            self.check(None)
+            self.write(self.lib / peer, LIBRARY[peer])
+        self.check()
+
     def test_target_provider_dependencies(self):
         self.write("left.pyi", CLIENTS["left.pyi"].replace(
             "sys.version_info >= (3, 12)", 'sys.platform == "linux"'))

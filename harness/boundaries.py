@@ -29,7 +29,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
+    "interfaces": "shared_interfaces deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest proven_truth_test instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

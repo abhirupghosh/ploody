@@ -567,7 +567,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             }
         }
-        if !m.uses_list {
+        // A static stub export table is metadata, not a list operation.
+        let export_table = m.stub && l.indent == 0 && l.peek() == "__all__" &&
+            l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "["
+        if !m.uses_list && !export_table {
             for i in 1..l.tokens.len() {
                 if l.tokens[i].value != "[" { continue }
                 let head = l.tokens[i - 1].value

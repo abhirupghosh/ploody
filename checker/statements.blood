@@ -1681,7 +1681,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if !stmt.guard && l.peek() == "try" {
-            for key in c.partial_lists.keys_view() {
+            for key in c.partials.keys_view() {
                 require(!key.starts_with("${c.scope}:"))?
             }
             let _ = may_fall_through.insert(c.scope.clone())
@@ -1820,22 +1820,24 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         } else if !stmt.conditional && l.tokens.len() == 4 &&
-            l.tokens[1].value == "=" && l.tokens[2].value == "[" && l.tokens[3].value == "]" &&
+            l.tokens[1].value == "=" && ((l.tokens[2].value == "[" && l.tokens[3].value == "]") ||
+            (l.tokens[2].value == "{" && l.tokens[3].value == "}")) &&
             l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
             let name = l.name()?
             let key = "${c.scope}:$name"
             require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
             require(!c.scope.is_empty() || !name.starts_with("__"))?
             require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(!c.partial_lists.contains(key) && !attempt.protected && !attempt.handler)?
-            let msg = "Need type annotation for \"$name\" (hint: \"$name: list[<type>] = ...\")"
-            c.partial_lists.insert(key, Diagnostic { row: l.row, col: l.tokens[0].col, msg, code: "var-annotated" })
+            require(!c.partials.contains(key) && !attempt.protected && !attempt.handler)?
+            c.partials.insert(key, PartialContainer { name, row: l.row, col: l.tokens[0].col, mapping: l.tokens[2].value == "{" })
             continue
+        } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && c.partials.contains("${c.scope}:${l.peek()}") {
+            partial_write(mut l, mut c)?
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && l.tokens[l.tokens.len() - 1].value == "]" {
             require(l.annotation.is_empty())?
             let name = l.peek()
             let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? Binding { declared: "", current: "" }
-            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) {
+            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) || binding.current.starts_with("dict[") {
                 require(l.accept(name) && l.accept("["))?
                 dict_statement(mut l, mut c, name, name)?
             } else {
@@ -1847,7 +1849,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {
-                if !list_mutation(mut l, mut c)? {
+                if !list_mutation(mut l, mut c)? && !dict_update(mut l, mut c)? {
                     let _ = expression(mut l, mut c, 0)?
                 }
             } catch {
@@ -1888,7 +1890,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     clear_imports(mut c, mut active)
     require(needs_yield.len() == 0)?
-    for key in c.partial_lists.keys() { finish_list(mut c, key, "")? }
+    for key in c.partials.keys() { finish_partial(mut c, key, "")? }
     if required.len() != 0 {
         for scope in scopes {
             if required.contains(scope) {
@@ -1931,14 +1933,88 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
-priv fn finish_list(mut c: Context, key: str, item: str) fails { Unsupported } {
-    let origin = c.partial_lists.remove(key) ?? { fail Unsupported {} }
+priv fn finish_partial(mut c: Context, key: str, inferred: str) fails { Unsupported } {
+    let origin = c.partials.remove(key) ?? { fail Unsupported {} }
     require(!c.vars.contains(key))?
-    if c.partial_reads.remove(key) || item.is_empty() {
-        c.diagnostics.error(origin.row, origin.col, origin.msg, origin.code)
+    let typ = inferred.clone()
+    if c.partial_reads.remove(key) || inferred.is_empty() {
+        let hint = if origin.mapping { "dict[<type>, <type>]" } else { "list[<type>]" }
+        let msg = "Need type annotation for \"${origin.name}\" (hint: \"${origin.name}: $hint = ...\")"
+        c.diagnostics.error(origin.row, origin.col, msg, "var-annotated")
+        if inferred.is_empty() { typ = if origin.mapping { "dict[Any, Any]" } else { "list[Any]" } }
     }
-    let element = if item.is_empty() { "Any" } else { item.clone() }
-    c.vars.insert(key.clone(), Binding { declared: "list[$element]", current: "list[$element]" })
+    c.vars.insert(key.clone(), Binding { declared: typ.clone(), current: typ })
+}
+
+priv fn partial_field(mut l: Line, mut c: Context) -> str fails { Unsupported } {
+    if l.peek() == "{" || l.peek() == "[" {
+        let open = l.take()?
+        require(l.accept(if open == "[" { "]" } else { "}" }))?
+        return ""
+    }
+    let v = expression(mut l, mut c, 0)?
+    require(!v.void_call)?
+    if c.module.is_dynamic(v.typ) { return "Any" }
+    v.typ.clone()
+}
+
+priv fn infer_dict(mut c: Context, key: str, index: str, value: str) fails { Unsupported } {
+    // Neither component is fixed until a single write establishes both.
+    if index.is_empty() || value.is_empty() || index == "None" || value == "None" {
+        let _ = c.partial_reads.insert(key.clone())
+        return
+    }
+    let scalars = " bool int float str bytes object Any "
+    require(scalars.contains(" $index ") && scalars.contains(" $value "))?
+    finish_partial(mut c, key, "dict[$index, $value]")?
+}
+
+priv fn partial_write(mut l: Line, mut c: Context) fails { Unsupported } {
+    let name = l.name()?
+    let key = "${c.scope}:$name"
+    let origin = c.partials.get(key) ?? { fail Unsupported {} }
+    require(origin.mapping && !c.vars.contains(key) && l.annotation.is_empty() && l.accept("["))?
+    let index = partial_field(mut l, mut c)?
+    require(l.accept("]"))?
+    if l.peek().is_empty() {
+        let _ = c.partial_reads.insert(key)
+        return
+    }
+    require(l.accept("="))?
+    let value = partial_field(mut l, mut c)?
+    infer_dict(mut c, key, index, value)?
+}
+
+priv fn dict_update(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
+    if l.tokens.len() < 5 || l.tokens[1].value != "." || l.tokens[2].value != "update" { return false }
+    let name = l.peek()
+    let key = "${c.scope}:$name"
+    let expected = ""
+    if c.partials.lookup(key) is .Some(origin) {
+        require(origin.mapping && !c.vars.contains(key))?
+    } else {
+        let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
+        if !binding.current.starts_with("dict[") { return false }
+        require(c.vars.contains(key) || !c.assignments.contains(key))?
+        require(!binding.optional && !binding.discard && !binding.current.contains(" | ") && binding.current != "dict[Any, Any]")?
+        expected = binding.current.clone()
+    }
+    l.pos = 3
+    require(l.accept("("))?
+    if l.peek() == "{" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "}" {
+        l.pos = l.pos + 2
+        if expected.is_empty() { let _ = c.partial_reads.insert(key) }
+    } else {
+        let source = expression(mut l, mut c, 0, expected)?
+        require(!source.void_call && source.typ.starts_with("dict[") && !source.typ.contains(" | "))?
+        if expected.is_empty() {
+            let fields = container_args(source.typ)
+            infer_dict(mut c, key, fields[0], fields[1])?
+        } else { require(c.module.subtype(source.typ, expected))? }
+    }
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    true
 }
 
 priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
@@ -1948,10 +2024,11 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
     if !extend && l.tokens[2].value != "append" { return false }
     let name = l.tokens[0].value.clone()
     let key = "${c.scope}:$name"
-    let infer = c.partial_lists.contains(key)
+    let infer = c.partials.contains(key)
     let expected = ""
-    if infer { require(!c.vars.contains(key))? }
-    else {
+    if c.partials.lookup(key) is .Some(origin) {
+        require(!origin.mapping && !c.vars.contains(key))?
+    } else {
         let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
         if !binding.current.starts_with("list[") || sequence_union(binding.current) { return false }
         require(!binding.optional && !binding.discard && (!inplace || binding.final_name.is_empty()))?
@@ -1979,7 +2056,7 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
         }
         require((item.starts_with("tuple[") && !item.contains("Mapping[")) ||
             (item == "Any" && c.module.dynamic) || " bool int float str bytes object None ".contains(" $item "))?
-        finish_list(mut c, key, item)?
+        finish_partial(mut c, key, "list[$item]")?
     } else if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
         expected = c.diagnostics.display(expected)
         if extend {

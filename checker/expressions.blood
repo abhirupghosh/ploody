@@ -1432,14 +1432,17 @@ priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) 
 }
 
 priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str fails { Unsupported } {
+    require(!typ.contains(" | "))?
     let args = container_args(typ)
     let key = expression(mut l, mut c, depth + 1)?
     require(!key.void_call && l.accept("]"))?
-    if !c.module.subtype(key.typ, args[0]) {
+    if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
+        require(special_map(typ) || (!typ.contains(":") && !key.typ.contains(":")))?
         let got = c.diagnostics.display(key.typ)
         let owner = c.diagnostics.display(typ)
         c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"${args[0]}\"", "index")
     }
+    if args[1] == "Any" { return "*" }
     args[1].clone()
 }
 
@@ -1447,15 +1450,17 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
     require(l.annotation.is_empty())?
     let typ = c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)?
     require(!c.module.private_members.contains(name))?
-    if special_map(typ) {
-        let expected = mapping_index(mut l, mut c, typ, 0)?
+    if special_map(typ) || typ.starts_with("dict[") {
+        require(typ != "dict[Any, Any]")?
+        let item = mapping_index(mut l, mut c, typ, 0)?
         if l.peek().is_empty() { return }
         require(l.accept("="))?
-        let v = expression(mut l, mut c, 0, expected)?
-        require(!v.void_call)?
-        if !c.module.subtype(v.typ, expected) {
-            let got = c.diagnostics.display(v.typ)
-            c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", target has type \"$expected\")", "assignment")?
+        let value = expression(mut l, mut c, 0, item)?
+        require(!value.void_call)?
+        if !c.module.subtype(value.typ, item) {
+            let got = c.diagnostics.contrast(value.typ, item)
+            let want = c.diagnostics.contrast(item, value.typ)
+            c.type_error(value, item, "Incompatible types in assignment (expression has type \"$got\", target has type \"$want\")", "assignment")?
         }
         return
     }
@@ -1550,12 +1555,12 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     if name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
         require(!c.scope.is_empty() && c.vars.contains(key))?
     }
-    // A read exposes list[Any] but doesn't fix the element type. A generator
+    // A read exposes dynamic elements but doesn't fix the element type. A generator
     // target may temporarily hide the partial binding in this scope.
-    if !c.vars.contains(key) && c.partial_lists.contains(key) {
+    if !c.vars.contains(key) && c.partials.lookup(key) is .Some(origin) {
         require(atom == name && target == name)?
         let _ = c.partial_reads.insert(key)
-        return "list[Any]"
+        return if origin.mapping { "dict[Any, Any]" } else { "list[Any]" }
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
@@ -2580,9 +2585,16 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(l.accept(")"))?
             typ = "bool"
         } else if l.accept("(") {
-            if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
+            if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom") ||
+                c.partials.contains("${c.scope}:$atom")) {
                 require(name == atom)?
                 target = c.variable(atom, name, target, row, col, false)?
+                if target.starts_with("dict[") && !target.contains(" | ") && l.accept(")") {
+                    let end_row = l.tokens[l.pos - 1].row
+                    let display = c.diagnostics.display(target)
+                    c.diagnostics.range_error(row, col, end_row, "\"$display\" not callable", "operator")
+                    return Value { typ: "<error>", row, col, end_row }
+                }
                 require(target.starts_with("Callable["))?
             }
             if c.module.typed_dicts.contains(target) {
@@ -2631,17 +2643,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
         return tuple_index(mut l, mut c, depth, typ, row, col)?
     }
-    if typ.starts_with("dict[str, ") && l.accept("[") {
-        let index = expression(mut l, mut c, depth + 1)?
-        require(!index.void_call && c.module.subtype(index.typ, "str") && l.accept("]"))?
-        let item = container_args(typ)[1].clone()
-        let result = if item == "Any" { "*" } else { item.clone() }
-        return Value { typ: result, row, col, end_row: l.tokens[l.pos - 1].row }
+    if typ.starts_with("dict[") && l.accept("[") {
+        let item = mapping_index(mut l, mut c, typ, depth)?
+        return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }
     }
-    if (typ == "dict[Any, Any]" || sequence_union(typ)) && l.accept("[") {
+    if sequence_union(typ) && l.accept("[") {
         let index = expression(mut l, mut c, depth + 1)?
         require(!index.void_call && l.accept("]"))?
-        if sequence_union(typ) { require(c.module.subtype(index.typ, "int") && !c.module.is_dynamic(index.typ))? }
+        require(c.module.subtype(index.typ, "int") && !c.module.is_dynamic(index.typ))?
         return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
     }
     if l.accept("(") {

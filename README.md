@@ -63,6 +63,37 @@ debug syntax, raw prefixes, field-free strings and unresolved forward
 references remain unsupported. F-strings are not static literals for
 annotations, defaults or exports.
 
+The one-argument builtin `type(value)` supports `.__name__`, `.__qualname__`
+and `.__module__` reads as `str`. Ordinary expressions check the operand
+as usual; formatted fields require a positional name, as in
+`f"{type(obj).__qualname__}"`. Other members, shadowed `type` metadata
+reads and other arities are unsupported, not assumed to be strings.
+
+## Typed instance attributes
+
+A named instance supports one attribute read in expressions and formatted
+fields, including nested widths. The checker follows single inheritance and
+keeps imported class identities distinct. Declare fields with a bare class
+annotation or an annotated assignment in a checked constructor. A direct
+copy of a typed constructor parameter can also supply the field type.
+
+```python
+class Badge:
+    caption: str
+
+    def __init__(self, caption: str, width: int) -> None:
+        self.caption = caption
+        self.width = width
+
+def render(badge: Badge) -> str:
+    return f"{badge.caption:>{badge.width}}"
+```
+
+Constructor writes must be unconditional and use the first parameter as
+receiver. Missing or dynamic fields, redeclarations, inherited overrides,
+method calls and chains are unsupported. This does not check definite
+initialization or implement `Final` inference.
+
 ## Typed containers
 
 For simple module or checked function variables, use an initialized annotation
@@ -292,9 +323,11 @@ containers and `float` of strings or numbers are supported. A top-level
 one `except ValueError:` containing calls or `pass` and ending in a bare
 `return`. Those locals are available after the handler, not inside it.
 
-Local dynamic values support attribute reads and positional method calls.
-The receiver supplies no signature, but arguments (including items in
-list literals) are checked. This does not infer pytest fixture types.
+Unannotated parameters in checked functions and their dynamic results
+support attribute reads and positional method calls. The receiver supplies
+no signature, but arguments (including items in list literals) are checked.
+This does not infer pytest fixture types. Explicit `Any` receivers, shadowed
+module aliases and project-local replacements for `sys` are unsupported.
 
 Checked function bodies accept `assert predicate()` for calls returning
 `bool` and `assert left == right` for `int`, `float`, `str` and dynamic operands.

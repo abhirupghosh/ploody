@@ -377,8 +377,36 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 } else {
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
+            } else if in_class && head != "pass" {
+                let member = l.name()?
+                let key = "${context.owner}@$member"
+                require(!member.starts_with("__") && !m.attributes.contains(key) && l.annotation.is_empty() && l.accept(":"))?
+                let typ = l.annotation_type()?
+                require(l.peek().is_empty())?
+                m.attributes.insert(key, typ)
+            } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
+                l.tokens[1].value == "." && (l.tokens[3].value == ":" || l.tokens[3].value == "=") {
+                let sig = m.functions.get(context.scope) ?? { fail Unsupported {} }
+                require(!context.conditional && l.annotation.is_empty() && l.accept(sig.params[0].name) && l.accept("."))?
+                let member = l.name()?
+                let key = "${context.owner}@$member"
+                require(!member.starts_with("__"))?
+                if l.accept(":") {
+                    require(!m.attributes.contains(key))?
+                    m.attributes.insert(key.clone(), l.annotation_type()?)
+                }
+                require(l.accept("="))?
+                let inferred = !m.attributes.contains(key)
+                if inferred {
+                    // Only infer from a single typed parameter; check its binding again in the body.
+                    require(l.pos + 1 == l.tokens.len() && l.peek() != sig.params[0].name)?
+                    for param in sig.params {
+                        if param.name == l.peek() { m.attributes.insert(key.clone(), param.typ.clone()) }
+                    }
+                    require(m.attributes.contains(key))?
+                }
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key, inferred })
             } else {
-                require(!in_class || head == "pass")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }

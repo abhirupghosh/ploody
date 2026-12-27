@@ -20,6 +20,16 @@ fn binary_operator(name: str) -> str {
     ""
 }
 
+fn iteration_method(name: str) -> bool {
+    " __iter__ __next__ __getitem__ __len__ __contains__ __call__ ".contains(" $name ")
+}
+
+fn iterator_item(t: str) -> str {
+    let prefix = "typing:Iterator["
+    if t.starts_with(prefix) && t.ends_with("]") { return t[prefix.len()..t.len() - 1].clone() }
+    ""
+}
+
 fn copy_method(name: str) -> bool {
     name == "__copy__" || name == "__deepcopy__"
 }
@@ -161,7 +171,7 @@ fn scalar_iterable_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " cast Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -322,6 +332,11 @@ fn Module.specialize(m: Module, receiver: str, owner: str, typ: str) -> str {
 }
 
 priv fn substitute(typ: str, params: Vec<str>, args: Vec<str>) -> str {
+    let item = iterator_item(typ)
+    if type_variable(item) {
+        let actual = substitute(item, params, args)
+        return if actual.is_empty() { "" } else { "typing:Iterator[$actual]" }
+    }
     if !type_variable(typ) { return typ.clone() }
     for i in 0..params.len() {
         if params[i] == typ && i < args.len() { return args[i].clone() }
@@ -383,7 +398,7 @@ fn Module.known(m: Module, t: str) -> bool {
         }
         return true
     }
-    if special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
+    if !iterator_item(t).is_empty() || special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
     if t == "typing:ForwardRef" || t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
@@ -467,6 +482,9 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
             if m.subtype(actual, arm, overload) { return true }
         }
         return false
+    }
+    if !iterator_item(expected).is_empty() {
+        return !iterator_item(actual).is_empty() && m.subtype(iterator_item(actual), iterator_item(expected), overload)
     }
     if expected.starts_with("Callable[") {
         if !actual.starts_with("Callable[") { return false }
@@ -645,6 +663,12 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if m.text_alias(arg) { arg = "str" }
         }
         let parts = spelling.split(".")
+        if head == "@typing.Iterator" {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let item = m.resolve_name(args[0])
+            if !m.class_argument(item) || m.protocols.contains(item) { return "" }
+            return "typing:Iterator[$item]"
+        }
         if head == "@typing.Type" || (spelling == "type" && head == spelling && !m.bases.contains(head)) {
             if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
             let cls = m.aliases.get(args[0]) ?? args[0].clone()

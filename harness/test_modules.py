@@ -428,6 +428,151 @@ main.py:8:5: error: Too many arguments for "__bool__" of "Right"  [call-arg]
 main.py:9:12: error: Incompatible return value type (got "bool", expected "str")  [return-value]
 """, oracle=True)
 
+    def test_stub_iteration_generic_inheritance(self):
+        self.project({"api.pyi": """from typing import Iterator, Generic, TypeVar
+T = TypeVar("T")
+class A(Generic[T]):
+    def __iter__(self) -> Iterator[T]: ...
+    def __next__(self) -> T: ...
+    def __getitem__(self, key: int) -> T: ...
+    def __len__(self) -> int: ...
+    def __contains__(self, key: T) -> bool: ...
+    def __call__(self, x: T) -> T: ...
+class B(A[str]): ...
+""", "main.py": """from api import B
+def f(x: B) -> None:
+    reveal_type(x.__iter__())
+    reveal_type(next(iter(x)))
+    reveal_type(next(x))
+    reveal_type(len(x))
+    reveal_type(x["bad"])
+    reveal_type(x(0))
+    reveal_type(1 in x)
+    x.__getitem__()
+    x.__len__(1)
+    x.__iter__(1)
+    x.__next__(1)
+    x.__contains__()
+    x.__call__()
+    for v in x:
+        reveal_type(v)
+"""}, """main.py:3:17: note: Revealed type is "typing.Iterator[str]"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "str"
+main.py:6:17: note: Revealed type is "int"
+main.py:7:17: note: Revealed type is "str"
+main.py:7:19: error: Invalid index type "str" for "B"; expected type "int"  [index]
+main.py:8:17: note: Revealed type is "str"
+main.py:8:19: error: Argument 1 to "__call__" of "A" has incompatible type "int"; expected "str"  [arg-type]
+main.py:9:17: error: Unsupported operand types for in ("int" and "B")  [operator]
+main.py:9:17: note: Revealed type is "bool"
+main.py:10:5: error: Too few arguments for "__getitem__" of "A"  [call-arg]
+main.py:11:5: error: Too many arguments for "__len__" of "A"  [call-arg]
+main.py:12:5: error: Too many arguments for "__iter__" of "A"  [call-arg]
+main.py:13:5: error: Too many arguments for "__next__" of "A"  [call-arg]
+main.py:14:5: error: Too few arguments for "__contains__" of "A"  [call-arg]
+main.py:15:5: error: Missing positional argument "x" in call to "__call__" of "A"  [call-arg]
+main.py:17:21: note: Revealed type is "str"
+""", oracle=True)
+
+    def test_stub_iteration_overloaded_dispatch(self):
+        self.project({"api.pyi": """from typing import overload
+class Lookup:
+    @overload
+    def __getitem__(self, key: int) -> str: ...
+    @overload
+    def __getitem__(self, key: str) -> bytes: ...
+    @overload
+    def __call__(self, key: str) -> int: ...
+    @overload
+    def __call__(self, key: int) -> float: ...
+class View(Lookup): ...
+""", "main.py": """from api import View
+def f(x: View) -> None:
+    reveal_type(x[1])
+    reveal_type(x.__getitem__("id"))
+    reveal_type(x("id"))
+    reveal_type(x.__call__(2))
+    reveal_type(x[1.5])
+"""}, """main.py:3:17: note: Revealed type is "str"
+main.py:4:17: note: Revealed type is "bytes"
+main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "float"
+main.py:7:17: error: No overload variant of "__getitem__" of "Lookup" matches argument type "float"  [call-overload]
+main.py:7:17: note: Possible overload variants:
+main.py:7:17: note:     def __getitem__(self, int, /) -> str
+main.py:7:17: note:     def __getitem__(self, str, /) -> bytes
+main.py:7:17: note: Revealed type is "Any"
+""", oracle=True)
+
+    def test_stub_self_iterator(self):
+        self.project({"api.pyi": """from typing import Self
+class Cursor:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> str: ...
+class Child(Cursor): ...
+""", "main.py": """from api import Child
+def f(x: Child) -> None:
+    reveal_type(x.__iter__())
+    reveal_type(iter(x))
+    reveal_type(next(x))
+    for item in x:
+        reveal_type(item)
+"""}, """main.py:3:17: note: Revealed type is "api.Child"
+main.py:4:17: note: Revealed type is "api.Child"
+main.py:5:17: note: Revealed type is "str"
+main.py:7:21: note: Revealed type is "str"
+""", oracle=True)
+
+    def test_stub_iteration_changed_member(self):
+        stub = """from typing import Iterator as It
+class Token: ...
+class Table:
+    def __iter__(self) -> It[Token]: ...
+    def __getitem__(self, key: int) -> Token: ...
+class View(Table): ...
+"""
+        caller = """from api import View, Token
+def f(x: View) -> Token:
+    reveal_type(next(iter(x)))
+    return x[0]
+"""
+        note = 'main.py:3:17: note: Revealed type is "api.Token"\n'
+        self.project({"api.pyi": stub, "main.py": caller}, note, oracle=True)
+        changed = stub.replace("-> Token", "-> bytes")
+        self.project({"api.pyi": changed, "main.py": caller}, note +
+                     'main.py:4:12: error: Incompatible return value type (got "bytes", expected "Token")  [return-value]\n',
+                     oracle=True)
+
+    def test_stub_iteration_boundaries(self):
+        caller = 'from api import A\nbad: str = 1\n'
+        for member in (
+            "__iter__(self) -> str",
+            "__iter__(self) -> Self",
+            "__iter__(self, extra: int) -> Iterator[int]",
+            "__iter__(self) -> Iterator[Missing]",
+            "__next__(self, x: int) -> int",
+            "__len__(self) -> str",
+            "__len__(self, x: int = 0) -> int",
+            "__getitem__(self) -> str",
+            "__getitem__(self, *, index: int) -> str",
+            "__getitem__(self, index: int, extra: int) -> str",
+            "__contains__(self, item: object) -> int",
+            "__contains__(self) -> bool",
+            "__call__() -> bool",
+            "__setitem__(self, key: int, value: int) -> None",
+        ):
+            with self.subTest(member=member):
+                stub = f"from typing import Iterator, Self\nclass A:\n    def {member}: ...\n"
+                self.project({"api.pyi": stub, "main.py": caller}, unsupported=True)
+        for stub in (
+            "from typing import Protocol\nclass A(Protocol):\n    def __next__(self) -> str: ...\n",
+            "from typing import overload\nclass A:\n    @overload\n    def __getitem__(self, key: int) -> str: ...\n",
+            "class A:\n    def __next__(self) -> str: ...\nclass B(A):\n    def __next__(self) -> int: ...\n",
+        ):
+            with self.subTest(stub=stub):
+                self.project({"api.pyi": stub, "main.py": caller}, unsupported=True)
+
     def test_stub_truth_boundaries(self):
         valid = "class Flag:\n    def __bool__(self) -> bool: ...\n"
         prefix = 'bad: int = "oops"\n'

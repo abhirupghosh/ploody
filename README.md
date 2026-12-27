@@ -170,6 +170,13 @@ object is a valid key, but its instance is not. A whole dictionary with a
 narrower key type is not interchangeable. Nested nominal keys, generic
 key classes and unions of class-object keys remain unsupported.
 
+Constructor parameters can pair `dict[type[T], V]` with
+`Container[type[T]]` and an optional trailing `None`. The membership arm
+checks dictionary **keys**, so `{Alarm: 1}` can satisfy that union even if
+`V` is `bool`; `{Alarm(): True}` cannot. The same distinction applies to
+list, tuple and set literals. This covers imported and inherited constructors,
+not arbitrary structural implementations of `__contains__`.
+
 Bare `dict` means `dict[Any, Any]` without importing `Any`. It still requires a
 dictionary, but keys and values are dynamic: a read like `data[0]`, iterating
 keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
@@ -865,7 +872,8 @@ overload at `120:18`. Rounding reached `Decimal.__reduce__` at `172:19`.
 Class-object tuple returns reached `Decimal.__copy__` at `173:17`.
 Copy protocols reached `Decimal.__format__` at `175:19`. Formatting reached
 the `Context.traps` declaration at `190:26`. Class-object dictionary keys
-reach the `flags` union in `Context.__init__` at `200:38`,
+reached the `flags` union in `Context.__init__` at `200:38`. Membership
+unions reach the variadic tuple in `Context.__reduce__` at `203:58`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.

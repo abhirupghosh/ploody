@@ -116,13 +116,15 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         return std.text.join(arms, " | ")
     }
     if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
+    let member = membership_item(name)
+    if !member.is_empty() { return "typing:Container[${m.external(id, member)}]" }
     if name.starts_with("dict[") && name != "dict[Any, Any]" {
         let args = container_args(name)
         return "dict[${m.external(id, args[0])}, ${args[1]}]"
     }
     if container_type(name) && name.starts_with("list[") {
         let item = container_args(name)[0].clone()
-        if m.bases.contains(item) { return "list[${m.external(id, item)}]" }
+        if item.starts_with("type[") || m.bases.contains(item) { return "list[${m.external(id, item)}]" }
     }
     if repeated_tuple(name) {
         let item = repeated_item(name)

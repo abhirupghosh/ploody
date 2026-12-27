@@ -80,6 +80,15 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
             annotation_binding(c, arm, owner, row)?
         }
     }
+    if typ.starts_with("dict[") && typ.contains(" | ") {
+        for arm in typ.split(" | ") { validate_annotation(c, arm, owner, row)? }
+        return
+    }
+    let member = membership_item(typ)
+    if !member.is_empty() {
+        validate_annotation(c, member, owner, row)?
+        return
+    }
     if typ == "IO[bytes]" || typ == "IO[str]" {
         annotation_binding(c, stream_item(typ), owner, row)?
         return

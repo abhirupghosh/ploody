@@ -260,6 +260,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(rhs == "True" || rhs == "False" || rhs == "None" || digit(rhs.byte(0)))?
     }
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
+    require(binding.current != "<unbound>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     let declared = l.annotation.clone()
     let type_col = l.tokens[0].col
@@ -297,15 +298,33 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     }
     if !declared.is_empty() {
         source_annotation(c.module, declared, "", l.row, c.scope)?
+        let original = c.module.resolve_name(declared)
         if c.module.private_members.contains(declared) {
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
         validate_annotation(c, declared)?
         if type_variable(declared) {
-            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            let owner = c.scope.split("@")[0].clone()
-            require(binding.current.is_empty() && (sig.variables.contains(declared) || c.module.parameters(owner).contains(declared)))?
+            require(binding.current.is_empty())?
+            let bound = if c.module.functions.lookup(c.scope) is .Some(sig) {
+                sig.variables.contains(declared) || sig.result == declared || c.module.parameters(c.scope.split("@")[0]).contains(declared)
+            } else { false }
+            if !bound {
+                require(type_variable(original) && !c.module.stub && final_name.is_empty() && !conditional && !parens)?
+                require(!c.diagnostics.ignored(type_row, "valid-type"))?
+                let label = c.diagnostics.display(original)
+                let full = original[1..original.len()].clone().replace(":", ".")
+                c.diagnostics.error(type_row, type_col, "Type variable \"$full\" is unbound", "valid-type")
+                c.diagnostics.add(Diagnostic { row: type_row, col: type_col, msg: "(Hint: Use \"Generic[$label]\" or \"Protocol[$label]\" base class to bind \"$label\" inside a class)" })
+                c.diagnostics.add(Diagnostic { row: type_row, col: type_col, msg: "(Hint: Use \"$label\" in function signature to bind \"$label\" inside a function)" })
+                // Check the initializer but never infer from an invalid annotation.
+                if l.accept("=") {
+                    let value = expression(mut l, mut c, 0, "")?
+                    require(!value.void_call)?
+                }
+                c.vars.insert(key, Binding { declared: "<error>", current: "<unbound>" })
+                return
+            }
         } else if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -1263,7 +1282,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let params = Vec.new<str>()
         for name in spec.params {
             let key = m.resolve_name(name)
-            require(type_variable(key) && !m.private_members.contains(name) && !params.contains(key))?
+            require(type_variable(key) && !m.constraints.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
             params.push(key.clone())
         }
         for i in 0..spec.arguments.len() {
@@ -1271,6 +1290,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
             let arg = m.resolve_name(name)
             require(!m.private_members.contains(name))?
             if type_variable(arg) {
+                require(!m.constraints.contains(arg))?
                 if !params.contains(arg) {
                     require(!explicit)?
                     params.push(arg.clone())
@@ -1440,6 +1460,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
     let text_functions = Set.new<str>()
+    let restricted = Set.new<str>()
+    // Invalid declarations fall back to a regular call to the supplied marker.
+    if m.supplied_generic {
+        for row in m.invalid_factories { diagnostics.error(row, 1, "\"int\" not callable", "operator") }
+    }
     let bound_variables = Set.new<str>()
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
@@ -1530,6 +1555,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     sig.text_variable = p.typ.clone()
                     let _ = text_functions.insert(scope.clone())
                 }
+                if m.constraints.lookup(key) is .Some(values) {
+                    require(!sig.variadic() && sig.variants.is_empty() && !scope.contains("@"))?
+                    for i in 0..values.len() {
+                        let t = values[i].clone()
+                        require(m.bases.contains(t) && !m.aliases.contains(t) && !m.protocols.contains(t))?
+                        for j in 0..i { require(!m.subtype(t, values[j]) && !m.subtype(values[j], t))? }
+                    }
+                    m.constraints.insert(p.typ.clone(), values.clone())
+                    let _ = restricted.insert(scope.clone())
+                }
                 let direction = m.variance.get(key) ?? ""
                 if direction == "covariant" && !m.bases.contains(scope) {
                     require(!diagnostics.ignored(sig.row, "misc"))?
@@ -1563,7 +1598,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(sig.variables.len() == 1 && (m.stub || sig.result == sig.text_variable))?
         }
         if type_variable(sig.result) {
-            require(class_params.contains(sig.result) || sig.variables.contains(sig.result))?
+            if !class_params.contains(sig.result) && !sig.variables.contains(sig.result) {
+                require(!m.constraints.contains(result_key) && !scope.contains("@") && type_variable(result_key) && !declarations_seen.contains(result_key))?
+                require(sig.variants.is_empty() && !diagnostics.ignored(sig.row, "type-var"))?
+                diagnostics.error(sig.row, sig.result_col, "A function returning TypeVar should receive at least one argument containing the same TypeVar", "type-var")
+                let _ = bound_variables.insert(result_key.clone())
+            }
             if (m.variance.get(result_key) ?? "") == "contravariant" {
                 require(!diagnostics.ignored(sig.row, "misc"))?
                 diagnostics.error(sig.row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
@@ -1594,10 +1634,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let imports = Map.new<str, u64>()
     for stmt in body {
         let tokens = stmt.line.tokens
-        // The supplied mapping graph proves field and key operations, not
-        // the intrinsic arithmetic, formatting or comparison protocols.
-        if m.supplied_mapping {
+        // Neither contract proves the full intrinsic operator protocols.
+        if m.supplied_mapping || m.supplied_generic {
             for token in tokens {
+                if m.supplied_generic {
+                    require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
+                }
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?
             }
         }
@@ -1617,11 +1659,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
-    if c.module.supplied_mapping {
+    if c.module.supplied_mapping || c.module.supplied_generic {
         for name in ["str", "int", "float", "bool", "object", "bytes", "complex"] {
             require_builtin(c, name)?
             require(name == "object" || !c.module.functions.contains(name))?
         }
+    }
+    if c.module.supplied_mapping {
         // Only earlier local shapes may be nested. Don't publish recursive
         // definitions just because no reveal forced expansion.
         let ready = Set.new<str>()
@@ -1718,6 +1762,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        // Constraint expansion is unnecessary for pass or a direct projection.
+        if restricted.contains(c.scope) && !c.module.stub && l.peek() != "pass" {
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(l.peek() == "return" && l.tokens.len() == l.pos + 2)?
+            let value = c.vars.get("${c.scope}:${l.tokens[l.pos + 1].value}") ?? { fail Unsupported {} }
+            require(value.current == sig.result)?
+        }
         // Only direct returns are independent of the two body specializations.
         if text_functions.contains(c.scope) && !c.module.stub {
             require(l.peek() == "return" && l.tokens.len() == l.pos + 2)?

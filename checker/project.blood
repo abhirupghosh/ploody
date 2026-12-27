@@ -334,7 +334,7 @@ priv fn Project.interface_path(p: Project, name: str) -> str needs { std.sys.Fs 
     path
 }
 
-priv fn Project.mapping_dependency(p: Project, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.interface_dependency(p: Project, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
     let path = p.interface_path(name)?
     require(path.ends_with("/$name.pyi"))?
     std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
@@ -350,7 +350,7 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
         require(path.ends_with("/typing.pyi"))?
         let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
         validate_mapping_interface(src, names,
-            p.mapping_dependency("abc")?, p.mapping_dependency("builtins")?, p.mapping_dependency("_typeshed")?)?
+            p.interface_dependency("abc")?, p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?)?
     } catch {
         _ => fail Unsupported { reason: "unproven mapping interface", path }
     }
@@ -358,7 +358,7 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
 }
 
 priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
-    let backing = uses_list || names.contains("List")
+    let backing = uses_list || names.contains("List") || names.contains("TypeVar")
     if p.cli {
         if backing { p.require_intrinsic("builtins")? }
         if !names.is_empty() { p.require_intrinsic("typing")? }
@@ -374,7 +374,10 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
         require(!definitions.is_empty())?
     }
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-    try { validate_interface(src, names, definitions)? } catch {
+    try {
+        let protocols = if names.contains("TypeVar") { p.interface_dependency("_typeshed")? } else { "" }
+        validate_interface(src, names, definitions, protocols)?
+    } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }
     }
 }
@@ -467,6 +470,8 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
                 if !classes.contains(name) { let _ = m.bases.remove(name) }
             }
             m.supplied_builtins = true
+            m.supplied_generic = m.typing_names.contains("TypeVar")
+            require(!m.supplied_generic || !m.uses_list)?
         }
     }
     // A dependency named sys is not the checker's intrinsic module.

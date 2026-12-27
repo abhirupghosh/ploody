@@ -866,15 +866,29 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
 
     def test_generic_atomic(self):
         prefix = "from typing import TypeVar\n"
-        for declaration in ("T = TypeVar('T', int, str)", "T = TypeVar('T', bound=int)"):
-            with self.subTest(declaration=declaration):
-                self.check(prefix + declaration + "\ndef f(x: T) -> T: return x\n",
-                           unsupported=True, oracle_clean=True)
+        self.check(prefix + "T = TypeVar('T', bound=int)\ndef f(x: T) -> T: return x\n",
+                   unsupported=True, oracle_clean=True)
+        self.check(prefix + """T = TypeVar('T', int, str)
+def echo(x: T) -> T: return x
+reveal_type(echo(True))
+reveal_type(echo("ok"))
+echo(1.5)
+""", """main.py:4:13: note: Revealed type is "int"
+main.py:5:13: note: Revealed type is "str"
+main.py:6:1: error: Value of type variable "T" of "echo" cannot be "float"  [type-var]
+""")
         prefix += "T = TypeVar('T')\n"
-        self.check(prefix + "value: T\n", unsupported=True, oracle_code="valid-type")
-        self.check(prefix + "def f() -> T: raise ValueError()\n",
-                   unsupported=True, oracle_code="type-var")
-        for source in ("U = TypeVar('Other')", "T = 1", "def f(x: list[T]) -> T: return x[0]",
+        self.check(prefix + """value: T
+def f() -> T: raise ValueError()
+U = TypeVar('Other')
+""", """main.py:3:8: error: Type variable "main.T" is unbound  [valid-type]
+main.py:3:8: note: (Hint: Use "Generic[T]" or "Protocol[T]" base class to bind "T" inside a class)
+main.py:3:8: note: (Hint: Use "T" in function signature to bind "T" inside a function)
+main.py:4:12: error: A function returning TypeVar should receive at least one argument containing the same TypeVar  [type-var]
+main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match variable name "U"  [misc]
+""")
+        for source in ("U = TypeVar('Other')\nx: U", "value: T\nreveal_type(value)",
+                       "T = 1", "def f(x: list[T]) -> T: return x[0]",
                        "def f(x: T) -> T: return x\nf([])"):
             with self.subTest(source=source):
                 self.check("bad: str = 1\n" + prefix + source,

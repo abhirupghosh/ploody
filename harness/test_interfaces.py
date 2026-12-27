@@ -330,6 +330,121 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_typevar(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        stub = files["typing"]
+        self.write("tmp/api.pyi", """from typing import TypeVar as TV
+T = TV("T")
+def identity(x: T) -> T: ...
+C = TV("C", int, str)
+def promote(x: C) -> C: ...
+""")
+        prefix = """from typing import TypeVar as TV
+T = TV('T')
+U = TV('U')
+def choose(x: T, y: T) -> T: return x
+def second(x: T, y: U) -> U:
+    temp: U = y
+    return temp
+"""
+        caller = """from api import identity as echo
+reveal_type(echo(1))
+reveal_type(echo("ok"))
+bad: str = echo(1)
+"""
+        for program in (
+            caller,
+            """from api import promote
+from typing import TypeVar
+C = TypeVar("C", float, str)
+def local(x: C) -> C: return x
+reveal_type(promote(True))
+reveal_type(local(True))
+reveal_type(promote(object()))
+""",
+            prefix + """reveal_type(choose(1, 's'))
+reveal_type(second(y=1, x='s'))
+reveal_type(second(2, choose(True, 1)))
+bad: int = second(1, 's')
+""",
+            prefix + """def wrong(x: T, y: U) -> T: return y
+def missing(x: T) -> U: return x
+value: T
+def local(x: T) -> None:
+    unbound: U = 3
+Bad = TV("Other")
+""",
+            """import typing as ty
+A = ty.TypeVar("A", int, str)
+B = ty.TypeVar("B", str, float)
+def select(x: A, y: B) -> B: return y
+reveal_type(select("s", 1))
+select(1.5, "ok")
+""",
+            """from typing import TypeVar
+Co = TypeVar("Co", covariant=True)
+Contra = TypeVar("Contra", contravariant=True)
+def accept(x: Co) -> Co: return x
+def send(x: Contra) -> Contra: return x
+""",
+        ):
+            with self.subTest(program=program):
+                expected = self.oracle(program, stub)
+                self.assertTrue(expected)
+                self.check(program, "".join(line + "\n" for line in expected))
+
+        renamed = (stub.replace("T_co", "Element").replace("R_co", "Output")
+                   .replace("S_contra", "Input").replace(": pass", ": ...")
+                   .replace("Optional = 0\nTypeVar = 0", "TypeVar=0\nOptional=0"))
+        expected = self.oracle(caller, renamed)
+        self.check(caller, "".join(line + "\n" for line in expected))
+        self.write("tmp/typing.pyi", stub)
+        for name, old, new in (
+            ("typing", "TypeVar = 0", "TypeVar = 1"),
+            ("typing", "TypeVar = 0", "TypeVar: int"),
+            ("typing", "TypeVar = 0", "TypeVar = 0\nTypeVar = 0"),
+            ("typing", "TypeVar('T')", "TypeVar('X')"),
+            ("typing", "contravariant=True", "covariant=True"),
+            ("typing", "-> Iterator[T_co]", "-> Iterator[R_co]"),
+            ("typing", "Generator[Any, Any, T_co]", "Generator[T_co, Any, Any]"),
+            ("typing", "Awaitable[R_co]", "Awaitable[T_co]"),
+            ("typing", "-> Generator[T_co, S_contra, R_co]", "-> Generator[R_co, S_contra, T_co]"),
+            ("typing", "key: T", "key: T_co"),
+            ("typing", "meth: T", "meth: T_co"),
+            ("typing", "__obj: T) -> T", "__obj: T) -> str"),
+            ("typing", "class _SpecialForm: pass", "import unknown"),
+            ("typing", "class _SpecialForm: pass", "class Broken(Missing): pass"),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("builtins", "key: int", "key: str"),
+            ("builtins", "other: int", "other: bytes"),
+            ("builtins", "__name__: str", "__name__: int"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, old=old):
+                original = files[name]
+                self.assertIn(old, original)
+                self.write(f"tmp/{name}.pyi", original.replace(old, new))
+                self.check("bad_first: str = 1\n" + caller, unknown=True)
+                self.write(f"tmp/{name}.pyi", original)
+        for name in files:
+            path = self.cwd / f"tmp/{name}.pyi"
+            path.unlink()
+            self.write(f"tmp/{name}.py", files[name])
+            self.check(caller, unknown=True)
+            path.with_suffix(".py").unlink()
+            self.write(f"tmp/{name}.pyi", files[name])
+        for tail in ("TV = 1", "T = 1", "choose(1, 2) + 3",
+                     "def f(T: int) -> None:\n    bad: T = 1",
+                     "def f(x: list[T]) -> T: return x[0]",
+                     "V = TV('V', bound=int)", "V = TV('V', int, bool)\ndef f(x: V) -> V: return x"):
+            with self.subTest(tail=tail):
+                self.check("bad_first: str = 1\n" + prefix + tail, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_pinned_mutations(self):
         stub = Path(SOURCE, "test-data/unit/lib-stub/typing.pyi").read_text()
 

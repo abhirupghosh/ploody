@@ -114,28 +114,45 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
-priv fn declare_variable(mut l: Line, mut m: Module, module_name: str) fails { Unsupported } {
+priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
     let name = l.name()?
     require(l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
-    require(name != "dict" && name != "list" && name != "tuple" && name != "Any")?
+    require(name != "dict" && name != "list" && name != "tuple" && name != "Any" && !m.bases.contains(name) && !m.functions.contains(name))?
     require(l.accept("="))?
     let factory = l.name()?
     if m.resolve_name(factory) == "@typing" {
         require(l.accept(".") && l.accept("TypeVar"))?
+        factory = "typing.TypeVar"
     } else { require(m.resolve_name(factory) == "@typing.TypeVar")? }
     require(l.accept("("))?
-    let label = l.take()?
-    require(quoted(label) && label[1..label.len() - 1] == name)?
-    let key = "%$module_name:$name"
+    require(quoted(l.peek()))?
+    let label = l.tokens[l.pos].decoded.clone()
+    let _ = l.take()?
+    let key = "%${d.module_name}:$name"
     if l.accept(",") && l.peek() != ")" {
-        let variance = l.name()?
-        require((variance == "covariant" || variance == "contravariant") && l.accept("=") && l.accept("True"))?
-        m.variance.insert(key.clone(), variance)
-        let _ = l.accept(",")
+        let first = l.name()?
+        if l.accept("=") {
+            require((first == "covariant" || first == "contravariant") && l.accept("True"))?
+            m.variance.insert(key.clone(), first)
+            let _ = l.accept(",")
+        } else {
+            let values: Vec<str> = [first]
+            while l.accept(",") && l.peek() != ")" { values.push(l.name()?) }
+            require(values.len() >= 2 && values.len() <= 8 && name == label)?
+            for value in values {
+                require(m.bases.contains(value) && !m.aliases.contains(value) && !m.classes.contains(value))?
+            }
+            m.constraints.insert(key.clone(), move values)
+        }
     }
     require(l.accept(")") && l.peek().is_empty())?
     let _ = m.typing_names.insert("TypeVar")
-    m.aliases.insert(name.clone(), key)
+    if label != name {
+        require(identifier(label) && !d.ignored(l.row, "misc"))?
+        d.error(l.row, l.tokens[0].col, "String argument 1 \"$label\" to $factory(...) does not match variable name \"$name\"", "misc")
+        m.invalid_factories.push(l.row)
+        m.aliases.insert(name.clone(), "@invalid_class")
+    } else { m.aliases.insert(name.clone(), key) }
 }
 
 priv fn typing_form(m: Module, name: str) -> str {
@@ -813,7 +830,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     continue
                 }
                 if factory == "@typing.TypeVar" || factory == "@typing" {
-                    declare_variable(mut l, mut m, d.module_name)?
+                    declare_variable(mut l, mut m, mut d)?
                     continue
                 }
             }

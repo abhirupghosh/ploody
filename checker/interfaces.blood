@@ -167,7 +167,18 @@ priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
     empty_suite(mut l)?
 }
 
-fn validate_interface(src: str, names: Set<str>, builtins: str) -> Set<str> fails { Unsupported } {
+fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
+    if names.contains("TypeVar") {
+        let exports = contract_module("typing", src,
+            "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
+        for name in names.items_view() {
+            if name == "@module" { continue }
+            require(exports.contains(name) && " TypeVar Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+        }
+        let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+        return contract_module("builtins", builtins,
+            "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)?
+    }
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -430,15 +441,15 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
 // A TypedDict projects to Mapping[str, object]. Check the declarations on
 // both sides of that projection, not just the special-form assignment.
 // @0 and @1 denote class slots in binding order; @F is a fresh method slot.
-struct MappingContract {
+struct StubContract {
     module_name: str, symbols: Set<str> = Set.new<str>(),
     variance: Map<str, str> = Map.new<str, str>(),
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
-    pending: str = ""
+    pending: str = "", generics: bool = false
 }
 
-priv fn MappingContract.imports(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupported } {
     if l.accept("import") {
         require(m.module_name == "builtins" && l.accept("_typeshed") && m.symbols.insert("_typeshed"))?
         return
@@ -446,7 +457,10 @@ priv fn MappingContract.imports(mut m: MappingContract, mut l: Line) fails { Uns
     require(l.accept("from"))?
     let source = l.name()?
     require(l.accept("import"))?
-    let allowed = if m.module_name == "typing" && source == "abc" { " ABCMeta " }
+    let allowed = if m.generics {
+            require(m.module_name == "builtins" && source == "typing")?
+            " Generic Iterator Sequence TypeVar "
+        } else if m.module_name == "typing" && source == "abc" { " ABCMeta " }
         else if m.module_name == "builtins" && source == "_typeshed" { " SupportsKeysAndGetItem " }
         else {
             require(source == "typing")?
@@ -466,7 +480,7 @@ priv fn MappingContract.imports(mut m: MappingContract, mut l: Line) fails { Uns
     if grouped { require(l.accept(")"))? }
 }
 
-priv fn MappingContract.assignment(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupported } {
     let name = l.name()?
     require(m.symbols.insert(name.clone()) && l.accept("="))?
     if l.accept("TypeVar") {
@@ -480,12 +494,20 @@ priv fn MappingContract.assignment(mut m: MappingContract, mut l: Line) fails { 
                 require(m.module_name == "abc" && l.accept("=") && l.accept("Type") && l.accept("[") && l.accept("Any") && l.accept("]"))?
                 variance = "metatype"
             } else {
-                require(l.accept("covariant") && l.accept("=") && l.accept("True"))?
-                variance = "covariant"
+                if m.generics && l.accept("contravariant") {
+                    variance = "contravariant"
+                } else {
+                    require(l.accept("covariant"))?
+                    variance = "covariant"
+                }
+                require(l.accept("=") && l.accept("True"))?
             }
         }
         require(l.accept(")") && !name.starts_with("__"))?
         m.variance.insert(name, variance)
+    } else if m.generics && m.module_name == "typing" && name != "Any" {
+        require(l.accept("0"))?
+        require(" cast assert_type overload Union Optional TypeVar Generic Protocol Tuple Callable NamedTuple Type ClassVar Final Literal NoReturn Never NewType ParamSpec TypeVarTuple Unpack Self TYPE_CHECKING ".contains(" $name "))?
     } else if (m.module_name == "typing" && name == "Any") ||
             (m.module_name == "abc" && (name == "abstractmethod" || name == "abstractproperty")) {
         require(l.accept("object") && l.accept("(") && l.accept(")"))?
@@ -495,7 +517,7 @@ priv fn MappingContract.assignment(mut m: MappingContract, mut l: Line) fails { 
     }
 }
 
-priv fn MappingContract.contract_type(mut m: MappingContract, mut l: Line, base: bool, depth: u64 = 0) -> str fails { Unsupported } {
+priv fn StubContract.contract_type(mut m: StubContract, mut l: Line, base: bool, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 5)?
     if quoted(l.peek()) {
         require(!base && depth == 0)?
@@ -513,7 +535,7 @@ priv fn MappingContract.contract_type(mut m: MappingContract, mut l: Line, base:
     if m.variance.lookup(name) is .Some(v) {
         if m.slots.lookup(name) is .Some(slot) { return slot.clone() }
         if base {
-            require(m.slots.len() < 2)?
+            require(m.slots.len() < 2 || (m.generics && m.slots.len() == 2))?
             let slot = "@${m.slots.len()}"
             m.slots.insert(name, slot.clone())
             return slot
@@ -533,12 +555,28 @@ priv fn MappingContract.contract_type(mut m: MappingContract, mut l: Line, base:
     "${name}[${std.text.join(args, ",")}]"
 }
 
-priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails { Unsupported } {
+priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Unsupported } {
     let owner = m.owner.clone()
     let expected = ""
     let variance = ""
     if m.module_name == "typing" {
-        if owner == "Sized" {
+        if m.generics && owner == "Generator" {
+            expected = "Iterator[@0],Generic[@0,@1,@2]"
+            variance = "+-+"
+            m.signatures.insert("__iter__", "self->Generator[@0,@1,@2]")
+        } else if m.generics && owner == "Awaitable" {
+            expected = "Protocol[@0]"
+            variance = "+"
+            m.signatures.insert("__await__", "self->Generator[Any,Any,@0]")
+        } else if m.generics && owner == "Coroutine" {
+            expected = "Awaitable[@0],Generic[@1,@2,@0]"
+            variance = "++-"
+        } else if m.generics && owner == "Mapping" {
+            expected = "Iterable[@0],Generic[@0,@1]"
+            variance = "=+"
+            m.signatures.insert("keys", "self->Iterable[@0]")
+            m.signatures.insert("__getitem__", "self,key:@0->@1")
+        } else if !m.generics && owner == "Sized" {
             expected = "Protocol"
             m.signatures.insert("__len__", "self->int")
         } else if owner == "Iterable" {
@@ -553,6 +591,7 @@ priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails
             expected = "Iterable[@0]"
             variance = "+"
             m.signatures.insert("__getitem__", "self,n:Any->@0")
+            if m.generics { m.signatures.insert("__len__", "self->int") }
         } else if owner == "Mapping" {
             expected = "Iterable[@0],Generic[@0,@1],metaclass=ABCMeta"
             variance = "=+"
@@ -562,11 +601,11 @@ priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails
             m.signatures.insert("values", "self->Iterable[@1]")
             m.signatures.insert("__len__", "self->int")
             m.signatures.insert("__contains__", "self,arg:object->int")
-        } else if owner == "MutableMapping" {
+        } else if !m.generics && owner == "MutableMapping" {
             expected = "Mapping[@0,@1],Generic[@0,@1],metaclass=ABCMeta"
             variance = "=="
             m.signatures.insert("clear", "self->None")
-        } else if owner == "_TypedDict" {
+        } else if !m.generics && owner == "_TypedDict" {
             expected = "Mapping[str,object]"
             m.signatures.insert("__iter__", "self->Iterator[str]")
             m.signatures.insert("copy", "self:@F->@F")
@@ -589,6 +628,19 @@ priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails
         variance = "=+"
         m.signatures.insert("keys", "self->Iterable[@0]")
         m.signatures.insert("__getitem__", "self,__key:@0->@1")
+    } else if m.generics {
+        if owner == "object" { m.signatures.insert("__init__", "self->None") }
+        else if owner == "type" { m.signatures.insert("__init__", "self,x:object->None") }
+        else if owner == "function" { m.signatures.insert("__name__", "str") }
+        else if owner == "int" { m.signatures.insert("__add__", "self,other:int->int") }
+        else if owner == "bool" { expected = "int" }
+        else if owner == "list" {
+            expected = "Generic[@0],Sequence[@0]"
+            variance = "="
+            m.signatures.insert("__contains__", "self,item:object->bool")
+            m.signatures.insert("__getitem__", "self,key:int->@0")
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+        } else { require(" str bytes float dict ellipsis ".contains(" $owner "))? }
     } else if owner == "object" {
         m.signatures.insert("__init__", "self->None")
         m.signatures.insert("__eq__", "self,other:object->bool")
@@ -625,12 +677,16 @@ priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails
     }
     require(bases == expected && variance.len() == m.slots.len())?
     for key in m.slots.keys_view() {
-        let i: u64 = if (m.slots.get(key) ?? "") == "@0" { 0 } else { 1 }
-        require((m.variance.get(key) ?? "") == (if variance[i..i + 1] == "+" { "covariant" } else { "invariant" }))?
+        let slot = m.slots.get(key) ?? ""
+        let i: u64 = if slot == "@0" { 0 } else if slot == "@1" { 1 } else { 2 }
+        let direction = match variance[i..i + 1] {
+            "+" => "covariant", "-" => "contravariant", _ => "invariant"
+        }
+        require((m.variance.get(key) ?? "") == direction)?
     }
 }
 
-priv fn MappingContract.header(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+priv fn StubContract.header(mut m: StubContract, mut l: Line) fails { Unsupported } {
     m.owner = l.name()?
     require(m.symbols.insert(m.owner.clone()))?
     let bases = Vec.new<str>()
@@ -655,10 +711,18 @@ priv fn MappingContract.header(mut m: MappingContract, mut l: Line) fails { Unsu
     }
 }
 
-priv fn MappingContract.method(mut m: MappingContract, mut l: Line, decorated: bool, ignore: str) fails { Unsupported } {
+priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, ignore: str) fails { Unsupported } {
+    if m.generics && m.owner == "function" {
+        require(m.signatures.remove("__name__") != .None && l.accept("__name__") && l.accept(":") && l.accept("str"))?
+        return
+    }
     require(l.accept("def"))?
     let name = l.name()?
-    if m.owner.is_empty() {
+    if m.generics && m.owner.is_empty() {
+        require(m.module_name == "typing" && m.symbols.insert(name.clone()))?
+        require(name == "final" || name == "reveal_type")?
+        m.signatures.insert(name.clone(), if name == "final" { "meth:@F->@F" } else { "__obj:@F->@F" })
+    } else if m.owner.is_empty() {
         require(m.module_name == "builtins" && m.symbols.insert(name.clone()))?
         if name == "iter" { m.signatures.insert(name.clone(), "__iterable:Iterable[@F]->Iterator[@F]") }
         if name == "isinstance" { m.signatures.insert(name.clone(), "x:object,t:Union[type,Tuple[type,...]]->bool") }
@@ -702,12 +766,12 @@ priv fn MappingContract.method(mut m: MappingContract, mut l: Line, decorated: b
     }
 }
 
-priv fn mapping_module(module_name: str, src: str, required: str) -> Set<str> fails { Unsupported } {
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && lines.len() <= 256)?
-    let m = MappingContract { module_name: module_name.clone() }
+    require(!d.has_errors && lines.len() <= 256 && (!generics || d.ignores.len() == 0))?
+    let m = StubContract { module_name: module_name.clone(), generics }
     let indent: u64 = 0
     let decorated = false
     for l in move lines {
@@ -748,11 +812,11 @@ priv fn mapping_module(module_name: str, src: str, required: str) -> Set<str> fa
 }
 
 fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str, protocols: str) fails { Unsupported } {
-    let exports = mapping_module("typing", src,
+    let exports = contract_module("typing", src,
         "ABCMeta TypeVar Generic Protocol Any Tuple Union Optional NoReturn overload TypedDict Iterable Iterator Sequence Mapping _TypedDict")?
-    let _ = mapping_module("abc", abc, "Type Any TypeVar ABCMeta")?
-    let _ = mapping_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    let imports = mapping_module("builtins", builtins,
+    let _ = contract_module("abc", abc, "Type Any TypeVar ABCMeta")?
+    let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    let imports = contract_module("builtins", builtins,
         "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes")?
     if imports.contains("Self") { require(exports.contains("Self"))? }
     for name in names.items_view() {

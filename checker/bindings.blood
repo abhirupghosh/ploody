@@ -26,11 +26,15 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    if e.supplied_generic { let _ = m.typing_names.insert("TypeVar") }
     for k in e.protocols.keys_view() {
         m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
     }
     for k in e.classes.keys_view() {
         m.classes.insert(k.clone(), e.classes.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.constraints.keys_view() {
+        m.constraints.insert(k.clone(), e.constraints.get(k) ?? { fail Unsupported {} })
     }
     for k in e.variance.keys_view() {
         m.variance.insert(k.clone(), e.variance.get(k) ?? { fail Unsupported {} })
@@ -144,6 +148,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
 
 priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
     Exports {
+        supplied_generic: m.supplied_generic,
         tuple_bases: Map.new<str, str>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         explicit: m.explicit, public_names: m.public_names.clone(),
@@ -153,6 +158,11 @@ priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
 }
 
 priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) fails { Unsupported } {
+    for key in m.constraints.keys_view() {
+        let values = m.constraints.get(key) ?? { fail Unsupported {} }
+        for value in mut values { value = m.external(id, value) }
+        e.constraints.insert(key.clone(), move values)
+    }
     e.typing_names = m.typing_names.clone()
     if m.dynamic { e.names.insert("Any", "@typing.Any") }
     for alias in m.aliases.keys_view() {
@@ -256,9 +266,11 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    supplied_generic: bool = false,
     typing_names: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),

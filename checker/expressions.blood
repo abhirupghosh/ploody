@@ -719,6 +719,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
         // A literal result context fixes only the returned variable, for this call.
         if !specialized && type_variable(expected) && expected == sig.result && !context.is_empty() {
+            require(!c.module.constraints.contains(expected))?
             require(args[i].value.typ != "<error>")?
             solutions.insert(expected.clone(), context.clone())
             expected = context.clone()
@@ -736,6 +737,25 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
             c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+        }
+    }
+    for slot in sig.variables {
+        if c.module.constraints.lookup(slot) is .Some(values) {
+            require(!too_many && !unexpected && duplicates.is_empty() && misplaced.is_empty() && bound.len() == sig.params.len())?
+            let solution = solutions.get(slot) ?? { fail Unsupported {} }
+            require(c.module.bases.contains(solution))?
+            let promoted = ""
+            for candidate in values {
+                if c.module.subtype(solution, candidate) {
+                    require(promoted.is_empty())?
+                    promoted = candidate.clone()
+                }
+            }
+            if promoted.is_empty() {
+                let variable = c.diagnostics.display(slot)
+                let actual = c.diagnostics.display(solution)
+                c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$actual\"", "type-var")
+            } else { solutions.insert(slot.clone(), promoted) }
         }
     }
     if !sig.text_variable.is_empty() {
@@ -1657,7 +1677,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
         return "<error>"
     }
-    require(!binding.class_receiver)?
+    require(!binding.class_receiver && binding.current != "<unbound>")?
     binding.current.clone()
 }
 
@@ -2583,9 +2603,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
         let name = l.qualified(atom)?
-        if c.module.supplied_mapping && l.peek() == "(" && name != "reveal_type" {
+        if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
-            require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee))?
+            require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
+                (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
         if local.class_receiver {

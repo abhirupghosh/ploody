@@ -738,9 +738,20 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. Bounds, constraints,
-nested annotations such as `list[T]`, and joins requiring structural protocols
-are outside this subset. Replacement typing interfaces remain unsupported.
+distinct variables infer independently. A return-only variable or an unbound
+bare variable annotation gets a diagnostic, not an inferred argument.
+A value constraint such as `TypeVar("T", int, str)` promotes a matching
+subtype to the declared choice. This path accepts two to eight unrelated
+nominal choices, with stub declarations, no-op bodies or direct parameter
+returns. Bounds, nested annotations such as `list[T]`, and joins requiring
+structural protocols are outside this subset.
+
+In fixture mode the generic-function path also checks supplied `typing`,
+`builtins` and `_typeshed` declarations together. It verifies the generic
+bases, variance, parameter forwarding, identity functions and member
+signatures before inferring calls, including through imports. A marker
+alone is insufficient. This contract does not enable container operations
+or arithmetic. CLI mode still rejects replacement interfaces.
 
 `typing.ChainMap[K, V]` uses two invariant scalar types from the same
 subset as `AbstractSet`. A chain is not a dict. A read-only `Mapping`

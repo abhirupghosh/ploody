@@ -653,6 +653,12 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
+Stub getters can also expose function and descriptor metadata such as
+`__closure__`, `__name__` and `__self__`. This is a closed set: protocol
+hooks, inherited `object` fields and unknown double-underscore names are
+unsupported. The isolated `MethodType.__self__` test copies one getter,
+not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
+now reaches the variadic tuple in `FunctionType.__closure__` (75:44).
 
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the

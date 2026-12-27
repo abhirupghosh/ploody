@@ -35,9 +35,7 @@ test: build boundaries
 	$(PYTHON) harness/test_ordering.py
 	$(PYTHON) harness/test_callables.py
 	$(PYTHON) harness/test_overloads.py
-	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
-	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
-	cmp score.json "$$result"; echo "28/46 exact; six controls passed"
+	$(PYTHON) harness/test_pilot.py
 	$(PYTHON) harness/test_modules.py
 	$(PYTHON) harness/test_roots.py
 	$(PYTHON) harness/test_interfaces.py

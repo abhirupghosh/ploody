@@ -450,10 +450,6 @@ priv fn Line.tuple_type(mut l: Line, nested: bool = false, field: bool = false) 
         let comma = l.accept(",")
         if !nested && !item.contains("[") && fields.is_empty() && comma && l.accept("...") {
             require(l.accept("]"))?
-            if !field && l.accept("|") {
-                require(l.accept("None"))?
-                return "tuple[$item, ...] | None"
-            }
             return "tuple[$item, ...]"
         }
         if nested { require(" int str bool float complex object None bytes Any ".contains(" $item "))? }
@@ -546,11 +542,8 @@ priv fn union_arm(mut arms: Vec<str>, typ: str) fails { Unsupported } {
             require(arms.is_empty())?
         } else if !arms.is_empty() && arms[0].starts_with("dict[") {
             require((arms.len() == 1 && member.starts_with("!")) || (arms.len() == 2 && member == "None"))?
-        } else if member.starts_with("tuple[") && member.ends_with(", ...]") {
-            require(arms.is_empty())?
-        } else {
+        } else if !member.starts_with("list[") && !member.starts_with("tuple[") {
             require(!member.contains("[") || member.starts_with("Literal["))?
-            require(arms.is_empty() || !arms[0].starts_with("tuple[") || member == "None")?
         }
         let arm = if member == "@typing.List" { "list" } else if member == "@typing.Tuple" { "tuple" } else { member.clone() }
         require(!arms.contains(arm) && !arms.contains("None"))?

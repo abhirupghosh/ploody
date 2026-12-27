@@ -626,12 +626,17 @@ The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The second argument can also be a flat,
 nonempty tuple of distinct classes, as in `isinstance(x, (int, models.Item))`.
 The test must be the unshadowed builtin. Targets can be unshadowed scalars
-(`bool`, `int`, `float`, `str`, `bytes`) or resolved imported classes, including
-aliases and qualified names. An `object` narrows in tuple order, omitting
+(`bool`, `int`, `float`, `str`, `bytes`), `list`, `tuple` or resolved imported classes,
+including aliases and qualified names. A straight-line assignment like
+`kinds = (list, tuple)` captures the classes at the assignment, including
+through aliases. These bindings are local to the module or function and
+usable as class info, not general tuple values. Rebinding, ambiguous shadows
+and parameterized runtime targets are unsupported. An `object` or `Any`
+narrows in tuple order on the positive path, omitting
 subclasses already covered by a base. Unions keep input order. Testing a
 base against a subclass leaves the base on the negative path. An integer is
 not a runtime float. Only continuing paths contribute to the joined type,
-in declaration order for unions. Dynamic values,
+in declaration order for unions. Aside from these guards, dynamic values,
 statically impossible arms, some overlapping numeric unions, nested tuples
 and local class targets remain unsupported. The reduced Tomli-W writer
 line 103 test uses a two-class stub to exercise inheritance; it does not
@@ -723,8 +728,11 @@ The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
 fixed tuples, including contextual literals. Truth tests, `len`, iteration
 and integer reads work; elements are dynamic, but a string or integer
-is still an invalid argument. Mutating the union or adding a third arm
-is unsupported.
+is still an invalid argument. Mutating the union is unsupported.
+Guards also partition mixed sequences and scalars, preserving type arguments:
+testing `list[int] | tuple[str, ...] | str` against `(list, tuple)` leaves
+`str` on the negative path. This is not arbitrary union member lookup;
+unsupported operations still reject the entire check.
 In source and stubs, annotations can also use `typing.List`, `Dict`, `Tuple`,
 `Union` and `Optional` through direct or qualified imports, including `as`.
 For example, `Dict[str, List[Tuple[int, str]]]` and

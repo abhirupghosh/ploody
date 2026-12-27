@@ -962,6 +962,132 @@ main.py:7:21: note: Revealed type is "object"
 main.py:8:21: note: Revealed type is "object"
 """)
 
+    def test_reusable_class_tuple(self):
+        self.check("""Kinds = (list, tuple)
+def render(data: tuple | list) -> str: return "ok"
+def fmt(data: object) -> str:
+    if isinstance(data, Kinds):
+        return render(data)
+    return "other"
+def size(x: object) -> int:
+    if isinstance(x, Kinds):
+        return len(x)
+    return 0
+""")
+        self.check("""from typing import Any
+Mutable = list
+Frozen = tuple
+Containers = (Mutable, Frozen)
+Kinds = Containers
+def run(x: Any, list: int) -> None:
+    if isinstance(x, Kinds):
+        reveal_type(x)
+        reveal_type(x[0])
+    else:
+        reveal_type(x)
+    reveal_type(x)
+def select(x: str | tuple | list) -> None:
+    if not isinstance(x, Kinds):
+        reveal_type(x)
+        x.upper()
+    else:
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:8:21: note: Revealed type is "list[Any] | tuple[Any, ...]"
+main.py:9:21: note: Revealed type is "Any"
+main.py:11:21: note: Revealed type is "Any"
+main.py:12:17: note: Revealed type is "Any"
+main.py:15:21: note: Revealed type is "str"
+main.py:18:21: note: Revealed type is "tuple[Any, ...] | list[Any]"
+main.py:19:17: note: Revealed type is "str | tuple[Any, ...] | list[Any]"
+""")
+        self.check("""def f(x: int | str | None) -> None:
+    types = (int, str)
+    alias = types
+    if not isinstance(x, alias):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+""", """main.py:5:21: note: Revealed type is "None"
+main.py:7:21: note: Revealed type is "int | str"
+""")
+
+    def test_class_tuple_partitions(self):
+        self.check("""Kinds = (list, tuple)
+def first(x: list[int] | tuple[str, ...] | str) -> None:
+    if isinstance(x, Kinds):
+        reveal_type(len(x))
+        reveal_type(x[0])
+    else:
+        reveal_type(x[0])
+""", """main.py:4:21: note: Revealed type is "int"
+main.py:5:21: note: Revealed type is "int | str"
+main.py:7:21: note: Revealed type is "str"
+""")
+        for target in ("Kinds", "(list, int)"):
+            self.check(f"""Kinds = (list, int)
+def inspect(x: str | list[int] | int | tuple[str, ...]) -> None:
+    if isinstance(x, {target}):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:4:21: note: Revealed type is "list[int] | int"
+main.py:6:21: note: Revealed type is "str | tuple[str, ...]"
+main.py:7:17: note: Revealed type is "str | list[int] | int | tuple[str, ...]"
+""")
+
+    def test_class_tuple_branch_errors(self):
+        self.check("""Kinds = (list, tuple)
+def consume(x: str) -> None: pass
+def f(x: object) -> None:
+    if isinstance(x, Kinds):
+        consume(x)
+    else:
+        x.encode()
+""", """main.py:5:17: error: Argument 1 to "consume" has incompatible type "list[Any] | tuple[Any, ...]"; expected "str"  [arg-type]
+main.py:7:9: error: "object" has no attribute "encode"  [attr-defined]
+""")
+        self.check("""Kinds = (list, tuple)
+Alias = Kinds
+def f(x: list[int] | tuple[str, ...] | str) -> None:
+    if isinstance(x, Alias):
+        reveal_type(x)
+        x.upper()
+    else:
+        reveal_type(x)
+        x.append(1)
+""", """main.py:5:21: note: Revealed type is "list[int] | tuple[str, ...]"
+main.py:6:9: error: Item "list[int]" of "list[int] | tuple[str, ...]" has no attribute "upper"  [union-attr]
+main.py:6:9: error: Item "tuple[str, ...]" of "list[int] | tuple[str, ...]" has no attribute "upper"  [union-attr]
+main.py:8:21: note: Revealed type is "str"
+main.py:9:9: error: "str" has no attribute "append"  [attr-defined]
+""")
+
+    def test_class_tuple_atomic_refusal(self):
+        prefix = 'bad: int = "x"\n'
+        base = """Kinds = (list, tuple)
+def f(x: object) -> None:
+    if isinstance(x, Kinds):
+        pass
+"""
+        self.check(prefix + base.replace("x: object", "x: object, Kinds: int"), None,
+                   reference="""main.py:1:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:4:22: error: Argument 2 to "isinstance" has incompatible type "int"; expected "_ClassInfo"  [arg-type]
+""")
+        for src in (
+            base + "    Kinds = 1\n", base + "Kinds = (str, int)\n",
+            "list = 1\n" + base, "class tuple: pass\n" + base,
+            base.replace("x: object", "x: object, isinstance: int"),
+            base.replace("pass", "x.upper()\n        int(1)"),
+            *(base.replace("(list, tuple)", rhs) for rhs in (
+                "(list, 1)", "(list[int], tuple)", "(list, list)", "(list, missing)",
+                "[list, tuple]", "(list, tuple)\nKinds = []",
+            )),
+        ):
+            with self.subTest(src=src):
+                self.check(prefix + src, None)
+
     def test_tuple_boundaries(self):
         source = """def run(x: object) -> None:
     if isinstance(x, (int, str)):

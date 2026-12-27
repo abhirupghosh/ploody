@@ -47,6 +47,19 @@ class Overloads(unittest.TestCase):
             if os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_repeated_mapping_function_checks_later_body_without_rebinding(self):
+        self.compare("""from typing import Counter, OrderedDict
+def first(x: Counter[str]) -> int: return x["a"]
+def first(x: OrderedDict[int, str]) -> int: return x[0]
+def f(c: Counter[str], o: OrderedDict[int, str]) -> None:
+    reveal_type(first(c))
+    first(o)
+""", """main.py:3:1: error: Name "first" already defined on line 2  [no-redef]
+main.py:3:52: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:5:17: note: Revealed type is "int"
+main.py:6:11: error: Argument 1 to "first" has incompatible type "OrderedDict[int, str]"; expected "Counter[str]"  [arg-type]
+""")
+
     def test_repeated_definitions_keep_first_binding_and_check_each_body(self):
         self.compare("""def keep(value: int) -> int: return value
 def keep(value: str) -> str: return keep(1)

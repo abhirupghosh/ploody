@@ -658,6 +658,33 @@ main.py:7:1: error: Missing positional argument "n" in call to "make" of "Base" 
         files["main.py"] += "factory = Leaf.make\n"
         self.project(files, unsupported=True, oracle=True, reference=expected)
 
+    def test_inherited_source_factory_and_getter(self):
+        base = """from typing import Self
+class Base:
+    @classmethod
+    def make(cls) -> Self: return cls()
+    @property
+    def size(self) -> int: return 1
+"""
+        caller = """from api import Base
+class Child(Base): pass
+item = Child.make()
+reveal_type(item)
+reveal_type(item.size)
+"""
+        self.project({"api.py": base, "main.py": caller}, """main.py:4:13: note: Revealed type is "main.Child"
+main.py:5:13: note: Revealed type is "int"
+""", oracle=True)
+        for extra in (
+            "    def ordinary(self) -> int: return 1",
+            "    @classmethod\n    def size(cls) -> int: return 1",
+            "    @property\n    def make(self) -> int: return 1",
+            "    @property\n    @classmethod\n    def both(cls) -> int: return 1",
+        ):
+            with self.subTest(extra=extra):
+                self.project({"api.py": base + extra + "\n",
+                              "main.py": "bad: str = 1\n" + caller}, unsupported=True)
+
     def test_source_class_factory_override(self):
         self.project({"api.py": """from typing import Self as Result
 class Base:

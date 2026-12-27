@@ -22,6 +22,9 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     for k in e.attributes.keys_view() {
         m.attributes.insert(k.clone(), e.attributes.get(k) ?? { fail Unsupported {} })
     }
+    for k in e.tuple_bases.keys_view() {
+        m.tuple_bases.insert(k.clone(), e.tuple_bases.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.bases.keys_view() {
         m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
     }
@@ -58,12 +61,13 @@ fn Module.external(m: Module, id: str, name: str) -> str {
     }
     if name.contains(" | ") || name == "<error>" { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
-    if name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
+    if name.starts_with("tuple[") || name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
+        tuple_bases: Map.new<str, str>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
         explicit: c.module.explicit, public_names: c.module.public_names.clone(),
         id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
@@ -71,6 +75,9 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
     }
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
+        if c.module.tuple_bases.lookup(name) is .Some(shape) {
+            e.tuple_bases.insert(key.clone(), shape.clone())
+        }
         if c.module.final_classes.contains(name) { let _ = e.final_classes.insert(key.clone()) }
         if !key.contains(":") { continue }
         if key != name { e.names.insert(name.clone(), key.clone()) }
@@ -115,6 +122,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>,
     explicit: bool, public_names: Set<str>,
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,

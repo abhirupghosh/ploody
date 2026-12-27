@@ -3843,7 +3843,120 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:285:5: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:45:11: unsupported typing import\n"))
+
+    def test_deprecated_stub_methods(self):
+        self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self
+class Factory:
+    @retire("Use read instead")
+    def old(self, key: str) -> int: ...
+    @classmethod
+    @retire('Use create instead',)
+    def legacy(cls, code: int, /) -> Self: ...
+    def read(self, key: int) -> str: ...
+class Child(Factory): ...
+""")
+        self.check("""from api import Child
+def f(c: Child) -> Child:
+    return Child.legacy(c.old("key"))
+""")
+        self.check("""from api import Factory, Child
+def f(c: Child) -> None:
+    reveal_type(c.old("ok"))
+    reveal_type(Child.legacy(1))
+    reveal_type(c.legacy(2))
+    reveal_type(c.read(1))
+    bad: str = c.old("bad")
+    c.old(2)
+    Child.legacy("bad")
+    Factory.legacy()
+    c.old("a", "b")
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "api.Child"
+main.py:5:17: note: Revealed type is "api.Child"
+main.py:6:17: note: Revealed type is "str"
+main.py:7:16: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:8:11: error: Argument 1 to "old" of "Factory" has incompatible type "int"; expected "str"  [arg-type]
+main.py:9:18: error: Argument 1 to "legacy" of "Factory" has incompatible type "str"; expected "int"  [arg-type]
+main.py:10:5: error: Too few arguments for "legacy" of "Factory"  [call-arg]
+main.py:11:5: error: Too many arguments for "old" of "Factory"  [call-arg]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_deprecated_datetime_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Two decorated factories only, without their module's imports.
+        self.write("interfaces/clock.pyi", "\n".join([
+            "from typing_extensions import deprecated, Self", "class Stamp:",
+            *lines[283:286], *lines[288:291], "class Precise(Stamp): ...",
+        ]))
+        self.check("""from clock import Precise
+def make() -> Precise:
+    return Precise.utcfromtimestamp(2)
+""")
+        self.check("""from clock import Stamp, Precise
+def f(p: Precise) -> None:
+    reveal_type(Stamp.utcfromtimestamp(1))
+    reveal_type(Precise.utcfromtimestamp(2.5))
+    reveal_type(Precise.utcnow())
+    reveal_type(p.utcnow())
+    bad: Precise = Stamp.utcnow()
+    Precise.utcfromtimestamp("bad")
+    Stamp.utcfromtimestamp()
+    Precise.utcfromtimestamp(t=2)
+    Stamp.utcnow(1)
+""", """main.py:3:17: note: Revealed type is "clock.Stamp"
+main.py:4:17: note: Revealed type is "clock.Precise"
+main.py:5:17: note: Revealed type is "clock.Precise"
+main.py:6:17: note: Revealed type is "clock.Precise"
+main.py:7:20: error: Incompatible types in assignment (expression has type "Stamp", variable has type "Precise")  [assignment]
+main.py:8:30: error: Argument 1 to "utcfromtimestamp" of "Stamp" has incompatible type "str"; expected "float"  [arg-type]
+main.py:9:5: error: Too few arguments for "utcfromtimestamp" of "Stamp"  [call-arg]
+main.py:10:5: error: Unexpected keyword argument "t" for "utcfromtimestamp" of "Stamp"  [call-arg]
+main.py:10:5: note: "utcfromtimestamp" defined in "clock"
+main.py:11:5: error: Too many arguments for "utcnow" of "Stamp"  [call-arg]
+""")
+
+    def test_deprecated_decorator_boundaries(self):
+        marker = "from typing_extensions import deprecated as old\n"
+        method = '    @old("message")\n    def read(self, n: int) -> str: ...\n'
+        body = "class C:\n" + method
+        caller = 'from api import C\nbad: int = "wrong"\nreveal_type(1)\n'
+        for stub in (
+            body, body + marker, marker + marker + body,
+            "from other import deprecated as old\n" + body,
+            "from typing import deprecated as old\n" + body,
+            marker + "old: int\n" + body,
+            marker + "from other import f as old\n" + body,
+            marker + "from typing_extensions import Self as old\n" + body,
+            marker + "from typing_extensions import Missing\n" + body,
+            marker + "class C:\n    old: int\n" + method,
+            marker + "class C:\n    def old(self) -> int: ...\n" + method,
+            marker + '@old("msg")\nclass C: ...\n',
+            marker + '@old("msg")\ndef f(n: int) -> int: ...\n' + body,
+            marker + body.replace("n: int", "n: Missing"),
+            marker + body.replace("read", "__sub__"),
+            marker + body.replace("-> str: ...", "-> str: pass"),
+        ):
+            with self.subTest(stub=stub):
+                self.write("interfaces/api.pyi", stub)
+                self.check(caller, unsupported=True)
+        for decorator in (
+            "@old", "@old()", "@old(1)", "@old(unknown)", '@old(f"{unknown}")',
+            '@old("a", "b")', '@old("x", category=None)', '@old("a")()',
+            '@old("a")\n    @old("b")', '@old("a")\n    @classmethod',
+            '@property\n    @old("a")', '@old("a")\n    @property',
+            '@classmethod\n    @classmethod', '@classmethod\n    @old(1)',
+            '@classmethod\n    @old("a")\n    @old("b")',
+        ):
+            with self.subTest(decorator=decorator):
+                self.write("interfaces/api.pyi", marker + body.replace('@old("message")', decorator))
+                self.check(caller, unsupported=True)
+        self.write("interfaces/api.pyi", marker + body)
+        self.check('from api import C\nclass Local:\n    @unknown("reason")\n    def f(self) -> int: return 1\n', unsupported=True)
+        self.write("interfaces/typing_extensions.pyi", "deprecated: int\n")
+        self.check(caller, unsupported=True)
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_date_factories(self):

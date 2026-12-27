@@ -3,7 +3,7 @@ namespace checker
 struct Block {
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     ordered: bool = false, allows_else: bool = false,
-    protected: bool = false, handler: bool = false, returned: bool = false
+    protected: bool = false, handler: bool = false, terminated: bool = false, other_terminated: bool = false
 }
 
 priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
@@ -223,6 +223,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = false
             }
             let allows_else = false
+            let then_terminated = false
             let needs_handler = false
             loop {
                 if l.indent >= stack[stack.len() - 1].indent { break }
@@ -231,8 +232,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                require(!closed.handler || closed.returned)?
+                require(!closed.handler || closed.terminated)?
                 allows_else = closed.allows_else
+                then_terminated = closed.terminated
             }
             let context = stack[stack.len() - 1].clone()
             require(l.indent == context.indent)?
@@ -274,11 +276,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 continue
             }
             if context.ordered {
-                require(!context.returned)?
-                if head == "return" && (context.handler || context.allows_else) {
-                    require(l.tokens.len() == 1 && l.annotation.is_empty())?
-                    stack[stack.len() - 1].returned = true
-                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, early_exit: true })
+                require(!context.terminated)?
+                if head == "return" || head == "raise" {
+                    require(!context.scope.is_empty() && l.annotation.is_empty())?
+                    if context.handler { require(head == "return" && l.tokens.len() == 1)? }
+                    stack[stack.len() - 1].terminated = true
+                    // Only the second exit of an exhaustive pair ends the function.
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: !context.other_terminated, branch_exit: true })
                     continue
                 }
                 require(head == "pass" || identifier(head))?
@@ -290,6 +294,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let child = context.clone()
                 child.conditional = true
                 child.ordered = true
+                child.other_terminated = then_terminated
                 stack.push(move child)
                 pending = true
                 continue
@@ -371,7 +376,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if l.pos == l.tokens.len() {
                     stack.push(move child)
                     pending = true
-                } else if head == "def" && l.peek() == "return" {
+                } else if head == "def" && (l.peek() == "return" || l.peek() == "raise") {
                     let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
                 } else {
@@ -434,7 +439,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
     require(!pending)?
-    for block in stack { require(!block.protected && (!block.handler || block.returned))? }
+    for block in stack { require(!block.protected && (!block.handler || block.terminated))? }
     if m.explicit {
         require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?
         require(!(m.dynamic && m.public_names.contains("Any")))?

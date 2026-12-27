@@ -263,7 +263,8 @@ to check fully unannotated bodies too, including parameterless tests and
 functions in local dependencies. The missing return type remains dynamic.
 Where mypy skips these bodies by default, ploody reports UNSUPPORTED for
 anything beyond `pass` rather than treating skipped calls as verified.
-Nontrivial constructors without return annotations remain unsupported.
+Constructors without return annotations need an annotated parameter beyond self
+for nontrivial bodies. Their implicit return type is None.
 
 Replay the mode comparisons with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_untyped.py`
@@ -309,10 +310,19 @@ Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
 (`bool`, `int`, `float`) and string pairs. Mixing strings and numbers is
 an operator error. Checked functions can use such a comparison in an
 indented `if` with an optional `else`. Both suites are checked in source
-order and accept calls and `pass`. The first suite may end in a bare
-`return` in a function returning `None`. Scalar `!=` also works as a
+order and accept calls and `pass`. Either suite may end in a checked
+`return` or `raise`. Only when both terminate is the function complete.
+Scalar `!=` also works as a
 non-narrowing comparison. Assignments in these suites, nesting,
 `elif` and compound conditions need flow analysis and remain unsupported.
+
+Checked functions can raise an unshadowed builtin class or its direct
+construction with positional arguments: `BaseException`, `Exception`,
+`ValueError`, `TypeError`, `RuntimeError`, `NotImplementedError`,
+`AssertionError`, `LookupError`, `KeyError` and `IndexError`. Arguments are
+checked. Raising a concrete non-exception value produces a `misc` error.
+Bare re-raises, chaining, dynamic raised values, user-defined exceptions
+and statements after a terminating path remain unsupported.
 
 The [CLI starter replay](evidence/starter/README.md) exercises the
 module-level `if __name__ == "__main__":` guard (calls or `pass`),

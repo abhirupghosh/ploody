@@ -138,6 +138,31 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
     require(l.accept(":"))?
 }
 
+// These builtins share BaseException's variadic positional constructor.
+priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
+    let name = l.peek()
+    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
+    if exceptions.contains(" $name ") {
+        require_builtin(c, name)?
+        require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
+        let _ = l.take()?
+        if l.accept("(") {
+            while !l.accept(")") {
+                let arg = expression(mut l, mut c, 0, "", true)?
+                require(!arg.void_call)?
+                if l.accept(")") { break }
+                require(l.accept(","))?
+            }
+        }
+        return
+    }
+    let v = expression(mut l, mut c, 0, "", true)?
+    require(!v.void_call && !c.module.is_dynamic(v.typ) && !v.ordered)?
+    if v.typ != "<error>" {
+        c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "Exception must be derived from BaseException", "misc")
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
@@ -160,10 +185,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if sig.result == "*" {
             let constructor = m.bases.contains(scope)
             let annotated = false
-            for param in sig.params {
-                if param.typ != "*" { annotated = true }
+            for i in 0..sig.params.len() {
+                if (!constructor || i != 0) && sig.params[i].typ != "*" { annotated = true }
             }
-            if constructor || (!annotated && !check_untyped) {
+            if constructor && annotated { sig.result = "None" }
+            if !annotated && (constructor || !check_untyped) {
                 let _ = unchecked.insert(scope.clone())
             }
         }
@@ -237,7 +263,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
             fail l.problem(Unsupported {}, "unsupported ordering suite statement")
         }
-        if ended.contains(c.scope) { fail Unsupported { reason: "statement after return", row: l.row, col: l.tokens[0].col } }
+        if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
@@ -290,18 +316,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!c.vars.contains(key))?
             fresh.push(move key)
         }
-        if stmt.early_exit {
-            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            require(sig.result == "None")?
-            if handler {
-                for i in 0..fresh.len() {
-                    c.vars.insert(fresh[i].clone(), saved[i].clone())
-                }
-                fresh = []
-                saved = []
-                handler = false
+        if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
+            require(!c.scope.is_empty() && l.annotation.is_empty())?
+            require(!stmt.conditional || stmt.branch_exit)?
+            if !stmt.conditional {
+                let _ = required.remove(c.scope)
+                let _ = ended.insert(c.scope.clone())
             }
-            continue
         }
         if stmt.guard && stmt.ordered && c.scope.is_empty() {
             require_builtin(c, "__name__")?
@@ -321,13 +342,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if l.accept("pass") {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
+        } else if l.accept("raise") {
+            raised_value(mut l, mut c)?
         } else if l.accept("return") {
-            if c.scope.is_empty() || !l.annotation.is_empty() || stmt.conditional {
-                fail Unsupported { reason: "unsupported return statement", row: l.tokens[0].row, col: l.tokens[0].col }
-            }
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            let _ = required.remove(c.scope)
-            let _ = ended.insert(c.scope.clone())
             if l.peek().is_empty() {
                 if sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
@@ -356,6 +374,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { assignment(mut l, mut c, stmt.conditional)? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
+        }
+        if handler && stmt.branch_exit {
+            for i in 0..fresh.len() {
+                c.vars.insert(fresh[i].clone(), saved[i].clone())
+            }
+            fresh = []
+            saved = []
+            handler = false
         }
         if l.pos != l.tokens.len() {
             fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }

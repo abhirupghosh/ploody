@@ -332,7 +332,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     expression(mut l, mut c, depth, expected)?
 }
 
-fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Value fails { Unsupported } {
+fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
         if l.peek() == "[" || l.peek() == "{" {
             require(depth < 64 && container_type(expected))?
@@ -341,7 +341,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "") -> Va
             container_literal(mut l, mut c, expected)?
             return Value { typ: expected.clone(), row, col, end_row: l.tokens[l.pos - 1].row }
         }
-        parse_value(mut l, mut c, depth, false)?
+        parse_value(mut l, mut c, depth, diagnose)?
     } catch {
         e => fail l.problem(e, "unsupported expression")
     }

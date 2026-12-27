@@ -82,7 +82,7 @@ priv fn abc_import(mut l: Line, mut m: Module) fails { Unsupported } {
     m.bases.insert("abc:ABC", ["abc:ABC", "object"])
 }
 
-priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
+priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails { Unsupported } {
     let from = l.accept("from")
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
@@ -90,6 +90,12 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let reserved = " list dict tuple IO Mapping Generator Final Any "
     loop {
         let name = l.name()?
+        if inactive {
+            // Check syntax without resolving or publishing a future version's names.
+            require(from && l.accept("as") && l.name()? == name)?
+            if !l.accept(",") || (grouped && l.peek() == ")") { break }
+            continue
+        }
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
         let key = if from { typing_key(name, m.stub) } else { "@typing" }
         require(!key.is_empty())?
@@ -582,13 +588,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d)?
-    // A closed forwarding stub cannot contain ignored or conditional declarations.
+    // Only the version selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
-        if m.typing_facade && (l.indent != 0 || l.tokens.len() < 4 || l.peek() != "from" ||
-            l.tokens[1].value != "typing" || l.tokens[2].value != "import") {
-            m.typing_facade = false
-        }
         if !m.uses_sets {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value
@@ -629,6 +631,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             first_line = false
             if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
                 require(allow_future && l.indent == 0)?
+                m.typing_facade = false
                 future_annotations(mut l, mut m)?
                 continue
             }
@@ -659,6 +662,24 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let context = stack[stack.len() - 1].clone()
             // Only the arm itself may consume a following elif/else, never its children.
             context.version_arm = false
+            let head = l.peek()
+            let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
+            let continuation = version_arm && (head == "elif" || head == "else")
+            let sys_import = head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys"
+            if m.typing_facade {
+                let forwarding = head == "from" && l.tokens.len() >= 4 && l.tokens[1].value == "typing" && l.tokens[2].value == "import"
+                if context.inactive {
+                    m.typing_facade = forwarding && l.indent == context.indent && l.annotation.is_empty()
+                    if m.typing_facade {
+                        m.typing_facade = try { typing_import(mut l, mut m, true)?; true } catch {
+                            Unsupported {} => false
+                        }
+                    }
+                } else {
+                    m.typing_facade = forwarding || (sys_import && !imported_sys && l.indent == 0) ||
+                        (l.indent == 0 && (version_if || continuation))
+                }
+            }
             if context.inactive { continue }
             for i in 2..l.tokens.len() {
                 if l.tokens[i - 1].value == "." {
@@ -672,7 +693,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             require(l.indent == context.indent)?
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
-            let head = l.peek()
             if head != "def" && head != "@" { group = "" }
             if context.conflict {
                 require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
@@ -775,8 +795,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             pending_disjoint = false
             pending_final = false
             pending_type_only = false
-            let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
-            if (version_if && (root || in_class)) || (version_arm && (head == "elif" || head == "else")) {
+            if (version_if && (root || in_class)) || continuation {
                 require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
                 let _ = l.take()?
                 let selected = head == "else" || version_condition(mut l)?
@@ -1077,7 +1096,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     continue
                 }
                 require(root || context.imports_only)?
-                if root && head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys" {
+                if root && sys_import {
                     imported_sys = true
                 }
                 if root && m.stub && l.tokens.len() > 1 && l.tokens[1].value == "abc" {

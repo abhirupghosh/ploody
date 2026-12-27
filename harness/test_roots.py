@@ -1354,23 +1354,83 @@ main.py:6:5: error: Argument 1 to "Kid" has incompatible type "str"; expected "C
         # A MYPYPATH replacement of a library module is a shadow, not a
         # dependency. Compare the actual forwarding stub as a typeshed overlay.
         facade = "from typing import (Self as Self, TypeAlias as TypeAlias, Text as Text,)\n"
-        self.write("site/typing_extensions.pyi", facade)
-        self.check("from api import Ticket, Code, save\nsave(Ticket(Code()))\n")
-        self.check(source, expected)
+        guarded = """import sys
+if sys.version_info >= (3, 13):
+    from typing import TypeIs as TypeIs
+elif sys.version_info >= (3, 12):
+    from typing import (Self as Self,)
+else:
+    from typing import Any as Any
+from typing import TypeAlias as TypeAlias
+"""
+        missing = 'interfaces/api.pyi:1:1: error: Module "typing_extensions" has no attribute "Self"  [attr-defined]\n'
+        private = 'interfaces/api.pyi:1:1: error: Module "typing_extensions" does not explicitly export attribute "Self"  [attr-defined]\n'
         if COMPARE:
             import shutil
             import mypy
             overlay = self.cwd / "typeshed"
             shutil.copytree(Path(mypy.__file__).parent / "typeshed", overlay)
-            extension = overlay / "stdlib/typing_extensions.pyi"
-            for stub, extra in ((facade, ""), (facade.replace("Self as Self", "Self"),
-                    'interfaces/api.pyi:1:1: error: Module "typing_extensions" does not explicitly export attribute "Self"  [attr-defined]\n')):
-                extension.write_text(stub)
-                ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--custom-typeshed-dir",
-                                      overlay, "--no-incremental", "main.py"], cwd=self.cwd,
-                                     env=dict(os.environ, MYPYPATH="src:interfaces"),
-                                     capture_output=True, text=True, timeout=30)
-                self.assertEqual((ref.returncode, ref.stdout, ref.stderr), (1, extra + expected, ""))
+        for stub, extra in (
+            (facade, ""),
+            (facade.replace("Self as Self", "Self"), private),
+            (guarded, ""),
+            (guarded.replace(">= (3, 12)", "> (3, 12)"), missing),
+            (guarded.replace("Self as Self", "Self"), private),
+            ("import sys\nif sys.version_info < (3, 12):\n    from typing import Any as Any\n"
+             "else:\n    " + facade, ""),
+        ):
+            with self.subTest(stub=stub):
+                self.write("site/typing_extensions.pyi", stub)
+                if extra:
+                    self.check(source, unsupported=True)
+                else:
+                    self.check("from api import Ticket, Code, save\nsave(Ticket(Code()))\n")
+                    self.check(source, expected)
+                if COMPARE:
+                    (overlay / "stdlib/typing_extensions.pyi").write_text(stub)
+                    ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--custom-typeshed-dir",
+                                          overlay, "--no-incremental", "main.py"], cwd=self.cwd,
+                                         env=dict(os.environ, MYPYPATH="src:interfaces"),
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertEqual((ref.returncode, ref.stdout, ref.stderr), (1, extra + expected, ""))
+
+    def test_version_facade_boundaries(self):
+        caller = "bad: str = 1\nfrom api import Ticket\nreveal_type(Ticket(1))\n"
+        self.write("interfaces/api.pyi", """from typing_extensions import Self
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+""")
+        path = "site/typing_extensions.pyi"
+        valid = """import sys
+if sys.version_info >= (3, 12):
+    from typing import Self as Self
+"""
+        self.write(path, valid.replace("3, 12", "3, 8"))
+        self.check("from api import Ticket\nTicket(1)\n")
+        for stub in (
+            valid.replace("import sys\n", ""), valid.replace("import sys", "import other as sys"),
+            valid.replace("import sys", "import sys\nsys = 1"), valid.replace("12", "limit"),
+            valid.replace("12", "12, 0"), valid.replace("version_info", "platform"),
+            valid.replace("Self as Self", "Any as Self"), valid.replace("Self as Self", "Self as sys"),
+            valid + "    from typing import Unknown as Unknown",
+            valid + "    from typing import ClassVar as Hidden",
+            valid + "    from typing import Text", valid + "    from typing import Any as Text",
+            valid + "    from typing import Self as Self",
+            valid + "    class Extra: ...", valid + "from elsewhere import Anything",
+            valid + "else:\n    from typing import (TypeIs as ,)",
+            valid + "else:\n    class Extra: ...", valid + "else:\n    from typing import Self as Wrong",
+            valid + "elif sys.version_info >= (3, limit):\n    from typing import Any as Any",
+            valid + "import sys", "import sys\nfrom typing import Self as Self",
+        ):
+            with self.subTest(stub=stub):
+                self.write(path, stub)
+                self.check(caller, unsupported=True)
+        self.write(path, valid)
+        for name in ("src/sys.pyi", "interfaces/sys.pyi", "site/typing.pyi"):
+            with self.subTest(name=name):
+                self.write(name, "version_info: str\n")
+                self.check(caller, unsupported=True)
+                (self.cwd / name).unlink()
 
     def test_unproven_typing_facades(self):
         caller = 'bad: str = 1\nfrom api import Ticket\nreveal_type(Ticket(1))\n'
@@ -1387,7 +1447,6 @@ class Ticket:
                      valid + "class Extra: ...", valid + "Self: str", valid + "from typing import Unknown",
                      valid + "from typing import TypeAlias as Other", valid + "# type: ignore\n",
                      valid + "from typing import Text", valid + "from typing import Any as Text",
-                     "import sys\nif sys.version_info >= (3, 8):\n    " + valid,
                      valid + "if False:\n    class Extra: ...",
                      valid + "from unknown import name", valid + valid):
             with self.subTest(stub=stub):

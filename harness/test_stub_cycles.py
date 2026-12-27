@@ -114,6 +114,33 @@ def f(x: A, divmod: int) -> None:
 """})
         self.check(["main.py"], None, invalid=True)
 
+    def test_abstract_set_and_stream_aliases(self):
+        peer = """from typing import TextIO as TextIO
+from a import AbstractSet as S
+def take(x: S[float], y: TextIO) -> None: ...
+"""
+        self.write({"a.pyi": """from typing import AbstractSet as AbstractSet
+from b import TextIO
+def keys() -> AbstractSet[int]: ...
+def stream() -> TextIO: ...
+""", "b.pyi": peer, "main.py": """from a import keys, stream, AbstractSet as View
+from b import take, TextIO as Writer
+take(keys(), stream())
+def emit(x: View[bool], s: Writer) -> None:
+    take(x, s)
+    s.write("ok")
+bad: View[bool] = keys()
+"""})
+        for roots in (["main.py"], ["b.pyi", "main.py"]):
+            self.write({"b.pyi": peer})
+            self.check(roots, 'main.py:7:19: error: Incompatible types in assignment (expression has type "AbstractSet[int]", variable has type "AbstractSet[bool]")  [assignment]\n')
+            self.write({"b.pyi": peer + "def unused() -> S[Missing]: ...\n"})
+            self.check(roots, None, compare=False)
+        self.write({"b.pyi": peer, "main.py": """from a import AbstractSet as View
+from b import TextIO as View
+"""})
+        self.check(["main.py"], None, invalid=True)
+
     def test_stream_reexports_in_component(self):
         peer = """from typing import BinaryIO as BinaryIO, IO
 from a import TextIO

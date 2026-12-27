@@ -435,6 +435,121 @@ main.py:7:17: note: Revealed type is "collections.Counter[str]"
         self.write("interfaces/typing.pyi", "class Any: ...")
         self.check(prefix, unsupported=True)
 
+    def test_forward_ref_values(self):
+        self.write("interfaces/names.pyi", "from typing import ForwardRef as ForwardRef\n")
+        self.write("interfaces/facade.pyi", "from names import ForwardRef as ForwardRef\n")
+        self.write("interfaces/api.pyi", """from facade import ForwardRef as Ref
+def build() -> Ref: ...
+def accept(ref: Ref) -> Ref: ...
+def text(s: str) -> None: ...
+stored: Ref
+""")
+        self.check("""from typing import ForwardRef
+from facade import ForwardRef as Alias
+from api import build, accept, stored
+import typing as t
+import facade
+def make(name: str) -> t.ForwardRef:
+    return accept(Alias(name))
+r: ForwardRef = make("NoSuchName")
+x: Alias = accept(build())
+y: facade.ForwardRef = accept(stored)
+z: object = accept(facade.ForwardRef(arg="1/0"))
+""")
+        self.check("""from api import build, accept, text
+from facade import ForwardRef as R
+import typing as t
+import facade
+def f(r: t.ForwardRef) -> facade.ForwardRef:
+    reveal_type(r)
+    reveal_type(build())
+    reveal_type(accept(R("Widget")))
+    reveal_type(t.ForwardRef("not valid syntax!"))
+    text(r)
+    accept("Widget")
+    accept(42)
+    x: R = "Widget"
+    R(42)
+    R()
+    return "Widget"
+""", """main.py:6:17: note: Revealed type is "typing.ForwardRef"
+main.py:7:17: note: Revealed type is "typing.ForwardRef"
+main.py:8:17: note: Revealed type is "typing.ForwardRef"
+main.py:9:17: note: Revealed type is "typing.ForwardRef"
+main.py:10:10: error: Argument 1 to "text" has incompatible type "ForwardRef"; expected "str"  [arg-type]
+main.py:11:12: error: Argument 1 to "accept" has incompatible type "str"; expected "ForwardRef"  [arg-type]
+main.py:12:12: error: Argument 1 to "accept" has incompatible type "int"; expected "ForwardRef"  [arg-type]
+main.py:13:12: error: Incompatible types in assignment (expression has type "str", variable has type "ForwardRef")  [assignment]
+main.py:14:7: error: Argument 1 to "ForwardRef" has incompatible type "int"; expected "str"  [arg-type]
+main.py:15:5: error: Missing positional argument "arg" in call to "ForwardRef"  [call-arg]
+main.py:16:12: error: Incompatible return value type (got "str", expected "ForwardRef")  [return-value]
+""")
+        self.check("""from typing import ForwardRef as Ref
+from api import accept
+class Widget: pass
+def resolve(x: "Widget") -> Widget:
+    return x
+def keep(ref: "Ref") -> Ref:
+    return ref
+def test(w: Widget, r: Ref) -> None:
+    reveal_type(resolve(w))
+    reveal_type(keep(r))
+    accept(w)
+    resolve(r)
+    accept(Ref(arg="Widget"))
+""", """main.py:9:17: note: Revealed type is "main.Widget"
+main.py:10:17: note: Revealed type is "typing.ForwardRef"
+main.py:11:12: error: Argument 1 to "accept" has incompatible type "Widget"; expected "ForwardRef"  [arg-type]
+main.py:12:13: error: Argument 1 to "resolve" has incompatible type "ForwardRef"; expected "Widget"  [arg-type]
+""")
+        self.check("""from typing import ForwardRef as Ref
+class ForwardRef: pass
+def f(x: Ref) -> ForwardRef:
+    return x
+def g(x: ForwardRef) -> Ref:
+    return x
+""", """main.py:4:12: error: Incompatible return value type (got "typing.ForwardRef", expected "main.ForwardRef")  [return-value]
+main.py:6:12: error: Incompatible return value type (got "main.ForwardRef", expected "typing.ForwardRef")  [return-value]
+""")
+        self.check("from api import Ref\n",
+                   'main.py:1:1: error: Module "api" does not explicitly export attribute "Ref"  [attr-defined]\n')
+
+    def test_forward_ref_boundaries(self):
+        prefix = "from typing import ForwardRef as R\n"
+        for source, code in (
+            ("class R: pass", "no-redef"),
+            ("x: R[int]", "type-arg"),
+            ("def f(R: int) -> None:\n    x: R", "valid-type"),
+            ('def f(R: int) -> None: R("X")', "operator"),
+            ("class C:\n    R: int\n    x: R", "valid-type"),
+            ('x: "R(1)"', "valid-type"),
+            ('R(other="T")', "call-arg"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + "reveal_type(1)\n" + source + "\n",
+                           unsupported=True, oracle_code=code)
+        for source in ('R("T", True)', 'R("T", is_class=True)', 'R("T", module="m")',
+                       'def read(x: R) -> str: return x.__forward_arg__'):
+            with self.subTest(source=source):
+                self.check(prefix + source + "\n", unsupported=True, oracle_clean=True)
+        for source in ("reveal_type(R)", 'x = R("T")\nx._evaluate({}, {}, set())',
+                       'class Child(R): pass', 'x: "1/0"'):
+            with self.subTest(source=source):
+                self.check(prefix + "bad: int = 'wrong'\n" + source + "\n", unsupported=True)
+
+    def test_forward_ref_dependencies(self):
+        self.write("interfaces/api.pyi", "from typing import ForwardRef as ForwardRef\n")
+        self.check('from api import ForwardRef as F\nclass F: pass\n', unsupported=True)
+        self.check('import typing as t\nt = 1\nx: t.ForwardRef\n', unsupported=True)
+        self.check('from typing_extensions import ForwardRef as F\nx = F("T")\n', unsupported=True)
+        for path in ("src/typing.py", "interfaces/typing.pyi", "site/builtins.pyi"):
+            with self.subTest(path=path):
+                self.write(path, "class ForwardRef: ...\n")
+                for source in ('from api import ForwardRef as F\nx = F("T")',
+                               'import typing as t\nx: t.ForwardRef'):
+                    self.check("reveal_type(1)\n" + source + "\n", unsupported=True)
+                (self.cwd / path).unlink()
+
     def test_deque_imports_and_callers(self):
         self.write("interfaces/types_api.pyi", "from typing import Deque as Deque\n")
         self.write("interfaces/facade.pyi", "from types_api import Deque as Deque\n")
@@ -4432,7 +4547,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:47:16: unsupported typing import\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:48:15: unsupported typing import\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

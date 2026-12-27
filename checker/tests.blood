@@ -87,7 +87,7 @@ test "partial lists keep independent bindings and report the original declaratio
     let src = "data = []\ndef f() -> None:\n    data = []\n    data.extend(['a'])\nclass C:\n    def f(self) -> None:\n        data = []\ndata += [1]\n"
     let body = declarations(src, mut m, mut d)?
     let c = check_body(m, body, d, false)?
-    assert c.partial_lists.len() == 0
+    assert c.partials.len() == 0
     for key in [":data", "f:data", "C@f:data"] {
         let binding = c.vars.get(key) ?? { fail Unsupported {} }
         let expected = if key == ":data" { "list[int]" } else if key == "f:data" { "list[str]" } else { "list[Any]" }
@@ -96,6 +96,23 @@ test "partial lists keep independent bindings and report the original declaratio
     assert c.diagnostics.entries.len() == 1
     let error = c.diagnostics.entries[0]
     assert error.row == 7 && error.col == 9 && error.code == "var-annotated"
+}
+
+test "partial dictionaries fix both components together without touching another scope" {
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "data = {}\ndef f() -> None:\n    data = {}\n    data.update({'v': True})\ndata['missing'] = None\ndata[1] = 'ok'\ndata['bad'] = 3\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partials.len() == 0 && c.partial_reads.len() == 0
+    let local = c.vars.get("f:data") ?? { fail Unsupported {} }
+    let outer = c.vars.get(":data") ?? { fail Unsupported {} }
+    assert local.declared == "dict[str, bool]" && outer.declared == "dict[int, str]"
+    let errors = c.diagnostics.entries
+    assert errors.len() == 3
+    assert errors[0].row == 1 && errors[0].code == "var-annotated"
+    assert errors[1].row == 7 && errors[1].code == "index"
+    assert errors[2].row == 7 && errors[2].code == "assignment"
 }
 
 test "loop append fixes the partial element type without requiring a trip" {
@@ -397,7 +414,7 @@ test "mixed delimiters join lines without inferring containers" {
     assert lines.len() == 2 && lines[1].row == 6
     assert lines[0].tokens[7].row == 3 && lines[0].tokens[7].col == 3
     assert lines[0].tokens[11].value == "]" && lines[0].tokens[11].row == 5
-    for code in [src, "x = {}", "x = [1]", "x: list[int]", "reveal_type(1)\nx = a[0]"] {
+    for code in [src, "x = {**values}", "x = [1]", "x: list[int]", "reveal_type(1)\nx = a[0]"] {
         let result = try check_source(code, "m.py", true, false)
         assert result.is_err()
     }

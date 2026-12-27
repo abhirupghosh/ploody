@@ -175,6 +175,198 @@ main.py:19:17: note: Revealed type is "list[tuple[str, Any, bool]]"
         self.check(source.replace("item, False", "item, 1"),
                    'main.py:7:24: error: Generator has incompatible item type "tuple[int, int]"; expected "tuple[int, bool]"  [misc]\n')
 
+    def test_partial_dict_scope_isolation(self):
+        self.check('''data = {}
+def f() -> None:
+    data = {}
+    data['k'] = 7
+    reveal_type(data)
+class Bag:
+    def f(self) -> None:
+        data = {}
+        data.update({True: 2.5})
+        reveal_type(data)
+data[1] = "a"
+reveal_type(data)
+def take(data: dict[str, int]) -> None:
+    data['a'] = 'wrong'
+def read() -> None:
+    reveal_type(data[0])
+''', '''main.py:5:17: note: Revealed type is "dict[str, int]"
+main.py:10:21: note: Revealed type is "dict[bool, float]"
+main.py:12:13: note: Revealed type is "dict[int, str]"
+main.py:14:17: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:16:17: note: Revealed type is "str"
+''')
+        self.check('''data = {}
+def f() -> None:
+    data = {}
+class Bag:
+    def f(self) -> None:
+        data = {}
+        reveal_type(data)
+data[1] = "a"
+''', '''main.py:3:5: error: Need type annotation for "data" (hint: "data: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:6:9: error: Need type annotation for "data" (hint: "data: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:7:21: note: Revealed type is "dict[Any, Any]"
+''')
+        self.check('''class Store:
+    def update(self, item: int) -> None: pass
+def apply(data: Store) -> None:
+    data.update("bad")
+data = {}
+data.update({"key": 1})
+data()
+''', '''main.py:4:17: error: Argument 1 to "update" of "Store" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:1: error: "dict[str, int]" not callable  [operator]
+''')
+
+    def test_partial_dict_diagnostics(self):
+        self.check('''table = {}
+table['a'] = 1
+table[0] = 'bad'
+table[1] = 'bad'  # type: ignore[index]
+table[2] = 'bad'  # type: ignore[assignment]
+table[3] = 'bad'  # type: ignore[index, assignment]
+reveal_type(table[4])
+table.update({5: 'bad'})
+table.update({'k': 2})
+reveal_type(table)
+''', '''main.py:3:7: error: Invalid index type "int" for "dict[str, int]"; expected type "str"  [index]
+main.py:3:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:4:12: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:4:12: note: Error code "assignment" not covered by "type: ignore" comment
+main.py:5:7: error: Invalid index type "int" for "dict[str, int]"; expected type "str"  [index]
+main.py:5:7: note: Error code "index" not covered by "type: ignore" comment
+main.py:7:13: note: Revealed type is "int"
+main.py:7:19: error: Invalid index type "int" for "dict[str, int]"; expected type "str"  [index]
+main.py:8:15: error: Dict entry 0 has incompatible type "int": "str"; expected "str": "int"  [dict-item]
+main.py:10:13: note: Revealed type is "dict[str, int]"
+''')
+        self.check('''def f(k: int, v: str) -> None:
+    d = {}
+    d[k] = v
+    d[True] = 'ok'
+    reveal_type(d[k])
+    d['k'] = 2
+    d['k'] = 2  # type: ignore[assignment, index]
+''', '''main.py:5:17: note: Revealed type is "str"
+main.py:6:7: error: Invalid index type "str" for "dict[int, str]"; expected type "int"  [index]
+main.py:6:14: error: Incompatible types in assignment (expression has type "int", target has type "str")  [assignment]
+''')
+
+    def test_partial_dict_early_reads(self):
+        self.check('''a = {}
+alias = a
+reveal_type(a['missing'])
+a[1] = 'ok'
+reveal_type(alias)
+reveal_type(a)
+b = {}  # type: ignore[var-annotated]
+reveal_type(b)
+c = {}  # type: ignore[index]
+reveal_type(c)
+''', '''main.py:1:1: error: Need type annotation for "a" (hint: "a: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:3:13: note: Revealed type is "Any"
+main.py:5:13: note: Revealed type is "dict[Any, Any]"
+main.py:6:13: note: Revealed type is "dict[int, str]"
+main.py:8:13: note: Revealed type is "dict[Any, Any]"
+main.py:9:1: error: Need type annotation for "c" (hint: "c: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:9:1: note: Error code "var-annotated" not covered by "type: ignore" comment
+main.py:10:13: note: Revealed type is "dict[Any, Any]"
+''')
+        self.check('''a = {}
+a[1] = {}
+b = {}
+b[{}] = 'no'
+c = {}
+c[None] = 1
+c['s'] = None
+c[2] = 'ok'
+reveal_type(c)
+d = {}
+d.update({})
+reveal_type(d)
+''', '''main.py:1:1: error: Need type annotation for "a" (hint: "a: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:3:1: error: Need type annotation for "b" (hint: "b: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:5:1: error: Need type annotation for "c" (hint: "c: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:9:13: note: Revealed type is "dict[int, str]"
+main.py:10:1: error: Need type annotation for "d" (hint: "d: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:12:13: note: Revealed type is "dict[Any, Any]"
+''')
+        self.check('''def f() -> None:
+    d = {}  # type: ignore[var-annotated]
+    reveal_type(d)
+    d['key'] = 2
+    d[42] = 1
+    reveal_type(d)
+''', '''main.py:3:17: note: Revealed type is "dict[Any, Any]"
+main.py:5:7: error: Invalid index type "int" for "dict[str, int]"; expected type "str"  [index]
+main.py:6:17: note: Revealed type is "dict[str, int]"
+''')
+
+    def test_partial_dict_updates(self):
+        self.check('''def copy(source: dict[str, int]) -> dict[str, int]:
+    data = {}
+    data.update(source)
+    data['key'] = 4
+    return data
+''')
+        self.check('''from typing import Any
+def f(k: Any, v: Any) -> None:
+    a = {}
+    a[k] = 1
+    b = {}
+    b[1] = v
+    reveal_type(a)
+    reveal_type(b)
+    reveal_type(b[42])
+''', '''main.py:7:17: note: Revealed type is "dict[Any, int]"
+main.py:8:17: note: Revealed type is "dict[int, Any]"
+main.py:9:17: note: Revealed type is "Any"
+''')
+
+    def test_partial_dict_atomic_refusals(self):
+        self.check('''x = {}
+x['k'] = 1
+x[2] = 'bad'
+reveal_type(x)
+x.update({'a': 1}, {'b': 2})
+''', None, rejected_oracle='''main.py:3:3: error: Invalid index type "int" for "dict[str, int]"; expected type "str"  [index]
+main.py:3:8: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+main.py:4:13: note: Revealed type is "dict[str, int]"
+main.py:5:1: error: No overload variant of "update" of "MutableMapping" matches argument types "dict[str, int]", "dict[str, int]"  [call-overload]
+main.py:5:1: note: Possible overload variants:
+main.py:5:1: note:     def update(self, SupportsKeysAndGetItem[str, int], /) -> None
+main.py:5:1: note:     def update(self, SupportsKeysAndGetItem[str, int], /, **kwargs: int) -> None
+main.py:5:1: note:     def update(self, Iterable[tuple[str, int]], /) -> None
+main.py:5:1: note:     def update(self, Iterable[tuple[str, int]], /, **kwargs: int) -> None
+main.py:5:1: note:     def update(self, **kwargs: int) -> None
+''')
+        self.check('''x = {}
+reveal_type(x)
+x['a'] = 1
+x.clear()
+''', None, rejected_oracle='''main.py:1:1: error: Need type annotation for "x" (hint: "x: dict[<type>, <type>] = ...")  [var-annotated]
+main.py:2:13: note: Revealed type is "dict[Any, Any]"
+''')
+        self.check('''x = {}
+def f() -> None:
+    x[1] = 'a'
+reveal_type(x)
+''', None, rejected_oracle='''main.py:4:13: note: Revealed type is "dict[int, str]"
+''')
+        self.check('''x = {}
+x[1] = 'a'
+def f() -> None:
+    x['a'] = 1
+    x = {}
+    x[2] = 3
+''', None, rejected_oracle='''main.py:4:5: error: Name "x" is used before definition  [used-before-def]
+main.py:4:7: error: Invalid index type "str" for "dict[int, str]"; expected type "int"  [index]
+main.py:4:14: error: Incompatible types in assignment (expression has type "int", target has type "str")  [assignment]
+''')
+
     def test_partial_list_scope_isolation(self):
         self.check('''items = []
 def consume() -> None:
@@ -1506,7 +1698,7 @@ main.py:4:26: error: Dict entry 0 has incompatible type "int": "Any"; expected "
 
     def test_unsupported_discards_pending_errors(self):
         for tail in (
-            "x = [1]", "x = {}", "x: dict[int] = {}", "x: list[str, int] = []",
+            "x = [1]", "x = {}\nx.update(**other)", "x: dict[int] = {}", "x: list[str, int] = []",
             "x: list[list[int]] = [[]]", "x: list[Missing] = []",
             "x: list[int] = [*xs]", "x: dict[str, int] = {**other}",
             "x: list[int] = [i for i in xs]", "x: list[int] = [1, bad()]",

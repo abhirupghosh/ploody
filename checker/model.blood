@@ -597,8 +597,10 @@ fn Module.resolve_name(m: Module, name: str) -> str {
 }
 
 struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false }
+struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
+
 struct Context {
-    partial_lists: Map<str, Diagnostic> = Map.new<str, Diagnostic>(),
+    partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),
     partial_reads: Set<str> = Set.new<str>(),
     truth_guards: Vec<str> = [],
     module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,

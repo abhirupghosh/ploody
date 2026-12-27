@@ -593,11 +593,20 @@ validates initializers and reports reassignment, including writes to imported
 final names. It does not infer literal types for bare final variables or
 support aliases of these typing imports.
 
+For generic functions, declare an unconstrained module-level
+`T = TypeVar("T")` after importing `TypeVar` from `typing`. A bare variable
+in a parameter annotation binds it for that function's body and return type.
+Each call infers fresh types, including through imports and stubs. Repeated
+parameters use a common supertype (for example, `int` and `str` give `object`);
+distinct variables infer independently. Bounds, constraints, generic classes,
+nested annotations such as `list[T]`, and joins requiring structural protocols
+are outside this subset. Replacement typing interfaces remain unsupported.
+
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for user-defined generics, overloaded
+typing runtime or typeshed. There is no support for generic classes, overloaded
 calls, most methods, plugins, caches or arbitrary Python.
 
 ### Import roots

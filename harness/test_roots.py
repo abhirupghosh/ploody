@@ -46,6 +46,85 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_generic_calls(self):
+        self.write("src/lib.py", """from typing import TypeVar as TV
+T = TV("T")
+U = TV("U")
+def choose(x: T, y: T) -> T: return x
+def second(x: T, y: U) -> U: return y
+def keep(x: T, count: int) -> T: return x
+def identity(x: T) -> T: return x
+""")
+        self.check("""import lib
+from lib import identity as echo, choose, second
+class Base: pass
+class A(Base): pass
+class B(Base): pass
+reveal_type(choose(A(), B()))
+reveal_type(choose(1, "a"))
+reveal_type(choose(1, 1.0))
+reveal_type(second(y="ok", x=1))
+reveal_type(echo([1, 2]))
+reveal_type(lib.identity(second("", 1)))
+""", """main.py:6:13: note: Revealed type is "main.Base"
+main.py:7:13: note: Revealed type is "object"
+main.py:8:13: note: Revealed type is "float"
+main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "list[int]"
+main.py:11:13: note: Revealed type is "int"
+""")
+        self.check("""import lib
+from lib import second, choose
+a: str = second("x", 1)
+b: int = choose(1, "s")
+c: str = lib.keep("hello", "oops")
+""", """main.py:3:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:4:10: error: Incompatible types in assignment (expression has type "object", variable has type "int")  [assignment]
+main.py:5:28: error: Argument 2 to "keep" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_generic_scope(self):
+        self.write("interfaces/lib.pyi", """from typing import TypeVar
+T = TypeVar("T")
+def identity(x: T) -> T: ...
+""")
+        self.write("src/other.py", "import typing as t\nT = t.TypeVar('T')")
+        self.write("src/bridge.py", """from lib import T, identity
+from other import T as S
+def select(x: T, y: S) -> S:
+    temp: S = identity(y)
+    return temp
+""")
+        self.check("""from bridge import select
+reveal_type(select(1, 'ok'))
+reveal_type(select('a', 7))
+""", """main.py:2:13: note: Revealed type is "str"
+main.py:3:13: note: Revealed type is "int"
+""")
+        self.check("""from lib import T
+from other import T as S
+def wrong(x: T, y: S) -> S: return x
+""", 'main.py:3:36: error: Incompatible return value type (got "T", expected "S")  [return-value]\n')
+
+    def test_generic_atomic(self):
+        prefix = "from typing import TypeVar\n"
+        for declaration in ("T = TypeVar('T', int, str)", "T = TypeVar('T', bound=int)"):
+            with self.subTest(declaration=declaration):
+                self.check(prefix + declaration + "\ndef f(x: T) -> T: return x\n",
+                           unsupported=True, oracle_clean=True)
+        prefix += "T = TypeVar('T')\n"
+        self.check(prefix + "value: T\n", unsupported=True, oracle_code="valid-type")
+        self.check(prefix + "def f() -> T: raise ValueError()\n",
+                   unsupported=True, oracle_code="type-var")
+        for source in ("U = TypeVar('Other')", "T = 1", "def f(x: list[T]) -> T: return x[0]",
+                       "def f(x: T) -> T: return x\nf([])"):
+            with self.subTest(source=source):
+                self.check("bad: str = 1\n" + prefix + source,
+                           unsupported=True, oracle_code="assignment")
+        self.write("interfaces/typing.pyi", "TypeVar: int")
+        self.check("bad: str = 1\n" + prefix + "def f(x: T) -> T: return x",
+                   unsupported=True)
+
     def test_dependency_failure_before_intrinsic_shadow(self):
         self.write("interfaces/typing.pyi", "x: int\n")
         self.write("interfaces/resource.pyi", "@unknown\nclass Resource: ...\n")

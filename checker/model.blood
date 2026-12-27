@@ -16,7 +16,12 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
+// A declaration keeps its defining module across aliases. A signature
+// binds these identities afresh; no solution lives on the module.
+fn type_variable(t: str) -> bool { t.starts_with("%") }
+
 struct Signature {
+    variables: Vec<str> = [],
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }
@@ -242,7 +247,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
             let arm = m.resolve_name(part)
-            if !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+            if type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
                 (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
                 m.private_members.contains(part) || arms.contains(arm) { return "" }
             arms.push(arm.clone())

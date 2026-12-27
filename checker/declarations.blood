@@ -314,7 +314,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
-    let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
+    let hook = method && m.stub && iteration_method(name)
+    if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
+    let instance = method && (hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
@@ -332,7 +334,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if variant || continuing {
         if name.starts_with("__") {
             let op = binary_operator(name)
-            require(m.stub && method && variant && (name == "__round__" || op == "-" || op == "/" || op == "//"))?
+            require(m.stub && method && variant && (name == "__getitem__" || name == "__call__" || name == "__round__" || op == "-" || op == "/" || op == "//"))?
         }
         require(!abstract_method && !class_method && l.annotation.is_empty())?
     }
@@ -400,7 +402,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     }
     // Mypy also treats comparison and arithmetic operands as positional without a slash.
     for p in mut params {
-        if (method && (comparison_method(name) || !binary_operator(name).is_empty())) || (p.name.starts_with("__") && !p.name.ends_with("__")) {
+        if (hook && name != "__call__") || (method && (comparison_method(name) || !binary_operator(name).is_empty())) || (p.name.starts_with("__") && !p.name.ends_with("__")) {
             p.positional_only = true
         }
     }

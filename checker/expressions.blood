@@ -694,6 +694,15 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 return "int"
             }
             if target == "len" && !constructor && known_length(c.module, arg) { return "int" }
+            if !constructor && (target == "iter" || target == "next" || target == "len") {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target) && !c.module.supplied_builtins)?
+                if !iterator_item(arg).is_empty() && target != "len" {
+                    return if target == "iter" { arg } else { iterator_item(arg) }
+                }
+                let method = method_target(c.module, arg, "__${target}__")?
+                return unary_hook(c.module, arg, method)?
+            }
         }
     }
     if target == "str" && args.len() == 1 && !named {
@@ -735,7 +744,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             else if constructor { target.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
-    require(!bound_method || !named || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         for v in mut sig.variants {
@@ -799,6 +808,15 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
+            if target.ends_with("@__getitem__") || target.ends_with("@__contains__") {
+                let owner_name = c.diagnostics.display(receiver)
+                if target.ends_with("@__getitem__") {
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Invalid index type \"$actual\" for \"$owner_name\"; expected type \"$want\"", "index")
+                } else {
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Unsupported operand types for in (\"$actual\" and \"$owner_name\")", "operator")
+                }
+                continue
+            }
             let destination = if anonymous { "" } else { " to \"$name\"" }
             c.type_error(v, expected, "Argument $label$destination has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
         }
@@ -1128,6 +1146,15 @@ priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64,
 priv fn iterable_element(m: Module, typ: str) -> str fails { Unsupported } {
     let shape = tuple_shape(m, typ)
     if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
+    if !iterator_item(typ).is_empty() { return iterator_item(typ) }
+    if m.bases.contains(class_head(typ)) {
+        let target = method_target(m, typ, "__iter__")?
+        if !target.is_empty() {
+            let result = unary_hook(m, typ, target)?
+            if result == typ { return unary_hook(m, typ, method_target(m, typ, "__next__")?)? }
+            return iterator_item(result)
+        }
+    }
     if generator_type(typ) { return generator_item(typ) }
     if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
     if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
@@ -2660,6 +2687,13 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         require(!c.module.supplied_builtins && l.accept("in"))?
         let right = set_expression(mut l, mut c, depth, revealing)?
         require(!left.void_call && !right.void_call)?
+        if c.module.bases.contains(class_head(right.typ)) {
+            let target = method_target(c.module, right.typ, "__contains__")?
+            if !target.is_empty() {
+                let _ = c.call(target, [Argument { keyword: "", value: left }], l.tokens[operand].row, l.tokens[operand].col, right.end_row, true, right.typ)?
+                return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
+            }
+        }
         require(" str bytes bool int float complex object None ".contains(" ${left.typ} "))?
         require(" str bool int float complex object None ".contains(" ${right.typ} "))?
         let msg = if right.typ != "str" {
@@ -2847,6 +2881,14 @@ priv fn none_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -
     let end_row = l.tokens[l.pos - 1].row
     c.diagnostics.range_error(row, col, end_row, "\"None\" not callable", "misc")
     Value { typ: "<error>", row, col, end_row }
+}
+
+priv fn unary_hook(m: Module, receiver: str, target: str) -> str fails { Unsupported } {
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    require(sig.params.len() == 1 && !sig.declaration_only)?
+    if sig.returns_self { return receiver.clone() }
+    require(m.specialize_signature(receiver, target.split("@")[0], mut sig))?
+    sig.result.clone()
 }
 
 priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
@@ -3080,6 +3122,17 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
+    if l.peek() == "[" && c.module.bases.contains(class_head(value.typ)) {
+        let target = method_target(c.module, value.typ, "__getitem__")?
+        if c.module.functions.lookup(target) is .Some(sig) && (!sig.declaration_only || !sig.variants.is_empty()) {
+            let _ = l.take()?
+            let key = expression(mut l, mut c, depth + 1)?
+            require(!key.void_call && l.accept("]"))?
+            let end_row = l.tokens[l.pos - 1].row
+            let result = c.call(target, [Argument { keyword: "", value: key }], value.row, value.col, end_row, true, value.typ)?
+            return Value { typ: result, row: value.row, col: value.col, end_row }
+        }
+    }
     if l.peek() == "[" && c.module.functions.lookup("${value.typ}@__getitem__") is .Some(item) {
         require(item.params.len() == 2 && item.params[1].typ == "*")?
         let result = item.result.clone()
@@ -3288,7 +3341,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || iteration_method(parts[1]) || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                     if parts[1] == "__hash__" && attribute_type(c, receiver, parts[1])? == "None" {
@@ -3422,6 +3475,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(name == atom)?
                 target = c.variable(atom, name, target, row, col, false)?
                 stored = c.stored_target(name)
+                if c.module.bases.contains(class_head(target)) {
+                    let method = method_target(c.module, target, "__call__")?
+                    if !method.is_empty() { return method_call(mut l, mut c, depth, target, method, row, col)? }
+                }
                 if target == "None" { return none_call(mut l, mut c, depth, row, col)? }
                 if target.starts_with("dict[") && !target.contains(" | ") && l.accept(")") {
                     let end_row = l.tokens[l.pos - 1].row
@@ -3514,6 +3571,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         return Value { typ: std.text.join(items, " | "), row, col, end_row: l.tokens[l.pos - 1].row }
     }
     if l.accept("(") {
+        if c.module.bases.contains(class_head(typ)) {
+            let method = method_target(c.module, typ, "__call__")?
+            if !method.is_empty() { return method_call(mut l, mut c, depth, typ, method, row, col)? }
+        }
         require(l.accept(")") && typ != "*" && !typ.contains(" | "))?
         let display = c.diagnostics.display(typ)
         c.diagnostics.range_error(row, col, l.tokens[l.pos - 1].row, "\"$display\" not callable", "operator")

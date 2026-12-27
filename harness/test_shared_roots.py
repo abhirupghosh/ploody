@@ -990,6 +990,22 @@ class Peer:
             self.write(self.lib / "typing_extensions.pyi", f"from typing import _Alias\nOrderedDict = {rhs}\n")
             self.check(None)
 
+    def test_independent_builtin_operators(self):
+        src = "import sys\n" + LIBRARY["builtins.pyi"]
+        branch = "if sys.version_info >= (3, 13):\n    from missing import Future\n"
+        for reverse in (False, True):
+            self.write(self.lib / "builtins.pyi", src + branch)
+            self.check(reverse=reverse)
+            for changed in (
+                src.replace("class str: ...", "if sys.version_info >= (3, 12):\n    class str: ..."),
+                src.replace('V = TypeVar("V")', 'if sys.version_info >= (3, 12):\n    V = TypeVar("V")'),
+                src.replace("__ge__", "__gt__"),
+                src + branch.replace("13", "12").replace("from missing import Future", "unrelated: int"),
+                src + "tuple: int\n",
+            ):
+                self.write(self.lib / "builtins.pyi", changed + branch)
+                self.check(None, reverse=reverse)
+
     def test_both_directions(self):
         for reverse in (False, True):
             self.check(reverse=reverse)

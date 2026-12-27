@@ -53,6 +53,8 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
 // Header identities only. Nothing here proves a type, body or decorator.
 struct InterfaceIndex {
     platform_dependent: bool = false,
+    stable: Set<str> = Set.new<str>(), stable_exports: Set<str> = Set.new<str>(),
+    unconditional: Set<u64> = Set.new<u64>(),
     selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
     path: str, source: str, edges: Vec<Import> = [],
     classes: Set<str> = Set.new<str>(), functions: Set<str> = Set.new<str>(),
@@ -113,6 +115,7 @@ priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name
         }
         while !l.accept(close) {
             require(quoted(l.peek()))?
+            if l.indent == 0 { let _ = idx.stable_exports.insert(l.tokens[l.pos].decoded.clone()) }
             let _ = idx.listed.insert(l.tokens[l.pos].decoded.clone())
             let _ = l.take()?
             if !l.accept(",") {
@@ -135,6 +138,7 @@ priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name
             idx.aliases.insert(name.clone(), l.peek())
         }
     }
+    if l.indent == 0 { let _ = idx.stable.insert(name.clone()) }
     require(idx.locals.insert(name.clone()))?
 }
 
@@ -164,6 +168,7 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
             matched = matched || selected
         } else {
             chain = false
+            if depth == 0 { let _ = idx.unconditional.insert(l.row) }
             let _ = idx.selected.insert(l.row)
             try { idx.header(mut l, package_name)? } catch {
                 e => fail l.problem(e, "unsupported interface header")

@@ -976,6 +976,18 @@ declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
 
+Before using a supplied sys version guard, the shared-root pass checks
+unconditional builtin declarations. It follows imports to local declarations
+(including explicit exports through a star) without letting a selected
+branch establish its own prerequisites. The reduced generic tuple and
+typeshed's covariant sequence tuple have different comparison contracts.
+For the latter, the check also covers scalar comparisons, property
+construction, and the supporting type variable and decorator signatures.
+This is a prerequisite, not a validated builtins module. The ordinary
+selected-declaration and import checks still gate publication. With
+`VERIFY_MYPY=1`, the interface graph tests distinguish this check from
+the subsequent sys refusal on the intact wheel and on mutated copies.
+
 For supplied shared roots, the checker validates the same callable-bounded
 type variable on both sides of `overload`, `no_type_check` and `override`.
 Only `override` takes a positional-only parameter. Direct and explicitly

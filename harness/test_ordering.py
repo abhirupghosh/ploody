@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 from common import ENV, FLAGS, MYPY, ROOT
@@ -174,6 +175,123 @@ def run(s: str) -> int:
 """, "main.py:7:18: " + ARG + "main.py:8:14: " + ARG +
             'main.py:10:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
 
+    def test_handler_path_product(self):
+        # Exhaust the protected path and both handler arms independently.
+        # Batch by loop kind so VERIFY_MYPY needs only four oracle runs.
+        for loop in ("", "while flag", "while True", "for n in xs"):
+            lines = []
+            expected = []
+            actions = ["pass", "return 1", "raise ValueError"]
+            if loop.startswith("while"):
+                actions.extend(["break", "continue"])
+
+            def reveal(indent, typ):
+                lines.append(indent + "reveal_type(x)")
+                expected.append(f'main.py:{len(lines)}:{len(indent)+13}: note: Revealed type is "{typ}"\n')
+
+            for i, paths in enumerate(product(actions, repeat=3)):
+                normal, yes, no = paths
+                lines.append(f"def run{i}(x: int | str, flag: bool, xs: list[int]) -> int:")
+                zero_trip = loop in ("while flag", "for n in xs")
+                after_loop = zero_trip or "break" in paths
+                if after_loop or (not loop and "pass" in paths):
+                    expected.append(f"main.py:{len(lines)}:1: error: Missing return statement  [return]\n")
+                indent = "    "
+                if loop:
+                    lines.append(f"    {loop}:")
+                    indent *= 2
+                lines.extend(indent + stmt for stmt in (
+                    "try:", f"    {normal}", "except ValueError:",
+                    "    if isinstance(x, str):", f"        {yes}",
+                    "    else:", f"        {no}",
+                ))
+                if "pass" in paths:
+                    live = "int | str" if normal == "pass" or yes == no else "str" if yes == "pass" else "int"
+                    reveal(indent, live)
+                if after_loop:
+                    broad = zero_trip or normal == "break" or yes == no
+                    reveal("    ", "int | str" if broad else "str" if yes == "break" else "int")
+            with self.subTest(loop=loop):
+                self.check("\n".join(lines) + "\n", "".join(expected))
+
+    def test_handler_loop_fallthrough(self):
+        self.check(HEADER + """    take(s)
+    while True:
+        try:
+            pass
+        except ValueError:
+            if n < 1:
+                break
+            elif n < 2:
+                continue
+            take(s)
+        take(s)
+    take(s)
+""", "".join(f"main.py:{row}:{col}: " + ARG for row, col in (
+            (3, 10), (12, 18), (13, 14), (14, 10),
+        )))
+
+    def test_handler_nested_and_implicit_paths(self):
+        self.check("""def read(s: str, flag: bool) -> str:
+    while True:
+        try:
+            item = s
+        except IndexError:
+            if flag:
+                return 1
+            return s
+        return item
+def nested(x: int | str, flag: bool) -> int:
+    try:
+        return 1
+    except ValueError:
+        if flag:
+            if isinstance(x, str):
+                raise
+            reveal_type(x)
+        else:
+            raise TypeError from None
+    return x
+def exhaustive(x: int | str) -> int:
+    try:
+        raise ValueError
+    except ValueError:
+        if isinstance(x, str):
+            return x
+        elif isinstance(x, int):
+            return x
+def partial(flag: bool) -> int:
+    try:
+        return 1
+    except TypeError:
+        if flag:
+            raise
+""", """main.py:7:24: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:17:25: note: Revealed type is "int"
+main.py:26:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:29:1: error: Missing return statement  [return]
+""")
+
+    def test_handler_atomic_rejection(self):
+        prefix = HEADER + """    take(s)
+    try:
+        item = n
+    except TypeError:
+        if n < 1:
+            take(s)
+"""
+        for tail in (
+            "            int(1)",
+            "            return\n            pass",
+            "            raise\n        else:\n            take(item)",
+            "            new = n\n        else:\n            take(new)",
+            "            break",
+            "            try:\n                pass\n            except ValueError:\n                pass",
+            "            return\n    take(item)",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_while_atomic_rejection(self):
         prefix = HEADER + "    take(s)\n"
         for tail in (
@@ -183,7 +301,7 @@ def run(s: str) -> int:
             "while True:\n        return\n    take(s)",
             "while n < 3:\n        pass\n    else:\n        take(s)",
             "while False:\n        take(s)",
-            "while True:\n        try:\n            pass\n        except ValueError:\n            if n < 1:\n                break",
+            "while True:\n        try:\n            pass\n        except ValueError:\n            if n < 1:\n                break\n            else:\n                int(1)",
             "while True:\n        try:\n            x = n\n        except ValueError:\n            take(x)",
             "while True:\n        try:\n            x = n\n        except ValueError:\n            x = s",
             "while True:\n        try:\n            break\n        except ValueError:\n            continue\n        take(s)",

@@ -353,7 +353,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                if closed.handler { body[body.len() - 1].handler_end = true }
+                if closed.handler && !closed.ordered { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
                 version_arm = closed.version_arm
                 matched = closed.matched
@@ -434,7 +434,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(context.while_header != 0 && l.tokens.len() == 1 && l.annotation.is_empty())?
                 if head == "break" { body[context.while_header - 1].branch_exit = false }
             }
-            if context.protected || context.handler {
+            let handler_arm = context.handler && (head == "if" || head == "elif" || head == "else")
+            if context.protected || (context.handler && !handler_arm) {
                 require(l.annotation.is_empty())?
                 let exits = jump || head == "raise" || head == "return"
                 require(exits || head == "pass" || identifier(head))?
@@ -444,7 +445,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if head == "try" || head == "except" {
                 require(!context.scope.is_empty() && !m.stub && l.annotation.is_empty())?
-                require(!context.conditional || (context.while_header != 0 && !context.ordered))?
+                require(!context.conditional || (context.iteration && !context.ordered))?
                 let handler = head == "except"
                 require(handler == needs_handler)?
                 if handler {
@@ -471,13 +472,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if context.iteration {
                 let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "while" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
+            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
                 require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
             let elif_arm = head == "elif"
-            if elif_arm { require(context.iteration && allows_else)? }
+            if elif_arm { require((context.iteration || context.handler) && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
@@ -588,8 +589,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require((!context.conditional || context.iteration || context.ordered) && !m.stub)?
+                        if handler_arm || context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
@@ -699,7 +700,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?
-        if block.handler { body[body.len() - 1].handler_end = true }
+        if block.handler && !block.ordered { body[body.len() - 1].handler_end = true }
         close_loop(block, mut stack, mut body)
     }
     if m.explicit {

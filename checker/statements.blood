@@ -461,7 +461,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    live: bool = false, unmatched: bool = true, exited: bool = false
+    live: bool = false, unmatched: bool = true, exited: bool = false, handler: bool = false
 }
 
 // Join continuing arms in declared union order, not test order.
@@ -661,17 +661,18 @@ priv fn update_arm(mut parent: GuardFlow, key: str, entry: str, after: str) {
 
 // Unwind guards and loop restores in lexical order. A loop between two
 // guards keeps both the inner exit and its refinements off the zero-trip edge.
-priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool) fails { Unsupported } {
+priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool, closing_handler: bool = false) fails { Unsupported } {
     loop {
         let loop_indent = if iterations.is_empty() { 0 } else { iterations[iterations.len() - 1].indent }
         if !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent {
             let top = flows.len() - 1
-            if flows[top].scope == c.scope && l.indent > flows[top].indent {
+            if closing_handler && flows[top].handler { return }
+            if !closing_handler && flows[top].scope == c.scope && l.indent > flows[top].indent {
                 if exiting { flows[top].exited = true }
                 return
             }
             let flow = flows.pop() ?? { fail Unsupported {} }
-            let sibling = flow.scope == c.scope && flow.indent == l.indent
+            let sibling = !closing_handler && flow.scope == c.scope && flow.indent == l.indent
             let alternate = sibling && (elif_arm || l.peek() == "else")
             if alternate && !flow.unmatched { fail l.problem(Unsupported {}, "unreachable branch") }
             flow.live = flow.live || !flow.exited
@@ -979,13 +980,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { attempt.catch_header(mut c, l)? } catch {
                 e => fail l.problem(e, "unsupported exception handler")
             }
+            // Treat normal completion as a prior arm with the entry refinements.
+            flows.push(GuardFlow {
+                scope: c.scope.clone(), indent: l.indent, handler: true,
+                live: !attempt.normal_exit, unmatched: false
+            })
             continue
         }
         if attempt.protected && stmt.branch_exit { attempt.normal_exit = true }
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require(!c.scope.is_empty() && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional || (attempt.handler && attempt.normal_exit && iterations.is_empty()) {
+            if !stmt.conditional {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -1106,14 +1112,26 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if in_try {
                 require(l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.peek() != "_")?
                 let key = "${c.scope}:${l.peek()}"
-                if !c.vars.contains(key) { attempt.fresh.push(move key) }
+                if !c.vars.contains(key) {
+                    // A branch-local definition need not exist on its sibling.
+                    require(!attempt.handler || flows[flows.len() - 1].handler)?
+                    attempt.fresh.push(move key)
+                }
             }
             try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
         }
         if stmt.handler_end {
-            try { attempt.join(mut c, stmt.branch_exit)? } catch {
+            try {
+                resume(mut c, mut flows, mut iterations, l, false, false, true)?
+                let exits = flows[flows.len() - 1].exited
+                attempt.join(mut c, exits)?
+                if exits && attempt.normal_exit && iterations.is_empty() {
+                    let _ = required.remove(c.scope)
+                    let _ = ended.insert(c.scope.clone())
+                }
+            } catch {
                 e => fail l.problem(e, "unsupported exception path join")
             }
             attempt.handler = false

@@ -501,15 +501,18 @@ module-level `if __name__ == "__main__":` guard (calls or `pass`),
 indexing of that attribute. Positional `print`, `len` of strings or typed
 containers and `float` of strings or numbers are supported.
 
-A `try` directly in a function or its `while` body accepts one named
+A `try` directly in a function or a `while` or `for` body accepts one named
 builtin exception handler. Inside a `while`, either suite can also
 `break` or `continue`; a handler exit alone does not end the normal path. Both
-flat suites check calls, `pass`, simple local assignments, returns and raises.
+suites check calls, `pass`, simple local assignments, returns and raises.
+The protected suite stays flat. A handler can nest `if`/`elif`/`else` guards.
+Only continuing arms join with normal completion; an omitted `else` keeps
+the unmatched path. New bindings inside conditional arms are unsupported.
 The handler may re-raise or use `raise ... from None`. It cannot read a
 fresh try local before assigning it. A terminating handler preserves the
 normal path's locals; two continuing paths must introduce identical local
 types. Writes to existing locals must preserve their entry types. Other
-joins, shadowed exceptions, tuples, aliases, nesting, `else` and `finally`
+joins, shadowed exceptions, tuples, aliases, nested `try`, `try`-`else` and `finally`
 are unsupported.
 
 Unannotated parameters in checked functions and their dynamic results

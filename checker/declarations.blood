@@ -237,15 +237,22 @@ priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Un
 priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64) -> str fails { Unsupported } {
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod"
+    let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    let instance = method && (!name.starts_with("__") || (m.stub && comparison_method(name)))
+    let instance = method && (getter || !name.starts_with("__") || (m.stub && comparison_method(name)))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
+    if getter {
+        require(instance && property_name(name) && !m.attributes.contains(key) && l.annotation.is_empty())?
+        require(!m.functions.contains(key))?
+        // The body needs a scope, but the public member is never a method.
+        key = "$owner@#$name"
+    }
     let variant = decorator_row != 0
     let continuing = key == group
     require((continuing || !m.functions.contains(key)) && (method || !m.bases.contains(key)))?
@@ -307,6 +314,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         params[0].typ = owner.clone()
     }
     let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
+    if getter {
+        require(params.len() == 1 && params[0].comment_row == 0)?
+        m.attributes.insert("$owner@$name", result.clone())
+        let _ = m.properties.insert("$owner@$name")
+    }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
@@ -347,7 +359,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
-        let empty_body = continuing && l.pos + 2 == l.tokens.len() &&
+        let empty_body = (continuing || getter) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
         m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row, col, variants, empty_body })
@@ -553,7 +565,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if !decorator.is_empty() {
                 require(l.indent == decorator_indent && (in_class || (variant && root)) && head == "def")?
                 decorator = ""
-                if method_decorator == "property" {
+                if m.stub && method_decorator == "property" {
                     property_getter(mut l, context.owner, mut m)?
                     continue
                 }
@@ -574,7 +586,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     decorator_row = row
                     continue
                 }
-                if !m.stub { fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col } }
+                if !m.stub && !(in_class && form == "property") {
+                    fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
+                }
                 group = ""
                 if root {
                     if binding == "@final" {

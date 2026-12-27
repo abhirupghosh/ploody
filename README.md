@@ -750,7 +750,13 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
-Stub getters can also expose function and descriptor metadata such as
+In Python source classes, a bare builtin `@property` with one unannotated
+receiver and an explicit return type checks the getter body as well as
+instance reads and writes. Only the read-only attribute travels through
+imports, not a callable method. Class access, overrides, setters, deleters,
+and stacked or called decorators are unsupported.
+
+Source and stub getters can also expose function and descriptor metadata such as
 `__closure__`, `__name__` and `__self__`. This is a closed set: protocol
 hooks, inherited `object` fields and unknown double-underscore names are
 unsupported. The isolated `MethodType.__self__` test copies one getter,

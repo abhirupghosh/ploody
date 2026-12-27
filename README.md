@@ -968,9 +968,9 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing:Mapping`. The queries `typing_extensions:_Alias` and
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
-to `typing:cast`. Shared-root validation already fails on the complete
-`sys` interface at `platform: LiteralString` (row 48). Only a copy with
-`platform: str` reaches the `version_info` rejection at row 343. The later
+to `typing:cast`. Shared-root validation rejects the unchanged `sys`
+interface at `version_info: _version_info` (row 343), before proving
+the candidate `LiteralString` import for `platform`. The later
 `_TypedDict` declaration at 233:25 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
@@ -1391,17 +1391,28 @@ With an explicit CLI target (e.g. `--cli --platform win32`), the same
 suites can compare `sys.platform` to a string literal using `==`, `!=`
 or `.startswith("prefix")`. No platform is inferred from the host. A
 platform condition without a target is unsupported. The reduced shared
-component additionally requires a checked `platform: str` declaration
-and supports only equality: its builtins prove neither `__ne__` nor
+component additionally requires an unconditional string annotation for
+`platform` and supports only equality: its builtins prove neither `__ne__` nor
 `str.startswith`. Target facts must be unconditional: neither a selected
 nor an inactive arm can supply them. The provider can itself import
 `sys` and guard other fields. Additional fields require annotations
 without initializers, using checked scalar builtins, lists, dictionaries,
 pairs, or explicit imports resolving to verified `typing` declarations
-(`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`). These
-fields do not authorize new consumer operations. The bundled mypy 1.20.2
-provider fails the initial fact check at `platform: LiteralString` (row 48);
-its `version_info: _version_info` is also not a checked pair.
+(`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`, `LiteralString`).
+These fields do not authorize new consumer operations.
+
+Like mypy 1.20.2, annotations using the checked `typing.LiteralString`
+special form accept ordinary `str` and report `str` in diagnostics. Direct
+imports and explicit re-exports preserve that identity; spelling alone is
+insufficient. A platform fact using the form requires a preceding
+unconditional import, a platform-independent typing provider and forwarding
+path, and successful validation of the whole component. For a forwarded
+form in the target provider, a selected import path back to that provider
+is unsupported: a canonical identity alone does not guarantee that the
+re-export is available during bootstrap. The bundled
+`platform: LiteralString` (row 48) has a canonical import candidate, but
+`version_info: _version_info` (row 343) fails the initial pair check before
+the component can be proved.
 
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions

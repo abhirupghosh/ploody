@@ -649,10 +649,12 @@ fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
 
 priv fn Module.text_alias(m: Module, name: str) -> bool {
     if m.private_members.contains(name) { return false }
-    if (m.aliases.get(name) ?? "") == "@typing.Text" { return true }
+    let key = m.aliases.get(name) ?? ""
+    if key == "@typing.Text" || (key == "@typing.LiteralString" && m.special.contains(key)) { return true }
     let parts = name.split(".")
-    parts.len() == 2 && parts[1] == "Text" && m.typing_names.contains("Text") &&
-        (m.aliases.get(parts[0]) ?? "") == "@typing"
+    if parts.len() != 2 || (m.aliases.get(parts[0]) ?? "") != "@typing" { return false }
+    m.typing_names.contains(parts[1]) && (parts[1] == "Text" ||
+        (parts[1] == "LiteralString" && m.special.contains("@typing.LiteralString")))
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {

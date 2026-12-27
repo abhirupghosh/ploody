@@ -7,8 +7,19 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
     m.missing.insert(row, move names)
 }
 
+priv fn Module.bind_product(mut m: Module, alias: str, key: str, form: str) fails { Unsupported } {
+    require(!m.aliases.contains(alias) && m.unshadowed_typing_name(alias))?
+    require(!alias.starts_with("__") && !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
+    m.aliases.insert(alias.clone(), key.clone())
+    let _ = m.typing_names.insert(form.clone())
+}
+
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(key != "@invalid_class")?
+    if key == "@typing.LiteralString" && m.special.lookup(key) is .Some(form) {
+        m.bind_product(alias, key, form)?
+        return
+    }
     require(alias != "__all__" && alias != "Any")?
     if !alias.contains(".") {
         let strict_alias = (key.starts_with("@typing.") && m.decorators.contains(key.split(".")[1])) ||
@@ -71,10 +82,8 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
 fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsupported } {
     let key = e.names.get(name) ?? { fail Unsupported {} }
     if m.special.lookup(key) is .Some(form) {
-        require(e.typing_names.contains(form) && !m.aliases.contains(alias) && m.unshadowed_typing_name(alias))?
-        require(!alias.starts_with("__") && !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
-        m.aliases.insert(alias.clone(), key.clone())
-        let _ = m.typing_names.insert(form.clone())
+        require(e.typing_names.contains(form))?
+        m.bind_product(alias, key, form)?
         return
     }
     // Only a verified typing import can carry an intrinsic through a facade.

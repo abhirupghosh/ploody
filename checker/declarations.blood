@@ -260,7 +260,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     }
     let variant = decorator_row != 0
     let continuing = key == group
-    require((continuing || !m.functions.contains(key)) && (method || !m.bases.contains(key)))?
+    require(method || !m.bases.contains(key))?
     if variant || continuing {
         require(!name.starts_with("__") && !abstract_method && !class_method && l.annotation.is_empty())?
     }
@@ -382,6 +382,16 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let previous = m.functions.get(key) ?? { fail Unsupported {} }
         require(previous.declaration_only)?
         variants = previous.variants.clone()
+    } else if m.functions.lookup(key) is .Some(first) {
+        require(decorator.is_empty() && !variant && (!method || !name.starts_with("__")))?
+        require(first.row != 0 && first.variants.is_empty() && !first.declaration_only &&
+                !first.abstract_method && !first.class_method)?
+        if name != "_" {
+            d.error(row, col, "Name \"$name\" already defined on line ${first.row}", "no-redef")
+        }
+        // Keep the first callable visible, even inside a later definition.
+        // Each later body still needs its own parameters, locals and return type.
+        key = if method { "$owner@#$row" } else { "#$row" }
     }
     if variant {
         for p in params { require(p.typ != "*" && p.comment_row == 0)? }

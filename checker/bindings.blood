@@ -166,7 +166,7 @@ fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports 
         e.bases.insert("$id:$name", move order)
     }
     for name in m.functions.keys_view() {
-        if name != "object" && !name.contains("@") && !name.contains(":") {
+        if name != "object" && !name.starts_with("#") && !name.contains("@") && !name.contains(":") {
             e.names.insert(name.clone(), "$id:$name")
         }
     }
@@ -212,7 +212,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.attributes.insert(c.module.external(id, name), c.module.external(id, typ))
     }
     for name in c.module.functions.keys_view() {
-        if name == "object" || name.contains("@#") { continue }
+        if name == "object" || name.starts_with("#") || name.contains("@#") { continue }
         let key = c.module.external(id, name)
         // Protocol methods travel with the nominal class, not as module members.
         if key != name && !name.contains("@") { e.names.insert(name.clone(), key.clone()) }

@@ -300,6 +300,18 @@ priv fn render_source(src: str, path: str, cli: bool, warn: bool) -> str fails {
     diagnostics.render()
 }
 
+test "repeated bodies have distinct scopes and the first signature keeps the name" {
+    let m = new_module()
+    let d = new_diagnostics("lib.py", "lib", true)
+    let src = "def pick(x: int) -> int: return x\ndef pick(x: str) -> str: return x\n"
+    let body = declarations(src, mut m, mut d)?
+    assert body[0].scope != body[1].scope
+    let sig = m.functions.get("pick") ?? { fail Unsupported {} }
+    assert sig.result == "int"
+    let later = m.functions.get(body[1].scope) ?? { fail Unsupported {} }
+    assert later.result == "str"
+}
+
 test "a user function named reveal_type is checked normally" {
     let src = "def reveal_type(x: str) -> None: pass\nreveal_type(3)"
     assert render_source(src, "main.py", false, false)? == "main:2: error: Argument 1 to \"reveal_type\" has incompatible type \"int\"; expected \"str\"\n"

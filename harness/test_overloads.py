@@ -47,6 +47,51 @@ class Overloads(unittest.TestCase):
             if os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_repeated_definitions_keep_first_binding_and_check_each_body(self):
+        self.compare("""def keep(value: int) -> int: return value
+def keep(value: str) -> str: return keep(1)
+def keep(value: float) -> float: return value
+reveal_type(keep(1))
+class Box:
+    def keep(self) -> int: return 1
+    def keep(self) -> str: return 2
+box = Box()
+reveal_type(box.keep())
+""", """main.py:2:1: error: Name "keep" already defined on line 1  [no-redef]
+main.py:2:37: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:3:1: error: Name "keep" already defined on line 1  [no-redef]
+main.py:4:13: note: Revealed type is "int"
+main.py:7:5: error: Name "keep" already defined on line 6  [no-redef]
+main.py:7:35: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:9:13: note: Revealed type is "int"
+""")
+
+    def test_underscore_reuse_and_shadowing(self):
+        self.compare("""def _(x: int) -> int: return x
+def _(x: str) -> str: return x
+reveal_type(_(1))
+""", 'main.py:3:13: note: Revealed type is "int"\n')
+        self.compare("def _(x: str) -> str: return x\ndef _(x: int) -> str: return x\n",
+                     'main.py:2:30: error: Incompatible return value type (got "int", expected "str")  [return-value]\n')
+        self.compare("""def reveal_type(x: str) -> None: pass
+def reveal_type(x: int) -> None: pass  # type: ignore[no-redef]
+reveal_type(3)
+""", 'main.py:3:13: error: Argument 1 to "reveal_type" has incompatible type "int"; expected "str"  [arg-type]\n')
+
+    def test_redefinition_diagnostics_are_atomic(self):
+        self.compare(GROUP + IMPL + IMPL,
+                     "main.py:6:1: error: The implementation for an overloaded function must come last  [misc]\n",
+                     unsupported=True)
+        self.compare("def repeated() -> None: pass\ndef repeated() -> None: pass\nint(1)\n",
+                     'main.py:2:1: error: Name "repeated" already defined on line 1  [no-redef]\n',
+                     unsupported=True)
+
+    def test_only_the_first_signature_is_imported(self):
+        self.compare("from api import pick\nreveal_type(pick(1))\n",
+                     'api.py:2:1: error: Name "pick" already defined on line 1  [no-redef]\n'
+                     'main.py:2:13: note: Revealed type is "int"\n',
+                     files={"api.py": "def pick(x: int) -> int: return x\ndef pick(x: str) -> str: return x\n"})
+
     def test_imported_overloads_cannot_expose_implementation_as_callback(self):
         caller = """from typing import Callable as Fn
 from api import f as pick

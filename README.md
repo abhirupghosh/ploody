@@ -731,8 +731,9 @@ reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
 base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default
 checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
 parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
-`decimal.pyi:87:16` in `Decimal.__add__`, before
-signature checking. The tuple/Sequence arm of `_DecimalNew` remains unsupported.
+`decimal.pyi:87:16` in `Decimal.__add__`. Binary addition advances it to
+`88:19` in `Decimal.__divmod__`, still before signature checking.
+The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
@@ -869,8 +870,19 @@ an implicit receiver and an annotated, non-dynamic, non-None result.
 inherited signature. A direct `Self` result follows the receiver; a named
 base result does not. A missing sign method reports an operator error;
 unmodeled `abs` operands return unsupported rather than guessing a result.
-The isolated decimal test uses only these three signatures, not the full
+The unary decimal test uses only these three signatures, not the full
 stdlib dependency graph.
+
+Stub `__add__`, `__radd__`, `__mul__` and `__rmul__` accept one required
+positional operand after the receiver. Infix `+` and `*` check nominal
+instances against each other or `int`, `bool`, `float` and `str` when a stub
+candidate exists. Equal types skip reflection. A strict subtype on the
+right gets priority if the methods have different defining classes;
+otherwise the left method gets the first attempt. A rejected candidate
+does not emit an error if the other matches. Positional explicit calls
+check just the named method. Direct `Self` binds to the selected receiver.
+Generic methods, dynamic or union-valued infix operands, and other binary
+numeric methods remain outside this subset.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

@@ -8,6 +8,16 @@ fn ordering_operator(name: str) -> str {
     ""
 }
 
+fn binary_operator(name: str) -> str {
+    if name == "__add__" || name == "__radd__" { return "+" }
+    if name == "__mul__" || name == "__rmul__" { return "*" }
+    ""
+}
+
+fn numeric_method(name: str) -> bool {
+    numeric_unary_method(name) || !binary_operator(name).is_empty()
+}
+
 fn numeric_unary_method(name: str) -> bool {
     name == "__abs__" || name == "__neg__" || name == "__pos__"
 }

@@ -441,9 +441,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let name = names[names.len() - 1].clone()
     let bound_method = target.contains("@") && !target.starts_with("@")
     let op = ""
+    let reflected = false
     if bound_method {
         let parts = name.split("@")
         op = ordering_operator(parts[1])
+        if op.is_empty() {
+            op = binary_operator(parts[1])
+            reflected = parts[1].starts_with("__r")
+        }
         name = "${parts[1]}\" of \"${parts[0]}"
     }
     let constructor = c.module.bases.contains(class_head(target))
@@ -546,13 +551,13 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
     }
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
-    // Even an explicit ordering call gets an operator diagnostic on the
+    // Even an explicit operator call gets an operator diagnostic on the
     // actual receiver, after arity errors, not an argument-type error.
     if !op.is_empty() && !args.is_empty() {
         let v = args[0].value.clone()
         if !c.module.subtype(v.typ, sig.params[1].typ) {
-            let left = c.diagnostics.display(receiver)
-            let right = c.diagnostics.display(v.typ)
+            let left = c.diagnostics.display(if reflected { v.typ } else { receiver })
+            let right = c.diagnostics.display(if reflected { receiver } else { v.typ })
             let msg = "Unsupported operand types for $op (\"$left\" and \"$right\")"
             c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "operator")
         }
@@ -1337,6 +1342,57 @@ priv fn numeric_result(a: str, b: str) -> str {
     "int"
 }
 
+priv fn binary_target(m: Module, typ: str, member: str) -> str fails { Unsupported } {
+    if orderable(typ) { return "" }
+    require(typ != "bytes" && m.bases.contains(typ) && tuple_shape(m, typ).is_empty())?
+    method_target(m, typ, member)?
+}
+
+priv fn accepts_operand(m: Module, target: str, arg: str) -> bool fails { Unsupported } {
+    if target.is_empty() { return false }
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    m.subtype(arg, sig.params[1].typ)
+}
+
+priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    require(!left.void_call && !right.void_call)?
+    let a = left.typ.clone()
+    let b = right.typ.clone()
+    let forward = binary_target(c.module, a, if op == "+" { "__add__" } else { "__mul__" })?
+    let reverse = binary_target(c.module, b, if op == "+" { "__radd__" } else { "__rmul__" })?
+    require(!forward.is_empty() || !reverse.is_empty())?
+    if a == b {
+        reverse = ""
+        if forward.is_empty() {
+            let msg = "Unsupported left operand type for $op (\"${c.diagnostics.display(a)}\")"
+            c.diagnostics.range_error(left.row, left.col, left.end_row, msg, "operator")
+            return "<error>"
+        }
+    }
+    // Prefer a strict subtype's reflected implementation when the defining owners differ.
+    let priority = !forward.is_empty() && !reverse.is_empty() && c.module.subtype(b, a) && forward.split("@")[0] != reverse.split("@")[0]
+    let direct = accepts_operand(c.module, forward, b)?
+    let reflected = accepts_operand(c.module, reverse, a)?
+    let use_reverse = reflected && (!direct || priority)
+    if !direct && !reflected {
+        // Builtins cannot accept these nominal classes. With two failed candidates
+        // mypy reports the first error but discards both result types.
+        let has_left = !forward.is_empty() || orderable(a)
+        let has_right = !reverse.is_empty() || (orderable(b) && (b != "str" || op == "*"))
+        if has_left && has_right {
+            let at = if priority { left } else { right }
+            let msg = "Unsupported operand types for $op (\"${c.diagnostics.display(a)}\" and \"${c.diagnostics.display(b)}\")"
+            c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            return "<error>"
+        }
+        use_reverse = !has_left
+    }
+    let target = if use_reverse { reverse } else { forward }
+    let receiver = if use_reverse { b } else { a }
+    let arg = Argument { keyword: "", value: if use_reverse { left.clone() } else { right.clone() } }
+    c.call(target, [arg], left.row, left.col, right.end_row, true, receiver)?
+}
+
 priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let left = primary(mut l, mut c, depth, revealing)?
@@ -1344,7 +1400,12 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         let right = primary(mut l, mut c, depth, revealing)?
         let a = left.typ.clone()
         let b = right.typ.clone()
-        require(!left.void_call && !right.void_call && (orderable(a) || a == "None") && (orderable(b) || b == "None"))?
+        if (!orderable(a) && a != "None") || (!orderable(b) && b != "None") {
+            let result = binary_result(mut c, left, right, "*")?
+            left = Value { typ: result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+            continue
+        }
+        require(!left.void_call && !right.void_call)?
         let text = a == "str" || b == "str"
         let count = if a == "str" { b } else { a }
         let typ = if text { "str" } else { numeric_result(a, b) }
@@ -1366,8 +1427,12 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
     let left = product(mut l, mut c, depth, revealing)?
     while l.accept("+") {
         let right = product(mut l, mut c, depth, revealing)?
-        require(orderable(left.typ) && orderable(right.typ) && (left.typ == "str") == (right.typ == "str"))?
-        let typ = if left.typ == "str" { "str" } else { numeric_result(left.typ, right.typ) }
+        let typ = if !orderable(left.typ) || !orderable(right.typ) {
+            binary_result(mut c, left, right, "+")?
+        } else {
+            require((left.typ == "str") == (right.typ == "str"))?
+            if left.typ == "str" { "str" } else { numeric_result(left.typ, right.typ) }
+        }
         left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
     }
     left
@@ -1881,7 +1946,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_unary_method(parts[1]) || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }

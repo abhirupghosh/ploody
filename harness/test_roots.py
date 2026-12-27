@@ -1580,6 +1580,18 @@ main.py:13:1: error: Value of type variable "C" of "select" cannot be "Child"  [
 main.py:14:13: error: Argument 1 to "label" has incompatible type "str"; expected "int"  [arg-type]
 """)
 
+        self.check(prefix + """def optional(x: int = 1) -> str: return "ok"
+class Required(Base):
+    def __init__(self, n: int) -> None: pass
+f = wrap(optional)
+s: str = f()
+k = select(Required)
+k("bad")
+k()
+""", """main.py:11:3: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+main.py:12:1: error: Too few arguments  [call-arg]
+""")
+
     def test_upper_bound_refusal(self):
         caller = "bad: str = 1\nfrom api import echo\necho(1)\n"
         for bound, extra in (

@@ -618,7 +618,7 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "") -> str fails { Unsupported } {
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -745,6 +745,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
+    if anonymous {
+        require(!sig.variadic() && !named)?
+        for param in sig.params { require(!param.keyword_only)? }
+    }
     let slots = sig.slots(offset, named)
     let check_types = check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
@@ -795,7 +799,8 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
-            c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+            let destination = if anonymous { "" } else { " to \"$name\"" }
+            c.type_error(v, expected, "Argument $label$destination has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
         }
     }
     for slot in sig.variables {
@@ -834,7 +839,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$solution\"", "type-var")
         }
     }
-    if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
+    if too_many {
+        let msg = if anonymous { "Too many arguments" } else { "Too many arguments for \"$name\"" }
+        c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
+    }
     // Even an explicit operator call gets an operator diagnostic on the
     // actual receiver, after arity errors, not an argument-type error.
     if !op.is_empty() {
@@ -868,7 +876,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             else { missing.push("\"${p.name}\"") }
         }
     }
-    if missing_pos_only {
+    if anonymous && (missing_pos_only || !missing.is_empty()) {
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+    } else if missing_pos_only {
         c.diagnostics.range_error(row, col, end_row, "Too few arguments for \"$name\"", "call-arg")
     } else if !missing.is_empty() {
         let noun = if missing.len() == 1 { "argument" } else { "arguments" }
@@ -3414,10 +3424,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(proven_truth_test(c.module, args[0].value)?)?
                 return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
             }
-            if target.starts_with("Callable[") {
-                if !stored.is_empty() {
-                    for arg in args { require(arg.keyword.is_empty())? }
-                }
+            if !stored.is_empty() {
+                callback_call = true
+                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", true)?
+            } else if target.starts_with("Callable[") {
                 callback_call = true
                 typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
             } else if name == "type" && l.accept(".") {

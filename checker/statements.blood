@@ -87,6 +87,8 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
         return
     }
     if !container_type(typ) { return }
+    // Only list has a proven generic interface in this closed subset.
+    if c.module.supplied_builtins { require(typ.starts_with("list["))? }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
     } else {
@@ -114,6 +116,12 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
             continue
         }
         if arg == "Any" { require(c.module.dynamic)? }
+        else if typ.starts_with("list[") && arg != "None" {
+            require(c.module.class_argument(arg) && !c.module.protocols.contains(arg) && !c.module.excluded.contains(arg))?
+            if !owner.is_empty() {
+                require(!c.module.attributes.contains("$owner@$arg") && !c.module.functions.contains("$owner@$arg"))?
+            }
+        }
         require_builtin(c, arg)?
     }
 }
@@ -217,10 +225,15 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     if !declared.is_empty() {
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         scan_annotation(declared, mut comment, mut c.diagnostics)?
-        declared = if (c.module.aliases.get(comment.peek()) ?? "") == "@typing.Callable" {
+        let head = c.module.aliases.get(comment.peek()) ?? ""
+        declared = if head == "@typing.Callable" || head == "@typing.List" {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
         require(comment.peek().is_empty())?
+        if head == "@typing.List" {
+            require(declared.starts_with("list[") && !conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
+            validate_container(c, declared)?
+        }
     }
     let final_name = ""
     if l.accept(":") {
@@ -237,7 +250,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         if declared == "IO[str]" { require_builtin(c, "str")? }
         if container_type(declared) || generator_type(declared) {
             require((!conditional || stable_writes) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
-            require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
+            require(l.peek() == "=" || ((c.module.stub || declared.starts_with("list[")) && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
         }
     }
@@ -1921,6 +1934,7 @@ priv fn list_mutation(mut l: Line, mut c: Context, mut partial: Set<str>) -> boo
         let _ = partial.remove(key)
         c.vars.insert(key, Binding { declared: "list[$item]", current: "list[$item]" })
     } else if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
+        expected = c.diagnostics.display(expected)
         if extend {
             let msg = "Generator has incompatible item type \"$item\"; expected \"$expected\""
             c.diagnostics.range_error(row, col, end, msg, "misc")

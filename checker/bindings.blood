@@ -112,6 +112,10 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         return std.text.join(arms, " | ")
     }
     if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
+    if container_type(name) && name.starts_with("list[") {
+        let item = container_args(name)[0].clone()
+        if m.bases.contains(item) { return "list[${m.external(id, item)}]" }
+    }
     if repeated_tuple(name) {
         let item = repeated_item(name)
         if item == "Any" { return name.clone() }

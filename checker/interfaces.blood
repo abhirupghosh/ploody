@@ -1,7 +1,7 @@
 namespace checker
 
-// Closed declaration subset. Classes are checked for consistency but never
-// substituted for native operations. Only special forms can escape this pass.
+// Closed declaration subset. Native operations require a checked contract;
+// a marker by itself only proves a special form.
 struct Interface {
     symbols: Set<str>, markers: Set<str>, variance: Map<str, str>,
     classes: Map<str, Header>, members: Map<str, str>
@@ -116,6 +116,7 @@ priv fn Interface.method(mut env: Interface, owner: str, mut l: Line) fails { Un
     // A class-local method can mask a type used by later annotations.
     require(name != "int" && !env.symbols.contains(name))?
     require(!env.members.contains("$owner.$name") && l.accept("(") && l.accept("self"))?
+    let argument = ""
     let unary = !l.accept(",")
     if name.starts_with("__") {
         require(if unary { " __iter__ __next__ __len__ __await__ ".contains(" $name ") } else { name == "__getitem__" })?
@@ -124,6 +125,7 @@ priv fn Interface.method(mut env: Interface, owner: str, mut l: Line) fails { Un
         let param = l.name()?
         require(param != "self" && l.accept(":"))?
         let arg = l.name()?
+        argument = arg.clone()
         require((arg == "Any" && env.markers.contains(arg)) ||
             (h.params.contains(arg) && (env.variance.get(arg) ?? "") != "covariant"))?
     }
@@ -152,7 +154,7 @@ priv fn Interface.method(mut env: Interface, owner: str, mut l: Line) fails { Un
         let parent = env.classes.get(base) ?? { fail Unsupported {} }
         base = parent.parent.clone()
     }
-    env.members.insert("$owner.$name", if unary { result } else { "" })
+    env.members.insert("$owner.$name", if unary { result } else { "$argument->$result" })
 }
 
 priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
@@ -165,7 +167,7 @@ priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
     empty_suite(mut l)?
 }
 
-fn validate_interface(src: str, names: Set<str>) fails { Unsupported } {
+fn validate_interface(src: str, names: Set<str>, builtins: str) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -180,6 +182,7 @@ fn validate_interface(src: str, names: Set<str>) fails { Unsupported } {
     let owners = Vec.new<str>()
     for l in move lines {
         require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
         if l.indent != 0 {
             require(!owner.is_empty() && (indent == 0 || indent == l.indent))?
             indent = l.indent
@@ -214,11 +217,212 @@ fn validate_interface(src: str, names: Set<str>) fails { Unsupported } {
         env.method(owners[i], mut methods[i])?
         require(methods[i].peek().is_empty())?
     }
+    let classes = Set.new<str>()
+    if !builtins.is_empty() {
+        // Like mypy's normalized builtin aliases, List can only fill a vacant
+        // typing slot. No marker or synthetic class stands in for the target.
+        require(!env.symbols.contains("List"))?
+        env.sequence_contract()?
+        classes = env.validate_builtins(builtins)?
+    }
     // Annotation hooks and the static import guard only. A marker does
     // not prove factory, decorator, class layout or member semantics.
     let forms = " Any Literal Final TYPE_CHECKING Callable Optional Union "
     for name in names.items_view() {
-        if name == "@module" { continue }
+        if name == "@module" || (name == "List" && !builtins.is_empty()) { continue }
         require(forms.contains(" $name ") && env.markers.contains(name))?
     }
+    classes
+}
+
+// Check the actual inheritance edges and parameter forwarding, independently
+// of the names chosen for the type variables in either module.
+priv fn Interface.sequence_contract(env: Interface) fails { Unsupported } {
+    for marker in ["TypeVar", "Protocol", "Any"] {
+        require(env.markers.contains(marker))?
+    }
+    // The call checker also consults Mapping for argument inference.
+    let mapping = env.classes.get("Mapping") ?? { fail Unsupported {} }
+    require(mapping.params.len() == 2 && !mapping.protocol)?
+    require((env.variance.get(mapping.params[0]) ?? "") == "invariant")?
+    require((env.variance.get(mapping.params[1]) ?? "") == "covariant")?
+    for name in ["Iterable", "Iterator", "Sequence"] {
+        let h = env.classes.get(name) ?? { fail Unsupported {} }
+        require(h.params.len() == 1 && (env.variance.get(h.params[0]) ?? "") == "covariant")?
+        require(h.protocol == (name != "Sequence"))?
+        require(h.parent == (if name == "Iterable" { "" } else { "Iterable" }))?
+        let item = h.params[0]
+        if name == "Iterable" {
+            require((env.members.get("Iterable.__iter__") ?? "") == "Iterator")?
+        } else if name == "Iterator" {
+            require((env.members.get("Iterator.__next__") ?? "") == item)?
+        } else {
+            require((env.members.get("Sequence.__getitem__") ?? "") == "Any->$item")?
+            require((env.members.get("Sequence.__len__") ?? "") == "int")?
+        }
+        for key in env.members.keys_view() {
+            if key.starts_with("$name.") {
+                require(" Iterable.__iter__ Iterator.__next__ Sequence.__getitem__ Sequence.__len__ ".contains(" $key "))?
+            }
+        }
+    }
+}
+
+struct BuiltinInterface {
+    imports: Set<str>, classes: Set<str>, methods: Set<str>, variable: str = "",
+    overloaded: bool = false, constructor: bool = false, property: bool = false
+}
+
+priv fn BuiltinInterface.header(mut env: BuiltinInterface, mut l: Line) -> str fails { Unsupported } {
+    let name = l.name()?
+    require(" object type ellipsis function int bool float str bytes list dict tuple ".contains(" $name "))?
+    require(env.classes.insert(name.clone()) && name != env.variable)?
+    if name == "bool" {
+        require(env.classes.contains("int") && l.accept("(") && l.accept("int") && l.accept(")"))?
+    } else if name == "list" || name == "tuple" {
+        let base = if name == "list" { "Sequence" } else { "Generic" }
+        require(!env.variable.is_empty() && env.imports.contains(base))?
+        require(l.accept("(") && l.accept(base) && l.accept("[") && l.accept(env.variable) && l.accept("]"))?
+        if name == "list" && l.accept(",") {
+            require(env.imports.contains("Generic") && l.accept("Generic") && l.accept("[") && l.accept(env.variable) && l.accept("]"))?
+        }
+        require(l.accept(")"))?
+    }
+    require(l.accept(":"))?
+    name
+}
+
+priv fn BuiltinInterface.annotation(env: BuiltinInterface, owner: str, mut l: Line) -> str fails { Unsupported } {
+    if l.accept("None") { return "None" }
+    let name = l.name()?
+    if owner == "list" {
+        if name == env.variable { return "item" }
+        if name == "list" || name == "Iterator" || name == "Iterable" {
+            require(name == "list" || env.imports.contains(name))?
+            require(l.accept("[") && l.accept(env.variable) && l.accept("]"))?
+            return "$name[item]"
+        }
+    }
+    require(" object bool int ".contains(" $name "))?
+    name
+}
+
+priv fn BuiltinInterface.method(mut env: BuiltinInterface, owner: str, mut l: Line) fails { Unsupported } {
+    require(l.accept("def"))?
+    let name = l.name()?
+    let key = "$owner.$name"
+    require(l.accept("(") && l.accept("self"))?
+    let params = Set.new<str>()
+    let args = Vec.new<str>()
+    while l.accept(",") {
+        let param = l.name()?
+        require(param != "self" && params.insert(param.clone()) && l.accept(":"))?
+        args.push(env.annotation(owner, mut l)?)
+    }
+    require(l.accept(")") && l.accept("->"))?
+    let result = env.annotation(owner, mut l)?
+    require(l.accept(":"))?
+    empty_suite(mut l)?
+    let arguments = std.text.join(args, ",")
+    let signature = "$arguments->$result"
+    if key == "list.__init__" {
+        require(env.overloaded)?
+        if !env.constructor {
+            require(signature == "->None" && !env.methods.contains(key))?
+            env.constructor = true
+            env.overloaded = false
+            return
+        }
+        require(signature == "Iterable[item]->None")?
+        env.constructor = false
+        env.overloaded = false
+    } else {
+        require(!env.overloaded && !env.constructor)?
+        let expected = match key {
+            "object.__init__" => "->None",
+            "object.__eq__" => "object->bool",
+            "int.__bool__" => "->bool",
+            "float.__bool__" => "->bool",
+            "str.__len__" => if result == "bool" { "->bool" } else { "->int" },
+            "list.__iter__" => "->Iterator[item]",
+            "list.__len__" => "->int",
+            "list.__contains__" => "object->bool",
+            "list.__add__" => "list[item]->list[item]",
+            "list.__mul__" => "int->list[item]",
+            "list.__getitem__" => "int->item",
+            "list.__setitem__" => "int,item->None",
+            "list.append" => "item->None",
+            "list.extend" => "Iterable[item]->None",
+            _ => fail Unsupported {}
+        }
+        require(signature == expected)?
+    }
+    require(env.methods.insert(key))?
+}
+
+priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fails { Unsupported } {
+    require(src.len() <= 65536)?
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
+    let env = BuiltinInterface { imports: Set.new<str>(), classes: Set.new<str>(), methods: Set.new<str>() }
+    let owner = ""
+    let indent: u64 = 0
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if l.indent != 0 {
+            require(!owner.is_empty() && (indent == 0 || indent == l.indent))?
+            indent = l.indent
+            if l.accept("@") {
+                require(!env.overloaded && env.imports.contains("overload") && l.accept("overload"))?
+                env.overloaded = true
+            } else { env.method(owner, mut l)? }
+        } else {
+            require((owner.is_empty() || indent != 0) && !env.overloaded && !env.constructor)?
+            owner = ""
+            indent = 0
+            if l.accept("from") {
+                require(l.accept("typing") && l.accept("import"))?
+                let grouped = l.accept("(")
+                loop {
+                    let name = l.name()?
+                    require(" TypeVar Generic Iterable Iterator Sequence overload ".contains(" $name "))?
+                    if name == "overload" || name == "Generic" || name == "TypeVar" {
+                        require(typing.markers.contains(name))?
+                    } else { require(typing.classes.contains(name))? }
+                    require(name != env.variable && env.imports.insert(name.clone()))?
+                    if !l.accept(",") || (grouped && l.peek() == ")") { break }
+                }
+                require(!grouped || l.accept(")"))?
+            } else if l.accept("class") {
+                owner = env.header(mut l)?
+                if !l.peek().is_empty() {
+                    empty_suite(mut l)?
+                    owner = ""
+                }
+            } else if l.accept("property") {
+                require(!env.property && env.classes.contains("object") && l.accept("=") && l.accept("object") && l.accept("(") && l.accept(")"))?
+                env.property = true
+            } else {
+                let name = l.name()?
+                require(env.variable.is_empty() && !env.imports.contains(name) && !env.classes.contains(name))?
+                require(!name.starts_with("__") && env.imports.contains("TypeVar"))?
+                require(l.accept("=") && l.accept("TypeVar") && l.accept("("))?
+                require(quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+                let _ = l.take()?
+                require(l.accept(")"))?
+                env.variable = name
+            }
+        }
+        require(l.peek().is_empty())?
+    }
+    require((owner.is_empty() || indent != 0) && !env.overloaded && !env.constructor)?
+    // Include implicit dependencies (notably dict for __annotations__).
+    for name in ["object", "type", "function", "dict", "tuple", "int", "bool", "float", "str", "list"] {
+        require(env.classes.contains(name))?
+    }
+    require(env.methods.contains("object.__init__"))?
+    for name in ["__init__", "__iter__", "__getitem__", "__len__", "append", "extend"] { require(env.methods.contains("list.$name"))? }
+    env.classes
 }

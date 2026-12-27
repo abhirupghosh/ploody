@@ -659,6 +659,9 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
         let value = l.annotation_type(aliases, depth + 1)?
         require(value.contains("["))?
         args.push(value)
+    } else if kind == "list" && depth == 0 && identifier(l.peek()) {
+        // Nominal elements are checked against the completed class table.
+        args.push(l.name()?)
     } else if kind != "list" && l.accept("Any") { args.push("Any") }
     else { args.push(scalar_parameter(mut l)?) }
     require(l.accept("]"))?

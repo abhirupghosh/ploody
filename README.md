@@ -929,13 +929,20 @@ normal dependency checking and reaches the same unsupported import as
 the datetime probe below, before checking `_decimal` exports or signatures.
 
 For an intrinsic stub import from `typing_extensions`, a supplied replacement
-must be a single dependency stub consisting entirely of explicit, same-name
+must be a single dependency stub with explicit, same-name
 re-exports from unshadowed `typing` (for example,
 `from typing import Self as Self, TypeAlias as TypeAlias`). The checker
 verifies every export and requires the requested binding to match its
 intrinsic identity. Local shadows, conflicting roots, suppressed or extra
 declarations, and hand-written decorator signatures are not proof. This
 does not validate the full typeshed implementation.
+
+A single unshadowed `import sys` may select those re-exports with top-level
+`if`/`elif`/`else` comparisons of `sys.version_info` to a numeric pair.
+The checker targets Python 3.12. Only selected imports bind names, but
+every arm must have valid forwarding syntax. An unavailable or private
+requested export, an unresolved guard or an unrelated declaration makes
+the whole interface unsupported.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower

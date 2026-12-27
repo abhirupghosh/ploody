@@ -354,8 +354,14 @@ priv fn Project.verify_extension(mut p: Project, edge: Import, mut loaded: Vec<u
     require(!p.opening.contains(target) && p.load(target, mut loaded)?)?
     let e = p.done.get(target) ?? { fail Unsupported {} }
     try {
-        require(e.typing_facade && e.hidden.is_empty() && e.names.contains(edge.member))?
+        require(e.typing_facade && e.names.contains(edge.member))?
+        let guarded = e.hidden.contains("sys")
+        if guarded {
+            require(e.hidden.len() == 1 && (e.names.get("sys") ?? "") == "@sys")?
+            p.require_intrinsic("sys")?
+        } else { require(e.hidden.is_empty())? }
         for name in e.names.keys_view() {
+            if guarded && (name == "sys" || name == "sys.argv") { continue }
             require(e.typing_names.contains(name) && (e.names.get(name) ?? "") == typing_key(name, true))?
         }
         require((e.names.get(edge.member) ?? "") == "@typing.${edge.member}")?

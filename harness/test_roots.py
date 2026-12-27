@@ -46,6 +46,31 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_dependency_failure_before_intrinsic_shadow(self):
+        self.write("interfaces/typing.pyi", "x: int\n")
+        self.write("interfaces/resource.pyi", "@unknown\nclass Resource: ...\n")
+        source = "from typing import Any\ndef f() -> None:\n    from resource import Resource\n"
+        for message in ("interfaces/resource.pyi:1:1: unsupported declaration",
+                        "interfaces/typing.pyi: interface shadows intrinsic typing"):
+            self.check(source, unsupported=True)
+            run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+            self.write("interfaces/resource.pyi", "class Resource: ...\n")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_real_local_decimal_lookup(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
+        for args, message in (
+            ([], "main.py:3:5: unsupported standard library import decimal"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:53:27: unsupported declaration"),
+        ):
+            run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                  *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+
     def test_instance_owners_across_imports(self):
         self.write("src/labels.py", "class Item:\n    value: str\n")
         self.write("src/counts.py", "class Item:\n    value: int\n")
@@ -508,7 +533,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:54:1: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:60:5: unsupported declaration\n"))
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_typeshed_calendar_class(self):
@@ -561,13 +586,20 @@ def inspect(label: Child, raw: tuple[str, int]) -> None:
     reveal_type(value[2])
     bad: Slot = raw
 class Derived(Slot): pass
+def forward(x: list | tuple) -> tuple | list: return x
+def use(value: Slot) -> None:
+    forward(value)
+    reveal_type(value)
+    again: Slot = forward(value)
 """, 'main.py:5:17: note: Revealed type is "str"\n'
      'main.py:6:17: note: Revealed type is "str"\n'
      'main.py:7:17: note: Revealed type is "int"\n'
      'main.py:8:17: error: Tuple index out of range  [misc]\n'
      'main.py:8:17: note: Revealed type is "Any"\n'
      'main.py:9:17: error: Incompatible types in assignment (expression has type "tuple[str, int]", variable has type "Pair")  [assignment]\n'
-     'main.py:10:1: error: Cannot inherit from final class "Pair"  [misc]\n')
+     'main.py:10:1: error: Cannot inherit from final class "Pair"  [misc]\n'
+     'main.py:14:17: note: Revealed type is "tuple[str, int, fallback=pairs.Pair]"\n'
+     'main.py:15:19: error: Incompatible types in assignment (expression has type "tuple[Any, ...] | list[Any]", variable has type "Pair")  [assignment]\n')
 
     def test_type_only_declines_atomically(self):
         self.write("interfaces/other.pyi", "static: int\ntuple: int\n")

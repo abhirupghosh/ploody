@@ -45,6 +45,15 @@ Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
 CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
 including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
 
+## String reads
+
+String indexing and slicing return `str`, including chained reads like
+`s[1:][::-1]`. Indices accept integers (including booleans); each slice
+bound also accepts `None` or omission. The checker reports invalid scalar
+indices and bounds, but does not check runtime bounds or a zero step.
+Dynamic indices, user-defined `__index__`, multidimensional keys and writes
+remain unsupported.
+
 ## Simple f-strings
 
 Single- and triple-quoted f-strings produce `str`. Both quote styles,
@@ -154,7 +163,7 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary and
+comprehensions, literal unpacking, indexing other than string, bare dictionary and
 sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -233,6 +242,10 @@ One manager per indented `with` is supported, optionally binding a fresh
 simple name. A local or imported class must directly derive from `object`
 and define both `__enter__(self) -> T` (known, non-dynamic T) and
 `__exit__(self, kind: object, value: object, tb: object) -> None`.
+An inline ellipsis stub may instead declare `kind: type[BaseException] | None`
+and/or `value: BaseException | None` with unshadowed builtins. Each of the
+three slots also accepts `object | None` in such stubs. This is a check
+of implicit exit arguments, not general `type[T]` or explicit method calls.
 The checker checks the manager expression and the suite in the enclosing
 scope; `as` binds T, not the manager. Suites use the conservative guard
 rules (no returns or new inferred assignments). Use `--check-untyped-defs`
@@ -501,15 +514,18 @@ module-level `if __name__ == "__main__":` guard (calls or `pass`),
 indexing of that attribute. Positional `print`, `len` of strings or typed
 containers and `float` of strings or numbers are supported.
 
-A `try` directly in a function or its `while` body accepts one named
+A `try` directly in a function or a `while` or `for` body accepts one named
 builtin exception handler. Inside a `while`, either suite can also
 `break` or `continue`; a handler exit alone does not end the normal path. Both
-flat suites check calls, `pass`, simple local assignments, returns and raises.
+suites check calls, `pass`, simple local assignments, returns and raises.
+The protected suite stays flat. A handler can nest `if`/`elif`/`else` guards.
+Only continuing arms join with normal completion; an omitted `else` keeps
+the unmatched path. New bindings inside conditional arms are unsupported.
 The handler may re-raise or use `raise ... from None`. It cannot read a
 fresh try local before assigning it. A terminating handler preserves the
 normal path's locals; two continuing paths must introduce identical local
 types. Writes to existing locals must preserve their entry types. Other
-joins, shadowed exceptions, tuples, aliases, nesting, `else` and `finally`
+joins, shadowed exceptions, tuples, aliases, nested `try`, `try`-`else` and `finally`
 are unsupported.
 
 Unannotated parameters in checked functions and their dynamic results
@@ -613,7 +629,15 @@ initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `ensurepip.version` and `this.d` work. Complete `datetime`, `decimal`,
 `collections` and `types` interfaces pass their `from typing import` lines but
-still stop at later decorators or signatures. None is supported as a whole.
+still stop at later declarations. None is supported as a whole.
+
+Explicit imports resolve before checking for supplied replacements of
+intrinsic typing, abc and builtin bindings. Replacements still stop the
+check before body analysis. With `--explain-unsupported`, a local
+`from decimal import Decimal` without a search root stops at the import;
+with the above stdlib root it reaches `decimal.pyi:53:27` (variadic tuple).
+Parsing the earlier exit signature does not validate it: the narrower
+nullable traceback slot is still unsupported at signature checking.
 
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
@@ -629,6 +653,17 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
+
+A direct stub import of `typing_extensions.disjoint_base` (also under an
+alias) marks a class, not its spelling. Ordinary subclasses inherit the
+nearest marker across module boundaries and re-exports. Two unrelated
+markers rule out a common subclass. The checker uses this when narrowing
+imported unions with `isinstance` and diagnoses incompatible two-base
+classes with only `pass` in Python callers. It does not construct a multiple
+inheritance hierarchy: compatible pairs, intersections requiring a shared
+subclass, wholly unreachable tests, and uses of the invalid class still
+decline. This does not infer markers from slots or support the full
+`datetime` dependency.
 
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The
@@ -664,8 +699,8 @@ one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. With the unmodified
-mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` but
-stops at `@disjoint_base` on line 54 of `datetime.pyi`, before resolving
+mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` and the first
+`@disjoint_base` but stops at `@classmethod` on line 60 of `datetime.pyi`, before resolving
 imports or checking those signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

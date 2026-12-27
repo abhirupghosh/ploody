@@ -4,6 +4,25 @@ priv fn typing_binding(m: Module, name: str) -> bool {
     (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
+priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupported } {
+    for i in 1..4 {
+        let typ = sig.params[i].typ.clone()
+        if typ == "object" { continue }
+        // No narrower traceback type can be proven without a linked identity.
+        let kind = i == 1 && typ == "type[BaseException] | None"
+        if !kind && !(i == 2 && typ == "BaseException | None") && typ != "object | None" {
+            fail Unsupported { reason: "unsupported exit parameter", row: sig.row, col: sig.col }
+        }
+        for name in ["type", "BaseException", "object"] {
+            if !typ.contains(name) { continue }
+            require_builtin(c, name)?
+            if name != "object" { require(!c.module.bases.contains(name) && !c.module.functions.contains(name))? }
+            require(!c.module.excluded.contains(name))?
+            require(!c.module.attributes.contains("$owner@$name") && !c.module.functions.contains("$owner@$name"))?
+        }
+    }
+}
+
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
     if sequence_union(typ) {
         for kind in ["tuple", "list"] {
@@ -485,7 +504,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    live: bool = false, unmatched: bool = true, exited: bool = false
+    live: bool = false, unmatched: bool = true, exited: bool = false, handler: bool = false
 }
 
 // Join continuing arms in declared union order, not test order.
@@ -685,17 +704,18 @@ priv fn update_arm(mut parent: GuardFlow, key: str, entry: str, after: str) {
 
 // Unwind guards and loop restores in lexical order. A loop between two
 // guards keeps both the inner exit and its refinements off the zero-trip edge.
-priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool) fails { Unsupported } {
+priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool, closing_handler: bool = false) fails { Unsupported } {
     loop {
         let loop_indent = if iterations.is_empty() { 0 } else { iterations[iterations.len() - 1].indent }
         if !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent {
             let top = flows.len() - 1
-            if flows[top].scope == c.scope && l.indent > flows[top].indent {
+            if closing_handler && flows[top].handler { return }
+            if !closing_handler && flows[top].scope == c.scope && l.indent > flows[top].indent {
                 if exiting { flows[top].exited = true }
                 return
             }
             let flow = flows.pop() ?? { fail Unsupported {} }
-            let sibling = flow.scope == c.scope && flow.indent == l.indent
+            let sibling = !closing_handler && flow.scope == c.scope && flow.indent == l.indent
             let alternate = sibling && (elif_arm || l.peek() == "else")
             if alternate && !flow.unmatched { fail l.problem(Unsupported {}, "unreachable branch") }
             flow.live = flow.live || !flow.exited
@@ -837,10 +857,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
-        for param in mut sig.params {
-            param.typ = m.resolve_name(param.typ)
-        }
         for i in 0..sig.params.len() {
+            // Nullable exit slots have a protocol-specific domain, checked
+            // below once module and class shadows are known.
+            if m.stub && scope.ends_with("@__exit__") && i > 0 && sig.params[i].typ.ends_with(" | None") {
+                require(!typing_binding(m, sig.params[i].name))?
+                continue
+            }
+            sig.params[i].typ = m.resolve_name(sig.params[i].typ)
             let p = sig.params[i].clone()
             if !m.known(p.typ) {
                 if p.comment_row == 0 || !diagnostics.ignored(p.comment_row, "name-defined") {
@@ -891,6 +915,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
         validate_container(c, sig.result, owner)?
+        if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }
     }
     for key in c.module.attributes.keys() {
@@ -937,6 +962,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if l.peek() == "else" { continue }
         if l.peek() == "class" {
             let owner = l.tokens[1].value.clone()
+            if !stmt.conflicting_bases.is_empty() {
+                require(!c.diagnostics.ignored(l.row, "misc"))?
+                let bases = Vec.new<str>()
+                for name in stmt.conflicting_bases {
+                    let key = c.module.resolve_name(name)
+                    require(c.module.bases.contains(key) && !c.module.private_members.contains(name))?
+                    require(!c.module.final_classes.contains(key) && !c.module.obligations.contains(key))?
+                    bases.push(key.clone())
+                }
+                if !c.module.incompatible_bases(bases[0], bases[1]) {
+                    fail l.problem(Unsupported {}, "unsupported multiple inheritance")
+                }
+                c.diagnostics.error(l.row, l.tokens[0].col, "Class \"$owner\" has incompatible disjoint bases", "misc")
+                continue
+            }
             if c.module.stub && c.module.obligations.lookup(owner) is .Some(missing) {
                 let explicit = false
                 for name in missing {
@@ -1015,13 +1055,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { attempt.catch_header(mut c, l)? } catch {
                 e => fail l.problem(e, "unsupported exception handler")
             }
+            // Treat normal completion as a prior arm with the entry refinements.
+            flows.push(GuardFlow {
+                scope: c.scope.clone(), indent: l.indent, handler: true,
+                live: !attempt.normal_exit, unmatched: false
+            })
             continue
         }
         if attempt.protected && stmt.branch_exit { attempt.normal_exit = true }
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require(!c.scope.is_empty() && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional || (attempt.handler && attempt.normal_exit && iterations.is_empty()) {
+            if !stmt.conditional {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -1128,6 +1173,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
             require(partial.insert("${c.scope}:$name"))?
             continue
+        } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && l.tokens[l.tokens.len() - 1].value == "]" {
+            require(l.annotation.is_empty())?
+            let read = expression(mut l, mut c, 0)?
+            require(read.typ == "str")?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {
@@ -1142,14 +1191,26 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if in_try {
                 require(l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.peek() != "_")?
                 let key = "${c.scope}:${l.peek()}"
-                if !c.vars.contains(key) { attempt.fresh.push(move key) }
+                if !c.vars.contains(key) {
+                    // A branch-local definition need not exist on its sibling.
+                    require(!attempt.handler || flows[flows.len() - 1].handler)?
+                    attempt.fresh.push(move key)
+                }
             }
             try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
         }
         if stmt.handler_end {
-            try { attempt.join(mut c, stmt.branch_exit)? } catch {
+            try {
+                resume(mut c, mut flows, mut iterations, l, false, false, true)?
+                let exits = flows[flows.len() - 1].exited
+                attempt.join(mut c, exits)?
+                if exits && attempt.normal_exit && iterations.is_empty() {
+                    let _ = required.remove(c.scope)
+                    let _ = ended.insert(c.scope.clone())
+                }
+            } catch {
                 e => fail l.problem(e, "unsupported exception path join")
             }
             attempt.handler = false

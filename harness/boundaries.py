@@ -21,7 +21,7 @@ API = {
     "model": (
         "Binding Context Module Param Signature tuple_fields container_args container_type generator_item generator_type "
         "new_module comparison_method ordering_operator Module.is_dynamic sequence_union "
-        "Module.known Module.resolve_name Module.subtype"
+        "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",
     "bindings": (

@@ -1,7 +1,7 @@
 namespace checker
 
 struct Block {
-    while_header: u64 = 0,
+    conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     iteration: bool = false, ordered: bool = false, allows_else: bool = false,
     version_arm: bool = false, matched: bool = false, inactive: bool = false,
@@ -208,7 +208,11 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { signature_type(mut l, instance || allocator)? } else { "*" }
+            let typ = if !l.accept(":") { "*" }
+            else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
+                require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
+                "type[BaseException] | None"
+            } else { signature_type(mut l, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -255,7 +259,12 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             // Accept both exception and normal exit, without suppression.
             require(params.len() == 4 && result == "None")?
             for i in 1..4 {
-                require(!params[i].keyword_only && params[i].typ == "object")?
+                require(!params[i].keyword_only)?
+                if params[i].typ != "object" {
+                    require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
+                    require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
+                    m.nullable_exit = true
+                }
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
@@ -316,6 +325,22 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
     let _ = m.properties.insert(key)
 }
 
+// Reserve only direct marker imports for decorators in this pass. Project
+// resolution still validates the whole edge, including module shadowing.
+priv fn reserve_disjoint(mut l: Line, mut m: Module) fails { Unsupported } {
+    require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
+    if l.peek() == "*" { return }
+    loop {
+        let member = l.name()?
+        let alias = if l.accept("as") { l.name()? } else { member.clone() }
+        if member == "disjoint_base" {
+            require(!m.aliases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@typing.disjoint_base")
+        }
+        if !l.accept(",") { break }
+    }
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -327,6 +352,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let sentinel_row: u64 = 0
     let imported_sys = false
     let pending_final = false
+    let pending_disjoint = false
     let pending_type_only = false
     let decorator = ""
     let decorator_indent: u64 = 0
@@ -359,7 +385,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                if closed.handler { body[body.len() - 1].handler_end = true }
+                if closed.handler && !closed.ordered { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
                 version_arm = closed.version_arm
                 matched = closed.matched
@@ -374,6 +400,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             let head = l.peek()
+            if context.conflict {
+                require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
+                continue
+            }
             // Keep the assignment in the body so it is checked and exported normally.
             if root && !m.stub && head == "TYPE_CHECKING" && l.annotation.is_empty() &&
                 l.tokens.len() == 3 && l.tokens[1].value == "=" && l.tokens[2].value == "False" {
@@ -389,7 +419,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             allow_future = false
             let sealed = pending_final
             let type_only = pending_type_only
-            if sealed || type_only {
+            let disjoint = pending_disjoint
+            if sealed || type_only || disjoint {
                 require(l.indent == decorator_indent && (head == "class" || head == "@"))?
             }
             let abstract_method = decorator == "@abc.abstractmethod"
@@ -412,6 +443,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if binding == "@final" {
                         require(!sealed)?
                         pending_final = true
+                    } else if binding == "@typing.disjoint_base" {
+                        require(!disjoint)?
+                        pending_disjoint = true
                     } else {
                         require(!type_only && binding == "@typing.type_check_only")?
                         pending_type_only = true
@@ -429,6 +463,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
                 continue
             }
+            pending_disjoint = false
             pending_final = false
             pending_type_only = false
             let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
@@ -451,7 +486,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(context.while_header != 0 && l.tokens.len() == 1 && l.annotation.is_empty())?
                 if head == "break" { body[context.while_header - 1].branch_exit = false }
             }
-            if context.protected || context.handler {
+            let handler_arm = context.handler && (head == "if" || head == "elif" || head == "else")
+            if context.protected || (context.handler && !handler_arm) {
                 require(l.annotation.is_empty())?
                 let exits = jump || head == "raise" || head == "return"
                 require(exits || head == "pass" || identifier(head))?
@@ -461,7 +497,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if head == "try" || head == "except" {
                 require(!context.scope.is_empty() && !m.stub && l.annotation.is_empty())?
-                require(!context.conditional || (context.while_header != 0 && !context.ordered))?
+                require(!context.conditional || (context.iteration && !context.ordered))?
                 let handler = head == "except"
                 require(handler == needs_handler)?
                 if handler {
@@ -488,13 +524,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if context.iteration {
                 let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "while" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
+            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
                 require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
             let elif_arm = head == "elif"
-            if elif_arm { require(context.iteration && allows_else)? }
+            if elif_arm { require((context.iteration || context.handler) && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
@@ -565,13 +601,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(root)?
                     let name = l.name()?
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
+                    if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
                         if type_only && l.peek() == "tuple" {
                             // Keep the nominal class for member lookup, and the fixed
                             // record separately for structural tuple operations.
-                            require(sealed)?
+                            require(sealed && !disjoint)?
                             let shape = l.annotation_type()?
                             require(shape.starts_with("tuple["))?
                             m.tuple_bases.insert(name.clone(), move shape)
@@ -579,15 +616,25 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             let first = l.name()?
                             base = l.qualified(first)?
                         }
+                        let pair = Vec.new<str>()
+                        if l.accept(",") {
+                            require(!m.stub && !m.aliases.contains(name))?
+                            let second = l.name()?
+                            pair.push(base.clone())
+                            pair.push(l.qualified(second)?)
+                            // Diagnostic only: never expose a made-up single-base MRO.
+                            child.conflict = true
+                            m.aliases.insert(name.clone(), "@invalid_class")
+                        }
                         require(l.accept(")"))?
                         // Check finality in source order once imported bases have identities.
                         let header = l.clone()
                         header.pos = 0
-                        body.push(Statement { line: header, scope: "", conditional: false })
-                        if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
+                        body.push(Statement { line: header, scope: "", conditional: false, conflicting_bases: pair })
+                        if !child.conflict && !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
                         require(base != "int" && base != "bool" && base != "str" && base != "float" && base != "bytes")?
                     }
-                    m.bases.insert(name.clone(), base.clone())
+                    if !child.conflict { m.bases.insert(name.clone(), base.clone()) }
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
@@ -614,8 +661,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require((!context.conditional || context.iteration || context.ordered) && !m.stub)?
+                        if handler_arm || context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
@@ -668,6 +715,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                         e => fail l.problem(e, "unsupported typing import")
                     }
                 } else {
+                    if root && m.stub && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
+                        let probe = l.clone()
+                        reserve_disjoint(mut probe, mut m)?
+                    }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
             } else if in_class && head != "pass" {
@@ -721,11 +772,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending && decorator.is_empty() && !pending_final && !pending_type_only)?
+    require(!pending && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?
-        if block.handler { body[body.len() - 1].handler_end = true }
+        if block.handler && !block.ordered { body[body.len() - 1].handler_end = true }
         close_loop(block, mut stack, mut body)
     }
     if m.explicit {

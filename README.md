@@ -59,6 +59,13 @@ For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
 Clang 18.1.3); system linker, libc and compression tool changes can affect
 the digest. Run `make test` separately before handing off a new revision.
 
+## HTTPX cross-file correctness
+
+Run **`make httpx-replay`** with uv, Python 3.12 and network access.
+[One unchanged caller](evidence/httpx_replay/) breaks when a required
+argument is added and becomes valid when it gets a default. The reference checkers
+detect and clear the error; ploody reports unsupported.
+
 ## First contributor challenge: 5 → 1 → 5
 
 Run **`make challenge`** with [uv](https://docs.astral.sh/uv/) and network
@@ -84,13 +91,6 @@ including status, locations, codes, messages and notes in order within each
 file. Do not skip imports, call mypy from the checker or count unsupported
 as clean. The challenge flags changed probes for review; add a diagnostic
 comparison before replacing the unsupported baseline.
-
-## HTTPX cross-file correctness
-
-Run **`make httpx-replay`** with uv, Python 3.12 and network access.
-[One unchanged caller](evidence/httpx_replay/) breaks when a required
-argument is added and becomes valid when it gets a default. The reference checkers
-detect and clear the error; ploody reports unsupported.
 
 ## License
 

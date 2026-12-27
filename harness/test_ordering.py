@@ -291,6 +291,24 @@ main.py:26:20: error: Incompatible return value type (got "str", expected "int")
 main.py:29:1: error: Missing return statement  [return]
 """)
 
+    def test_string_reads_in_conditional_handler(self):
+        source = """def read(s: str, pos: int, flag: bool) -> str:
+    while True:
+        try:
+            char = s[pos]
+        except IndexError:
+            if flag:
+                return s[:pos]
+            return s[pos:]
+        return char
+"""
+        self.check(source)
+        self.check(source.replace("s[pos:]", "s[s:]"),
+                   "main.py:8:22: error: Slice index must be an integer, SupportsIndex or None  [misc]\n"
+                   'main.py:8:22: error: Invalid index type "slice[str, None, None]" for "str"; '
+                   'expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, '
+                   'SupportsIndex | None]"  [index]\n')
+
     def test_handler_atomic_rejection(self):
         prefix = HEADER + """    take(s)
     try:

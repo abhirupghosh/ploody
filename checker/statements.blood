@@ -2,7 +2,7 @@ namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
     let binding = m.aliases.get(name) ?? ""
-    binding == "@typing" || binding.starts_with("@typing.") ||
+    binding == "@typing" || binding.starts_with("@typing.") || binding == "@collections.OrderedDict" ||
         (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
@@ -941,6 +941,9 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         let order = m.bases.get(owner) ?? { fail Unsupported {} }
         let constructor = ""
         for current in order {
+            if special_map(current) {
+                require(order.len() == 3 && !members.contains(owner) && !m.functions.contains(owner))?
+            }
             if current != "object" && m.functions.lookup(current) is .Some(init) {
                 let kind = if init.allocator { "new" } else { "init" }
                 require(constructor.is_empty() || constructor == kind)?
@@ -1401,6 +1404,18 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
         let parents = Vec.new<Vec<str>>()
         let unique = Set.new<str>()
         let multiple = direct.len() > 1
+        // Keep the concrete parent in the order, not as a second nominal
+        // declaration. check_methods rules out overrides and deeper chains.
+        if direct.len() == 1 && (m.aliases.get(direct[0]) ?? "") == "@collections.OrderedDict" {
+            require(!m.private_members.contains(direct[0]))?
+            let spec = m.classes.remove(owner) ?? { fail Unsupported {} }
+            require(spec.params.is_empty() && spec.arguments.len() == 2)?
+            let parent = m.resolve_name(applied("!${direct[0]}", spec.arguments))
+            require(special_map(parent))?
+            m.bases.insert(owner.clone(), [owner.clone(), parent, "object"])
+            let _ = ready.insert(owner.clone())
+            continue
+        }
         let waiting = for base in mut direct {
             require(!m.private_members.contains(base))?
             base = m.aliases.get(base) ?? base.clone()
@@ -2079,7 +2094,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.annotation.is_empty())?
             let name = l.peek()
             let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? Binding { declared: "", current: "" }
-            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) || binding.current.starts_with("dict[") {
+            if !c.module.mapping_view(binding.current).is_empty() || c.module.typed_dicts.contains(binding.current) || binding.current.starts_with("dict[") {
                 require(l.accept(name) && l.accept("["))?
                 dict_statement(mut l, mut c, name, name)?
             } else {

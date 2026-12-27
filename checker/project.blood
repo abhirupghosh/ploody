@@ -158,6 +158,12 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let _ = m.hidden.insert(edge.alias.clone())
         return
     }
+    if target == "collections" && edge.member == "OrderedDict" {
+        p.verify_ordered_dict(true)?
+        m.bind_name(edge.alias, "@collections.OrderedDict")?
+        if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
+        return
+    }
     if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator" || edge.member == "Container") {
         for root in p.roots { require(locate(root, "collections")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
@@ -333,6 +339,30 @@ priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fa
     if !p.cli {
         let path = locate(p.stub_root, name)?
         if !path.is_empty() { fail Unsupported { reason: "interface shadows intrinsic $name", path } }
+    }
+}
+
+priv fn Project.verify_ordered_dict(p: Project, direct: bool) needs { std.sys.Fs } fails { Unsupported } {
+    if !p.cli {
+        require(!direct)?
+        return p.require_intrinsic("collections")?
+    }
+    let path = ""
+    for root in p.roots {
+        let prefix = std.path.join(root, "collections")
+        for suffix in ["/__init__.pyi", "/__init__.py", ".pyi", ".py"] {
+            let candidate = "$prefix$suffix"
+            if !exists(candidate)? { continue }
+            require(path.is_empty() && p.dependencies.contains(root) && suffix.ends_with(".pyi"))?
+            path = candidate.clone()
+        }
+    }
+    if path.is_empty() { return require(!direct)? }
+    p.require_intrinsic("typing")?
+    p.require_intrinsic("builtins")?
+    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
+    try { validate_ordered_dict(src)? } catch {
+        _ => fail Unsupported { reason: "unproven OrderedDict interface", path }
     }
 }
 
@@ -513,6 +543,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc { p.require_intrinsic("abc")? }
+    if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?

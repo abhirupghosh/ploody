@@ -1741,16 +1741,17 @@ priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, clos
     expression(mut l, mut c, depth)?
 }
 
-priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str fails { Unsupported } {
-    require(!typ.contains(" | "))?
-    let args = container_args(typ)
+priv fn mapping_index(mut l: Line, mut c: Context, receiver: str, depth: u64) -> str fails { Unsupported } {
+    require(!receiver.contains(" | "))?
+    let view = c.module.mapping_view(receiver)
+    let args = container_args(if view.is_empty() { receiver } else { view })
     let key = mapping_key(mut l, mut c, depth + 1, args[0], "]")?
     require(!key.void_call && l.accept("]"))?
     if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
         let got = c.diagnostics.display(key.typ)
         let expected = c.diagnostics.display(args[0])
         require(got != expected)?
-        let owner = c.diagnostics.display(typ)
+        let owner = c.diagnostics.display(receiver)
         c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"$expected\"", "index")
     }
     if args[1] == "Any" { return "*" }
@@ -1768,7 +1769,7 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         field
     } else { c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)? }
     require(!c.module.private_members.contains(name))?
-    if special_map(typ) || typ.starts_with("dict[") {
+    if !c.module.mapping_view(typ).is_empty() || typ.starts_with("dict[") {
         require(typ != "dict[Any, Any]")?
         let item = mapping_index(mut l, mut c, typ, 0)?
         if l.peek().is_empty() { return }
@@ -2789,7 +2790,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
-    if special_map(value.typ) && l.accept("[") {
+    if l.peek() == "[" && !c.module.mapping_view(value.typ).is_empty() {
+        let _ = l.take()?
         let typ = mapping_index(mut l, mut c, value.typ, depth)?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }

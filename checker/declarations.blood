@@ -247,7 +247,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    let instance = method && (getter || !name.starts_with("__") || (m.stub && comparison_method(name)))
+    let truth = method && m.stub && name == "__bool__"
+    let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && comparison_method(name)))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
@@ -329,6 +330,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
+    }
+    if truth {
+        require(decorator.is_empty() && params.len() == 1 && result == "bool")?
+        m.uses_bool_method = true
     }
     if instance || allocator {
         require(result != "*")?

@@ -69,6 +69,96 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_stub_truth(self):
+        files = {
+            "lib.pyi": """class Root:
+    def __bool__(self) -> bool: ...
+class Left(Root): ...
+class Right(Root):
+    def __bool__(self, /) -> bool: ...
+class Leaf(Left, Right): ...
+""",
+            "api.pyi": "from lib import Leaf as Leaf\n",
+            "main.py": """from api import Leaf as Flag
+def f(x: Flag) -> bool:
+    if x:
+        reveal_type(x)
+    if not x:
+        reveal_type(x.__bool__())
+    if bool(x):
+        reveal_type(bool(x))
+    if x.__bool__():
+        reveal_type(x)
+    while x:
+        break
+    assert x
+    assert not x
+    reveal_type(not x)
+    return True if x else False
+""",
+        }
+        self.project(files, """main.py:4:21: note: Revealed type is "lib.Leaf"
+main.py:6:21: note: Revealed type is "bool"
+main.py:8:21: note: Revealed type is "bool"
+main.py:10:21: note: Revealed type is "lib.Leaf"
+main.py:15:17: note: Revealed type is "bool"
+""", oracle=True)
+        # A depth-first search would incorrectly select Root rather than Right.
+        files["main.py"] = """from api import Leaf as Flag
+def take(x: str) -> None: pass
+def f(x: Flag) -> str:
+    if x:
+        take(bool(x))
+    else:
+        take(x.__bool__())
+    x.__bool__(1)
+    return bool(x)
+"""
+        self.project(files, """main.py:5:14: error: Argument 1 to "take" has incompatible type "bool"; expected "str"  [arg-type]
+main.py:7:14: error: Argument 1 to "take" has incompatible type "bool"; expected "str"  [arg-type]
+main.py:8:5: error: Too many arguments for "__bool__" of "Right"  [call-arg]
+main.py:9:12: error: Incompatible return value type (got "bool", expected "str")  [return-value]
+""", oracle=True)
+
+    def test_stub_truth_boundaries(self):
+        valid = "class Flag:\n    def __bool__(self) -> bool: ...\n"
+        prefix = 'bad: int = "oops"\n'
+        for member in (
+            "def __bool__(self) -> int: ...",
+            "def __bool__(self, x: int = 1) -> bool: ...",
+            "def __bool__() -> bool: ...",
+            "def __bool__(self) -> bool: pass",
+            "def __bool__(self) -> bool: ...\n    bool: int",
+            "@classmethod\n    def __bool__(cls) -> bool: ...",
+            "@property\n    def __bool__(self) -> bool: ...",
+            "def __len__(self) -> int: ...",
+            "__bool__: bool",
+        ):
+            with self.subTest(member=member):
+                self.project({"lib.pyi": valid + "class Child(Flag):\n    " + member + "\n",
+                              "main.py": "from lib import Child\n" + prefix}, unsupported=True)
+        for stub, test in (
+            ("class Flag: ...\n", "if x:\n        pass"),
+            ("class Flag: ...\n", "bool(x)"),
+            (valid, "bool(x, x)"),
+            (valid, "bool(value=x)"),
+            (valid, "bool(x)\n    bool = 0"),
+            (valid, "x.__bool__"),
+            (valid, "reveal_type(x and x)"),
+        ):
+            with self.subTest(test=test):
+                self.project({"lib.pyi": stub,
+                              "main.py": "from lib import Flag\n" + prefix +
+                              "def f(x: Flag) -> None:\n    " + test + "\n"}, unsupported=True)
+        for dependencies in (
+            {"lib.py": valid},
+            {"lib.pyi": valid, "builtins.pyi": "class bool: ...\n"},
+            {"lib.pyi": "bool: int\n" + valid},
+            {"lib.pyi": "from typing import Literal\n" + valid.replace("-> bool", "-> Literal[True]")},
+        ):
+            self.project({**dependencies, "main.py": "from lib import Flag\n" + prefix},
+                         unsupported=True)
+
     def test_legacy_nested_annotations(self):
         self.project({"main.py": """from typing import (List as L, Tuple as T, Dict as D, Union as U, Optional as O,)
 import typing as t

@@ -192,7 +192,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:73:46: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:80:17: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -667,6 +667,74 @@ def issue(code: int) -> Priority:
     reveal_type(item)
     return item
 """, 'main.py:8:17: note: Revealed type is "main.Priority"\n')
+
+    def test_resolved_defaults(self):
+        self.write("interfaces/inputs.pyi", """from typing import Literal, TypeAlias
+Mode: TypeAlias = Literal["on", "off"]
+Value: TypeAlias = float | str
+""")
+        stub = """from typing_extensions import Self, TypeAlias
+from inputs import Mode as M, Value
+class Ticket:
+    def __new__(cls, value: Data = "0", context: Context | None = None) -> Self: ...
+class Context: ...
+Data: TypeAlias = Ticket | Value
+def read(mode: M = 'on', *, count: float = -1) -> int: ...
+def optional(value: Value | None = "ok", promo: int = True, weight: float = -1.25) -> None: ...
+"""
+        self.write("interfaces/lib.pyi", stub)
+        calls = """from lib import Ticket, Context, read, optional
+Ticket()
+Ticket(1, Context())
+Ticket(Ticket())
+read()
+read("off", count=3)
+optional()
+optional(None, 1, 0.5)
+"""
+        self.check(calls)
+        self.check(calls + 'Ticket(None)\nread("missing")\n', """main.py:9:8: error: Argument 1 to "Ticket" has incompatible type "None"; expected "Ticket | float | str"  [arg-type]
+main.py:10:6: error: Argument 1 to "read" has incompatible type "Literal['missing']"; expected "Literal['on', 'off']"  [arg-type]
+""")
+        invalid = stub.replace('"0"', "None").replace("'on'", '"bad"').replace("-1)", '"x")')
+        self.write("interfaces/lib.pyi", invalid)
+        diagnostics = """interfaces/lib.pyi:4:36: error: Incompatible default for parameter "value" (default has type "None", parameter has type "Ticket | float | str")  [assignment]
+interfaces/lib.pyi:4:36: note: PEP 484 prohibits implicit Optional. Accordingly, mypy has changed its default to no_implicit_optional=True
+interfaces/lib.pyi:4:36: note: Use https://github.com/hauntsaninja/no_implicit_optional to automatically upgrade your codebase
+interfaces/lib.pyi:7:20: error: Incompatible default for parameter "mode" (default has type "Literal['bad']", parameter has type "Literal['on', 'off']")  [assignment]
+interfaces/lib.pyi:7:45: error: Incompatible default for parameter "count" (default has type "str", parameter has type "float")  [assignment]
+"""
+        self.check("import lib\n", diagnostics)
+        self.check(calls, diagnostics)
+
+    def test_initializer_and_overload_defaults(self):
+        self.write("interfaces/lib.pyi", """from typing import overload
+class Box:
+    def __init__(self, n: int = 'no') -> None: ...
+@overload
+def parse(x: int = "bad") -> int: ...
+@overload
+def parse(x: str) -> str: ...
+""")
+        self.check("from lib import Box, parse\nBox()\nBox(2)\nparse()\n", """interfaces/lib.pyi:3:33: error: Incompatible default for parameter "n" (default has type "str", parameter has type "int")  [assignment]
+interfaces/lib.pyi:5:20: error: Incompatible default for parameter "x" (default has type "str", parameter has type "int")  [assignment]
+""")
+
+    def test_default_boundaries(self):
+        prefix = 'from typing import TypeAlias\ndef bad(x: str = 1) -> None: ...\n'
+        for tail in (
+            "X: TypeAlias = X | int", "X: TypeAlias = str | Missing",
+            "X: TypeAlias = str | tuple[int, int]", "X: TypeAlias = list[int]",
+            "def f(x: Missing = 1) -> None: ...",
+            "def f(x: str = make()) -> None: ...", "def f(x: int = 1 + 2) -> None: ...",
+        ):
+            with self.subTest(tail=tail):
+                self.write("interfaces/lib.pyi", prefix + tail)
+                self.check("import lib\n", unsupported=True)
+        self.write("interfaces/lib.pyi", prefix)
+        self.check("import lib\nint(1)\n", unsupported=True)
+        self.write("interfaces/typing.pyi", "class TypeAlias: ...")
+        self.check("import lib\n", unsupported=True)
 
     def test_stub_allocator(self):
         stub = """from typing_extensions import Self

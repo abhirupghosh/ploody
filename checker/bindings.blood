@@ -66,11 +66,12 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         sig.result = m.external(id, sig.result)
         return sig.callback_type()
     }
-    if name.ends_with(" | None") {
-        let head = m.external(id, name[0..name.len() - 7].clone())
-        return "$head | None"
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for arm in name.split(" | ") { arms.push(m.external(id, arm)) }
+        return std.text.join(arms, " | ")
     }
-    if name.starts_with("Literal[") || name.contains(" | ") || name == "<error>" { return name.clone() }
+    if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
     if repeated_tuple(name) {
         let item = repeated_item(name)
         if item == "Any" { return name.clone() }
@@ -134,6 +135,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
     for alias in c.module.aliases.keys_view() {
         let key = c.module.aliases.get(alias) ?? { fail Unsupported {} }
         if key.starts_with("@abc") || key == "abc:ABC" { continue }
+        if key.contains(" | ") || c.module.bases.contains(key) { key = c.module.external(id, key) }
         e.names.insert(alias.clone(), key.clone())
     }
     for k in c.vars.keys_view() {

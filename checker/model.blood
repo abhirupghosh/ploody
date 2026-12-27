@@ -13,6 +13,7 @@ fn comparison_method(name: str) -> bool {
 }
 
 struct Param {
+    default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
@@ -325,12 +326,14 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     if name.contains(" | ") {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
-            let arm = m.resolve_name(part)
-            if type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
-                (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
-                m.private_members.contains(part) ||
-                (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
-            arms.push(arm.clone())
+            if m.private_members.contains(part) { return "" }
+            // A linked alias may itself expand into several resolved arms.
+            for arm in m.resolve_name(part).split(" | ") {
+                if type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+                    (m.stub && (part != arm || name == "$arm | None") && m.bases.contains(arm))) ||
+                    (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
+                arms.push(arm.clone())
+            }
         }
         return std.text.join(arms, " | ")
     }

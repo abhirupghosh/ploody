@@ -538,6 +538,27 @@ priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool 
     true
 }
 
+priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupported } {
+    let actual = p.default_type.clone()
+    if actual.is_empty() { return }
+    require(p.typ != "*")?
+    if m.subtype(actual, p.typ) || d.ignored(p.default_row, "assignment") { return }
+    if actual.starts_with("Literal[") && !p.typ.contains("Literal[") {
+        for base in ["bool", "int", "str"] {
+            if m.subtype(actual, base) {
+                actual = base.clone()
+                break
+            }
+        }
+    }
+    let msg = "Incompatible default for parameter \"${p.name}\" (default has type \"${d.display(actual)}\", parameter has type \"${d.display(p.typ)}\")"
+    d.error(p.default_row, p.default_col, msg, "assignment")
+    if actual == "None" {
+        d.add(Diagnostic { row: p.default_row, col: p.default_col, msg: "PEP 484 prohibits implicit Optional. Accordingly, mypy has changed its default to no_implicit_optional=True" })
+        d.add(Diagnostic { row: p.default_row, col: p.default_col, msg: "Use https://github.com/hauntsaninja/no_implicit_optional to automatically upgrade your codebase" })
+    }
+}
+
 priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
@@ -556,6 +577,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
         for p in mut v.params {
             p.typ = m.resolve_name(p.typ)
             require(m.known(p.typ) && !m.is_dynamic(p.typ))?
+            check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
         }
     }
@@ -1051,8 +1073,41 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
     }
 }
 
+// Stub aliases are type declarations, not runtime assignments. Resolve them
+// after imports but before signatures, without accepting opaque union arms.
+priv fn stub_aliases(mut m: Module, body: Vec<Statement>) -> Vec<Statement> fails { Unsupported } {
+    let remaining = Vec.new<Statement>()
+    for stmt in body {
+        let l = stmt.line.clone()
+        if !stmt.scope.is_empty() || l.tokens.len() < 5 || l.tokens[1].value != ":" ||
+            (m.aliases.get(l.tokens[2].value) ?? "") != "@typing.TypeAlias" {
+            remaining.push(stmt.clone())
+            continue
+        }
+        let name = l.name()?
+        require(!stmt.conditional && l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
+        require(!m.bases.contains(name) && !m.functions.contains(name) && !m.values.contains(name) && !typing_binding(m, name))?
+        l.pos = 3
+        require(l.accept("="))?
+        let typ = l.annotation_type(m.aliases)?
+        require(l.peek().is_empty())?
+        let arms = Vec.new<str>()
+        for part in typ.split(" | ") {
+            require(!m.private_members.contains(part))?
+            for arm in m.resolve_name(part).split(" | ") {
+                require(arm == "None" || arm.starts_with("Literal[") || m.bases.contains(arm))?
+                require(!arms.contains(arm))?
+                arms.push(arm.clone())
+            }
+        }
+        m.aliases.insert(name, std.text.join(arms, " | "))
+    }
+    remaining
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     linearize(mut m)?
+    if m.stub { body = stub_aliases(mut m, body)? }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {
         if name.starts_with("#") { continue }
@@ -1127,6 +1182,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 p.typ = "*"
                 sig.params[i].typ = "*"
             }
+            check_default(m, p, mut diagnostics)?
             require(!typing_binding(m, p.name))?
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone(), class_receiver: sig.class_method && i == 0 })
         }

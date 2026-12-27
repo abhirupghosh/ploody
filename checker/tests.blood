@@ -162,7 +162,7 @@ test "unsupported pipes discard earlier diagnostics" {
         "x = 1 | 2", "Alias = int | str", "x: int | str = 1 | 2", "x: int |",
         "x: int | Missing", "x: int | 'str'", "x: int | int", "x: None | int",
         "x: int | list[str]", "x = 1  # type: int | str", "class C: pass\nx: C | None",
-        "def f(x: int | str = None) -> None: pass", "from typing import Any\nx: Any | int"
+        "def f(x: int | str = 1 | 2) -> None: pass", "from typing import Any\nx: Any | int"
     ] {
         let attempt = try render_source("bad: int = 's'\n$tail", "m.py", true, false)
         assert attempt.is_err()
@@ -216,8 +216,13 @@ test "named calls preserve constructor offsets and parameter kinds" {
     assert render_source(src, "main.py", true, false)? == "main.py:5:1: error: Unexpected keyword argument \"x\" for \"echo\"  [call-arg]\n"
 }
 
+test "an invalid default is diagnosed once and does not widen the parameter" {
+    let src = "def f(x: str = 1) -> None: pass\nf()\nf('ok')\nf(2)"
+    assert render_source(src, "main.py", true, false)? == "main.py:1:16: error: Incompatible default for parameter \"x\" (default has type \"int\", parameter has type \"str\")  [assignment]\nmain.py:4:3: error: Argument 1 to \"f\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+}
+
 test "unsupported signature shapes do not become permissive calls" {
-    for params in ["*args", "**kwargs", "x: int = int()", "x: str = 1", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
+    for params in ["*args", "**kwargs", "x: int = int()", "x: str = 1 + 2", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
         let attempt = try render_source("def f($params): pass", "main.py", true, false)
         assert attempt.is_err()
     }

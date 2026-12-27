@@ -657,7 +657,25 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:60:5: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:90:19: unsupported function signature\n"))
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_isolated_date_factories(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Only the five factory declarations, not the datetime dependency graph.
+        self.write("interfaces/calendar_shape.pyi", "\n".join([
+            "from typing_extensions import disjoint_base, Self", *lines[53:55], *lines[59:69],
+            "class Day(date): ...",
+        ]))
+        self.check("""from calendar_shape import Day
+reveal_type(Day.today())
+d: Day = Day.fromtimestamp(1.0)
+d = Day.fromisoformat("2026-01-01")
+d = Day.fromisocalendar(year=2026, week=1, day=4)
+Day.fromordinal("bad")
+""", 'main.py:2:13: note: Revealed type is "calendar_shape.Day"\n'
+     'main.py:6:17: error: Argument 1 to "fromordinal" of "date" has incompatible type "str"; expected "int"  [arg-type]\n')
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_typeshed_calendar_class(self):

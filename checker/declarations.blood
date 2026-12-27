@@ -178,13 +178,16 @@ priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported }
     l.annotation_type()?
 }
 
-fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract_method: bool) -> str fails { Unsupported } {
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str) -> str fails { Unsupported } {
+    let abstract_method = decorator == "@abc.abstractmethod"
+    let class_method = decorator == "classmethod"
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let instance = method && (!name.starts_with("__") || (m.stub && comparison_method(name)))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
+    require(!class_method || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
@@ -268,7 +271,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, row: l.tokens[0].row, col: l.tokens[0].col })
+    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
 
@@ -436,11 +439,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if sealed || type_only || disjoint {
                 require(l.indent == decorator_indent && (head == "class" || head == "@"))?
             }
-            let abstract_method = decorator == "@abc.abstractmethod"
+            let method_decorator = decorator.clone()
             if !decorator.is_empty() {
                 require(l.indent == decorator_indent && in_class && head == "def")?
                 decorator = ""
-                if !abstract_method {
+                if method_decorator == "property" {
                     property_getter(mut l, context.owner, mut m)?
                     continue
                 }
@@ -469,9 +472,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
                     if binding == "@abc.abstractmethod" { decorator = binding.clone() }
                     else {
-                        require(form == "property" && binding.is_empty())?
+                        require((form == "property" || form == "classmethod") && binding.is_empty())?
                         decorator = form.clone()
-                        m.uses_property = true
+                        if form == "classmethod" { m.uses_classmethod = true }
+                        else { m.uses_property = true }
                     }
                 }
                 continue
@@ -651,7 +655,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
-                    child.scope = try { function(mut l, context.owner, mut m, mut d, abstract_method)? } catch {
+                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
                     }
                 } else {

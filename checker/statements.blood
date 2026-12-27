@@ -448,6 +448,7 @@ priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
 }
 
 priv fn compatible_override(m: Module, child: Signature, parent: Signature) fails { Unsupported } {
+    require(child.class_method == parent.class_method && (!parent.returns_self || child.returns_self))?
     require(child.params.len() == parent.params.len() && m.subtype(child.result, parent.result))?
     for i in 1..parent.params.len() {
         let p = parent.params[i].clone()
@@ -504,7 +505,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                require(!base.is_empty() || abstract_owners.contains(owner) || comparison_method(name))?
+                require(!base.is_empty() || sig.class_method || abstract_owners.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }
@@ -844,12 +845,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
-        // __new__ shares the constructor slot with __init__. Only a bound
-        // Self promises the called class, including inherited constructors.
-        if sig.allocator {
-            require((m.aliases.get(sig.result) ?? "") == "@typing.Self")?
-            require(!m.attributes.contains("$scope@${sig.result}") && !m.functions.contains("$scope@${sig.result}"))?
-            sig.result = scope.clone()
+        // Check overrides against the declaring class, but bind Self at call time.
+        let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
+        require(!sig.allocator || self_result)?
+        if self_result && (sig.allocator || sig.class_method) {
+            let owner = scope.split("@")[0].clone()
+            require(!m.attributes.contains("$owner@${sig.result}") && !m.functions.contains("$owner@${sig.result}"))?
+            sig.returns_self = sig.class_method
+            sig.result = owner.clone()
         }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
@@ -921,6 +924,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         require(!c.module.functions.contains(owner))?
         validate_container(c, c.module.tuple_bases.get(owner) ?? { fail Unsupported {} })?
     }
+    if c.module.uses_classmethod {
+        require_builtin(c, "classmethod")?
+        require(!c.module.bases.contains("classmethod") && !c.module.functions.contains("classmethod"))?
+    }
     if c.module.uses_property {
         require_builtin(c, "property")?
         require(!c.module.bases.contains("property") && !c.module.functions.contains("property"))?
@@ -930,6 +937,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
+        if sig.class_method {
+            require(!c.module.attributes.contains("$owner@classmethod") && !c.module.functions.contains("$owner@classmethod"))?
+        }
         validate_container(c, sig.result, owner)?
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }

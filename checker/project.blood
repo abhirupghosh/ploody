@@ -303,6 +303,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     edges.reverse()
     for edge in edges {
         // A dotted import also binds its top-level package in Python.
+        if m.uses_classmethod { require(!edge.alias.starts_with("classmethod."))? }
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
         if m.uses_tuple { require(!edge.alias.starts_with("tuple."))? }
         let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
@@ -322,7 +323,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc { p.require_intrinsic("abc", true)? }
-    if m.uses_property || m.nullable_exit || m.uses_tuple { p.require_intrinsic("builtins", true)? }
+    if m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple { p.require_intrinsic("builtins", true)? }
     if m.guarded_imports || m.dynamic { p.require_intrinsic("typing", m.guarded_imports)? }
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }

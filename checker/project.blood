@@ -247,8 +247,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let body = try { declarations(src, mut m, mut diagnostics)? } catch {
         e => fail e.context("unsupported declaration")
     }
+    if m.uses_property {
+        for root in p.roots { require(locate(root, "builtins")?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, "builtins")?.is_empty())? }
+    }
     if m.guarded_imports || m.dynamic {
-        // A project-local typing module cannot authorize Any or static imports.
         for root in p.roots { require(locate(root, "typing")?.is_empty())? }
         if m.guarded_imports && !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
     }
@@ -264,10 +267,16 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // mypy checks independent dependencies in reverse discovery order.
     edges.reverse()
     for edge in edges {
+        // A dotted import also binds its top-level package in Python.
+        if m.uses_property { require(!edge.alias.starts_with("property."))? }
+        let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
+        require(binding != "@final" && !binding.starts_with("@typing."))?
         try { p.resolve(edge, mut m, mut diagnostics)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
     }
+    // A dependency named sys is not the checker's intrinsic module.
+    if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

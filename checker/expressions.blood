@@ -406,12 +406,15 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
     "<error>"
 }
 
-priv fn instance_member(c: Context, receiver: str, member: str) -> str fails { Unsupported } {
+priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
     let owner = receiver.clone()
     loop {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
-        if !typ.is_empty() { return typ }
+        if !typ.is_empty() {
+            require(!via_class || c.module.class_vars.contains("$owner@$member"))?
+            return typ
+        }
         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
 }
@@ -563,7 +566,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 }
             } else {
                 value = field_name(mut c, field.name, field.row, at, mut seen)?
-                if !field.member.is_empty() { value = instance_member(c, value, field.member)? }
+                if !field.member.is_empty() { value = attribute_type(c, value, field.member)? }
             }
             if field.indexed {
                 let site = if subtract { field.name_col } else { field.col }
@@ -626,7 +629,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 typ = check_write(mut c, receiver, arg, row, col, end_row)?
                 return Value { typ, row, col, end_row }
             }
-            typ = instance_member(c, receiver, parts[1])?
+            typ = attribute_type(c, receiver, parts[1])?
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         if name != atom && !c.scope.is_empty() && !dynamic_member {
@@ -639,7 +642,11 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
         }
-        if target == "@argv" {
+        if name != atom && target == name && c.module.bases.contains(c.module.resolve_name(atom)) {
+            let parts = name.split(".")
+            require(parts.len() == 2)?
+            typ = attribute_type(c, c.module.resolve_name(atom), parts[1], true)?
+        } else if target == "@argv" {
             typ = "list[str]"
             if l.accept("[") {
                 let index = parse_value(mut l, mut c, depth + 1, false)?

@@ -453,8 +453,38 @@ External stubs use the **same parser and checks** as local stubs, including
 simple functions, classes and module-level flat container annotations without
 initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
-`ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
-unsupported (version conditionals, decorators and advanced annotations).
+`ensurepip.version` and `this.d` work. Complete `datetime`, `decimal`,
+`collections` and `types` interfaces pass their `from typing import` lines but
+still stop at later decorators or signatures. None is supported as a whole.
+
+In stubs, direct imports of `ClassVar` (including aliases) support class-body
+annotations like `limit: ClassVar[int]`. Reads through the class or an
+instance preserve the declared type across inheritance and re-exports.
+Assigning via an instance is an error; class writes are unsupported.
+The checker also recognizes imports of `Generic`, `Literal`, `NamedTuple`,
+`NoReturn`, `SupportsIndex`, `TypeVar`, `overload` and `type_check_only`,
+but does not implement their uses. These bindings are not substitutes for
+`Any`. Unknown typing names, replacement typing modules for these imports,
+and unsupported declarations anywhere in an active stub stop the check.
+
+In stubs, `from typing import final` enables `@final` on classes. Subclassing
+one is an error even through a re-export. A builtin `@property` getter of
+the form `def size(self) -> int: ...` supplies a read-only instance member.
+The checker tracks both by declaring class, not the caller's local spelling.
+Shadowed decorators, supplied replacements for the corresponding intrinsic
+modules, setter pairs, stacks, calls and other active decorators (including
+`@overload` and `@abstractmethod`) are unsupported. The isolated getter
+tests use excerpts from `datetime` and `_bz2`, not complete dependencies.
+
+At module and class scope, after a plain `import sys`, the checker selects
+`if`/`elif`/`else` suites comparing `sys.version_info` on the left with
+a literal pair of nonnegative integers. Like pinned mypy it compares the
+**3.12** target pair, not the host version or a five-field runtime tuple.
+Only selected declarations and imports enter the project; their bodies are
+checked normally. All lines must still lex. Aliased guards, computed versions
+and shadowed `sys` are unsupported. A supplied `sys` interface (including
+typeshed's own) cannot stand in for the intrinsic binding.
+
 The checker doesn't interpret distribution metadata or typeshed version
 ranges; supply roots appropriate for the target. No stubs are bundled.
 Run the real-interface tests and compare diagnostics with mypy separately:

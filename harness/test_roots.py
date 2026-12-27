@@ -72,6 +72,73 @@ def show(a: Child, b: Item) -> str:
         self.check(prefix + "reveal_type(Record())\nbad: str = 1\nint(1)",
                    unsupported=True, oracle_code="assignment")
 
+    def test_version_comparisons(self):
+        for condition, active in ((">= (3, 12)", True), ("> (3, 12)", False),
+                                  ("< (3, 13)", True), ("<= (3, 9)", False),
+                                  ("== (3, 12)", True), ("!= (3, 12)", False),
+                                  ("> (2, 99)", True), (">= (4, 0)", False)):
+            with self.subTest(condition=condition):
+                self.write("interfaces/transport.pyi", f"""import sys
+if sys.version_info {condition}:
+    def send(value: str) -> None: ...
+else:
+    def send(value: int) -> None: ...
+""")
+                self.check("from transport import send\nsend(1)",
+                           'main.py:2:6: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n'
+                           if active else "")
+
+    def test_version_declarations(self):
+        self.write("interfaces/transport.pyi", """import sys
+if sys.version_info >= (3, 13):
+    from unavailable import Future
+elif sys.version_info >= (3, 10):
+    __all__ = ("Packet",)
+    class Packet:
+        if sys.version_info < (3, 12):
+            size: str
+        else:
+            size: int
+elif sys.version_info >= (3, 9):
+    class Packet: pass
+else:
+    class Packet: pass
+""")
+        self.check("from transport import Packet\np = Packet()\nreveal_type(p.size)",
+                   'main.py:3:13: note: Revealed type is "int"\n')
+
+    def test_version_body(self):
+        self.write("site/vendor/py.typed", "")
+        self.write("site/vendor/__init__.py", """import sys
+if sys.version_info < (3, 12):
+    def value() -> int: return 1
+else:
+    def value() -> str: return "ok"
+""")
+        self.check("from vendor import value\nreveal_type(value())",
+                   'main.py:2:13: note: Revealed type is "str"\n')
+        self.write("site/vendor/__init__.py", """import sys
+if sys.version_info >= (3, 12):
+    def value() -> int: return int(1)
+""")
+        self.check("bad: str = 1\nimport vendor", unsupported=True, oracle_code="assignment")
+
+    def test_version_rejections(self):
+        guard = "if sys.version_info >= (3, 12):\n    x: int\n"
+        for stub in (guard, "import other as sys\n" + guard, "import sys\nsys = 1\n" + guard,
+                     "import sys\n" + guard.replace("12", "limit"),
+                     "import sys\n" + guard.replace("12", "12, 1"),
+                     "import sys\n" + guard + "    y: Unknown\n",
+                     "import sys\nclass C:\n    sys: int\n    if sys.version_info >= (3, 12):\n        x: int"):
+            with self.subTest(stub=stub):
+                self.write("interfaces/transport.pyi", stub)
+                self.check("bad: str = 1\nimport transport", unsupported=True)
+        self.write("interfaces/transport.pyi", "import sys\n" + guard)
+        for root in ("src", "interfaces"):
+            self.write(f"{root}/sys.pyi", "version_info: str")
+            self.check("import transport", unsupported=True)
+            (self.cwd / root / "sys.pyi").unlink()
+
     def test_shadowing(self):
         self.write("interfaces/api.pyi", "def send(value: str) -> None: ...")
         source = "from api import send\nsend(1)"
@@ -133,10 +200,196 @@ def area(c: Circle) -> float: ...
                 self.write("interfaces/shapes.pyi", declaration)
                 self.check("from shapes import Point\nPoint()", unsupported=True)
 
+    def test_final_stub_and_property(self):
+        self.write("interfaces/records.pyi", """from typing import final
+@final
+class Seal:
+    @property
+    def value(self) -> str: ...
+""")
+        self.write("src/api.py", "from records import Seal as S\n")
+        self.check('from api import S\ns = S()\nok: str = s.value')
+        self.check("""from api import S
+class Bad(S): pass
+s = S()
+s.value = 42
+reveal_type(s.value)
+bad: int = s.value
+""", 'main.py:2:1: error: Cannot inherit from final class "Seal"  [misc]\n'
+     'main.py:4:1: error: Property "value" defined in "Seal" is read-only  [misc]\n'
+     'main.py:4:11: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+     'main.py:5:13: note: Revealed type is "str"\n'
+     'main.py:6:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+
+    def test_inherited_property_interface_edit(self):
+        caller = """from readings import Sample
+class Child(Sample): pass
+def count(x: Child) -> int:
+    return x.size
+"""
+        for typ in ("int", "str", "int"):
+            self.write("interfaces/readings.pyi", f"""import sys
+class Sample:
+    if sys.version_info >= (3, 12):
+        @property
+        def size(self, /) -> {typ}: ...
+""")
+            self.check(caller, "" if typ == "int" else
+                       'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_class_variables_across_interfaces(self):
+        self.write("interfaces/limits.pyi", """from typing import (ClassVar as Shared, Literal, overload,)
+class Config:
+    limit: Shared[int]
+""")
+        self.write("interfaces/api.pyi", "from limits import Config as Config")
+        self.check("""from api import Config as C
+class Child(C): pass
+reveal_type(C.limit)
+def f(v: Child) -> str:
+    v.limit = "hi"
+    return v.limit
+""", 'main.py:3:13: note: Revealed type is "int"\n'
+     'main.py:5:5: error: Cannot assign to class variable "limit" via instance  [misc]\n'
+     'main.py:5:15: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+     'main.py:6:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n')
+        caller = "from palette import Theme\ndef color() -> str:\n    return Theme.default"
+        for typ in ("str", "int", "str"):
+            self.write("interfaces/palette.pyi", f"""from typing import ClassVar
+class Theme:
+    default: ClassVar[{typ}]
+""")
+            self.check(caller, 'main.py:3:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
+                       if typ == "int" else "")
+
+    def test_stub_typing_binding_failures_are_atomic(self):
+        prefix = "from typing import ClassVar, TypeVar, overload, Literal\n"
+        field = "class Row:\n    count: ClassVar[int]\n"
+        self.write("interfaces/other.pyi", "ClassVar: int")
+        self.write("interfaces/ClassVar/__init__.pyi", "")
+        self.write("interfaces/ClassVar/helpers.pyi", "")
+        caller = "bad: str = 1\nfrom data import Row"
+        for source in (
+            field, prefix + "from typing import Missing\n" + field,
+            prefix + "class ClassVar: ...\n" + field,
+            prefix + "ClassVar: int\n" + field,
+            prefix + "from other import ClassVar\n" + field,
+            prefix + "import ClassVar.helpers\n" + field,
+            prefix + "class Row:\n    ClassVar: str\n    count: ClassVar[int]",
+            prefix + field.replace("int", "Unknown"),
+            prefix + field.replace("int", "Literal"),
+            prefix + field.replace("int", "int, str"),
+            prefix + field + "def unused(x: ClassVar[str]) -> None: ...",
+            prefix + field + "def unused() -> Literal[1]: ...",
+            prefix + field + "def unused() -> TypeVar: ...",
+            prefix + field + '@overload\ndef unused() -> str: ...',
+            prefix + field + 'T = TypeVar("T")',
+        ):
+            with self.subTest(source=source):
+                self.write("interfaces/data.pyi", source)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/data.pyi", prefix + field)
+        self.check("from data import Row, ClassVar", unsupported=True, oracle_code="attr-defined")
+        self.check("from data import Row\nRow.count = 1", unsupported=True, oracle_clean=True)
+        for path in ("src/typing.py", "interfaces/typing.pyi", "site/typing/__init__.pyi"):
+            self.write(path, "class ClassVar: ...")
+            self.check(caller, unsupported=True)
+            (self.cwd / path).unlink()
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_typeshed_typing_import_probes(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        for module in ("decimal", "datetime", "collections/__init__", "types"):
+            lines = (stdlib / f"{module}.pyi").read_text().splitlines()
+            imports = next(line for line in lines if line.startswith("from typing import "))
+            with self.subTest(module=module):
+                self.write("interfaces/probe.pyi", imports + "\nclass Counter:\n    size: ClassVar[int]")
+                self.check("from probe import Counter\nx: str = Counter.size",
+                           'main.py:2:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n')
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_invalid_typing_declarations(self):
+        # Ask mypy about the stub itself; it may silence dependency errors.
+        for declaration, code in (
+            ("from typing import NotThere", "attr-defined"),
+            ("class Data:\n    x: ClassVar[Missing]", "name-defined"),
+            ("def invalid(v: ClassVar[int]) -> None: ...", "misc"),
+        ):
+            with self.subTest(declaration=declaration):
+                self.write("interfaces/data.pyi", "from typing import ClassVar\n" + declaration)
+                self.check("bad: str = 1\nimport data", unsupported=True)
+                ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS,
+                                      "--no-incremental", "interfaces/data.pyi"],
+                                     cwd=self.cwd, capture_output=True, text=True, timeout=30)
+                self.assertEqual((ref.returncode, ref.stderr), (1, ""))
+                self.assertIn(f"[{code}]", ref.stdout)
+
+    def test_unmodeled_decorators_are_atomic(self):
+        getter = "    @property\n    def size(self) -> int: ...\n"
+        stub = "class Sample:\n" + getter
+        sealed = "from typing import final\n@final\nclass Sample: ...\n"
+        self.write("interfaces/other.pyi", "property: int\nfinal: int\n")
+        for package in ("property", "final"):
+            self.write(f"interfaces/{package}/__init__.pyi", "")
+            self.write(f"interfaces/{package}/helpers.pyi", "")
+        caller = "bad: str = 1\nimport readings"
+        for source in (
+            "property: int\n" + stub, "class property: ...\n" + stub,
+            "from other import property\n" + stub,
+            "import property.helpers\n" + stub, "import final.helpers\n" + sealed,
+            "class Sample:\n    property: int\n" + getter,
+            stub + getter, stub + "    @property\n",
+            stub.replace("self", "self, x: int"), stub.replace("int", "Missing"),
+            stub.replace("@property", "@unknown"), stub.replace("@property", "@property()"),
+            stub.replace("@property", "@property\n    @abstractmethod"),
+            stub + "    @size.setter\n    def size(self, v: int) -> None: ...",
+            stub + "    @overload\n    def f(self) -> int: ...",
+            "from other import final\n@final\nclass Sample: ...",
+            "final: int\n" + sealed, "from other import final\n" + sealed,
+            sealed.replace("@final", "@final\n@type_check_only"),
+            sealed.replace("class Sample: ...", "def f() -> int: ..."),
+        ):
+            with self.subTest(source=source):
+                self.write("interfaces/readings.pyi", source)
+                self.check(caller, unsupported=True)
+        for module, source in (("typing", sealed), ("builtins", stub)):
+            self.write(f"interfaces/{module}.pyi", "class Replacement: ...")
+            self.write("interfaces/readings.pyi", source)
+            self.check(caller, unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_typeshed_getter_probes(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        for module, owner, member, typ in (("datetime", "date", "year", "int"),
+                                           ("_bz2", "BZ2Decompressor", "eof", "bool")):
+            lines = (stdlib / f"{module}.pyi").read_text().splitlines()
+            start = lines.index(f"class {owner}:")
+            end = lines.index(f"    def {member}(self) -> {typ}: ...", start)
+            self.assertEqual(lines[end - 1], "    @property")
+            self.write("interfaces/probe.pyi", "\n".join([lines[start], *lines[end - 1:end + 1]]))
+            self.check(f"from probe import {owner}\nx = {owner}()\ny: str = x.{member}",
+                       f'main.py:3:10: error: Incompatible types in assignment (expression has type "{typ}", variable has type "str")  [assignment]\n')
+
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed(self):
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        # Isolate the actual guards from the rest of each unsupported interface.
+        def first_guard(module):
+            blocks = (stdlib / f"{module}.pyi").read_text().split("\n\n")
+            return next(block for block in blocks if block.startswith("if sys.version_info"))
+
+        # The 3.14-only import must not require _decimal on 3.12.
+        self.write("interfaces/probe.pyi", f"import sys\n{first_guard('decimal')}\nvalue: int\n")
+        self.check("from probe import value\nreveal_type(value)",
+                   'main.py:2:13: note: Revealed type is "int"\n')
+        # The 3.11+ __all__ makes an otherwise private stub import public.
+        self.write("interfaces/constants.pyi", "UTC: str\n")
+        self.write("interfaces/probe.pyi", "import sys\nfrom constants import UTC\n" + first_guard("datetime"))
+        self.check("from probe import UTC\nreveal_type(UTC)",
+                   'main.py:2:13: note: Revealed type is "str"\n')
         self.args.extend(["--dependency-root", stdlib])
         self.write("src/api.py", """from ensurepip import version
 from this import d
@@ -149,11 +402,14 @@ def entries() -> dict[str, str]:
         self.check("from api import installed, entries\nreveal_type(entries())\nx: int = installed()",
                    'main.py:2:13: note: Revealed type is "dict[str, str]"\n'
                    'main.py:3:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
-        for source in ("from datetime import date, datetime, time", "from decimal import Decimal",
+        for source in ("from collections.abc import Mapping", "from types import MappingProxyType",
+                       "from datetime import date, datetime, time", "from decimal import Decimal",
                        "from datetime import time, timezone", "from datetime import date\ndate()",
                        "from decimal import Decimal\nDecimal()", "from datetime import nonexistent"):
             with self.subTest(source=source):
-                self.check(source, unsupported=True)
+                error = {"from datetime import nonexistent": "attr-defined",
+                         "from datetime import date\ndate()": "call-arg"}.get(source)
+                self.check(source, unsupported=True, oracle_code=error, oracle_clean=not error)
 
 
 if __name__ == "__main__":

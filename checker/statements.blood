@@ -30,11 +30,41 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
     }
 }
 
+priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
+    require(l.annotation.is_empty() && l.accept("="))?
+    let owner = receiver.clone()
+    while !c.module.attributes.contains("$owner@$member") {
+        owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
+    }
+    let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+    if c.module.class_vars.contains("$owner@$member") {
+        c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
+    } else {
+        require(c.module.properties.contains("$owner@$member"))?
+        let display = c.diagnostics.display(owner)
+        c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
+    }
+    let v = expression(mut l, mut c, 0, expected)?
+    require(!v.void_call)?
+    if !c.module.subtype(v.typ, expected) {
+        let got = c.diagnostics.contrast(v.typ, expected)
+        let want = c.diagnostics.contrast(expected, v.typ)
+        c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+    }
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bool) fails { Unsupported } {
     let parens = l.accept("(")
     let first = l.name()?
     let name = l.qualified(first)?
     if parens { require(l.accept(")"))? }
+    if name.contains(".") && c.vars.contains("${c.scope}:$first") {
+        let parts = name.split(".")
+        require(!parens && parts.len() == 2)?
+        let receiver = c.vars.get("${c.scope}:$first") ?? { fail Unsupported {} }
+        restricted_write(mut l, mut c, receiver.current, parts[1])?
+        return
+    }
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
     require(!typing_binding(c.module, name))?
     let key = "${c.scope}:$name"
@@ -314,6 +344,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    if c.module.uses_property {
+        require_builtin(c, "property")?
+        require(!c.module.bases.contains("property") && !c.module.functions.contains("property"))?
+    }
     // Signatures refer to module builtins, not the parameters in the body.
     for scope in scopes {
         if scope.contains(":") { continue }
@@ -352,6 +386,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let frame = iterations.pop() ?? { fail Unsupported {} }
             c.vars.insert(frame.key, frame.after)
         }
+        if l.peek() == "class" {
+            let base = c.module.bases.get(l.tokens[1].value) ?? { fail Unsupported {} }
+            if c.module.final_classes.contains(base) {
+                require(!c.module.stub)?
+                let name = c.diagnostics.display(base)
+                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot inherit from final class \"$name\"", "misc")
+            }
+            continue
+        }
         if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
             fail l.problem(Unsupported {}, "unsupported ordering suite statement")
         }
@@ -360,6 +403,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
         if !stmt.attribute.is_empty() {
+            require(!c.module.properties.contains(stmt.attribute) && !c.module.class_vars.contains(stmt.attribute))?
             require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
             if stmt.inferred {
                 for i in l.pos..l.tokens.len() {

@@ -83,6 +83,61 @@ reveal_type(g.read(1))
                      'impl.py:2:46: error: Incompatible return value type (got "str", expected "int")  [return-value]\n',
                      oracle=True)
 
+    def test_protocol_arity_and_method_bodies(self):
+        self.project({"main.py": """from typing import Protocol
+class Reader(Protocol):
+    def read(self, n: int) -> str: ...
+class Impl:
+    def read(self, n: int) -> str: return n
+    def other(self, *xs: int, **kw: str) -> int: return kw["x"]
+class MissingArg:
+    def read(self) -> str: return ""
+class ExtraArg:
+    def read(self, n: int, m: int) -> str: return ""
+i = Impl()
+i.read()
+i.read(1, 2)
+i.other(1, "bad", x=2)
+a: Reader = MissingArg()
+b: Reader = ExtraArg()
+def use(x: Reader) -> None:
+    x.read()
+    x.read(1, 2)
+"""}, """main.py:5:43: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:6:57: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:1: error: Missing positional argument "n" in call to "read" of "Impl"  [call-arg]
+main.py:13:1: error: Too many arguments for "read" of "Impl"  [call-arg]
+main.py:14:12: error: Argument 2 to "other" of "Impl" has incompatible type "str"; expected "int"  [arg-type]
+main.py:14:21: error: Argument "x" to "other" of "Impl" has incompatible type "int"; expected "str"  [arg-type]
+main.py:15:13: error: Incompatible types in assignment (expression has type "MissingArg", variable has type "Reader")  [assignment]
+main.py:15:13: note: Following member(s) of "MissingArg" have conflicts:
+main.py:15:13: note:     Expected:
+main.py:15:13: note:         def read(self, n: int) -> str
+main.py:15:13: note:     Got:
+main.py:15:13: note:         def read(self) -> str
+main.py:16:13: error: Incompatible types in assignment (expression has type "ExtraArg", variable has type "Reader")  [assignment]
+main.py:16:13: note: Following member(s) of "ExtraArg" have conflicts:
+main.py:16:13: note:     Expected:
+main.py:16:13: note:         def read(self, n: int) -> str
+main.py:16:13: note:     Got:
+main.py:16:13: note:         def read(self, n: int, m: int) -> str
+main.py:18:5: error: Missing positional argument "n" in call to "read" of "Reader"  [call-arg]
+main.py:19:5: error: Too many arguments for "read" of "Reader"  [call-arg]
+""", oracle=True)
+
+    def test_variadic_protocol_members_are_atomic(self):
+        for want, got in (("*xs", "x"), ("x", "*xs"), ("**kw", "x"), ("x", "**kw")):
+            with self.subTest(want=want, got=got):
+                self.project({"contract.py": f"""from typing import Protocol
+class P(Protocol):
+    def read(self, {want}: int) -> int: ...
+""", "main.py": f"""from contract import P
+class Impl:
+    def read(self, {got}: int) -> int: return 1
+bad: str = 1
+p: P = Impl()
+"""}, unsupported=True)
+
     def test_protocol_reexport(self):
         self.project({
             "contract.py": """from typing import Protocol as Shape

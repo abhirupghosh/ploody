@@ -678,7 +678,7 @@ priv fn validate_protocols(m: Module) fails { Unsupported } {
                     require(concrete_member_type(m, field))?
                 }
                 if m.functions.lookup(key) is .Some(sig) {
-                    require(method && !sig.class_method && sig.variants.is_empty() && !sig.returns_self)?
+                    require(method && !sig.class_method && !sig.variadic() && sig.variants.is_empty() && !sig.returns_self)?
                     require(concrete_member_type(m, sig.result))?
                     for i in 1..sig.params.len() {
                         let p = sig.params[i].clone()

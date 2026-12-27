@@ -136,7 +136,7 @@ This is not runtime duck typing. Protocol construction, explicit subclasses,
 runtime guards and `@runtime_checkable` are unsupported, as are supplied
 typing interfaces for Protocol. Use inline ellipsis method bodies and
 concrete non-protocol types. Generic or recursive requirements, defaults,
-keyword-only parameters, overloaded methods and mixed field/method shapes
+variadic or keyword-only parameters, overloaded methods and mixed field/method shapes
 on matching names can cause the entire check to decline, even for an
 otherwise unrelated class in the linked modules.
 

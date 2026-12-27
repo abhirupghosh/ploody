@@ -56,6 +56,24 @@ fn container_args(t: str) -> Vec<str> {
     [t[start..end].clone()]
 }
 
+// Split only at field boundaries: narrowed values can themselves be generic.
+fn tuple_fields(t: str) -> Vec<str> {
+    let fields = Vec.new<str>()
+    let depth: u64 = 0
+    let start: u64 = 6
+    for i in start..t.len() - 1 {
+        let ch = t.byte(i)
+        if ch == 91 { depth = depth + 1 }
+        else if ch == 93 { depth = depth - 1 }
+        else if ch == 44 && depth == 0 {
+            fields.push(t[start..i].clone())
+            start = i + 2
+        }
+    }
+    fields.push(t[start..t.len() - 1].clone())
+    fields
+}
+
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
@@ -73,6 +91,15 @@ fn Module.known(m: Module, t: str) -> bool {
 priv fn invariant_match(a: str, b: str) -> bool {
     if a == b || a == "Any" || b == "Any" { return true }
     if !a.contains("Any") && !b.contains("Any") { return false }
+    if a.starts_with("tuple[") && b.starts_with("tuple[") {
+        let left = tuple_fields(a)
+        let right = tuple_fields(b)
+        if left.len() != right.len() { return false }
+        for i in 0..left.len() {
+            if !invariant_match(left[i], right[i]) { return false }
+        }
+        return true
+    }
     if !container_type(a) || !container_type(b) || a[0..4] != b[0..4] { return false }
     let left = container_args(a)
     let right = container_args(b)
@@ -83,6 +110,16 @@ priv fn invariant_match(a: str, b: str) -> bool {
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    if expected.starts_with("tuple[") {
+        if !actual.starts_with("tuple[") { return false }
+        let got = tuple_fields(actual)
+        let want = tuple_fields(expected)
+        if got.len() != want.len() { return false }
+        for i in 0..got.len() {
+            if got[i] != "Any" && want[i] != "Any" && !m.subtype(got[i], want[i]) { return false }
+        }
+        return true
+    }
     if generator_type(expected) {
         return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected))
     }

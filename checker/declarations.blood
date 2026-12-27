@@ -446,11 +446,23 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             }
             if context.iteration {
-                let arm = !context.ordered && (head == "if" || head == "else")
+                let arm = !context.ordered && (head == "if" || head == "elif" || head == "else")
                 require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
             } else if context.ordered && (head != "for" || context.handler) {
                 require(head == "pass" || identifier(head))?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
+                continue
+            }
+            if head == "elif" {
+                require(context.iteration && allows_else && !then_terminated && l.annotation.is_empty())?
+                require(l.tokens.len() > 2 && l.tokens[l.tokens.len() - 1].value == ":")?
+                let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(0, l.tokens.len() - 1) }
+                body.push(Statement { line: guard, scope: context.scope.clone(), conditional: true, guard: true, ordered: true })
+                let child = context.clone()
+                child.ordered = true
+                child.allows_else = true
+                stack.push(move child)
+                pending = true
                 continue
             }
             if head == "else" {

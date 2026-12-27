@@ -44,11 +44,11 @@ fn Context.revealed(c: Context, v: Value) -> str {
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
     }
-    if container_type(t) || generator_type(t) {
+    if container_type(t) || generator_type(t) || t.starts_with("tuple[") {
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
-        for name in ["list", "dict", "int", "str", "bool", "float", "object", "bytes"] {
+        for name in ["list", "dict", "tuple", "int", "str", "bool", "float", "object", "bytes"] {
             t = t.replace(name, "builtins.$name")
         }
         return t
@@ -446,7 +446,32 @@ priv fn generator_clause(l: Line) -> GeneratorClause {
     GeneratorClause { index: clause }
 }
 
-priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str) -> Value fails { Unsupported } {
+fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> str fails { Unsupported } {
+    if !l.accept("(") {
+        let v = expression(mut l, mut c, depth, expected)?
+        require(!v.void_call)?
+        if c.module.is_dynamic(v.typ) { return "Any" }
+        require(!v.typ.contains(":") && !v.typ.contains(" | "))?
+        return v.typ.clone()
+    }
+    let fields = Vec.new<str>()
+    loop {
+        let v = expression(mut l, mut c, depth)?
+        require(!v.void_call)?
+        if c.module.is_dynamic(v.typ) { fields.push("Any") }
+        else {
+            require(v.typ == "Mapping[Any, Any]" || " bool int float str None object ".contains(" ${v.typ} "))?
+            fields.push(v.typ.clone())
+        }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+    }
+    require(fields.len() >= 2)?
+    let record = std.text.join(fields, ", ")
+    "tuple[$record]"
+}
+
+priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str, extension: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let start = l.pos
     l.pos = clause.index + 1
@@ -461,16 +486,33 @@ priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: Gene
     c.vars.insert(key.clone(), Binding { declared: item.clone(), current: item.clone() })
     l.pos = start
     if clause.wrapped { l.pos = start + 1 }
-    let body = expression(mut l, mut c, depth + 1, "", true)?
+    let body = if extension {
+        let row = l.tokens[l.pos].row
+        let col = l.column()?
+        let typ = list_element(mut l, mut c, expected, depth + 1)?
+        Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
+    } else { expression(mut l, mut c, depth + 1, "", true)? }
     let _ = c.vars.remove(key)
     if outer is .Some(saved) { c.vars.insert(key, saved) }
     require(l.pos == clause.index && !body.void_call)?
+    l.pos = end
+    if clause.wrapped { l.pos = end + 1 }
+    body
+}
+
+fn extension_item(mut l: Line, mut c: Context, expected: str) -> str fails { Unsupported } {
+    let clause = generator_clause(l)
+    require(clause.index < l.tokens.len())?
+    let body = scoped_item(mut l, mut c, 0, clause, expected, true)?
+    body.typ.clone()
+}
+
+priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str) -> Value fails { Unsupported } {
+    let body = scoped_item(mut l, mut c, depth, clause, expected, false)?
     if !c.module.subtype(body.typ, expected) {
         let got = c.diagnostics.display(body.typ)
         c.diagnostics.range_error(body.row, body.col, body.end_row, "Generator has incompatible item type \"$got\"; expected \"$expected\"", "misc")
     }
-    l.pos = end
-    if clause.wrapped { l.pos = end + 1 }
     Value { typ: "Generator[$expected, None, None]", row: body.row, col: body.col, end_row: l.tokens[l.pos - 1].row }
 }
 
@@ -706,6 +748,17 @@ fn instance_guard(mut l: Line, c: Context) -> InstanceTest fails { Unsupported }
     require(l.accept(","))?
     let target = l.name()?
     require(l.accept(")"))?
+    if target == "Mapping" {
+        require(!negate && (c.module.aliases.get(target) ?? "") == "@Mapping")?
+        require_builtin(c, "isinstance")?
+        require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance"))?
+        let key = "${c.scope}:$name"
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        require(c.module.is_dynamic(binding.current) && !binding.discard && !binding.optional)?
+        return InstanceTest {
+            key, entry: binding.current.clone(), yes: "Mapping[Any, Any]", no: binding.current.clone()
+        }
+    }
     require(" bool int float str bytes ".contains(" $target "))?
     require(!c.module.bases.contains("isinstance"))?
     for builtin in ["isinstance", target.clone()] {
@@ -1036,6 +1089,17 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 require(index.typ == "int" && l.accept("]"))?
                 typ = "str"
             }
+        } else if name == "all" && target == name && !c.module.functions.contains(name) &&
+            !c.module.bases.contains(name) && !c.module.aliases.contains(name) && l.accept("(") {
+            check_builtin(c, name)?
+            require(!c.module.excluded.contains(name))?
+            let clause = generator_clause(l)
+            require(clause.index < l.tokens.len())?
+            // all accepts any item type, but the body still needs checking.
+            let _ = generator_argument(mut l, mut c, depth + 1, clause, "object")?
+            if clause.wrapped { let _ = l.accept(",") }
+            require(l.accept(")"))?
+            typ = "bool"
         } else if l.accept("(") {
             require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
@@ -1080,7 +1144,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             void_call = typ == "None"
         } else {
             typ = c.variable(atom, name, target, row, col, revealing)?
-            if typ == "<error>" || l.peek() != "(" { return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name } }
+            if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") { return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name } }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
     if typ == "dict[Any, Any]" && l.accept("[") {

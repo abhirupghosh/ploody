@@ -19,7 +19,7 @@ API = {
         "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan_annotation"
     ),
     "model": (
-        "Binding Context Module Param Signature container_args container_type generator_item generator_type "
+        "Binding Context Module Param Signature tuple_fields container_args container_type generator_item generator_type "
         "new_module Module.is_dynamic "
         "Module.known Module.resolve_name Module.subtype"
     ),
@@ -29,7 +29,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "Context.type_error expression iteration_item InstanceTest instance_guard refine require_builtin",
+    "expressions": "Context.type_error expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

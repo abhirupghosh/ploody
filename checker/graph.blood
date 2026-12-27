@@ -52,6 +52,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
 
 // Header identities only. Nothing here proves a type, body or decorator.
 struct InterfaceIndex {
+    platform_dependent: bool = false,
     selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
     path: str, source: str, edges: Vec<Import> = [],
     classes: Set<str> = Set.new<str>(), functions: Set<str> = Set.new<str>(),
@@ -150,6 +151,9 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
             let _ = idx.guards.insert(l.row)
             let head = l.take()?
             if head == "if" { matched = false } else { require(chain)? }
+            for token in l.tokens {
+                if token.value == "platform" { idx.platform_dependent = true }
+            }
             chain = head != "else"
             let selected = !chain || interface_condition(mut l, target)?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?

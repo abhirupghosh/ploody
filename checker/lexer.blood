@@ -529,7 +529,7 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
         require(l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == ".")?
         // Keep the qualified head intact for late resolution, like a re-export.
         let member = l.tokens[l.pos + 2].value
-        if " AbstractSet Container AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict ".contains(" $member ") { return name }
+        if " AbstractSet Container AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set LiteralString Text Type DefaultDict OrderedDict ".contains(" $member ") { return name }
         l.pos = l.pos + 2
         binding = "@typing.${l.peek()}"
     }

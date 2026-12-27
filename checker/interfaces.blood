@@ -1135,6 +1135,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    platform_dependent: bool = false, cyclic_forward: bool = false,
     decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
     source: str = "", selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
@@ -1459,7 +1460,7 @@ priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { U
     if " object int str bool bytes float complex ".contains(" $name ") { return }
     if name != "list" && name != "dict" && name != "tuple" {
         require(imported.contains(name))?
-        if name == "Any" { return }
+        if name == "Any" || name == "LiteralString" { return }
     }
     require(l.accept("["))?
     provider_type(mut l, imported, depth + 1)?
@@ -1470,7 +1471,7 @@ priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { U
     require(l.accept("]"))?
 }
 
-priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupported } {
+priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -1478,10 +1479,22 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
     let facts = Set.new<u64>()
     let version = false
     let has_platform = false
+    let provider = units.get("typing") ?? { fail Unsupported {} }
+    let product = false
+    for row in provider.products.keys_view() {
+        if (provider.products.get(row) ?? "") == "LiteralString" { product = true }
+    }
+    let literal_import = false
+    let literal_platform = false
     for l in lines {
         if l.indent != 0 || !unit.selected.contains(l.row) { continue }
+        if unit.imports.lookup(l.row) is .Some(bindings) {
+            if bindings.contains("typing:LiteralString") { literal_import = true }
+            continue
+        }
         if l.peek() == "platform" {
-            if has_platform || !matches_line(l, "platform : str") {
+            literal_platform = literal_import && matches_line(l, "platform : LiteralString")
+            if has_platform || (!literal_platform && !matches_line(l, "platform : str")) {
                 fail Unsupported { reason: "unsupported sys.platform declaration at row ${l.row}" }
             }
             has_platform = true
@@ -1494,6 +1507,7 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
         let _ = facts.insert(l.row)
     }
     require(version)?
+    if literal_platform { require(product && !provider.platform_dependent)? }
     let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
@@ -1506,7 +1520,8 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
                 if identity == "module:sys" { continue }
                 require(identity.starts_with("typing:"))?
                 let name = identity.split(":")[1].clone()
-                require(" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") && imported.insert(name))?
+                require((" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") ||
+                    (name == "LiteralString" && product && !unit.cyclic_forward)) && imported.insert(name))?
             }
             continue
         }
@@ -1524,7 +1539,7 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
     let proved = Target { equality_only: true }
     if units.lookup("sys") is .Some(system) {
-        try { proved = guard_target(system, target)? } catch {
+        try { proved = guard_target(system, target, units)? } catch {
             e => fail e.context("unsupported sys declaration contract")
         }
     }
@@ -1546,6 +1561,9 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         let _ = forms.insert("module:$id")
         let unit = units.get(id) ?? { fail Unsupported {} }
         unit.verify(id, providers, proved)?
+        if !providers.contains(id) && id != "sys" && unit.exports.contains("LiteralString") {
+            let _ = forms.insert("$id:LiteralString")
+        }
     }
     if units.contains("collections.abc") { let _ = forms.insert("collections.abc:Mapping") }
     let provider = units.get("typing") ?? { fail Unsupported {} }

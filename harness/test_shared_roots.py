@@ -1,6 +1,7 @@
 """A reduced, self-contained Python 3.12 library, not a full typeshed run."""
 from importlib.metadata import version
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -259,6 +260,135 @@ Annotated: _SpecialForm
             imports = ", ".join(f"{n} as Form{i}" if rename else n for i, n in enumerate(names))
             self.write("main.py", f"from typing import {imports}\n")
             self.check(platform="linux")
+
+    def test_literal_string_clients(self):
+        self.special_library()
+        self.write(self.lib / "typing_extensions.pyi", "from typing import LiteralString as LiteralString\n")
+        for module in ("typing", "typing_extensions"):
+            with self.subTest(module=module):
+                self.write("main.py", f'''from {module} import LiteralString as Label
+def echo(value: Label) -> Label:
+    return value
+def copy(text: str) -> Label:
+    return echo(text)
+s: Label = "x"
+a: str = echo(s)
+bad: Label = 1
+wrong: int = echo("x")
+echo(1)
+reveal_type(s)
+''')
+                self.check('main.py:8:14: error: Incompatible types in assignment (expression has type "int", '
+                           'variable has type "str")  [assignment]\n'
+                           'main.py:9:14: error: Incompatible types in assignment (expression has type "str", '
+                           'variable has type "int")  [assignment]\n'
+                           'main.py:10:6: error: Argument 1 to "echo" has incompatible type "int"; expected "str"  [arg-type]\n'
+                           'main.py:11:13: note: Revealed type is "str"\n', platform="linux")
+
+    def test_literal_string_identity(self):
+        source = self.special_library()
+        self.write("main.py", '''import typing as t
+from typing import LiteralString as Word
+x: t.LiteralString = "ok"
+def to_text(text: Word) -> t.LiteralString:
+    return text
+''')
+        self.check(platform="linux")
+        for expr in ('x: Word[int] = 1', 'x = Word()', 'Word = 1'):
+            self.write("main.py", f"from typing import LiteralString as Word\n{expr}\n")
+            self.check(None, platform="linux")
+        self.write("main.py", 'from typing import LiteralString\nx: LiteralString = "ok"\n')
+        for replacement in ("LiteralString = 0", "LiteralString: _Final", ""):
+            self.write(self.lib / "typing.pyi", source.replace("LiteralString: _SpecialForm", replacement))
+            self.check(None, platform="linux")
+        self.write(self.lib / "typing.pyi", source)
+        self.write("main.py", 'class LiteralString: pass\nx: LiteralString = "ok"\n')
+        self.check('main.py:2:20: error: Incompatible types in assignment (expression has type "str", '
+                   'variable has type "LiteralString")  [assignment]\n', platform="linux")
+
+    @staticmethod
+    def literal_system(module):
+        return f'''import sys
+from {module} import LiteralString
+version_info: tuple[int, int]
+platform: LiteralString
+labels: list[LiteralString]
+if sys.platform == "linux":
+    tag: LiteralString
+else:
+    tag: Invalid
+'''
+
+    def test_literal_string_bootstrap(self):
+        source = self.special_library()
+        system = self.literal_system("typing_extensions")
+        relay = "from typing import LiteralString as LiteralString\n"
+        client = 'from typing_extensions import LiteralString as Label\ns: Label = "ok"\n'
+        self.write(self.lib / "typing_extensions.pyi", relay)
+        self.write(self.lib / "sys.pyi", system)
+        self.write("main.py", client)
+        native = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                               "--platform", "linux", "main.py", "other.py")
+        self.assertEqual(native, (3, "", "UNSUPPORTED\n"))
+        self.check(None, platform="linux")
+        if os.getenv("VERIFY_MYPY") == "1":
+            oracle = self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--custom-typeshed-dir", "reduced",
+                                   "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
+                                   "main.py", "other.py")
+            self.assertEqual(oracle, (1, 'reduced/stdlib/sys.pyi:2:1: error: Module "typing_extensions" '
+                                      'has no attribute "LiteralString"  [attr-defined]\n', ""))
+
+        # A different spelling does not prove availability across a cycle.
+        self.write(self.lib / "relay.pyi", relay)
+        self.write(self.lib / "sys.pyi", system.replace("typing_extensions", "relay"))
+        self.write("main.py", client.replace("typing_extensions", "relay"))
+        self.check(None, platform="linux")
+
+        # Remove the return edge by supplying the selected declarations directly.
+        source = source.replace("import sys\n", "").replace("else:\n    Never: Invalid\n", "")
+        source = re.sub(r"(?m)^( *)if sys.version_info.*:\n((?:\1    [^\n]*\n)+)",
+                        lambda match: re.sub(r"(?m)^    ", "", match[2]), source)
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "sys.pyi", system)
+        self.write("main.py", client)
+        self.check(platform="linux")
+        for invalid in ("import sys\n" + relay, relay.replace(" as LiteralString", ""),
+                        relay + "from missing import Extra as Extra\n",
+                        'import sys\nif sys.platform == "win32":\n    from absent import Future\nelse:\n    ' + relay):
+            self.write(self.lib / "typing_extensions.pyi", invalid)
+            self.check(None, platform="linux")
+
+    def test_literal_string_target(self):
+        source = self.special_library()
+        system = self.literal_system("typing")
+        self.write("main.py", '''from typing import LiteralString as Label
+s: Label = "ok"
+''')
+        self.write(self.lib / "sys.pyi", system)
+        self.check(platform="linux")
+        self.check(None)
+        self.check(None, platform="win32")
+        for file, original, mutations in (
+            ("sys.pyi", system, (
+                system.replace("from typing import LiteralString", ""),
+                system.replace("platform: LiteralString", 'if sys.platform == "linux":\n    platform: LiteralString'),
+                system.replace("from typing", 'if sys.platform == "linux":\n    from typing'),
+                system.replace("labels: list[LiteralString]", "labels: LiteralString[str]"),
+            )),
+            ("typing.pyi", source, (
+                source.replace("LiteralString: _SpecialForm", "LiteralString: _Final"),
+                source.replace("LiteralString: _SpecialForm", "LiteralString = 0"),
+                source.replace("LiteralString: _SpecialForm", ""),
+                source.replace("if sys.version_info >= (3, 11):", 'if sys.platform == "linux":'),
+            )),
+            ("builtins.pyi", LIBRARY["builtins.pyi"], (LIBRARY["builtins.pyi"].replace("class str: ...", ""),)),
+        ):
+            for changed in mutations:
+                with self.subTest(file=file, changed=changed):
+                    self.write(self.lib / file, changed)
+                    self.check(None, platform="linux")
+            self.write(self.lib / file, original)
+        self.check(reverse=True, platform="linux")
 
     def test_special_identity(self):
         self.special_library()

@@ -214,6 +214,7 @@ def unrelated() -> Unknown: ...
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:cast", "typing:cast"),
+                             ("typing_extensions:LiteralString", "typing:LiteralString"),
                              ("typing_extensions:no_type_check", "typing:no_type_check"),
                              ("typing_extensions:overload", "typing:overload"),
                              ("typing:override", "typing:override"),
@@ -223,16 +224,16 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:65:29: unsupported typing import", err)
-            self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
+            self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
-        # Isolate the second fact on a disposable copy, not the unchanged run.
+        # An unbound annotation cannot establish a platform fact.
         system = changed / "sys/__init__.pyi"
         original = system.read_text()
-        system.write_text(original.replace("platform: LiteralString", "platform: str"))
+        system.write_text(original.replace("platform: LiteralString", "platform: Unknown"))
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
         self.assertEqual((code, out), (3, ""))
-        self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
+        self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
         system.write_text(original)
 
         def private(root, visibility="hidden"):

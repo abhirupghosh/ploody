@@ -484,10 +484,6 @@ struct StubContract {
 
 priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupported } {
     if l.accept("import") {
-        if m.shared && m.module_name == "typing" {
-            require(l.accept("sys") && m.symbols.insert("sys"))?
-            return
-        }
         require(m.module_name == "builtins" && l.accept("_typeshed") && m.symbols.insert("_typeshed"))?
         return
     }
@@ -1072,16 +1068,77 @@ fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fa
     candidates.classes
 }
 
-priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false, cast: CastContract = CastContract {}) -> Set<str> fails { Unsupported } {
+// Project supplies graph-selected headers and canonical import slots.
+// Keep original rows (not regenerated source) for ignores and local proofs.
+struct RootUnit {
+    source: str = "", selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
+    imports: Map<u64, Vec<str>> = Map.new<u64, Vec<str>>(), exports: Set<str> = Set.new<str>()
+}
+
+priv fn RootUnit.declarations(unit: RootUnit, target: Target, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
+    let lines = logical_lines(unit.source, mut d)?
+    require(!d.has_errors && lines.len() <= 4096)?
+    let result = Vec.new<Line>()
+    let body = false
+    let decorator = false
+    let indent: u64 = 0
+    let count: u64 = 0
+    for l in move lines {
+        if unit.guards.contains(l.row) {
+            require(!decorator && !d.ignores.contains(l.row))?
+            body = false
+            let head = l.take()?
+            if head != "else" { let _ = target_condition(mut l, target)? }
+            require(l.accept(":") && l.peek().is_empty())?
+            continue
+        }
+        if unit.selected.contains(l.row) {
+            count = count + 1
+            if decorator { require(indent == l.indent)? }
+            indent = l.indent
+            decorator = l.peek() == "@"
+            body = true
+        } else if !body || l.indent <= indent {
+            body = false
+            let _ = d.ignores.remove(l.row)
+            continue
+        }
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        l.indent = l.indent - indent
+        result.push(move l)
+    }
+    require(!decorator && count == unit.selected.len())?
+    result
+}
+
+// Cycles may use a slot before its provider has been checked. Reserve
+// only the name; discharge the canonical dependency after all contracts.
+priv fn StubContract.shared_import(mut m: StubContract, identity: str) fails { Unsupported } {
+    require(identity == "module:sys" || identity == "abc:ABCMeta" ||
+        identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:"))?
+    require(m.symbols.insert(identity.split(":")[1].clone()))?
+}
+
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
-    if lines.len() > 256 {
-        fail Unsupported { reason: "$module_name contract exceeds 256 logical lines (${lines.len()})" }
-    }
-    require(!d.has_errors && (!generics || d.ignores.len() == 0))?
-    let m = StubContract { module_name: module_name.clone(), generics, shared }
-    let private = if shared && module_name == "typing" { private_classes(lines, Set.new<u64>()) }
+    require(lines.len() <= 256 && !d.has_errors && (!generics || d.ignores.len() == 0))?
+    let m = StubContract { module_name: module_name.clone(), generics }
+    m.validate(move lines, mut d, required, RootUnit {}, CastContract {})?
+}
+
+priv fn root_contract(units: Map<str, RootUnit>, target: Target, id: str, required: str, cast: CastContract = CastContract {}) -> Set<str> fails { Unsupported } {
+    let unit = units.get(id) ?? { fail Unsupported { reason: "missing supplied $id" } }
+    let d = new_diagnostics("", "", false)
+    let lines = unit.declarations(target, mut d)?
+    let m = StubContract { module_name: id.clone(), shared: true }
+    m.validate(move lines, mut d, required, unit, cast)?
+}
+
+priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d: Diagnostics, required: str, unit: RootUnit, cast: CastContract) -> Set<str> fails { Unsupported } {
+    let private = if m.shared && m.module_name == "typing" { private_classes(lines, Set.new<u64>()) }
         else { PrivateClasses {} }
     let indent: u64 = 0
     let decorated = false
@@ -1114,6 +1171,11 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
             m.owner = ""
             m.slots = Map.new<str, str>()
             indent = 0
+            if m.shared && (l.peek() == "from" || l.peek() == "import") {
+                let bindings = unit.imports.get(l.row) ?? { fail Unsupported {} }
+                for identity in bindings { m.shared_import(identity)? }
+                continue
+            }
             if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
             else if l.accept("class") { m.header(mut l)? }
             else if l.peek() == "def" { m.method(mut l, false, "")? }
@@ -1140,7 +1202,7 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
         require(!" object str int type bool bytes float complex list dict tuple function ellipsis BaseException ".contains(" $name "))?
         let _ = m.symbols.remove(name)
     }
-    m.symbols
+    m.symbols.clone()
 }
 
 fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str, protocols: str) fails { Unsupported } {
@@ -1276,95 +1338,40 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
     exports
 }
 
-// The package may only forward proved typing declarations. Parse both arms
-// for syntax, but only the target arm contributes names and obligations.
-priv fn collection_exports(lines: Vec<Line>, typing: Set<str>, target: Target) fails { Unsupported } {
-    let exports = Set.new<str>()
-    let system = false
-    let branch = false
-    let alternate = false
-    let matched = false
-    let selected = true
-    let indent: u64 = 0
-    for line in lines {
-        let l = line.clone()
-        if l.indent == 0 {
-            require(!branch || indent != 0)?
-            if l.peek() == "else" || l.peek() == "elif" {
-                require(branch && !alternate)?
-                alternate = l.take()? == "else"
-                let active = alternate || target_condition(mut l, target)?
-                require(l.accept(":") && l.peek().is_empty())?
-                selected = active && !matched
-                matched = matched || active
-                indent = 0
-                continue
-            }
-            branch = false
-            selected = true
-            if l.accept("import") {
-                require(!system && l.accept("sys") && l.peek().is_empty())?
-                system = true
-                continue
-            }
-            if l.accept("if") {
-                require(system)?
-                selected = target_condition(mut l, target)?
-                matched = selected
-                require(l.accept(":") && l.peek().is_empty())?
-                branch = true
-                alternate = false
-                indent = 0
-                continue
-            }
-        } else {
-            require(branch && (indent == 0 || indent == l.indent))?
-            indent = l.indent
-        }
-        require(l.accept("from"))?
-        let source = l.name()?
-        require(l.accept("import"))?
-        loop {
-            let name = l.name()?
-            require(l.accept("as") && l.name()? == name)?
-            if selected {
-                require(source == "typing" && typing.contains(name) && exports.insert(name.clone()))?
-                require(" Mapping Sequence Iterator Iterable ".contains(" $name "))?
-            }
-            if !l.accept(",") { break }
-        }
-        require(l.peek().is_empty())?
+// No ordinary declarations can hide in a forwarding peer. All paths must
+// terminate in a proved symbol, even when the import is unused.
+priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, target: Target) fails { Unsupported } {
+    let facade = !providers.contains(id)
+    if facade {
+        let d = new_diagnostics("", "", false)
+        let lines = unit.declarations(target, mut d)?
+        require(d.ignores.is_empty())?
+        for l in lines { require(l.indent == 0 && unit.imports.contains(l.row))? }
+        if id == "collections.abc" { require(unit.exports.contains("Mapping"))? }
     }
-    require((!branch || indent != 0) && exports.contains("Mapping"))?
+    for row in unit.imports.keys_view() {
+        let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
+        for identity in bindings {
+            if identity == "module:sys" { continue }
+            let parts = identity.split(":")
+            require(parts.len() == 2 && parts[0] != id && !parts[1].starts_with("_"))?
+            let symbols = providers.get(parts[0]) ?? { fail Unsupported {} }
+            require(symbols.contains(parts[1]))?
+            if facade {
+                require(unit.exports.contains(parts[1]))?
+                if id == "collections.abc" {
+                    require(parts[0] == "typing" && " Mapping Sequence Iterator Iterable ".contains(" ${parts[1]} "))?
+                }
+            }
+        }
+    }
 }
 
-priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
-    require(src.len() <= 65536)?
+priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
-    for l in lines {
-        require(l.annotation.is_empty())?
-        for token in l.tokens { require(token.annotation.is_empty())? }
-    }
-    lines
-}
-
-// The fixed import contracts below close a cycle: typing.Mapping needs
-// abc.ABCMeta, abc needs typing.Type/Any/TypeVar, and their scalar and
-// tuple annotations need builtins, which itself imports typing. Nothing
-// escapes this function until every provider and reverse edge is checked.
-fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
-    let typing = contract_module("typing", sources.get("typing") ?? "",
-        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true, cast)?
-    let _ = contract_module("abc", sources.get("abc") ?? "",
-        "Type Any TypeVar ABCMeta ABC", false, true)?
-    let _ = contract_module("_typeshed", sources.get("_typeshed") ?? "",
-        "Protocol TypeVar Iterable SupportsKeysAndGetItem", false, true)?
-    let builtins = contract_module("builtins", sources.get("builtins") ?? "",
-        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis", false, true)?
-    if builtins.contains("Self") { require(typing.contains("Self"))? }
-    let system = root_lines(sources.get("sys") ?? "")?
+    require(unit.guards.is_empty() && unit.imports.is_empty())?
+    let system = unit.declarations(target, mut d)?
+    require(d.ignores.is_empty())?
     let version = false
     let has_platform = false
     for l in move system {
@@ -1382,12 +1389,37 @@ fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContra
         require(l.peek().is_empty())?
     }
     require(version)?
-    let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
-    require(root_lines(sources.get("collections") ?? { fail Unsupported {} })?.is_empty())?
-    collection_exports(root_lines(sources.get("collections.abc") ?? "")?, typing, proved)?
-    target = move proved
-    // Imports and internal helpers are not public annotation capabilities.
+    Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
+}
+
+// Canonical identities are solved before this pass. Validate every provider
+// against the same closure; never publish provisional forms or guard facts.
+fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
+    let proved = Target { equality_only: true }
+    if units.lookup("sys") is .Some(system) {
+        proved = guard_target(system, target) ?? { fail Unsupported { reason: "unsupported sys declaration contract" } }
+    }
+    let typing = root_contract(units, proved, "typing",
+        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping",
+        cast)?
+    let abc = root_contract(units, proved, "abc", "Type Any TypeVar ABCMeta ABC")?
+    let protocols = root_contract(units, proved, "_typeshed", "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    let builtins = root_contract(units, proved, "builtins",
+        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
+    let providers = Map.new<str, Set<str>>()
+    providers.insert("typing", typing.clone())
+    providers.insert("abc", move abc)
+    providers.insert("_typeshed", move protocols)
+    providers.insert("builtins", move builtins)
+    if typing.contains("_TypedDict") { require(typing.contains("NoReturn"))? }
     let forms = Set.new<str>()
+    for id in units.keys_view() {
+        let _ = forms.insert("module:$id")
+        if id == "sys" { continue }
+        let unit = units.get(id) ?? { fail Unsupported {} }
+        unit.verify(id, providers, proved)?
+    }
+    if units.contains("collections.abc") { let _ = forms.insert("collections.abc:Mapping") }
     for name in private.items_view() {
         require(typing.contains(name))?
         let _ = forms.insert(name.clone())
@@ -1395,5 +1427,6 @@ fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContra
     for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple", "cast"] {
         if typing.contains(name) { let _ = forms.insert(name.clone()) }
     }
+    target = move proved
     forms
 }

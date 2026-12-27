@@ -52,7 +52,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
 
 // Header identities only. Nothing here proves a type, body or decorator.
 struct InterfaceIndex {
-    selected: Set<u64> = Set.new<u64>(),
+    selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
     path: str, source: str, edges: Vec<Import> = [],
     classes: Set<str> = Set.new<str>(), functions: Set<str> = Set.new<str>(),
     locals: Set<str> = Set.new<str>(), aliases: Map<str, str> = Map.new<str, str>(),
@@ -147,12 +147,16 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
         pos = pos + 1
         if l.peek() == "if" || l.peek() == "elif" || l.peek() == "else" {
             require(idx.imported_sys)?
+            let _ = idx.guards.insert(l.row)
             let head = l.take()?
             if head == "if" { matched = false } else { require(chain)? }
             chain = head != "else"
             let selected = !chain || interface_condition(mut l, target)?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
-            if selected && !matched { idx.suite(lines, mut pos, package_name, target, depth + 1)? }
+            if selected && !matched {
+                idx.suite(lines, mut pos, package_name, target, depth + 1)?
+                require(pos == lines.len() || lines[pos].indent <= indent)?
+            }
             matched = matched || selected
         } else {
             chain = false

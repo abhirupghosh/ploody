@@ -172,6 +172,27 @@ def unrelated() -> Unknown: ...
         self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
         self.assertIn("unresolved interface identity", self.native("client.py", query="alpha:Leaf")[2])
 
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2 and its complete stdlib")
+    def test_whole_library_clients(self):
+        import mypy
+
+        self.assertEqual(version("mypy"), "1.20.2")
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        # Each probe is a fresh client of the intact wheel, not a claim
+        # that the resolver reached a particular provider's body.
+        ordinary = ("from ensurepip import version", "from this import d")
+        blocked = ("from typing import Final", "from abc import ABC", "from builtins import int",
+                   "from _typeshed import SupportsKeysAndGetItem", "from collections import OrderedDict",
+                   "from collections.abc import Mapping", "import sys", "from decimal import Decimal",
+                   "from datetime import date")
+        for statement in ordinary + blocked:
+            with self.subTest(statement=statement):
+                (self.cwd / "client.py").write_text(statement + "\n")
+                expected = (0, "", "SUPPORTED\n") if statement in ordinary else REFUSAL
+                self.assertEqual(self.native("client.py", roots=(stdlib,), platform="linux"), expected)
+                self.assertEqual(self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--no-incremental",
+                                               "--cache-dir=/dev/null", "client.py"), (0, "", ""))
+
     @unittest.skipUnless(COMPARE and WRITER, "requires pinned Tomli-W checkout and mypy")
     def test_writer(self):
         import mypy
@@ -199,7 +220,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:64:19: unsupported typing import", err)
-            self.assertIn("[supplied roots: typing contract exceeds 256 logical lines (730)]", err)
+            self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         def private(root, visibility="hidden"):

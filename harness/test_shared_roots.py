@@ -637,6 +637,80 @@ else:
             self.write(self.lib / "sys.pyi", invalid)
             self.check(None, platform="linux")
 
+    def test_selected_root_cycle(self):
+        # typing -> relay -> abc -> typing. The forwarding peer is part
+        # of the proof even though neither client imports it directly.
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "relay: 3.0-\n")
+        relay = "from abc import ABCMeta as ABCMeta\n"
+        self.write(self.lib / "relay.pyi", relay)
+        source = LIBRARY["typing.pyi"].replace("from abc import ABCMeta", """import sys
+if sys.version_info >= (3, 13):
+    from future import ABCMeta
+else:
+    from relay import ABCMeta""")
+        source = source.replace("Final = 0", """if sys.version_info >= (3, 12):
+    Final = 0
+else:
+    Final = unknown()""")
+        self.write(self.lib / "typing.pyi", source)
+        abc = LIBRARY["abc.pyi"].replace("class ABC(metaclass=ABCMeta): ...", """import sys
+if sys.version_info >= (3, 12):
+    class ABC(metaclass=ABCMeta): ...
+else:
+    class ABC(Missing): ...""")
+        self.write(self.lib / "abc.pyi", abc)
+        self.check()
+        for bad in (relay + "def unused() -> Missing: ...\n",
+                    relay + "from absent import Unknown as Unknown\n",
+                    relay + "from typing import Key as Key\n",
+                    relay + "from typing import Any as ABCMeta\n",
+                    "from abc import ABCMeta\n",
+                    "from relay import ABCMeta as ABCMeta\n",
+                    "from typing import Any as ABCMeta\n",
+                    "class ABCMeta(type): ...\n"):
+            with self.subTest(relay=bad):
+                self.write(self.lib / "relay.pyi", bad)
+                for reverse in (False, True):
+                    self.check(None, reverse=reverse)
+        self.write(self.lib / "relay.pyi", relay)
+        for bad in (source.replace("3, 13", "3, 12"),
+                    source.replace("3, 12", "3, 13"),
+                    source.replace("import sys", "import sys as other"),
+                    source + "sys = 0\n",
+                    source + "if sys.version_info >= (3, 12):\n    unused: Missing\n"):
+            self.write(self.lib / "typing.pyi", bad)
+            self.check(None)
+        self.write(self.lib / "typing.pyi", source)
+        self.write("duplicate/relay.pyi", relay)
+        self.check(None, extra=("--dependency-root", "duplicate"))
+        self.check(reverse=True)
+
+    def test_optional_facade(self):
+        self.write("main.py", "from typing import Final\nx: Final[int] = 1\n")
+        self.write("other.py", "")
+        for path in ("collections/abc.pyi", "collections/__init__.pyi", "sys.pyi"):
+            (self.cwd / self.lib / path).unlink()
+        # mypy requires these bootstrap files even for unrelated clients.
+        native = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib, "main.py")
+        self.assertEqual(native, (0, "", "SUPPORTED\n"))
+        self.write(self.lib / "sys.py", "version_info = (3, 12)\n")
+        self.check(None)
+        (self.cwd / self.lib / "sys.py").unlink()
+        self.write("other.py", "from collections.abc import Mapping\n")
+        self.check(None)
+        self.write("other.py", "import sys\nif sys.version_info >= (3, 12):\n    x: int = 1\n")
+        self.check(None)
+
+    def test_root_budget_and_inactive_rows(self):
+        prefix = "import sys\nif sys.version_info >= (3, 13):\n"
+        inactive = "    from future import Missing\n"
+        path = self.lib / "typing.pyi"
+        self.write(path, prefix + inactive * 300 + LIBRARY["typing.pyi"])
+        self.check()
+        self.write(path, prefix + inactive * 4096 + LIBRARY["typing.pyi"])
+        self.check(None)
+
     def test_complete_contract_and_restore(self):
         for name, old, new in (
             ("abc.pyi", "-> Cls", "-> type"),

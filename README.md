@@ -423,7 +423,17 @@ simple functions, classes and module-level flat container annotations without
 initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
-unsupported (version conditionals, decorators and advanced annotations).
+unsupported (both hit decorators during lexing, before declaration checks).
+
+At module and class scope, after a plain `import sys`, the checker selects
+`if`/`elif`/`else` suites comparing `sys.version_info` on the left with
+a literal pair of nonnegative integers. Like pinned mypy it compares the
+**3.12** target pair, not the host version or a five-field runtime tuple.
+Only selected declarations and imports enter the project; their bodies are
+checked normally. All lines must still lex. Aliased guards, computed versions
+and shadowed `sys` are unsupported. A supplied `sys` interface (including
+typeshed's own) cannot stand in for the intrinsic binding.
+
 The checker doesn't interpret distribution metadata or typeshed version
 ranges; supply roots appropriate for the target. No stubs are bundled.
 Run the real-interface tests and compare diagnostics with mypy separately:

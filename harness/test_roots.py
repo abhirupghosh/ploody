@@ -72,6 +72,73 @@ def show(a: Child, b: Item) -> str:
         self.check(prefix + "reveal_type(Record())\nbad: str = 1\nint(1)",
                    unsupported=True, oracle_code="assignment")
 
+    def test_version_comparisons(self):
+        for condition, active in ((">= (3, 12)", True), ("> (3, 12)", False),
+                                  ("< (3, 13)", True), ("<= (3, 9)", False),
+                                  ("== (3, 12)", True), ("!= (3, 12)", False),
+                                  ("> (2, 99)", True), (">= (4, 0)", False)):
+            with self.subTest(condition=condition):
+                self.write("interfaces/transport.pyi", f"""import sys
+if sys.version_info {condition}:
+    def send(value: str) -> None: ...
+else:
+    def send(value: int) -> None: ...
+""")
+                self.check("from transport import send\nsend(1)",
+                           'main.py:2:6: error: Argument 1 to "send" has incompatible type "int"; expected "str"  [arg-type]\n'
+                           if active else "")
+
+    def test_version_declarations(self):
+        self.write("interfaces/transport.pyi", """import sys
+if sys.version_info >= (3, 13):
+    from unavailable import Future
+elif sys.version_info >= (3, 10):
+    __all__ = ("Packet",)
+    class Packet:
+        if sys.version_info < (3, 12):
+            size: str
+        else:
+            size: int
+elif sys.version_info >= (3, 9):
+    class Packet: pass
+else:
+    class Packet: pass
+""")
+        self.check("from transport import Packet\np = Packet()\nreveal_type(p.size)",
+                   'main.py:3:13: note: Revealed type is "int"\n')
+
+    def test_version_body(self):
+        self.write("site/vendor/py.typed", "")
+        self.write("site/vendor/__init__.py", """import sys
+if sys.version_info < (3, 12):
+    def value() -> int: return 1
+else:
+    def value() -> str: return "ok"
+""")
+        self.check("from vendor import value\nreveal_type(value())",
+                   'main.py:2:13: note: Revealed type is "str"\n')
+        self.write("site/vendor/__init__.py", """import sys
+if sys.version_info >= (3, 12):
+    def value() -> int: return int(1)
+""")
+        self.check("bad: str = 1\nimport vendor", unsupported=True, oracle_code="assignment")
+
+    def test_version_rejections(self):
+        guard = "if sys.version_info >= (3, 12):\n    x: int\n"
+        for stub in (guard, "import other as sys\n" + guard, "import sys\nsys = 1\n" + guard,
+                     "import sys\n" + guard.replace("12", "limit"),
+                     "import sys\n" + guard.replace("12", "12, 1"),
+                     "import sys\n" + guard + "    y: Unknown\n",
+                     "import sys\nclass C:\n    sys: int\n    if sys.version_info >= (3, 12):\n        x: int"):
+            with self.subTest(stub=stub):
+                self.write("interfaces/transport.pyi", stub)
+                self.check("bad: str = 1\nimport transport", unsupported=True)
+        self.write("interfaces/transport.pyi", "import sys\n" + guard)
+        for root in ("src", "interfaces"):
+            self.write(f"{root}/sys.pyi", "version_info: str")
+            self.check("import transport", unsupported=True)
+            (self.cwd / root / "sys.pyi").unlink()
+
     def test_shadowing(self):
         self.write("interfaces/api.pyi", "def send(value: str) -> None: ...")
         source = "from api import send\nsend(1)"
@@ -137,6 +204,20 @@ def area(c: Circle) -> float: ...
     def test_typeshed(self):
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        # Isolate the actual guards from the rest of each unsupported interface.
+        def first_guard(module):
+            blocks = (stdlib / f"{module}.pyi").read_text().split("\n\n")
+            return next(block for block in blocks if block.startswith("if sys.version_info"))
+
+        # The 3.14-only import must not require _decimal on 3.12.
+        self.write("interfaces/probe.pyi", f"import sys\n{first_guard('decimal')}\nvalue: int\n")
+        self.check("from probe import value\nreveal_type(value)",
+                   'main.py:2:13: note: Revealed type is "int"\n')
+        # The 3.11+ __all__ makes an otherwise private stub import public.
+        self.write("interfaces/constants.pyi", "UTC: str\n")
+        self.write("interfaces/probe.pyi", "import sys\nfrom constants import UTC\n" + first_guard("datetime"))
+        self.check("from probe import UTC\nreveal_type(UTC)",
+                   'main.py:2:13: note: Revealed type is "str"\n')
         self.args.extend(["--dependency-root", stdlib])
         self.write("src/api.py", """from ensurepip import version
 from this import d
@@ -153,7 +234,9 @@ def entries() -> dict[str, str]:
                        "from datetime import time, timezone", "from datetime import date\ndate()",
                        "from decimal import Decimal\nDecimal()", "from datetime import nonexistent"):
             with self.subTest(source=source):
-                self.check(source, unsupported=True)
+                error = {"from datetime import nonexistent": "attr-defined",
+                         "from datetime import date\ndate()": "call-arg"}.get(source)
+                self.check(source, unsupported=True, oracle_code=error, oracle_clean=not error)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,41 @@ namespace checker
 struct Block {
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     ordered: bool = false, allows_else: bool = false,
+    version_arm: bool = false, matched: bool = false, inactive: bool = false,
     protected: bool = false, handler: bool = false, terminated: bool = false, other_terminated: bool = false
+}
+
+priv fn version_number(value: str) -> u64 fails { Unsupported } {
+    require(!value.is_empty() && value.len() <= 9 && (value.len() == 1 || !value.starts_with("0")))?
+    let n: u64 = 0
+    for i in 0..value.len() {
+        require(digit(value.byte(i)))?
+        n = n * 10 + (value.byte(i).to_u64() - 48)
+    }
+    n
+}
+
+// Match mypy's two-component Python target, not the host interpreter.
+priv fn version_condition(mut l: Line) -> bool fails { Unsupported } {
+    require(l.accept("sys") && l.accept(".") && l.accept("version_info"))?
+    let op = l.take()?
+    require(l.accept("("))?
+    let major = version_number(l.take()?)?
+    require(l.accept(","))?
+    let minor = version_number(l.take()?)?
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    let target_major: u64 = 3
+    let target_minor: u64 = 12
+    let equal = major == target_major && minor == target_minor
+    let older = target_major < major || (target_major == major && target_minor < minor)
+    if op == "<" { return older }
+    if op == "<=" { return older || equal }
+    if op == ">" { return !older && !equal }
+    if op == ">=" { return !older }
+    if op == "==" { return equal }
+    require(op == "!=")?
+    !equal
 }
 
 priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
@@ -206,6 +240,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let allow_future = true
     let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
+    let imported_sys = false
     let lines = logical_lines(src, mut d)?
     for l in move lines {
         let row = l.row
@@ -225,6 +260,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let allows_else = false
             let then_terminated = false
             let needs_handler = false
+            let version_arm = false
+            let matched = false
             loop {
                 if l.indent >= stack[stack.len() - 1].indent { break }
                 let closed = stack.pop() ?? { fail Unsupported {} }
@@ -234,11 +271,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
                 require(!closed.handler || closed.terminated)?
                 allows_else = closed.allows_else
+                version_arm = closed.version_arm
+                matched = closed.matched
                 then_terminated = closed.terminated
             }
             let context = stack[stack.len() - 1].clone()
+            // Only the arm itself may consume a following elif/else, never its children.
+            context.version_arm = false
+            if context.inactive { continue }
             require(l.indent == context.indent)?
-            let root = stack.len() == 1
+            let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             let head = l.peek()
             // Keep the assignment in the body so it is checked and exported normally.
@@ -253,6 +295,21 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 continue
             }
             allow_future = false
+            let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
+            if (version_if && (root || in_class)) || (version_arm && (head == "elif" || head == "else")) {
+                require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
+                let _ = l.take()?
+                let selected = head == "else" || version_condition(mut l)?
+                require(l.accept(":") && l.peek().is_empty())?
+                m.version_guard = true
+                let prior = !version_if && matched
+                stack.push(Block {
+                    indent: 0, owner: context.owner.clone(), scope: "", conditional: false,
+                    version_arm: head != "else", matched: prior || selected, inactive: prior || !selected
+                })
+                pending = true
+                continue
+            }
             if context.protected {
                 require(identifier(head) && l.tokens.len() >= 3 && l.tokens[1].value == "=")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
@@ -389,6 +446,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             } else if head == "import" || head == "from" {
                 require((root || context.imports_only) && l.annotation.is_empty())?
+                if root && head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys" {
+                    imported_sys = true
+                }
                 if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
                     if context.imports_only { m.guarded_imports = true }
                     try { typing_import(mut l, mut m)? } catch {

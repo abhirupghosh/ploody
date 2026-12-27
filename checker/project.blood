@@ -260,6 +260,8 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
     }
+    // A dependency named sys is not the checker's intrinsic module.
+    if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

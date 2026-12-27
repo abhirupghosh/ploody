@@ -181,7 +181,7 @@ priv fn abstract_attributes(names: Vec<str>) -> str {
     "attributes \"$first\" and \"${names[n - 1]}\""
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false) -> str fails { Unsupported } {
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -190,9 +190,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
     let bound_method = target.contains("@") && !target.starts_with("@")
+    let op = ""
     if bound_method {
         require(!named)?
         let parts = name.split("@")
+        op = ordering_operator(parts[1])
         name = "${parts[1]}\" of \"${parts[0]}"
     }
     let constructor = c.module.bases.contains(target)
@@ -255,7 +257,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             c.diagnostics.range_error(row, col, end_row, "\"$name\" gets multiple values for keyword argument \"$kw\"", "misc")
             continue
         }
-        if !check_types { continue }
+        if !check_types || !op.is_empty() { continue }
         let v = args[i].value.clone()
         let expected = sig.params[index].typ.clone()
         if !c.module.subtype(v.typ, expected) {
@@ -266,6 +268,17 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
     }
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
+    // Even an explicit ordering call gets an operator diagnostic on the
+    // actual receiver, after arity errors, not an argument-type error.
+    if !op.is_empty() && !args.is_empty() {
+        let v = args[0].value.clone()
+        if !c.module.subtype(v.typ, sig.params[1].typ) {
+            let left = c.diagnostics.display(receiver)
+            let right = c.diagnostics.display(v.typ)
+            let msg = "Unsupported operand types for $op (\"$left\" and \"$right\")"
+            c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "operator")
+        }
+    }
     if misplaced { c.diagnostics.range_error(row, col, end_row, "Too many positional arguments for \"$name\"", "misc") }
     let missing = Vec.new<str>()
     let missing_pos_only = false
@@ -372,6 +385,12 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
             require(l.peek() != "{" && l.peek() != "[")?
             let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { key })?
             require(!container_type(item.typ) && l.accept(":"))?
+            // A contextual object key can hide implicit hashing and equality.
+            let owner = item.typ.clone()
+            while c.module.bases.contains(owner) {
+                require(!c.module.functions.contains("$owner@__hash__") && !c.module.functions.contains("$owner@__eq__"))?
+                owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
+            }
             let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
             if infer {
                 key = literal_join(c.module, key, item.typ)?
@@ -1101,7 +1120,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(receiver) && !parts[1].starts_with("__") {
+                if c.module.bases.contains(receiver) && (!parts[1].starts_with("__") || comparison_method(parts[1])) {
                     let owner = receiver.clone()
                     while !owner.is_empty() && !c.module.functions.contains("$owner@${parts[1]}") {
                         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
@@ -1119,7 +1138,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
                             }
                         }
                         let end_row = l.tokens[l.pos - 1].row
-                        typ = c.call("$owner@${parts[1]}", args, row, col, end_row, true)?
+                        typ = c.call("$owner@${parts[1]}", args, row, col, end_row, true, receiver)?
                         return Value { void_call: typ == "None", typ, row, col, end_row }
                     }
                 }

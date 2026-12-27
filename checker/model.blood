@@ -1,5 +1,17 @@
 namespace checker
 
+fn ordering_operator(name: str) -> str {
+    if name == "__lt__" { return "<" }
+    if name == "__le__" { return "<=" }
+    if name == "__gt__" { return ">" }
+    if name == "__ge__" { return ">=" }
+    ""
+}
+
+fn comparison_method(name: str) -> bool {
+    name == "__hash__" || name == "__eq__" || name == "__ne__" || !ordering_operator(name).is_empty()
+}
+
 struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false

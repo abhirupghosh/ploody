@@ -623,9 +623,17 @@ typed arguments after the implicit class parameter. Direct imports of
 `Self` from `typing` or `typing_extensions` must be unshadowed. Calls
 use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
-and source implementations are unsupported. With the complete mypy 1.20.2
-stdlib root, declaration parsing now stops at `timezone.__hash__`, before
-resolving imports or checking the `__new__` annotation.
+and source implementations are unsupported.
+
+Stub classes can also declare `__hash__(self) -> int` and boolean
+`__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with
+one required positional operand (`object` for equality and inequality).
+Explicit positional calls on typed variables use the nearest signature.
+This does not implement implicit dispatch: `hash(x)` and comparison
+operators on those instances remain unsupported. With the unmodified
+mypy 1.20.2 stdlib root, parsing passes both methods on `timezone` but
+stops at `@type_check_only` on line 45 of `datetime.pyi`, before resolving
+imports or checking those signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

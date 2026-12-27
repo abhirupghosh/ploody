@@ -357,11 +357,21 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
     for key in m.functions.keys_view() {
         if !key.contains("@") { continue }
         let parts = key.split("@")
-        if parts[1].starts_with("__") { continue }
+        if parts[1].starts_with("__") && !comparison_method(parts[1]) { continue }
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if comparison_method(parts[1]) {
+            if parts[1] == "__hash__" {
+                require(sig.params.len() == 1 && sig.result == "int")?
+            } else {
+                require(sig.params.len() == 2 && sig.result == "bool")?
+                let other = sig.params[1].clone()
+                require(!other.keyword_only && !other.has_default)?
+                if parts[1] == "__eq__" || parts[1] == "__ne__" { require(other.typ == "object")? }
+            }
+        }
         let names = methods.get(parts[0]) ?? Vec.new<str>()
         names.push(parts[1].clone())
         methods.insert(parts[0].clone(), move names)
-        let sig = m.functions.get(key) ?? { fail Unsupported {} }
         if sig.abstract_method { let _ = abstract_owners.insert(parts[0].clone()) }
     }
     if methods.len() == 0 { return }
@@ -385,8 +395,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                // Ordinary methods are limited to an abstract interface and its overrides.
-                require(!base.is_empty() || abstract_owners.contains(owner))?
+                require(!base.is_empty() || abstract_owners.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }

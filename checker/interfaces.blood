@@ -2160,13 +2160,51 @@ priv fn record_field(name: str, mut seen: Set<str>) fails { Unsupported } {
         seen.insert(name.clone()))?
 }
 
-// Only the mixin already proved by struct_version may precede a
-// homogeneous tuple. Guards here consume the version, never establish it.
-priv fn homogeneous_record(lines: Vec<Line>, start: u64, name: str, mut head: Line, mut facts: Set<u64>) fails { Unsupported } {
+priv fn record_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
+    let name = l.name()?
+    require(private_name(name) && deps.contains("typing:TypeAlias") && deps.contains("typing:Literal"))?
+    require(l.accept(":") && l.accept("TypeAlias") && l.accept("=") && l.accept("Literal") && l.accept("["))?
+    let values = Set.new<str>()
+    loop {
+        require(quoted(l.take()?) && values.len() < 32 && values.insert(l.tokens[l.pos - 1].decoded.clone()))?
+        if !l.accept(",") { break }
+    }
+    require(l.accept("]"))?
+    let inputs: Vec<str> = ["typing:TypeAlias", "typing:Literal", "builtins:str"]
+    if l.accept("|") {
+        require(l.accept("None"))?
+        inputs.push("types:UnionType")
+    }
+    require(l.peek().is_empty())?
+    rules.insert("sys:$name", move inputs)
+}
+
+priv fn record_slot(mut l: Line, aliases: Set<str>) -> str fails { Unsupported } {
+    let name = l.name()?
+    require(" int str bytes bool float ".contains(" $name ") || aliases.contains(name))?
+    if l.accept("|") {
+        require(l.accept("None"))?
+        return "$name | None"
+    }
+    name
+}
+
+// Fixed slots retain alias identity and nullability. Only repeated scalar
+// slots allow a subtype getter. Guards consume the version, never establish it.
+priv fn mixin_record(lines: Vec<Line>, start: u64, name: str, aliases: Set<str>, mut head: Line, mut facts: Set<u64>) fails { Unsupported } {
     require(head.accept(",") && head.accept("tuple") && head.accept("["))?
-    let item = head.name()?
-    if !" int str bytes bool float ".contains(" $item ") || !head.accept(",") || !head.accept("...") {
-        fail Unsupported { reason: "unsupported sys record $name: expected homogeneous scalar tuple, found first slot $item", row: head.row, col: 1 }
+    let item = record_slot(mut head, aliases)?
+    require(head.accept(","))?
+    let repeated = head.accept("...")
+    let slots = Vec.new<str>()
+    if repeated { require(" int str bytes bool float ".contains(" $item "))? }
+    else {
+        slots.push(item.clone())
+        loop {
+            require(slots.len() < 32)?
+            slots.push(record_slot(mut head, aliases)?)
+            if !head.accept(",") { break }
+        }
     }
     require(head.accept("]") && head.accept(")") && head.accept(":") && head.peek().is_empty())?
     let indent = lines[start + 3].indent
@@ -2214,6 +2252,9 @@ priv fn homogeneous_record(lines: Vec<Line>, start: u64, name: str, mut head: Li
             require(l.peek().is_empty())?
         } else {
             require(matches_line(l, "@ property") && i + 1 < lines.len())?
+            if active && fields.is_empty() {
+                fail Unsupported { reason: "unsupported sys record $name: missing selected __match_args__ before getters", row: head.row, col: 1 }
+            }
             i = i + 1
             let getter = lines[i].clone()
             require(getter.indent == l.indent && getter.accept("def"))?
@@ -2227,7 +2268,11 @@ priv fn homogeneous_record(lines: Vec<Line>, start: u64, name: str, mut head: Li
                     if !getter.accept(",") { break }
                 }
                 require(getter.accept("]"))?
-            } else { require(getter.accept(item) || (item == "int" && getter.accept("bool")))? }
+            } else {
+                let result = record_slot(mut getter, aliases)?
+                if repeated { require(result == item || (item == "int" && result == "bool"))? }
+                else if active { require(seen.len() < slots.len() && result == slots[seen.len()])? }
+            }
             require(getter.accept(":") && getter.accept("...") && getter.peek().is_empty())?
             if active {
                 require(seen.len() < fields.len() && fields[seen.len()] == field)?
@@ -2237,12 +2282,13 @@ priv fn homogeneous_record(lines: Vec<Line>, start: u64, name: str, mut head: Li
         i = i + 1
     }
     require(fields.len() >= 2 && fields.len() == seen.len())?
+    require(repeated || slots.len() == fields.len())?
     for j in start..i { let _ = facts.insert(lines[j].row) }
 }
 
 // Secondary struct sequences never establish target facts. Check their
 // two bases, pattern metadata and complete getter list as one declaration.
-priv fn provider_record(lines: Vec<Line>, start: u64, mixin: str, mut facts: Set<u64>) -> str fails { Unsupported } {
+priv fn provider_record(lines: Vec<Line>, start: u64, mixin: str, aliases: Set<str>, mut facts: Set<u64>) -> str fails { Unsupported } {
     require(start + 4 < lines.len() && matches_line(lines[start], "@ final") &&
         lines[start + 1].indent == 0 && matches_line(lines[start + 1], "@ type_check_only"))?
     let head = lines[start + 2].clone()
@@ -2250,7 +2296,7 @@ priv fn provider_record(lines: Vec<Line>, start: u64, mixin: str, mut facts: Set
     let name = head.name()?
     require(private_name(name) && head.accept("("))?
     if !mixin.is_empty() && head.accept(mixin) {
-        homogeneous_record(lines, start, name, mut head, mut facts)?
+        mixin_record(lines, start, name, aliases, mut head, mut facts)?
         return name
     }
     require(head.accept("structseq") && head.accept("["))?
@@ -2258,7 +2304,9 @@ priv fn provider_record(lines: Vec<Line>, start: u64, mixin: str, mut facts: Set
     let scalar = " int float str bytes bool "
     if item == "Any" {
         if head.accept("|") { require(scalar.contains(" ${head.name()?} "))? }
-    } else { require(scalar.contains(" $item "))? }
+    } else if !scalar.contains(" $item ") {
+        fail Unsupported { reason: "unsupported sys record $name: unproved structseq element $item", row: head.row, col: 1 }
+    }
     require(head.accept("]") && head.accept(",") && head.accept("tuple") && head.accept("["))?
     let slots = Vec.new<str>()
     loop {
@@ -2511,7 +2559,7 @@ priv fn provider_binding(name: str) fails { Unsupported } {
     require(!" __name__ __doc__ __package__ __spec__ __file__ __builtins__ __annotations__ __path__ ".contains(" $name "))?
 }
 
-priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool) -> Target fails { Unsupported } {
+priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool, mut rules: Map<str, Vec<str>>) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -2574,8 +2622,18 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         // annotations only for fully checked records, not arbitrary classes.
         let deps = Set.new<str>()
         let mixin = ""
+        let aliases = Set.new<str>()
         for i in 0..selected.len() {
             let marker = selected[i]
+            if marker.indent == 0 && !facts.contains(marker.row) && marker.tokens.len() > 4 &&
+                marker.tokens[2].value == "TypeAlias" && marker.tokens[4].value == "Literal" {
+                let alias = marker.peek()
+                let declaration = marker.clone()
+                try { record_alias(mut declaration, deps, mut rules)? } catch {
+                    _ => fail Unsupported { reason: "unsupported sys record alias $alias", row: marker.row, col: 1 }
+                }
+                require(aliases.insert(alias) && facts.insert(marker.row))?
+            }
             if marker.indent == 0 && facts.contains(marker.row) &&
                 matches_line(marker, "${marker.peek()} : TypeAlias = structseq [ Any ]") {
                 mixin = marker.peek()
@@ -2589,7 +2647,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
                         fail Unsupported { reason: "unproven sys record dependency $identity", row: marker.row, col: 1 }
                     }
                 }
-                let record = try { provider_record(selected, i, mixin, mut facts)? } catch {
+                let record = try { provider_record(selected, i, mixin, aliases, mut facts)? } catch {
                     e => {
                         if i + 2 < selected.len() && selected[i + 2].peek() == "class" && selected[i + 2].tokens.len() >= 2 {
                             let head = selected[i + 2]
@@ -2689,11 +2747,12 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let proved = Target { supplied: true }
     let descriptors = false
     let inequality = Map.new<str, str>()
+    let rules = Map.new<str, Vec<str>>()
     if units.lookup("sys") is .Some(system) {
         try { version_builtins(units, mut inequality)? } catch {
             _ => fail Unsupported { reason: "unproven unconditional builtin version operators" }
         }
-        try { proved = guard_target(system, target, units, mut descriptors, !inequality.is_empty())? } catch {
+        try { proved = guard_target(system, target, units, mut descriptors, !inequality.is_empty(), mut rules)? } catch {
             e => {
                 if e.row != 0 && e.path.is_empty() {
                     fail Unsupported { reason: e.reason.clone(), path: system.path.clone(), row: e.row, col: e.col }
@@ -2702,7 +2761,6 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
             }
         }
     }
-    let rules = Map.new<str, Vec<str>>()
     let typing = root_contract(mut rules, units, proved, "typing",
         "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping",
         cast)?

@@ -972,16 +972,18 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
-on Linux and win32 the record pass handles `_flags` at row 104 but stops
-at `sys/__init__.pyi:311:1`. The mixin is proved, but `_thread_info`
-starts with `_ThreadInfoName`, not a homogeneous scalar tuple. The private
+on Linux and win32 the record pass handles `_flags` and `_thread_info`.
+Linux stops at `sys/__init__.pyi:469:1` (unproved `_AsyncgenHook`
+element); win32 stops at 401:1 (`_WinVersion` lacks selected
+`__match_args__` and has more getters than tuple slots). The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
 The interface query reports both failures and labels local special-form
 provider evidence without making it available to the declaration pass;
-mypy accepts the writer and `dumps({"a": 1}, indent=4)` but reports
-`arg-type` for `indent="bad"`. Native checking refuses all three on
+mypy accepts the writer and `dumps({"a": 1}, indent=4)` through both
+`tomli_w` and `tomli_w._writer`, but reports
+`arg-type` for `indent="bad"`. Native checking refuses all of these on
 both targets. No writer or project parity is claimed.
 
 Stub signatures now accept nullable dictionary and Mapping annotations.
@@ -1419,7 +1421,7 @@ use five date factories, three `date.__sub__` variants and four
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
 at the `Concatenate` import (295:21). The CLI reports the earlier
-`_thread_info` failure instead. The datetime caller is still unsupported.
+shared record failure instead. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with
@@ -1451,7 +1453,11 @@ and a fixed tuple of 2–32 scalar slots. Alternatively, the already proved
 `structseq[Any]` mixin alias can accompany a homogeneous scalar tuple.
 In that case, version guards select 2–32 ordered properties, not a fixed
 tuple length. Pattern names and getters must agree, and each getter must
-return the element type (or `bool` for `int`). References to such records may
+return the element type (or `bool` for `int`). With the same mixin, fixed
+tuples may also use earlier private string `Literal` aliases and nullable
+slots. Each getter must repeat its slot's alias or scalar and nullability.
+Nullable alias declarations require a grounded `types.UnionType`; these
+local aliases do not become consumer operations. References to records may
 precede them, but they cannot establish target facts. These declarations
 do not authorize new consumer operations or skip any supplied root.
 Unproved imports, aliases and other record layouts

@@ -2076,6 +2076,48 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         path = self.lib / "sys.pyi"
         self.write(path, system)
         self.check()
+        peer = self.lib / "types.pyi"
+        types = "class FrameType: ...\nclass UnionType: ...\n"
+        self.write(peer, types)
+        fixed = """from types import FrameType
+_Mode: TypeAlias = Literal["read", "write"]
+_Policy: TypeAlias = Literal["strict", "lazy"] | None
+@final
+@type_check_only
+class _Settings(_Base, tuple[_Mode, _Policy, str | None]):
+    if sys.version_info >= (3, 10):
+        __match_args__: Final = ("mode", "policy", "detail")
+    @property
+    def mode(self) -> _Mode: ...
+    @property
+    def policy(self) -> _Policy: ...
+    @property
+    def detail(self) -> str | None: ...
+settings: _Settings
+"""
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                self.write(path, system + fixed.replace("_Mode", "_Operation").replace("_Policy", "_Choice"))
+                self.check(platform=target, reverse=reverse)
+                for bad in ("class FrameType: ...\n", types.replace("UnionType:", "UnionType(int):"),
+                            types + "invalid: Missing\n"):
+                    self.write(peer, bad)
+                    self.check(None, platform=target, reverse=reverse)
+                self.write(peer, types)
+                for old, new in (
+                    ('"read"', "Unknown"), ("Literal[", "Fake["), ("TypeAlias", "Fake"),
+                    ('"lazy"] | None', '"lazy"] | Unknown'), ("_Mode,", "_Absent,"),
+                    ("_Policy,", "_Mode,"), ("-> _Mode", "-> _Policy"), ("-> _Policy", "-> str"),
+                    ("-> str | None", "-> str"), ("str | None]", "str]"), ("_Mode,", "_Mode | None,"),
+                    ("_Base,", "_Mode,"), ("detail(self)", "detail(self, n: int)"),
+                    ('"detail"', '"mode"'), ("_Policy, str | None", "_Policy"),
+                    ("_Policy, str | None", "_Policy, str | None, int"),
+                    ("settings:", "late: Missing\nsettings:"),
+                ):
+                    with self.subTest(target=target, reverse=reverse, change=new):
+                        self.write(path, system + fixed.replace(old, new))
+                        self.check(None, platform=target, reverse=reverse)
+        self.write(peer, "")
         repeated = """@final
 @type_check_only
 class _Stats(_Base, tuple[int, ...]):

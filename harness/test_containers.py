@@ -96,9 +96,72 @@ def gen_table_chunks(
                    'main.py:12:20: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]\n'
                    'main.py:17:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]\n')
 
+    def test_generator_expression_scope(self):
+        self.check('''def f(sep: str, xs: list[str], nums: list[int], x: int) -> str:
+    sep.join(x for x in xs)
+    reveal_type(x)
+    sep.join(xs for xs in xs)
+    reveal_type(xs)
+    sep.join("".join(x for x in xs) + str(x) for x in nums)
+    reveal_type(sep.join(x for x in nums))
+    reveal_type(x)
+    return sep.join(str(x) for x in nums)
+''', '''main.py:3:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "list[str]"
+main.py:7:17: note: Revealed type is "str"
+main.py:7:26: error: Generator has incompatible item type "int"; expected "str"  [misc]
+main.py:8:17: note: Revealed type is "int"
+''')
+
+    def test_generator_expression_diagnostics(self):
+        self.check('''def render(nums: list[int], words: list[str]) -> int:
+    "".join(n for n in nums)
+    "".join((w.encode() for w in words),)
+    "".join(missing for w in words)
+    "".join(w for w in absent)
+    "".join(n for n in 42)
+    reveal_type(w)
+    return "".join(n for n in nums)
+''', '''main.py:2:13: error: Generator has incompatible item type "int"; expected "str"  [misc]
+main.py:3:14: error: Generator has incompatible item type "bytes"; expected "str"  [misc]
+main.py:4:13: error: Name "missing" is not defined  [name-defined]
+main.py:5:24: error: Name "absent" is not defined  [name-defined]
+main.py:6:24: error: "int" has no attribute "__iter__"; maybe "__int__"? (not iterable)  [attr-defined]
+main.py:7:17: error: Name "w" is not defined  [name-defined]
+main.py:7:17: note: Revealed type is "Any"
+main.py:8:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:8:20: error: Generator has incompatible item type "int"; expected "str"  [misc]
+''')
+
+    def test_generator_expression_parameter(self):
+        self.check('''from typing import Generator
+def take(values: Generator[int, None, None]) -> int:
+    return 0
+def f(words: list[str], nums: list[int]) -> int:
+    take(n for n in nums)
+    take(values=(w for w in words))
+    return take(len(w) for w in words)
+''', '''main.py:6:18: error: Generator has incompatible item type "str"; expected "int"  [misc]
+''')
+
+    def test_generator_expression_multiline(self):
+        source = r'''def format_literal(item: int, ctx: str, *, nest_level: int) -> str:
+    return ctx
+def render(obj: list[int], ctx: str, item_indent: str, nest_level: int) -> str:
+    return ",\n".join(
+        item_indent + format_literal(item, ctx, nest_level=nest_level + 1)
+        for item in obj
+    )
+'''
+        self.check(source)
+        self.check(source.replace('list[int]', 'list[str]'),
+                   'main.py:5:38: error: Argument 1 to "format_literal" has incompatible type "str"; expected "int"  [arg-type]\n')
+
     def test_join_fallback(self):
         for call in ('"".join()', '"".join(xs, xs)', '"".join(iterable=xs)',
-                     '"".join(x for x in xs)', 'bad.join(xs)', '"".join(bad)'):
+                     'bad.join(xs)', '"".join(bad)', '"".join(x for x in xs if x)',
+                     '"".join(x for x in xs for y in xs)', '"".join(x for x, y in xs)',
+                     '"".join(int(x) for x in xs)', '"".join((x for x in xs), xs)'):
             with self.subTest(call=call):
                 self.check(f'xs: list[int] = [1]\nbad: int = "x"\n{call}\n', None)
 

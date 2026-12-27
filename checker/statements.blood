@@ -186,30 +186,12 @@ priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
-priv fn iteration_item(mut l: Line, mut c: Context) -> str fails { Unsupported } {
-    let source = expression(mut l, mut c, 0, "", true)?
-    require(!source.void_call && l.accept(":"))?
-    let typ = source.typ.clone()
-    if generator_type(typ) { return generator_item(typ) }
-    if container_type(typ) { return container_args(typ)[0].clone() }
-    if typ == "str" || typ == "IO[str]" { return "str" }
-    if typ == "bytes" { return "int" }
-    if typ == "IO[bytes]" { return "bytes" }
-    if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
-    let hint = ""
-    if typ == "int" || typ == "float" { hint = "; maybe \"__int__\"?" }
-    else if typ == "bool" { hint = "; maybe \"__invert__\"?" }
-    else if typ == "object" { hint = "; maybe \"__dir__\" or \"__str__\"?" }
-    else { require(typ == "None")? }
-    c.diagnostics.range_error(source.row, source.col, source.end_row, "\"$typ\" has no attribute \"__iter__\"${hint} (not iterable)", "attr-defined")
-    "<error>"
-}
-
 priv fn for_header(mut l: Line, mut c: Context) -> Iteration fails { Unsupported } {
     let name = l.name()?
     require(l.accept("in") && !c.module.known(name) && !typing_binding(c.module, name))?
     require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
-    let item = iteration_item(mut l, mut c)?
+    let item = iteration_item(mut l, mut c, 0)?
+    require(l.accept(":"))?
     let key = "${c.scope}:$name"
     let binding = c.vars.get(key) ?? Binding { declared: item.clone(), current: item.clone(), discard: name == "_" }
     require(binding.final_name.is_empty() && !binding.optional && binding.current == binding.declared)?

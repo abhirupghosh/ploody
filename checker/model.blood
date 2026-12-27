@@ -23,7 +23,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 struct Signature {
     variables: Vec<str> = [],
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
-    abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
+    ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }
 struct Module {
     uses_tuple: bool = false,
@@ -90,12 +90,12 @@ fn repeated_tuple(t: str) -> bool { t.starts_with("tuple[") && t.ends_with(", ..
 fn repeated_item(t: str) -> str { t[6..t.len() - 6].clone() }
 
 // Ellipsis describes cardinality, not a second field.
-fn tuple_fields(t: str) -> Vec<str> {
+fn tuple_fields(t: str, offset: u64 = 6) -> Vec<str> {
     if repeated_tuple(t) { return [repeated_item(t)] }
     if t == "tuple[()]" { return [] }
     let fields = Vec.new<str>()
     let depth: u64 = 0
-    let start: u64 = 6
+    let start = offset
     for i in start..t.len() - 1 {
         let ch = t.byte(i)
         if ch == 91 { depth = depth + 1 }
@@ -109,10 +109,41 @@ fn tuple_fields(t: str) -> Vec<str> {
     fields
 }
 
+// Preserve nested commas and trailing defaults when lifting a concrete
+// function to a positional callback. Parameter names are not part of Callable.
+fn callback(t: str) -> Signature {
+    let fields = tuple_fields(t, 9)
+    let args = fields[0].clone()
+    let params = Vec.new<Param>()
+    if args != "..." && args != "[]" {
+        for field in tuple_fields(args, 1) {
+            let optional = field.ends_with("=")
+            let typ = if optional { field[0..field.len() - 1].clone() } else { field.clone() }
+            params.push(Param { name: "", typ, has_default: optional, positional_only: true })
+        }
+    }
+    Signature { params, result: fields[1].clone(), ellipsis: args == "..." }
+}
+
+fn Signature.callback_type(sig: Signature) -> str {
+    if sig.ellipsis { return "Callable[..., ${sig.result}]" }
+    let fields = Vec.new<str>()
+    for p in sig.params {
+        fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
+    }
+    let args = std.text.join(fields, ", ")
+    "Callable[[$args], ${sig.result}]"
+}
+
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
+    if t.starts_with("Callable[") {
+        let sig = callback(t)
+        for p in sig.params { if !m.known(p.typ) { return false } }
+        return m.known(sig.result)
+    }
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
@@ -160,6 +191,20 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
             if m.subtype(actual, arm) { return true }
         }
         return false
+    }
+    if expected.starts_with("Callable[") {
+        if !actual.starts_with("Callable[") { return false }
+        let got = callback(actual)
+        let want = callback(expected)
+        if !m.subtype(got.result, want.result) { return false }
+        if got.ellipsis || want.ellipsis { return true }
+        if got.params.len() < want.params.len() { return false }
+        for i in 0..got.params.len() {
+            if i >= want.params.len() {
+                if !got.params[i].has_default { return false }
+            } else if !m.subtype(want.params[i].typ, got.params[i].typ) { return false }
+        }
+        return true
     }
     if expected.starts_with("tuple[") {
         if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }
@@ -227,6 +272,18 @@ fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
+    if name.starts_with("Callable[") {
+        let sig = callback(name)
+        for p in mut sig.params {
+            if m.private_members.contains(p.typ) { return "" }
+            p.typ = m.resolve_name(p.typ)
+            if p.typ.is_empty() { return "" }
+        }
+        if m.private_members.contains(sig.result) { return "" }
+        sig.result = m.resolve_name(sig.result)
+        if sig.result.is_empty() { return "" }
+        return sig.callback_type()
+    }
     if sequence_union(name) { return name.clone() }
     if repeated_tuple(name) {
         let item = repeated_item(name)

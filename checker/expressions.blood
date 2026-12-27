@@ -3,7 +3,7 @@ namespace checker
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
-    void_call: bool = false, dynamic_item: bool = false, ordered: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
+    callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, ordered: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
 
 // A builtin whose type we cannot model is not an undefined name.
@@ -44,6 +44,18 @@ fn Context.revealed(c: Context, v: Value) -> str {
     if !v.literal.is_empty() { return "Literal[${v.literal}]?" }
     let t = v.typ.clone()
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
+    if t.starts_with("Callable[") {
+        let sig = callback(t)
+        let fields = Vec.new<str>()
+        if sig.ellipsis { fields.push("*Any, **Any") }
+        for p in sig.params {
+            fields.push(c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }))
+        }
+        let args = std.text.join(fields, ", ")
+        if sig.result == "None" { return "def ($args)" }
+        let result = c.revealed(Value { typ: sig.result.clone(), row: v.row, col: v.col, end_row: v.end_row })
+        return "def ($args) -> $result"
+    }
     if c.module.tuple_bases.lookup(t) is .Some(shape) {
         let record = c.revealed(Value { typ: shape.clone(), row: v.row, col: v.col, end_row: v.end_row })
         let base = t.replace(":", ".")
@@ -205,6 +217,33 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
         require(!base.is_empty())?
         if m.subtype(actual, base) { return base }
     }
+}
+
+priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str {
+    let sig = callback(typ)
+    if sig.ellipsis { return sig.result.clone() }
+    let positional: u64 = 0
+    for arg in args {
+        if !arg.keyword.is_empty() {
+            c.diagnostics.range_error(row, col, end_row, "Unexpected keyword argument \"${arg.keyword}\"", "call-arg")
+            continue
+        }
+        positional = positional + 1
+        if positional > sig.params.len() { continue }
+        let v = arg.value.clone()
+        let expected = sig.params[positional - 1].typ.clone()
+        if !c.module.subtype(v.typ, expected) {
+            let actual = c.diagnostics.contrast(v.typ, expected)
+            let want = c.diagnostics.contrast(expected, v.typ)
+            c.type_error(v, expected, "Argument $positional has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+        }
+    }
+    if positional > sig.params.len() {
+        c.diagnostics.range_error(row, col, end_row, "Too many arguments", "call-arg")
+    } else if positional == args.len() && positional < sig.params.len() {
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+    }
+    sig.result.clone()
 }
 
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "") -> str fails { Unsupported } {
@@ -459,7 +498,8 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
 
 // Literals and generator expressions need the bound parameter for context.
 fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
-    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    let sig = if target.starts_with("Callable[") { callback(target) }
+        else { m.functions.get(target) ?? { fail Unsupported {} } }
     if keyword.is_empty() {
         let index = if m.bases.contains(target) || target.contains("@") { position + 1 } else { position }
         require(index < sig.params.len() && !sig.params[index].keyword_only)?
@@ -676,7 +716,9 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
     }
     let expected = ""
-    if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) {
+    if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) ||
+        (c.module.functions.contains(c.module.resolve_name(atom)) && l.pos + 1 < l.tokens.len() &&
+        (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")")) {
         expected = parameter_type(c.module, target, position, keyword)?
         if type_variable(expected) && (l.peek() == "[" || l.peek() == "{") {
             return container_literal(mut l, mut c, depth + 1, "")?
@@ -700,6 +742,23 @@ priv fn Value.contextualize(mut v: Value, expected: str) {
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        if expected.starts_with("Callable[") && identifier(l.peek()) {
+            let atom = l.peek()
+            let target = c.module.resolve_name(atom)
+            if !c.module.bases.contains(target) &&
+                (l.pos + 1 == l.tokens.len() || l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")") {
+                if c.module.functions.lookup(target) is .Some(sig) {
+                    require(!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+                    require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
+                    require(sig.variables.is_empty())?
+                    require(!sig.result.contains("Literal[") && !sig.result.contains(" | ") && sig.result != "*")?
+                    for p in sig.params { require(!p.keyword_only && !p.typ.contains("Literal[") && !p.typ.contains(" | ") && p.typ != "*")? }
+                    let tok = l.tokens[l.pos].clone()
+                    l.pos = l.pos + 1
+                    return Value { typ: sig.callback_type(), name: atom.clone(), row: tok.row, col: tok.col, end_row: tok.end_row }
+                }
+            }
+        }
         if sequence_union(expected) || expected.starts_with("tuple[") {
             if sequence_union(expected) && l.peek() == "[" { return container_literal(mut l, mut c, depth, "list[Any]")? }
             if tuple_literal(l) {
@@ -1282,6 +1341,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     }
     let typ = ""
     let literal = ""
+    let callback_call = false
     let void_call = false
     if digit(atom.byte(0)) || atom == "-" || atom == "+" {
         let signed = atom == "-" || atom == "+"
@@ -1385,7 +1445,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
             require(l.accept(")"))?
             typ = "bool"
         } else if l.accept("(") {
-            require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
+            if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
+                require(name == atom)?
+                target = c.variable(atom, name, target, row, col, false)?
+                require(target.starts_with("Callable["))?
+            }
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
                 let v = if l.peek() == "{" { expression(mut l, mut c, depth + 1)? }
@@ -1397,7 +1461,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 return Value { typ: v.typ.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
             let args = call_arguments(mut l, mut c, depth, target, dynamic_member, name)?
-            if l.accept(".") {
+            if target.starts_with("Callable[") {
+                callback_call = true
+                typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)
+            } else if l.accept(".") {
                 typ = call_member(c, name, args, l.name()?)?
             } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
                 require(!builtin_name(atom) && !c.assignments.contains(":$atom") && !c.assignments.contains("${c.scope}:$atom"))?
@@ -1405,6 +1472,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 typ = "<error>"
             } else {
                 typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row)?
+            }
+            while typ.starts_with("Callable[") && l.accept("(") {
+                callback_call = true
+                let more = call_arguments(mut l, mut c, depth, typ)?
+                typ = invoke_callback(mut c, typ, more, row, col, l.tokens[l.pos - 1].row)
             }
             void_call = typ == "None"
         } else {
@@ -1428,5 +1500,5 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call }
 }

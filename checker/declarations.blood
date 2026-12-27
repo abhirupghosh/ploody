@@ -94,7 +94,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (legacy.contains(" $name ") || name == "Literal" || name == "TypeVar" || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (legacy.contains(" $name ") || name == "Callable" || name == "Literal" || name == "TypeVar" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }

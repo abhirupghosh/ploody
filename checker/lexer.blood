@@ -510,7 +510,7 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
     if binding == "@typing.List" { return "list" }
     if binding == "@typing.Dict" { return "dict" }
     if binding == "@typing.Tuple" { return "tuple" }
-    if binding == "@typing.Literal" { return binding }
+    if binding == "@typing.Callable" || binding == "@typing.Literal" { return binding }
     if binding == "@typing.Optional" || binding == "@typing.Union" { return binding }
     require(!qualified)?
     name
@@ -548,6 +548,26 @@ fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0) -> 
 
 priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) -> str fails { Unsupported } {
     let kind = l.annotation_head(aliases)?
+    if kind == "@typing.Callable" {
+        let _ = l.name()?
+        require(l.accept("["))?
+        let args = "..."
+        if !l.accept("...") {
+            require(l.accept("["))?
+            let items = Vec.new<str>()
+            while !l.accept("]") {
+                items.push(l.annotation_type(aliases, depth + 1)?)
+                if l.accept("]") { break }
+                require(l.accept(","))?
+            }
+            args = "[${std.text.join(items, ", ")}]"
+        }
+        require(l.accept(","))?
+        let result = l.annotation_type(aliases, depth + 1)?
+        require(l.accept("]") && !args.contains(" | ") && !result.contains(" | "))?
+        require(!args.contains("Literal[") && !result.contains("Literal["))?
+        return "Callable[$args, $result]"
+    }
     if kind == "@typing.Literal" {
         let _ = l.name()?
         let arms = Vec.new<str>()

@@ -57,6 +57,12 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
+    if name.starts_with("Callable[") {
+        let sig = callback(name)
+        for p in mut sig.params { p.typ = m.external(id, p.typ) }
+        sig.result = m.external(id, sig.result)
+        return sig.callback_type()
+    }
     if name.ends_with(" | None") {
         let head = m.external(id, name[0..name.len() - 7].clone())
         return "$head | None"

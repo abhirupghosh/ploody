@@ -523,10 +523,17 @@ The checker validates all declarations before using annotation markers for
 `Any`) under mypy's special-form rules, not arbitrary same-named values.
 Unconstrained type variables, simple generic classes, covariant protocols
 and identity signatures can be checked within that stub but do not authorize
-class operations, decorators or factories in consumers. Imports within the
-interface, rebinding, explicit exports, conditional definitions and larger
+class operations, decorators or factories in consumers. Unverified imports,
+rebinding, explicit exports, conditional definitions and larger
 interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
 not validation of the Python runtime or the complete builtins environment.
+For class-based TypedDict, the fixture checker also resolves the closed
+`typing`, `abc`, `builtins` and `_typeshed` stub graph. It checks the
+`_TypedDict` fallback to `Mapping[str, object]`, generic slots and variance,
+method signatures and overloads before using the shape for constructors,
+key reads and writes, calls and verbose reveals. This does not enable
+general mapping methods, recursive shapes or arbitrary builtin operations.
+A missing dependency or unverified declaration discards the whole result.
 CLI search roots still cannot replace intrinsic typing.
 
 Unary `+`, unary `-` and the unshadowed builtin `abs` return `int` for

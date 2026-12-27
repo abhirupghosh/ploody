@@ -334,6 +334,29 @@ priv fn Project.interface_path(p: Project, name: str) -> str needs { std.sys.Fs 
     path
 }
 
+priv fn Project.mapping_dependency(p: Project, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+    let path = p.interface_path(name)?
+    require(path.ends_with("/$name.pyi"))?
+    std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
+}
+
+priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { std.sys.Fs } fails { Unsupported } {
+    let path = p.interface_path("typing")?
+    if path.is_empty() {
+        p.require_intrinsic("builtins")?
+        return false
+    }
+    try {
+        require(path.ends_with("/typing.pyi"))?
+        let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
+        validate_mapping_interface(src, names,
+            p.mapping_dependency("abc")?, p.mapping_dependency("builtins")?, p.mapping_dependency("_typeshed")?)?
+    } catch {
+        _ => fail Unsupported { reason: "unproven mapping interface", path }
+    }
+    true
+}
+
 priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
     let backing = uses_list || names.contains("List")
     if p.cli {
@@ -430,7 +453,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if m.uses_builtin_conversion || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
         m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
-    if !m.typing_names.is_empty() || m.uses_list {
+    if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
+        m.supplied_mapping = p.validate_mapping(m.typing_names)?
+    }
+    if m.supplied_mapping {
+        require(!m.uses_list)?
+    } else if !m.typing_names.is_empty() || m.uses_list {
         let classes = p.validate_typing(m.typing_names, m.uses_list)?
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native

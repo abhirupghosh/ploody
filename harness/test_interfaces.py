@@ -302,25 +302,36 @@ reveal_type(box.size)
         self.check("from typing import Literal\nx: Literal[2, 2]\nreveal_type(x)",
                    'main:3: note: Revealed type is "Literal[2] | Literal[2]"\n')
 
-    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
-    def test_pinned_mutations(self):
-        sys.path.insert(0, SOURCE)
-        self.addCleanup(sys.path.pop, 0)
+    def test_verbose_typed_dict_reveal(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.check("""from typing import TypedDict
+class Row(TypedDict, total=False):
+    n: int
+reveal_type(Row())
+""", """main:4: note: Revealed type is "TypedDict('__main__.Row', {'n'?: builtins.int})"
+""")
+
+    def oracle(self, program, changed):
+        if sys.path[0] != SOURCE:
+            sys.path.insert(0, SOURCE)
+            self.addCleanup(sys.path.pop, 0)
         from mypy.build import BuildSource, build
         from mypy.options import Options
 
-        stub = Path(SOURCE, "test-data/unit/lib-stub/typing.pyi").read_text()
+        self.write("tmp/typing.pyi", changed)
+        opts = Options()
+        opts.incremental = False
+        opts.cache_dir = os.devnull
+        opts.use_builtins_fixtures = True
+        opts.reveal_verbose_types = True
+        opts.hide_error_codes = True
+        opts.python_version = (3, 9)
+        return build(sources=[BuildSource("main", "__main__", program)], options=opts,
+                     alt_lib_path=str(self.cwd / "tmp")).errors
 
-        def oracle(program, changed):
-            self.write("tmp/typing.pyi", changed)
-            opts = Options()
-            opts.incremental = False
-            opts.cache_dir = os.devnull
-            opts.use_builtins_fixtures = True
-            opts.hide_error_codes = True
-            opts.python_version = (3, 9)
-            return build(sources=[BuildSource("main", "__main__", program)], options=opts,
-                         alt_lib_path=str(self.cwd / "tmp")).errors
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_pinned_mutations(self):
+        stub = Path(SOURCE, "test-data/unit/lib-stub/typing.pyi").read_text()
 
         for name, body in (
             ("Any", "x: Any"),
@@ -331,14 +342,14 @@ reveal_type(box.size)
             ("TYPE_CHECKING", ""),
         ):
             program = f"from typing import {name}\n{body}\n"
-            self.assertEqual(oracle(program, stub), [])
+            self.assertEqual(self.oracle(program, stub), [])
             self.check(program)
             missing = "\n".join(line for line in stub.splitlines() if not line.startswith(name + " ="))
-            self.assertIn(f'has no attribute "{name}"', "\n".join(oracle(program, missing)))
+            self.assertIn(f'has no attribute "{name}"', "\n".join(self.oracle(program, missing)))
             self.check(program, unknown=True)
 
         program = "from typing import Tuple\nx: Tuple[int, str]\n"
-        self.assertIn('Name "tuple" is not defined', "\n".join(oracle(program, stub)))
+        self.assertIn('Name "tuple" is not defined', "\n".join(self.oracle(program, stub)))
         self.check(program, unknown=True)
 
         for changed, expected in (
@@ -351,7 +362,7 @@ reveal_type(box.size)
                     "    def read(self) -> T: ...\n", 'Function "typing.Extra.T" is not valid as a type'),
             (stub.replace("Literal = 0", "from missing import Literal"), "Cannot find implementation"),
         ):
-            errors = oracle(PROGRAM, changed)
+            errors = self.oracle(PROGRAM, changed)
             if expected is None:
                 self.assertEqual(errors, [ERROR.strip()])
                 self.check(PROGRAM, ERROR)
@@ -359,6 +370,138 @@ reveal_type(box.size)
                 self.assertNotEqual(changed, stub)
                 self.assertIn(expected, "\n".join(errors))
                 self.check(PROGRAM, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_typed_dict(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {
+            "tmp/typing.pyi": "fixtures/typing-typeddict.pyi",
+            "tmp/builtins.pyi": "fixtures/dict.pyi",
+            "stubs/_typeshed.pyi": "lib-stub/_typeshed.pyi",
+            "stubs/abc.pyi": "lib-stub/abc.pyi",
+        }
+        for dest, name in files.items():
+            self.write(dest, (unit / name).read_text())
+        stub = (self.cwd / "tmp/typing.pyi").read_text()
+        self.write("tmp/rows.py", "from typing import TypedDict\nclass Payload(TypedDict):\n    id: int\n")
+        prefix = """from typing import TypedDict as Record, Required, NotRequired, Mapping
+class User(Record, total=False):
+    uid: Required[int]
+    nick: str
+class Revision(User):
+    label: NotRequired[str]
+    version: int
+u: Revision = {"uid": 1, "version": 2}
+"""
+        errors = """a: Revision = {}
+b = Revision(uid="bad", version=1)
+c: Revision = {"uid": 2, "x": 3}
+u["unknown"] = "hi"
+def read(row: Revision, key: str) -> int:
+    return row[key]
+"""
+        for program in (
+            prefix,
+            prefix + errors,
+            """from rows import Payload as P
+x = P(id=2)
+reveal_type(x)
+x["id"] = "wrong"
+""",
+            """from rows import Payload
+from typing import Mapping
+x: Mapping[str, object] = Payload(id=3)
+reveal_type(x)
+""",
+            prefix + """reveal_type(u)
+reveal_type(u["uid"])
+u["nick"] = 1
+reveal_type(u["absent"])
+def consume(x: Mapping[str, object]) -> None: pass
+consume(u)
+def numeric(x: Mapping[str, int]) -> None: pass
+numeric(u)
+""",
+            """import typing as t
+class Empty(t.TypedDict):
+    pass
+class Packet(t.TypedDict):
+    data: Empty
+p = Packet(data=Empty())
+reveal_type(p)
+reveal_type(p["data"])
+""",
+        ):
+            with self.subTest(program=program):
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+
+        # Equivalent graph with different variable names, declaration order,
+        # forward references, optional declarations and empty suites.
+        other = (stub.replace("T_co", "Element").replace("class _SpecialForm: pass", "")
+                 .replace("def copy(self: T) -> T: ...", "def copy(self: V) -> V: pass")
+                 .replace("'Iterator[Element]'", "Iterator[Element]")
+                 .replace("Union = 0\nOptional = 0", "Optional=0\nUnion=0"))
+        expected = self.oracle(prefix + errors, other)
+        self.check(prefix + errors, "".join(line + "\n" for line in expected))
+        missing = self.oracle(prefix, stub.replace("TypedDict = 0", ""))
+        self.assertIn('has no attribute "TypedDict"', "\n".join(missing))
+        self.check(prefix, unknown=True)
+        self.write("tmp/typing.pyi", stub)
+
+        for path, old, new in (
+            ("typing", "TypedDict = 0", "TypedDict = 1"),
+            ("typing", "Required = 0\nNotRequired = 0", "Required = 0"),
+            ("typing", "Mapping[str, object]", "Mapping[int, object]"),
+            ("typing", "Generic[T, T_co]", "Generic[T_co, T]"),
+            ("typing", "covariant=True", "covariant=False"),
+            ("typing", "-> 'Iterator[T_co]'", "-> 'Iterator[T]'"),
+            ("typing", "-> Iterable[T]", "-> Iterable[T_co]"),
+            ("typing", "default: V, /", "default: T, /"),
+            ("typing", "@overload", "@final"),
+            ("typing", "-> Union[T_co, V]", "-> Union[V, T_co]"),
+            ("typing", "default: T = ...", "default: T = None"),
+            ("typing", "copy(self: T) -> T", "copy(self: T) -> V"),
+            ("typing", "k: NoReturn", "k: str"),
+            ("typing", "clear(self) -> None", "clear(self) -> int"),
+            ("typing", "class _SpecialForm: pass", "class _SpecialForm: pass\nstr = 0"),
+            ("typing", "class _SpecialForm: pass", "Type = TypeVar('Type')"),
+            ("typing", "class _SpecialForm: pass", "class _SpecialForm: pass\nTypedDict = 0"),
+            ("typing", "class _SpecialForm: pass", "import missing"),
+            ("typing", "ignore[misc]", "ignore"),
+            ("typing", "def values", "def T_co"),
+            ("builtins", "Mapping[KT, VT]", "Mapping[VT, VT]"),
+            ("builtins", "SupportsKeysAndGetItem[KT, VT]", "SupportsKeysAndGetItem[VT, KT]"),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("builtins", "def append(self, item: T)", "def append(self, item: int)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+            ("abc", "bound=Type[Any]", "bound=int"),
+            ("abc", "ABCMeta(type)", "ABCMeta(object)"),
+        ):
+            with self.subTest(path=path, old=old, new=new):
+                dest = next(key for key in files if key.endswith("/" + path + ".pyi"))
+                original = (unit / files[dest]).read_text()
+                self.assertIn(old, original)
+                self.write(dest, original.replace(old, new))
+                self.check(prefix + errors, unknown=True)
+                self.write(dest, original)
+
+        for name in ("abc", "_typeshed"):
+            shadow = self.cwd / "tmp" / (name + ".pyi")
+            shadow.write_text("class Replacement: pass")
+            self.check(prefix, unknown=True)
+            shadow.unlink()
+        for dest in files:
+            with self.subTest(missing=dest):
+                (self.cwd / dest).unlink()
+                self.check(prefix, unknown=True)
+                self.write(dest, (unit / files[dest]).read_text())
+        for tail in ('u.get("uid")', 'u.pop("uid")', 'u.update(u)', 'len(u)',
+                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Other", {})',
+                     'class Tree(Record):\n    child: Tree',
+                     'class Invalid(Record):\n    x: int\n    x: str'):
+            with self.subTest(tail=tail):
+                self.check(prefix + errors + tail, unknown=True)
 
 
 if __name__ == "__main__":

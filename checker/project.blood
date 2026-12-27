@@ -207,6 +207,16 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind_name(edge.alias, "@reveal")?
             return
         }
+        if target == "math" && (edge.member.is_empty() || " floor ceil trunc ".contains(" ${edge.member} ")) {
+            p.require_intrinsic(target)?
+            if edge.member.is_empty() {
+                m.bind_name(edge.alias, "@math")?
+                for member in ["floor", "ceil", "trunc"] {
+                    m.bind_name("${edge.alias}.$member", "@math.$member")?
+                }
+            } else { m.bind_name(edge.alias, "@math.${edge.member}")? }
+            return
+        }
         if target == "operator" && (edge.member.is_empty() || edge.member == "index") {
             p.require_intrinsic(target)?
             if edge.member.is_empty() {

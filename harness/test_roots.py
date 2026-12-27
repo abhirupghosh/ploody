@@ -722,7 +722,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:120:18: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:172:19: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -2386,6 +2386,249 @@ def f(x: X, complex: int) -> None:
             with self.subTest(expr=expr):
                 self.check(prefix + "def f(x: X, z: complex, u: X | None) -> None:\n"
                            + f"    reveal_type(complex(x))\n    {expr}\n", unsupported=True)
+
+    def test_rounding_overloads(self):
+        self.write("interfaces/number.pyi", """from typing import overload, Self
+class Base:
+    @overload
+    def __round__(self) -> int: ...
+    @overload
+    def __round__(self, ndigits: int, /) -> Self: ...
+class Index:
+    def __index__(self) -> int: ...
+""")
+        self.write("interfaces/values.pyi", """from number import Base
+class Child(Base): ...
+def value() -> Child: ...
+""")
+        self.check("""from values import Child, value
+from number import Index
+def f(x: Child, i: Index) -> None:
+    reveal_type(x.__round__())
+    reveal_type(x.__round__(1))
+    reveal_type(round(x))
+    reveal_type(round(x, None))
+    reveal_type(round(x, i))
+    reveal_type(round(x, ndigits=True))
+    reveal_type(round(number=value(), ndigits=-1))
+    bad: int = round(x, 2)
+    bad2: Child = round(x)
+    reveal_type(round(x, "s"))
+    x.__round__("s")
+    x.__round__(i)
+    x.__round__(None)
+""", """main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "values.Child"
+main.py:6:17: note: Revealed type is "int"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "values.Child"
+main.py:9:17: note: Revealed type is "values.Child"
+main.py:10:17: note: Revealed type is "values.Child"
+main.py:11:16: error: Incompatible types in assignment (expression has type "Child", variable has type "int")  [assignment]
+main.py:12:19: error: Incompatible types in assignment (expression has type "int", variable has type "Child")  [assignment]
+main.py:13:17: error: No overload variant of "round" matches argument types "Child", "str"  [call-overload]
+main.py:13:17: note: Possible overload variants:
+main.py:13:17: note:     def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T
+main.py:13:17: note:     def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T
+main.py:13:17: note: Revealed type is "Any"
+main.py:14:5: error: No overload variant of "__round__" of "Base" matches argument type "str"  [call-overload]
+main.py:14:5: note: Possible overload variants:
+main.py:14:5: note:     def __round__(self) -> int
+main.py:14:5: note:     def __round__(self, int, /) -> Child
+main.py:15:5: error: No overload variant of "__round__" of "Base" matches argument type "Index"  [call-overload]
+main.py:15:5: note: Possible overload variants:
+main.py:15:5: note:     def __round__(self) -> int
+main.py:15:5: note:     def __round__(self, int, /) -> Child
+main.py:16:5: error: No overload variant of "__round__" of "Base" matches argument type "None"  [call-overload]
+main.py:16:5: note: Possible overload variants:
+main.py:16:5: note:     def __round__(self) -> int
+main.py:16:5: note:     def __round__(self, int, /) -> Child
+""")
+
+    def test_rounding_shapes(self):
+        self.write("interfaces/number.pyi", """class Whole:
+    def __round__(self) -> str: ...
+class Digits:
+    def __round__(self, n: int) -> bool: ...
+class Both:
+    def __round__(self, n: int = ...) -> float: ...
+class Plain: ...
+""")
+        self.check("""from number import Whole, Digits, Both, Plain
+def f(w: Whole, d: Digits, b: Both, p: Plain) -> None:
+    reveal_type(round(w))
+    reveal_type(round(d, 0))
+    reveal_type(round(b))
+    reveal_type(round(b, 2))
+    reveal_type(round(1.5))
+    reveal_type(round(1.5, 2))
+    reveal_type(round(True, 2))
+    reveal_type(round(2, None))
+    round(p)
+    round(d)
+    round(w, 1)
+    round(b, 1.5)
+    d.__round__()
+    w.__round__(1)
+""", """main.py:3:17: note: Revealed type is "str"
+main.py:4:17: note: Revealed type is "bool"
+main.py:5:17: note: Revealed type is "float"
+main.py:6:17: note: Revealed type is "float"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "float"
+main.py:9:17: note: Revealed type is "int"
+main.py:10:17: note: Revealed type is "int"
+main.py:11:5: error: No overload variant of "round" matches argument type "Plain"  [call-overload]
+main.py:11:5: note: Possible overload variants:
+main.py:11:5: note:     def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T
+main.py:11:5: note:     def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T
+main.py:12:5: error: No overload variant of "round" matches argument type "Digits"  [call-overload]
+main.py:12:5: note: Possible overload variants:
+main.py:12:5: note:     def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T
+main.py:12:5: note:     def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T
+main.py:13:5: error: No overload variant of "round" matches argument types "Whole", "int"  [call-overload]
+main.py:13:5: note: Possible overload variants:
+main.py:13:5: note:     def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T
+main.py:13:5: note:     def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T
+main.py:14:5: error: No overload variant of "round" matches argument types "Both", "float"  [call-overload]
+main.py:14:5: note: Possible overload variants:
+main.py:14:5: note:     def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T
+main.py:14:5: note:     def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T
+main.py:15:5: error: Missing positional argument "n" in call to "__round__" of "Digits"  [call-arg]
+main.py:16:5: error: Too many arguments for "__round__" of "Whole"  [call-arg]
+""")
+
+    def test_rounding_math(self):
+        self.write("interfaces/number.pyi", """class Base:
+    def __floor__(self) -> str: ...
+    def __ceil__(self) -> float: ...
+    def __trunc__(self) -> int: ...
+class Child(Base): ...
+class Floating:
+    def __float__(self) -> float: ...
+class Index:
+    def __index__(self) -> int: ...
+class Plain: ...
+""")
+        self.check("""from number import Child, Floating, Index, Plain
+import math as m
+from math import floor as down, ceil, trunc
+def f(x: Child, y: Floating, i: Index, p: Plain) -> None:
+    reveal_type(x.__floor__())
+    reveal_type(x.__ceil__())
+    reveal_type(m.floor(x))
+    reveal_type(m.ceil(x))
+    reveal_type(m.trunc(x))
+    reveal_type(down(x))
+    reveal_type(ceil(x))
+    reveal_type(trunc(x))
+    reveal_type(down(y))
+    reveal_type(m.ceil(i))
+    reveal_type(m.floor(1.5))
+    bad: int = down(x)
+    x.__ceil__(1)
+    m.floor(p)
+    ceil(p)
+""", """main.py:5:17: note: Revealed type is "str"
+main.py:6:17: note: Revealed type is "float"
+main.py:7:17: note: Revealed type is "str"
+main.py:8:17: note: Revealed type is "float"
+main.py:9:17: note: Revealed type is "int"
+main.py:10:17: note: Revealed type is "str"
+main.py:11:17: note: Revealed type is "float"
+main.py:12:17: note: Revealed type is "int"
+main.py:13:17: note: Revealed type is "int"
+main.py:14:17: note: Revealed type is "int"
+main.py:15:17: note: Revealed type is "int"
+main.py:16:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:17:5: error: Too many arguments for "__ceil__" of "Base"  [call-arg]
+main.py:18:5: error: No overload variant of "floor" matches argument type "Plain"  [call-overload]
+main.py:18:5: note: Possible overload variants:
+main.py:18:5: note:     def [_T] floor(_SupportsFloor[_T], /) -> _T
+main.py:18:5: note:     def floor(SupportsFloat | SupportsIndex, /) -> int
+main.py:19:5: error: No overload variant of "ceil" matches argument type "Plain"  [call-overload]
+main.py:19:5: note: Possible overload variants:
+main.py:19:5: note:     def [_T] ceil(_SupportsCeil[_T], /) -> _T
+main.py:19:5: note:     def ceil(SupportsFloat | SupportsIndex, /) -> int
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_rounding_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        methods = [line for line in lines if line.startswith(("    def __round__(", "    def __floor__(", "    def __ceil__("))]
+        self.assertEqual(len(methods), 4)
+        self.write("interfaces/shape.pyi", "\n".join(["from typing import overload", "class Decimal:",
+                   "    @overload", methods[0], "    @overload", *methods[1:], "class Price(Decimal): ..."]))
+        self.check("""from shape import Price
+from math import floor, ceil
+def f(x: Price) -> None:
+    reveal_type(round(x))
+    reveal_type(round(x, 2))
+    reveal_type(x.__round__(2))
+    reveal_type(floor(x))
+    reveal_type(ceil(x))
+    bad: Price = round(x, 1)
+    x.__round__("s")
+""", """main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "shape.Decimal"
+main.py:6:17: note: Revealed type is "shape.Decimal"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "int"
+main.py:9:18: error: Incompatible types in assignment (expression has type "Decimal", variable has type "Price")  [assignment]
+main.py:10:5: error: No overload variant of "__round__" of "Decimal" matches argument type "str"  [call-overload]
+main.py:10:5: note: Possible overload variants:
+main.py:10:5: note:     def __round__(self) -> int
+main.py:10:5: note:     def __round__(self, int, /) -> Decimal
+""")
+
+    def test_rounding_nullable_default(self):
+        self.write("interfaces/number.pyi", """class X:
+    def __round__(self, ndigits: int | None = None) -> str: ...
+""")
+        self.check("""from number import X
+def f(x: X) -> None:
+    a: str = round(x)
+    b: str = round(x, 1)
+    c: str = x.__round__(None)
+""")
+
+    def test_rounding_shadowing(self):
+        self.check("""def round(x: int) -> str: return "ok"
+s: str = round(1)
+""")
+        self.write("interfaces/custom.pyi", "def convert(n: int) -> str: ...\n")
+        self.check("from custom import convert as round\ns: str = round(1)\n")
+        self.check("""def f(round: int) -> None:
+    round(1)
+""", unsupported=True, oracle_code="operator")
+        self.write("interfaces/math.pyi", "def floor(n: int) -> str: ...\n")
+        self.check("import math\ns: str = math.floor(2)\n")
+
+    def test_rounding_boundaries(self):
+        prefix = 'from custom import X\nbad: int = "s"\nreveal_type(1)\n'
+        for method in ("__round__(self) -> Any", "__round__(self, n: float) -> int",
+                       "__round__(self, *, n: int) -> int", "__round__(self) -> None",
+                       "__round__(self, *n: int) -> int", "__floor__(self, n: int) -> int",
+                       "__ceil__(self) -> Any", "__round__(self, n: int, m: int) -> int"):
+            with self.subTest(method=method):
+                self.write("interfaces/custom.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        for second in ("self", "self, n: int = ...", "self, n: str"):
+            self.write("interfaces/custom.pyi", f"""from typing import overload
+class X:
+    @overload
+    def __round__(self) -> int: ...
+    @overload
+    def __round__({second}) -> float: ...
+""")
+            self.check(prefix, unsupported=True)
+        self.write("interfaces/custom.pyi", "class X:\n    def __round__(self) -> int: ...\n")
+        for expr in ("round()", "round(x, 2, 3)", "round(x, digits=1)", "round(x, u)", "round(u)",
+                     "round(x, [1])", "math.ceil(x, x)", "math.trunc(x)", "math.floor(x=x)"):
+            with self.subTest(expr=expr):
+                self.check(prefix + "import math\ndef f(x: X, u: int | None) -> None:\n"
+                           + f"    reveal_type(round(x))\n    {expr}\n", unsupported=True)
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

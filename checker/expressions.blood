@@ -572,6 +572,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         name = "${parts[1]}\" of \"${parts[0]}"
     }
     let constructor = c.module.bases.contains(class_head(target))
+    if target == "round" && !constructor && !c.module.functions.contains(target) {
+        check_builtin(c, target)?
+        require(!c.module.excluded.contains(target))?
+        return round_call(mut c, args, row, col, end_row)?
+    }
     if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
         !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
         if target == "complex" {
@@ -597,6 +602,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if target == "print" && !constructor { return "None" }
         if args.len() == 1 {
             let arg = args[0].value.typ.clone()
+            if target.starts_with("@math.") {
+                return math_round(mut c, target.split(".")[1], arg, row, col, end_row)?
+            }
             if target == "abs" && !constructor {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?
@@ -642,6 +650,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     require(!bound_method || !named || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
+        for v in mut sig.variants {
+            if v.returns_self { v.result = receiver.clone() }
+        }
         return overloaded_call(mut c, sig.variants, name, args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
@@ -2139,6 +2150,72 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     let typ = c.call(target, args, row, col, end_row, true, receiver)?
     if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
+}
+
+priv fn rounding_operand(m: Module, t: str) fails { Unsupported } {
+    require(t == "None" || (m.bases.contains(t) && m.parameters(t).is_empty() && tuple_shape(m, t).is_empty()))?
+}
+
+priv fn round_call(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 1 || args.len() == 2)?
+    require(args[0].keyword.is_empty() || args[0].keyword == "number")?
+    let number = args[0].value.typ.clone()
+    rounding_operand(c.module, number)?
+    let types: Vec<str> = ["\"${c.diagnostics.display(number)}\""]
+    let supplied = args.len() == 2 && args[1].value.typ != "None"
+    let valid = true
+    if args.len() == 2 {
+        require(args[1].keyword.is_empty() || args[1].keyword == "ndigits")?
+        let precision = args[1].value.typ.clone()
+        rounding_operand(c.module, precision)?
+        types.push("\"${c.diagnostics.display(precision)}\"")
+        valid = !supplied || c.module.subtype(precision, "int") || !method_target(c.module, precision, "__index__")?.is_empty()
+    }
+    if valid {
+        if number == "bool" || number == "int" { return "int" }
+        if number == "float" { return if supplied { "float" } else { "int" } }
+        if number != "None" {
+            let key = method_target(c.module, number, "__round__")?
+            if c.module.functions.lookup(key) is .Some(sig) {
+                // SupportsIndex is converted by round, not by direct method calls.
+                if !sig.variants.is_empty() {
+                    for v in sig.variants {
+                        if (v.params.len() == 2) == supplied {
+                            return if v.returns_self { number } else { v.result.clone() }
+                        }
+                    }
+                } else if (sig.params.len() == 2) == supplied || (sig.params.len() == 2 && sig.params[1].has_default) {
+                    return if sig.returns_self { number } else { sig.result.clone() }
+                }
+            }
+        }
+    }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, "round", types, row, col)
+    for msg in ["    def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T",
+        "    def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
+priv fn math_round(mut c: Context, name: str, t: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    rounding_operand(c.module, t)?
+    if " bool int float ".contains(" $t ") { return "int" }
+    if t != "None" {
+        let key = method_target(c.module, t, "__${name}__")?
+        if !key.is_empty() { return c.call(key, [], row, col, end_row, true, t)? }
+        if name != "trunc" && (!method_target(c.module, t, "__float__")?.is_empty() ||
+            !method_target(c.module, t, "__index__")?.is_empty()) { return "int" }
+    }
+    // Failed trunc inference can introduce Never and context-dependent errors.
+    require(name != "trunc" && c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, name, ["\"${c.diagnostics.display(t)}\""], row, col)
+    let protocol = if name == "floor" { "_SupportsFloor" } else { "_SupportsCeil" }
+    for msg in ["    def [_T] $name(${protocol}[_T], /) -> _T", "    def $name(SupportsFloat | SupportsIndex, /) -> int"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
 }
 
 // Only the real component accepts SupportsComplex. A string must stand alone.

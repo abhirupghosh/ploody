@@ -1880,7 +1880,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
         }
-        if !context.is_empty() {
+        if !context.is_empty() && !c.module.parameters(class_head(context)).is_empty() {
             require(class_head(context) == target && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
             target = context.clone()
         } else if !c.module.parameters(target).is_empty() && l.peek() == "[" {

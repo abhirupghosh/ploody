@@ -670,7 +670,8 @@ base variance, covariant inputs (except constructors) and contravariant
 returns. Mutable fields containing a variant parameter, unbound or duplicate
 parameters, nested applications, raw generic annotations and unresolved
 constructor arguments are unsupported rather than erased to `Any`.
-Incompatible overrides also stop the check rather than guessing diagnostics.
+Multiple inheritance involving a generic base and incompatible overrides
+also stop the check rather than guessing diagnostics.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
@@ -726,7 +727,8 @@ with the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
 reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
 base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default
-checks moves the parse stop to `decimal.pyi:80:17` in `Decimal.__bool__`, before
+checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
+parse stop to `decimal.pyi:86:16` in `Decimal.__abs__`, before
 signature checking. The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower

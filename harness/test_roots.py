@@ -165,6 +165,18 @@ main.py:8:20: error: Cannot use a contravariant type variable as return type  [m
 main.py:9:1: error: Variance of TypeVar "U" incompatible with variance in parent type  [type-var]
 """)
 
+    def test_multiple_generic_paths_are_atomic(self):
+        self.write("interfaces/api.pyi", """from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    def read(self) -> T: ...
+class Left(Box[int]): ...
+class Right(Box[int]): ...
+class Diamond(Left, Right): ...
+""")
+        self.check("from api import Diamond\nx: str = 1\nreveal_type(Diamond().read())\n",
+                   unsupported=True, oracle_code="assignment")
+
     def test_generic_class_atomic(self):
         prefix = """from typing import Generic, TypeVar
 T = TypeVar('T')
@@ -338,7 +350,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:80:17: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:86:16: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)

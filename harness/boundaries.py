@@ -15,12 +15,12 @@ API = {
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
-        "Binding Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
-        "new_module comparison_method ordering_operator Module.is_dynamic sequence_union "
+        "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_head applied Binding Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
+        "new_module comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
         "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.subtype"
     ),
     "stdlib": "stdlib_module",
@@ -30,7 +30,7 @@ API = {
     ),
     "interfaces": "validate_interface",
     "declarations": "declarations",
-    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin builtin_exception",
+    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

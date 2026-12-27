@@ -17,6 +17,12 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.classes.keys_view() {
+        m.classes.insert(k.clone(), e.classes.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.variance.keys_view() {
+        m.variance.insert(k.clone(), e.variance.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.typed_dicts.keys_view() {
         m.typed_dicts.insert(k.clone(), e.typed_dicts.get(k) ?? { fail Unsupported {} })
     }
@@ -60,17 +66,24 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
+    if name.contains("[") && !m.parameters(class_head(name)).is_empty() {
+        let head = class_head(name)
+        let args = tuple_fields(name, head.len() + 1)
+        for arg in mut args { arg = m.external(id, arg) }
+        return applied(m.external(id, head), args)
+    }
     if name.starts_with("Callable[") {
         let sig = callback(name)
         for p in mut sig.params { p.typ = m.external(id, p.typ) }
         sig.result = m.external(id, sig.result)
         return sig.callback_type()
     }
-    if name.ends_with(" | None") {
-        let head = m.external(id, name[0..name.len() - 7].clone())
-        return "$head | None"
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for arm in name.split(" | ") { arms.push(m.external(id, arm)) }
+        return std.text.join(arms, " | ")
     }
-    if name.starts_with("Literal[") || name.contains(" | ") || name == "<error>" { return name.clone() }
+    if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
     if repeated_tuple(name) {
         let item = repeated_item(name)
         if item == "Any" { return name.clone() }
@@ -90,8 +103,14 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, Vec<str>>(),
         attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, Binding>()
     }
+    e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
+        if c.module.classes.lookup(name) is .Some(info) {
+            let spec = info.clone()
+            for arg in mut spec.arguments { arg = c.module.external(id, arg) }
+            e.classes.insert(key.clone(), move spec)
+        }
         if c.module.typed_dicts.lookup(name) is .Some(record) {
             let shape = record.clone()
             for item in mut shape.items { item.typ = c.module.external(id, item.typ) }
@@ -115,7 +134,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.attributes.insert(c.module.external(id, name), c.module.external(id, typ))
     }
     for name in c.module.functions.keys_view() {
-        if name == "object" { continue }
+        if name == "object" || name.contains("@#") { continue }
         let key = c.module.external(id, name)
         // Protocol methods travel with the nominal class, not as module members.
         if key != name && !name.contains("@") { e.names.insert(name.clone(), key.clone()) }
@@ -134,6 +153,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
     for alias in c.module.aliases.keys_view() {
         let key = c.module.aliases.get(alias) ?? { fail Unsupported {} }
         if key.starts_with("@abc") || key == "abc:ABC" { continue }
+        if key.contains(" | ") || c.module.bases.contains(key) { key = c.module.external(id, key) }
         e.names.insert(alias.clone(), key.clone())
     }
     for k in c.vars.keys_view() {
@@ -151,6 +171,8 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    variance: Map<str, str> = Map.new<str, str>(),
+    classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>,

@@ -192,7 +192,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:60:40: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:73:46: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -569,7 +569,9 @@ def area(c: Circle) -> float: ...
         self.check('from shapes import Point\nPoint("x")',
                    'main.py:2:7: error: Argument 1 to "Point" has incompatible type "str"; expected "int"  [arg-type]\n')
         self.check("from shapes import Point\nPoint(1).draw()", unsupported=True)
-        for declaration in ("class Point(Unknown): ...", "class Point:\n    def draw(self) -> None: ...",
+        self.write("interfaces/shapes.pyi", "class Point:\n    def draw(self) -> None: ...")
+        self.check("from shapes import Point\np = Point()\np.draw()")
+        for declaration in ("class Point(Unknown): ...", "class Point:\n    def draw(self): ...",
                             "class Point: ...\n@decorator\nclass Other: ...",
                             "class Point: ...\nif flag:\n    class Other: ..."):
             with self.subTest(declaration=declaration):

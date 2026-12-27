@@ -795,6 +795,19 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if numeric_unary_method(parts[1]) {
             require(sig.params.len() == 1 && sig.result != "None" && !m.is_dynamic(sig.result))?
         }
+        if parts[1] == "__format__" {
+            require(!sig.abstract_method && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
+            require(sig.variants.is_empty() && sig.result == "str" && !sig.variadic())?
+            require(sig.params.len() == 2 || sig.params.len() == 3)?
+            let spec = sig.params[1].clone()
+            require(spec.typ == "str" && !spec.keyword_only && !spec.has_default)?
+            if sig.params.len() == 3 {
+                let extra = sig.params[2].clone()
+                require(!extra.keyword_only && extra.has_default && extra.typ.ends_with(" | None"))?
+                let arms = extra.typ.split(" | ")
+                require(arms.len() == 2 && m.class_argument(arms[0]))?
+            }
+        }
         if copy_method(parts[1]) {
             require(!sig.abstract_method && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
             require(sig.variants.is_empty() && sig.result != "None" && m.class_argument(sig.result))?

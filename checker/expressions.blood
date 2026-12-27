@@ -660,7 +660,16 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
         key = constructor_key(c.module, key)?
     }
-    let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
+    // The builtin accepts any value, but never the hook's optional extra argument.
+    let sig = if target == "format" && !constructor && !c.module.functions.contains(target) {
+        check_builtin(c, target)?
+        require(!c.module.excluded.contains(target) && args.len() <= 3)?
+        require(args.len() < 3 || c.module.subtype(args[1].value.typ, "str"))?
+        Signature { params: [
+            Param { name: "value", typ: "object", positional_only: true },
+            Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
+        ], result: "str" }
+    } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
     if specialized {
@@ -668,7 +677,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             else if constructor { target.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
-    require(!bound_method || !named || copy_method(target.split("@")[1]) || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    require(!bound_method || !named || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         for v in mut sig.variants {
@@ -2176,7 +2185,7 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                     args.push(Argument { keyword: "", value: v })
                 }
                 if field.member.is_empty() {
-                    require(c.module.functions.contains(target) && !c.module.bases.contains(target))?
+                    require((target == "format" || c.module.functions.contains(target)) && !c.module.bases.contains(target))?
                     value = c.call(target, args, field.row, at, field.row, true)?
                     require(value != "None")?
                 } else {
@@ -2190,6 +2199,8 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                 let site = if subtract { field.name_col } else { field.col }
                 value = field_item(mut c, value, field.row, site)?
             }
+            // Bytes formatting has a separate str-bytes-safe diagnostic.
+            require(value != "bytes")?
             if subtract {
                 let arg = field_name(mut c, field.length, field.row, field.arg_col, mut seen)?
                 check_length(mut c, arg, field.row, field.arg_col)?
@@ -2575,7 +2586,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__reduce__" || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }

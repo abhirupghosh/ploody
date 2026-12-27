@@ -820,7 +820,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:172:19: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:173:17: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -2778,6 +2778,124 @@ class X:
             with self.subTest(expr=expr):
                 self.check(prefix + "import math\ndef f(x: X, u: int | None) -> None:\n"
                            + f"    reveal_type(round(x))\n    {expr}\n", unsupported=True)
+
+    def test_reconstruction_boundaries(self):
+        prefix = 'from build import X\nbad: int = "s"\nreveal_type(1)\n'
+        for result in ("str", "Any", "tuple[type[Self]]", "tuple[Self, tuple[int]]",
+                       "tuple[type[Unknown], tuple[int]]", "tuple[type[Self], tuple[Unknown]]",
+                       "tuple[type[Self], tuple[int, ...]]", "tuple[type[Self], tuple[Any]]",
+                       "tuple[type[Self], tuple[tuple[int]]]", "tuple[type[Self], str]"):
+            with self.subTest(result=result):
+                self.write("interfaces/build.pyi", f"""from typing import Self, Any
+class X:
+    def __reduce__(self) -> {result}: ...
+""")
+                self.check(prefix, unsupported=True)
+        method = "    def __reduce__(self) -> tuple[type[Self], tuple[str]]: ...\n"
+        for declaration in (method.replace("self)", "self, n: int)"),
+                            method.replace("__reduce__", "__iter__"),
+                            "    type: int\n" + method, "    Self: str\n" + method,
+                            method + "class Y(X):\n" + method.replace("tuple[str]", "tuple[int]"),
+                            method + "class Y(X):\n" + method.replace("type[Self]", "type[X]"),
+                            method + "def unrelated() -> Missing: ...\n"):
+            with self.subTest(declaration=declaration):
+                self.write("interfaces/build.pyi", "from typing import Self\nclass X:\n" + declaration)
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/build.pyi", "from typing import Self\nclass X:\n" + method)
+        self.check(prefix + """def f(x: X, type: int) -> None:
+    cls: type[X] = x.__reduce__()[0]
+""", unsupported=True, oracle_code="valid-type")
+        self.check(prefix + """def f(x: X) -> None:
+    reveal_type(x.__reduce__())
+    x.__reduce__()[0](*x.__reduce__()[1])
+""", unsupported=True)
+
+    def test_reconstruction_inherited(self):
+        self.write("interfaces/base.pyi", """from typing import Self as Current
+class Base:
+    def __init__(self, text: str) -> None: ...
+    def __reduce__(self) -> tuple[type[Current], tuple[str]]: ...
+    def recipe(self) -> tuple[type[Base], tuple[int, str]]: ...
+    def factory(self) -> tuple[type[Current], tuple[str]]: ...
+""")
+        self.write("interfaces/items.pyi", """from base import Base
+class Child(Base): ...
+class Other: ...
+""")
+        self.check("""from items import Child, Other
+from base import Base
+def accept(cls: type[Base], args: tuple[str]) -> None: pass
+def f(x: Child, y: Base) -> None:
+    reveal_type(x.__reduce__())
+    reveal_type(x.factory())
+    reveal_type(y.__reduce__())
+    reveal_type(x.recipe())
+    pair = x.__reduce__()
+    reveal_type(pair[0])
+    reveal_type(pair[1])
+    accept(pair[0], pair[1])
+    ok: tuple[type[Base], tuple[str]] = pair
+    bad: tuple[type[Child], tuple[str]] = y.__reduce__()
+    wrong: tuple[type[Child], tuple[int]] = pair
+    other: type[Other] = pair[0]
+    instance: Child = pair[0]
+    x.__reduce__(1)
+    accept(pair[0], x.recipe()[1])
+""", """main.py:5:17: note: Revealed type is "tuple[type[items.Child], tuple[str]]"
+main.py:6:17: note: Revealed type is "tuple[type[items.Child], tuple[str]]"
+main.py:7:17: note: Revealed type is "tuple[type[base.Base], tuple[str]]"
+main.py:8:17: note: Revealed type is "tuple[type[base.Base], tuple[int, str]]"
+main.py:10:17: note: Revealed type is "type[items.Child]"
+main.py:11:17: note: Revealed type is "tuple[str]"
+main.py:14:43: error: Incompatible types in assignment (expression has type "tuple[type[Base], tuple[str]]", variable has type "tuple[type[Child], tuple[str]]")  [assignment]
+main.py:15:45: error: Incompatible types in assignment (expression has type "tuple[type[Child], tuple[str]]", variable has type "tuple[type[Child], tuple[int]]")  [assignment]
+main.py:16:26: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "type[Other]")  [assignment]
+main.py:17:23: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Child")  [assignment]
+main.py:18:5: error: Too many arguments for "__reduce__" of "Base"  [call-arg]
+main.py:19:21: error: Argument 2 to "accept" has incompatible type "tuple[int, str]"; expected "tuple[str]"  [arg-type]
+""")
+
+    def test_reconstruction_constructor(self):
+        self.write("interfaces/shapes.pyi", """from typing import Self
+class Shape:
+    def __init__(self, label: str, size: int) -> None: ...
+    def __reduce__(self) -> tuple[type[Self], tuple[str, int]]: ...
+class Circle(Shape): ...
+""")
+        self.check("""from shapes import Circle
+def f(x: Circle) -> None:
+    factory = x.__reduce__()[0]
+    args = x.__reduce__()[1]
+    reveal_type(factory(args[0], args[1]))
+    factory(1, "size")
+    factory("a")
+    factory("a", 1, 2)
+    out: Circle = x.__reduce__()[0](x.__reduce__()[1][0], args[1])
+""", """main.py:5:17: note: Revealed type is "shapes.Circle"
+main.py:6:13: error: Argument 1 to "Circle" has incompatible type "int"; expected "str"  [arg-type]
+main.py:6:16: error: Argument 2 to "Circle" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:5: error: Missing positional argument "size" in call to "Circle"  [call-arg]
+main.py:8:5: error: Too many arguments for "Circle"  [call-arg]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_reconstruction_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        method = next(line for line in lines if line.startswith("    def __reduce__("))
+        self.write("interfaces/shape.pyi", f"""from typing import Self
+class Decimal:
+{method}
+class Price(Decimal): ...
+""")
+        self.check("""from shape import Price, Decimal
+def f(x: Price) -> None:
+    reveal_type(x.__reduce__())
+    cls: type[Decimal] = x.__reduce__()[0]
+    bad: tuple[int] = x.__reduce__()[1]
+""", """main.py:3:17: note: Revealed type is "tuple[type[shape.Price], tuple[str]]"
+main.py:5:23: error: Incompatible types in assignment (expression has type "tuple[str]", variable has type "tuple[int]")  [assignment]
+""")
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

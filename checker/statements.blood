@@ -74,6 +74,12 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         annotation_binding(c, generator_item(typ), owner, row)?
         return
     }
+    if typ.starts_with("type[") && typ.ends_with("]") {
+        annotation_binding(c, "type", owner, row)?
+        require(!c.module.bases.contains("type"))?
+        annotation_binding(c, typ[5..typ.len() - 1].clone(), owner, row)?
+        return
+    }
     if typ.starts_with("tuple[") {
         if typ.ends_with(" | None") {
             validate_annotation(c, typ[0..typ.len() - 7].clone(), owner, row)?
@@ -82,6 +88,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         annotation_binding(c, "tuple", owner, row)?
         require(!c.module.bases.contains("tuple"))?
         for field in tuple_fields(typ) {
+            if field.starts_with("type[") || field.starts_with("tuple[") {
+                validate_annotation(c, field, owner, row)?
+                continue
+            }
             if field == "Any" { require(c.module.dynamic)? }
             annotation_binding(c, field, owner, row)?
         }
@@ -657,6 +667,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
 }
 
 priv fn compatible_override(m: Module, child: Signature, parent: Signature) fails { Unsupported } {
+    require(!parent.class_object_self || child.class_object_self)?
     require(child.class_method == parent.class_method && (!parent.returns_self || child.returns_self))?
     require(child.variants.is_empty() && parent.variants.is_empty())?
     require(child.params.len() == parent.params.len() && m.subtype(child.result, parent.result))?
@@ -739,6 +750,12 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if m.classes.contains(parts[0]) { require(!type_variable(m.resolve_name(parts[1])))? }
         if numeric_unary_method(parts[1]) {
             require(sig.params.len() == 1 && sig.result != "None" && !m.is_dynamic(sig.result))?
+        }
+        if parts[1] == "__reduce__" {
+            require(sig.params.len() == 1 && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
+            require(!sig.abstract_method && sig.variants.is_empty() && sig.result.starts_with("tuple["))?
+            let fields = tuple_fields(sig.result)
+            require(fields.len() == 2 && fields[0].starts_with("type[") && fields[1].starts_with("tuple["))?
         }
         if parts[1] == "__round__" {
             require(sig.variables.is_empty() && m.parameters(parts[0]).is_empty() && !sig.abstract_method)?
@@ -1386,6 +1403,20 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             untyped = !annotated
             if !annotated && (constructor || !check_untyped) {
                 let _ = unchecked.insert(scope.clone())
+            }
+        }
+        // Bind a class object in the leading field for override checks;
+        // specialize it again at the actual receiver, not the declaring base.
+        if sig.result.starts_with("tuple[!type[") {
+            let fields = tuple_fields(sig.result)
+            let spelling = fields[0][6..fields[0].len() - 1].clone()
+            if (m.aliases.get(spelling) ?? "") == "@typing.Self" {
+                require(m.stub && member.len() == 2 && !sig.class_method && !sig.abstract_method)?
+                require(!m.attributes.contains("$class_owner@$spelling") && !m.functions.contains("$class_owner@$spelling"))?
+                require(m.parameters(class_owner).is_empty() && sig.variants.is_empty())?
+                sig.class_object_self = true
+                fields[0] = "!type[$class_owner]"
+                sig.result = applied("tuple", fields)
             }
         }
         let result_key = m.resolve_name(sig.result)

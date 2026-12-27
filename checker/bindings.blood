@@ -100,6 +100,10 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         for arg in mut args { arg = m.external(id, arg) }
         return applied(m.external(id, head), args)
     }
+    if name.starts_with("type[") && name.ends_with("]") {
+        let cls = m.external(id, name[5..name.len() - 1].clone())
+        return "type[$cls]"
+    }
     if name.starts_with("Callable[") {
         let sig = callback(name)
         for p in mut sig.params { p.typ = m.external(id, p.typ) }

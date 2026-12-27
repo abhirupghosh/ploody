@@ -512,12 +512,34 @@ priv fn covers(m: Module, broad: Vec<Param>, narrow: Vec<Param>, offset: u64) ->
     true
 }
 
-priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
-    if a.len() > b.len() { return intersect(m, b, a, offset)? }
-    for i in a.len()..b.len() {
+// Literal overlap uses Python value equality (bool is an int), then
+// compares fallback classes. Assignment still distinguishes the literals.
+priv fn overlap_key(t: str) -> str {
+    if t == "Literal[True]" { return "Literal[1]" }
+    if t == "Literal[False]" { return "Literal[0]" }
+    t.clone()
+}
+
+priv fn arms_overlap(m: Module, x: str, y: str) -> bool {
+    if x == "None" || y == "None" { return x == y }
+    if x.starts_with("Literal[") && y.starts_with("Literal[") && overlap_key(x) != overlap_key(y) { return false }
+    let left = literal_fallback(x)
+    let right = literal_fallback(y)
+    m.subtype(left, right, true) || m.subtype(right, left, true)
+}
+
+// A common call is unsafe only if the later signature widens some
+// argument. Two optional parameters can both be omitted.
+priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    let shared = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in shared..a.len() {
+        if !a[i].has_default { return false }
+    }
+    for i in shared..b.len() {
         if !b[i].has_default { return false }
     }
-    for i in offset..a.len() {
+    let wider = false
+    for i in offset..shared {
         let p = a[i].clone()
         let q = b[i].clone()
         if p.has_default && q.has_default { continue }
@@ -527,12 +549,13 @@ priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool 
         let common = false
         for x in p.typ.split(" | ") {
             for y in q.typ.split(" | ") {
-                if m.subtype(x, y) || m.subtype(y, x) { common = true }
+                if arms_overlap(m, x, y) { common = true }
             }
         }
         if !common { return false }
+        if !m.subtype(q.typ, p.typ, true) { wider = true }
     }
-    true
+    wider
 }
 
 priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool) fails { Unsupported } {
@@ -564,9 +587,23 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
             let k = j + 1
             if covers(m, a.params, b.params, offset)? {
                 d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
-            } else if !m.subtype(a.result, b.result) && intersect(m, a.params, b.params, offset)? {
-                require(covers(m, b.params, a.params, offset)?)?
+            } else if !m.subtype(a.result, b.result, true) && widens_on_overlap(m, a.params, b.params, offset)? {
+                let nested = covers(m, b.params, a.params, offset)?
+                if !nested {
+                    // Partial intersections need unambiguous argument alignment.
+                    require(a.params.len() == b.params.len())?
+                    for pos in offset..a.params.len() {
+                        let p = a.params[pos].clone()
+                        let q = b.params[pos].clone()
+                        require(p.keyword_only == q.keyword_only && p.positional_only == q.positional_only &&
+                            (p.positional_only || p.name == q.name))?
+                    }
+                }
                 d.error(a.row, a.col, "Overloaded function signatures $n and $k overlap with incompatible return types", "overload-overlap")
+                if !nested && j == n && !d.ignored(a.row, "overload-overlap") &&
+                    (m.subtype(b.result, a.result, true) || !widens_on_overlap(m, b.params, a.params, offset)?) {
+                    d.add(Diagnostic { row: a.row, col: a.col, msg: "Flipping the order of overloads will fix this error" })
+                }
             }
         }
         if !sig.declaration_only && !m.stub {

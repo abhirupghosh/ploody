@@ -683,18 +683,20 @@ Dependencies and callers can use `tuple[T, ...]` and `tuple[T, ...] | None`
 with a simple builtin, nominal class name, `None` or imported `Any` as the
 element. Fixed tuples can also mix simple nominal class names with builtin
 fields. Each field keeps its defining module across imports.
-Fixed tuples also admit one level of fixed tuple fields and covariant
+Fixed tuples also admit one level of fixed or repeated tuple fields and covariant
 `type[T]` fields for concrete, non-generic classes. A leading `type[Self]`
 in a stub instance method's tuple result follows the receiver. A named
 class remains fixed. A receiver-only `__reduce__` must return a pair of
-a class object and a fixed argument tuple. Callers can index the pair and
+a class object and an argument tuple. In `tuple[type[Self], tuple[Any, ...]]`,
+only the inner elements are dynamic; the outer pair keeps its length and
+receiver-specific class. Callers can index the pair and
 invoke the imported class using its inherited constructor. The checker
 does not simulate pickling or assume the argument tuple fits that constructor.
 A repeated tuple accepts any compatible fixed tuple (including
 `tuple[()]` and singletons). It cannot promise a fixed length in reverse,
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
 use the element type, and `len` returns `int`. Slices, starred shapes,
-nested repeated annotations and variable-length tuple bases are unsupported.
+repeated tuples of tuples and variable-length tuple bases are unsupported.
 
 The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
@@ -891,7 +893,8 @@ Class-object tuple returns reached `Decimal.__copy__` at `173:17`.
 Copy protocols reached `Decimal.__format__` at `175:19`. Formatting reached
 the `Context.traps` declaration at `190:26`. Class-object dictionary keys
 reached the `flags` union in `Context.__init__` at `200:38`. Membership
-unions reach the variadic tuple in `Context.__reduce__` at `203:58`,
+unions reached the variadic tuple in `Context.__reduce__` at `203:58`.
+Nested variadic fields reach the `Context.__hash__` declaration at `209:13`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.

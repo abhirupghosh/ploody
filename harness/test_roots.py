@@ -319,6 +319,48 @@ def f(x: api.Any) -> int:
                    'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Any"  [attr-defined]\n'
                    'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Mapping"  [attr-defined]\n')
 
+    def test_typing_parameter_namespace(self):
+        self.write("src/api.py", "from typing import TextIO as TextIO, Counter as Counter\n")
+        for imports, name, typ in (
+            ("from typing import Mapping", "Mapping", "Mapping[str, int]"),
+            ("from typing import Optional as Opt", "Opt", "Opt[int]"),
+            ("import typing as t", "t", "t.List[str]"),
+            ("from api import TextIO as Stream", "Stream", "Stream"),
+            ("from api import Counter as Counts", "Counts", "Counts[str]"),
+        ):
+            with self.subTest(typ=typ):
+                self.check(f"{imports}\ndef f({name}: {typ}) -> {typ}: return {name}\n"
+                           f"def g({name}: int) -> None: pass\ndef h(v: {typ}) -> {typ}: return v\n")
+        self.check("""from typing import List as L, Counter as Counts, Optional as Maybe
+def f(L: L[int]) -> L[int]:
+    reveal_type(L)
+    return L
+def g(L: int) -> str: return L
+def h(Counts: Counts[str]) -> Counts[str]:
+    reveal_type(Counts)
+    return Counts
+def i(Maybe: int, v: Maybe[str]) -> int:
+    x: int = Maybe
+    return x
+""", """main.py:3:17: note: Revealed type is "list[int]"
+main.py:5:30: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:7:17: note: Revealed type is "collections.Counter[str]"
+""")
+
+    def test_typing_parameter_hides_local_type(self):
+        for statement, code in (
+            ("x: L[int] = v", "valid-type"),
+            ("x = v  # type: L[int]", "valid-type"),
+            ("x: t.List[int] = v", "name-defined"),
+        ):
+            with self.subTest(statement=statement):
+                self.check("from typing import List as L\nimport typing as t\nreveal_type(1)\n"
+                           "def f(L: int, t: int, v: list[int]) -> None:\n"
+                           f"    {statement}\n", unsupported=True, oracle_code=code)
+        self.check("from typing import Mapping, Any\nreveal_type(1)\n"
+                   "def guard(Mapping: int, a: Any) -> None:\n    if isinstance(a, Mapping): pass\n",
+                   unsupported=True, oracle_code="arg-type")
+
     def test_typing_class_bindings_in_source_order(self):
         self.write("src/api.py", "from typing import TextIO as TextIO, AbstractSet as AbstractSet\n")
         for imports, name, typ in (

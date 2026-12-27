@@ -1925,7 +1925,8 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance"))?
     if !tuple && target == "Mapping" {
         require(l.accept(")"))?
-        require(!negate && (c.module.aliases.get(target) ?? "") == "@Mapping")?
+        require(!negate && !c.vars.contains("${c.scope}:$target") &&
+                (c.module.aliases.get(target) ?? "") == "@Mapping")?
         let key = "${c.scope}:$name"
         let binding = c.vars.get(key) ?? { fail Unsupported {} }
         require(c.module.is_dynamic(binding.current) && !binding.discard && !binding.optional)?
@@ -2561,7 +2562,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
         }
-        let mapping = special_map_head(target)
+        let mapping = if !c.scope.is_empty() && !local.current.is_empty() { "" } else { special_map_head(target) }
         if !mapping.is_empty() {
             require(owner.is_empty() && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
             typ = mapping_constructor(mut l, mut c, depth, mapping)?

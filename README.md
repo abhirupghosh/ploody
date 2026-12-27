@@ -989,7 +989,7 @@ literal tuple of distinct private slot names (or `__weakref__`, `__doc__`)
 can be checked without TypeVar or Any. This declaration alone provides no
 class, slot access or inheritance contract. Both targets pass the local
 identity declaration and bare decorator, then stop at
-`typing.pyi:446:1` (`@type_check_only` on `_Generic`), before grounding the shared component.
+`typing.pyi:543:1` (`_SendT_contra` with a None default), before grounding the shared component.
 Neither root validates. Recording dependencies at rows 8 and 10 does not
 prove `ReadableBuffer`, the real `re` provider or any annotation uses.
 Reduced same-name class re-exports require a stable origin and checked
@@ -1036,6 +1036,16 @@ alias factory must be a checked local type-only class with just the
 indexing contract. A direct private ParamSpec import may supply a proved
 forwarding declaration, but still needs its own grounded provider.
 These checks do not enable client calls, subscripting or nominal subtyping.
+A supplied `Generic: type[...]` needs a canonical private type-only class
+with a single selected classmethod for TypeVar/ParamSpec indexing. Its
+annotation is checked separately from its base dependencies because tuple
+itself inherits Generic. The builtin classmethod must be independently
+defined. The ABCMeta-derived protocol metaclass and the metatype identity
+signature of `runtime_checkable` are declaration-only. The supplied Supports
+family, Sized, Hashable, Iterable, Iterator and Reversible need their checked
+abstract methods, including the two positional forms of SupportsRound.
+The Iterable result is a separate obligation from Iterator's base. No
+runtime checks, structural matching or new client forms are enabled.
 Selected static `__all__` lists require grounded list and string classes
 and a checked binding for every distinct entry. List extension also
 requires the checked list addition method; in-place overrides are refused.

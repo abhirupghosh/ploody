@@ -630,7 +630,8 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
         if id == "sys" || id == "builtins" || id == "abc" || id == "_typeshed" || id == "os" {
             let builtin = p.interfaces.get("builtins") ?? { fail Unsupported {} }
-            for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException", "frozenset"] {
+            for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException", "frozenset", "classmethod"] {
+                if name == "classmethod" && id != "builtins" { continue }
                 let key = "builtins:$name"
                 if builtin.classes.contains(name) && builtin.stable.contains(name) &&
                     (p.identities.get(key) ?? "") == key && (id == "builtins" || !p.identities.contains("$id:$name")) {
@@ -650,7 +651,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             if p.identities.contains("$id:Warning") { let _ = unit.shadows.insert("Warning") }
         }
         if id == "typing" {
-            for name in ["staticmethod", "bytes"] {
+            for name in ["staticmethod", "classmethod", "bytes", "float", "complex"] {
                 if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
             }
             unit.canonical = canonical.clone()

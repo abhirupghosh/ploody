@@ -794,6 +794,175 @@ AnyStr = TypeVar("AnyStr", str, bytes)
                 self.write("main.py", client)
                 self.check(None, platform=target)
 
+    def generic_library(self):
+        base, source, body = self.factory_library()
+        base += """class classmethod:
+    def __init__(self, func: Callable[..., Any]) -> None: ...
+"""
+        source = source.replace("Generic = 0\n", "")
+        declarations = """@type_check_only
+class _Index:
+    if sys.version_info < (3, 12):
+        __slots__ = ()
+    if sys.version_info >= (3, 10):
+        @classmethod
+        def __class_getitem__(cls, args: TypeVar | ParamSpec | tuple[TypeVar | ParamSpec, ...]) -> _Final: ...
+    else:
+        @classmethod
+        def __class_getitem__(cls, args: Missing) -> Missing: ...
+Generic: type[_Index]
+class _ProtocolMeta(ABCMeta):
+    if sys.version_info >= (3, 12):
+        def __init__(cls, *args: Any, **kwargs: Any) -> None: ...
+def runtime_checkable(cls: _Class) -> _Class: ...
+"""
+        return base, source + body.replace("Key = TypeVar", declarations + "Key = TypeVar")
+
+    def test_supplied_generic_provider(self):
+        base, source = self.generic_library()
+        path = self.lib / "typing.pyi"
+        builtin = self.lib / "builtins.pyi"
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(builtin, base)
+            self.write(path, source)
+            self.check(platform=target)
+            for old, new in (
+                ("@type_check_only\nclass _Index", "@final\nclass _Index"),
+                ("@classmethod", "@staticmethod"), ("@classmethod", ""),
+                ("@classmethod", "@classmethod\n        @classmethod"),
+                ("__class_getitem__", "__getitem__"), ("cls, args:", "self, args:"),
+                ("args: TypeVar | ParamSpec", "args: TypeVar | Any"),
+                ("tuple[TypeVar | ParamSpec", "tuple[TypeVar | TypeVar"),
+                ("-> _Final:", "-> _SpecialForm:"),
+                ("-> _Final: ...", "-> _Final: ...  # type: ignore[misc]"),
+                ("type[_Index]", "type[_Container]"),
+                ("@classmethod\n        def __class_getitem__(cls, args: Missing)",
+                 "def __lt__(self, other: object) -> bool: ...\n        def unused(cls, args: Missing)"),
+                ("-> _Final: ...", "-> _Final: ...\n        extra: Any"),
+                ("< (3, 12):\n        __slots__", ">= (3, 12):\n        __slots__"),
+                ("_ProtocolMeta(ABCMeta)", "_ProtocolMeta(object)"),
+                ("**kwargs: Any", "**kwargs: object"),
+                ("runtime_checkable(cls: _Class)", "runtime_checkable(cls: _Item)"),
+                ("-> _Class:", "-> _Item:"),
+                ("class _ProtocolMeta", 'classmethod = TypeVar("classmethod")\nclass _ProtocolMeta'),
+            ):
+                with self.subTest(target=target, mutation=new):
+                    self.assertIn(old, source)
+                    self.write(path, source.replace(old, new, 1))
+                    self.check(None, platform=target)
+            self.write(path, source)
+            prefix, suffix = base.split("class classmethod:")
+            for bad in (prefix, prefix + 'classmethod = TypeVar("classmethod")\n',
+                        prefix + "class classmethod:" + suffix.replace("Callable", "Unknown")):
+                self.write(builtin, bad)
+                self.check(None, platform=target)
+            self.write(builtin, base)
+            self.check(platform=target)
+            for client in ("_Index()", "_Index[int]", "_ProtocolMeta()", "Generic()",
+                           "Generic[int]", "runtime_checkable(int)"):
+                name = re.match(r"\w+", client).group()
+                self.write("main.py", f"from typing import {name}\nx = {client}\n")
+                self.check(None, platform=target)
+
+    def protocol_library(self):
+        base, source = self.generic_library()
+        abc = LIBRARY["abc.pyi"] + """from typing import Callable
+_Callback = TypeVar("_Callback", bound=Callable[..., Any])
+def abstractmethod(funcobj: _Callback) -> _Callback: ...
+"""
+        source = source.replace("from abc import ABCMeta", "from abc import ABCMeta, abstractmethod")
+        start = source.index("class Iterable(")
+        end = source.index("class Sequence(")
+        protocols = ""
+        for name, method, result in (
+            ("SupportsInt", "int", "int"), ("SupportsFloat", "float", "float"),
+            ("SupportsComplex", "complex", "complex"), ("SupportsBytes", "bytes", "bytes"),
+            ("SupportsIndex", "index", "int"), ("Sized", "len", "int"), ("Hashable", "hash", "int"),
+        ):
+            protocols += f"@runtime_checkable\nclass {name}(Protocol, metaclass=ABCMeta):\n"
+            if name.startswith("Supports"):
+                protocols += "    __slots__ = ()\n"
+            protocols += f"    @abstractmethod\n    def __{method}__(self) -> {result}: ...\n"
+        protocols += """@runtime_checkable
+class SupportsAbs(Protocol[Value]):
+    __slots__ = ()
+    @abstractmethod
+    def __abs__(self) -> Value: ...
+@runtime_checkable
+class SupportsRound(Protocol[Value]):
+    __slots__ = ()
+    @overload
+    @abstractmethod
+    def __round__(self) -> int: ...
+    @overload
+    @abstractmethod
+    def __round__(self, ndigits: int, /) -> Value: ...
+@runtime_checkable
+class Iterable(Protocol[Value]):
+    @abstractmethod
+    def __iter__(self) -> Iterator[Value]: ...
+@runtime_checkable
+class Iterator(Iterable[Value], Protocol[Value]):
+    @abstractmethod
+    def __next__(self) -> Value: ...
+    def __iter__(self) -> Iterator[Value]: ...
+@runtime_checkable
+class Reversible(Iterable[Value], Protocol[Value]):
+    @abstractmethod
+    def __reversed__(self) -> Iterator[Value]: ...
+"""
+        tail = source[end:].replace("Sequence(Iterable[Value])", "Sequence(Iterable[Value], metaclass=ABCMeta)")
+        return {"typing": source[:start] + protocols + tail, "abc": abc, "builtins": base}
+
+    def test_supplied_runtime_protocols(self):
+        library = self.protocol_library()
+        for name, text in library.items():
+            self.write(self.lib / f"{name}.pyi", text)
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.check(platform=target)
+            for module, old, new in (
+                ("typing", "@runtime_checkable", "@final"),
+                ("typing", "SupportsInt(Protocol", "SupportsInt(Generic"),
+                ("typing", "SupportsInt(Protocol, metaclass=ABCMeta)", "SupportsInt(Protocol)"),
+                ("typing", "    __slots__ = ()\n    @abstractmethod", "    @abstractmethod"),
+                ("typing", "@abstractmethod", "@overload"),
+                ("typing", "__int__(self)", "__int__(self, x: int)"),
+                ("typing", "__float__(self) -> float", "__float__(self) -> int"),
+                ("typing", "__complex__(self) -> complex", "__complex__(self) -> Any"),
+                ("typing", "__bytes__(self) -> bytes", "__bytes__(self) -> Missing"),
+                ("typing", "__index__(self)", "__int__(self)"),
+                ("typing", "SupportsAbs(Protocol[Value]", "SupportsAbs(Protocol[Key]"),
+                ("typing", "__abs__(self) -> Value", "__abs__(self) -> Other"),
+                ("typing", "ndigits: int, /", "ndigits: int"),
+                ("typing", "@overload\n    @abstractmethod", "@abstractmethod\n    @overload"),
+                ("typing", "__hash__(self) -> int", "__hash__(self) -> bool"),
+                ("typing", "__len__(self) -> int: ...", "__len__(self) -> int: ...  # type: ignore[misc]"),
+                ("typing", "__iter__(self) -> Iterator[Value]", "__iter__(self) -> Iterator[Key]"),
+                ("typing", "__next__(self) -> Value", "__next__(self) -> Any"),
+                ("typing", "__reversed__(self) -> Iterator[Value]: ...",
+                 "__reversed__(self) -> Iterator[Value]: ...\n    extra: int"),
+                ("typing", "ABCMeta, abstractmethod", "ABCMeta"),
+                ("abc", "def abstractmethod(funcobj: _Callback) -> _Callback: ...", ""),
+                ("abc", '_Callback = TypeVar("_Callback", bound=Callable[..., Any])\n'
+                 "def abstractmethod(funcobj: _Callback) -> _Callback: ...", "abstractmethod = object()"),
+                ("abc", "-> _Callback:", "-> Any:"),
+                ("abc", "bound=Callable[..., Any]", "bound=Any"),
+                ("builtins", "class bytes: ...", ""),
+                ("builtins", "class tuple(Generic[V]):", "class tuple(Generic[K], Generic[V]):"),
+            ):
+                with self.subTest(platform=target, module=module, mutation=old):
+                    path = self.lib / f"{module}.pyi"
+                    self.assertIn(old, library[module])
+                    self.write(path, library[module].replace(old, new, 1))
+                    self.check(None, platform=target)
+                    self.write(path, library[module])
+                    self.check(platform=target, reverse=True)
+            for expr in ("SupportsInt()", "isinstance(1, SupportsInt)", "SupportsRound[int]"):
+                self.write("main.py", f"from typing import SupportsInt, SupportsRound\nx = {expr}\n")
+                self.check(None, platform=target)
+
     def special_library(self):
         source = LIBRARY["typing.pyi"]
         for name in ("Type", "Protocol", "Tuple", "Union", "Optional", "Final"):

@@ -477,6 +477,8 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
 // @0 and @1 denote class slots in binding order; @F is a fresh method slot.
 struct StubContract {
     current_row: u64 = 0,
+    runtime_protocols: Set<str> = Set.new<str>(),
+    metatypes: Set<str> = Set.new<str>(),
     listed: Set<str> = Set.new<str>(),
     defaults: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     extended: bool = false, list_add: bool = false,
@@ -638,6 +640,7 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line, unit: RootUnit
             if l.accept("bound") {
                 if provider && private_name(name) {
                     require(l.accept("=") && l.accept("type") && l.accept("[") && l.accept("object") && l.accept("]") && l.accept(")"))?
+                    let _ = m.metatypes.insert(name.clone())
                     m.prerequisites.insert(name, ["typing:TypeVar", "builtins:type", "builtins:object"])
                     return
                 }
@@ -747,7 +750,7 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             variance = "+"
             m.signatures.insert("__next__", "self->@0")
         } else if owner == "Sequence" {
-            expected = "Iterable[@0]"
+            expected = if m.runtime_protocols.contains("Iterable") { "Iterable[@0],metaclass=ABCMeta" } else { "Iterable[@0]" }
             variance = "+"
             m.signatures.insert("__getitem__", "self,n:Any->@0")
             if m.generics { m.signatures.insert("__len__", "self->int") }
@@ -875,8 +878,9 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
     } else if m.shared && owner == "frozenset" {
         expected = "Generic[@0]"
         variance = "+"
-    } else if m.shared && (owner == "property" || owner == "staticmethod") {
+    } else if m.shared && (owner == "property" || owner == "staticmethod" || owner == "classmethod") {
         for dep in ["Callable", "Any"] { require(m.symbols.contains(dep) && !m.variance.contains(dep))? }
+        if owner == "classmethod" { m.prerequisites.insert(owner.clone(), ["builtins:Callable", "builtins:Any"]) }
         let arg = if owner == "property" { "fget" } else { "func" }
         m.signatures.insert("__init__", "self,$arg:Callable[...,Any]->None")
     } else if owner == "tuple" {
@@ -1602,6 +1606,7 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
             m.module_name == "os" && (identity == "typing:TypeVar" || identity == "typing:Generic")
     } else {
         return identity == "module:sys" || identity == "abc:ABCMeta" ||
+            m.module_name == "typing" && identity == "abc:abstractmethod" ||
             identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:") ||
             m.module_name == "_typeshed" && " types:FrameType types:TracebackType os:PathLike ".contains(" $identity ")
     }
@@ -1646,7 +1651,19 @@ priv fn root_contract(mut rules: Map<str, Vec<str>>, units: Map<str, RootUnit>, 
         if m.extended { members.push("builtins:list.__add__") }
         rules.insert("$id:__all__", move members)
     }
+    if id == "abc" && m.prerequisites.contains("abstractmethod") {
+        rules.insert("@identity:abstractmethod", ["abc:abstractmethod"])
+    }
+    if m.runtime_protocols.contains("Iterable") {
+        require(m.runtime_protocols.contains("Iterator"))?
+        rules.insert("@signature:Iterable", ["typing:Iterable", "typing:Iterator"])
+    }
     if id == "typing" && m.prerequisites.contains("ParamSpec") { paramspec_rule(mut rules)? }
+    if id == "typing" && m.prerequisites.contains("Generic") {
+        let builtin = units.get("builtins") ?? { fail Unsupported {} }
+        require((builtin.builtin_classes.get("classmethod") ?? "") == "builtins:classmethod")?
+        generic_signature(mut rules)?
+    }
     for name in symbols.items_view() {
         if unit.sources.contains(name) || name == "sys" { continue }
         let inputs = m.prerequisites.get(name) ?? Vec.new<str>()
@@ -1667,6 +1684,14 @@ struct FactoryMembers {
 
 priv fn factory_members(factory: str) -> FactoryMembers fails { Unsupported } {
     let m = FactoryMembers {}
+    if factory == "Generic" {
+        m.methods.insert("__class_getitem__", "( cls , args : TypeVar | ParamSpec | tuple [ TypeVar | ParamSpec , ... ] ) -> _Final")
+        return m
+    }
+    if factory == "_ProtocolMeta" {
+        m.methods.insert("__init__", "( cls , * args : Any , ** kwargs : Any ) -> None")
+        return m
+    }
     if factory == "NewType" {
         m.methods.insert("__init__", "( self , name : str , tp : Any ) -> None")
         for op in ["__or__", "__ror__"] { m.methods.insert(op.clone(), "( self , other : Any ) -> _SpecialForm") }
@@ -1711,12 +1736,18 @@ priv fn factory_members(factory: str) -> FactoryMembers fails { Unsupported } {
     m
 }
 
-priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mut filters: Set<u64>) -> Set<u64> fails { Unsupported } {
+priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mut filters: Set<u64>, helper: str = "") -> Set<u64> fails { Unsupported } {
     let rows = Set.new<u64>()
+    let header = if factory == "Generic" { "class $helper :" }
+        else if factory == "_ProtocolMeta" { "class $factory ( ABCMeta ) :" }
+        else { "class $factory :" }
     for i in 1..lines.len() {
-        if lines[i].indent != 0 || !matches_line(lines[i], "class $factory :") { continue }
+        if lines[i].indent != 0 || !matches_line(lines[i], header) { continue }
         require(rows.is_empty())?
-        if factory == "NewType" { require(lines[i - 1].peek() != "@")? }
+        if factory == "Generic" {
+            require(lines[i - 1].indent == 0 && matches_line(lines[i - 1], "@ type_check_only"))?
+            let _ = rows.insert(lines[i - 1].row)
+        } else if factory == "NewType" || factory == "_ProtocolMeta" { require(lines[i - 1].peek() != "@")? }
         else { require(private.final_rows.contains(lines[i - 1].row) && matches_line(lines[i - 1], "@ final"))? }
         require(i + 1 < lines.len() && lines[i + 1].indent > 0)?
         let _ = rows.insert(lines[i].row)
@@ -1742,7 +1773,8 @@ priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mu
                     if head == "if" { taken = false } else { require(chain)? }
                     chain = head != "else"
                     if chain {
-                        require(l.tokens.len() > 4 && l.tokens[3].value == "version_info" && l.tokens[4].value == ">=")?
+                        require(l.tokens.len() > 4 && l.tokens[3].value == "version_info" &&
+                            (l.tokens[4].value == ">=" || factory == "Generic" && l.tokens[4].value == "<"))?
                         let condition = target_condition(mut l, Target { supplied: true })?
                         active = !taken && condition
                     } else { active = !taken }
@@ -1753,7 +1785,8 @@ priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mu
                 chain = false
             } else { require(l.indent == nested)? }
             if !active { continue }
-            if matches_line(l, "@ property") || matches_line(l, "@ staticmethod") {
+            if matches_line(l, "@ property") || matches_line(l, "@ staticmethod") ||
+                (factory == "Generic" && matches_line(l, "@ classmethod")) {
                 require(modifier.is_empty())?
                 modifier = l.tokens[1].value.clone()
                 continue
@@ -1777,6 +1810,7 @@ priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mu
                 let result = members.getters.remove(name) ?? { fail Unsupported {} }
                 require(matches_line(l, "def $name ( self ) -> $result : ..."))?
             } else {
+                require((factory == "Generic") == (modifier == "classmethod"))?
                 let signature = members.methods.remove(name) ?? { fail Unsupported {} }
                 require(matches_line(l, "def $name $signature : ..."))?
             }
@@ -1786,6 +1820,42 @@ priv fn factory_body(lines: Vec<Line>, private: PrivateClasses, factory: str, mu
         require(modifier.is_empty() && members.getters.is_empty() && members.methods.is_empty() && members.fields.is_empty())?
     }
     rows
+}
+
+// tuple inherits Generic. Its presence in the indexing annotation is a
+// separate obligation, not a base of the type-only helper. Both must close.
+priv fn generic_signature(mut rules: Map<str, Vec<str>>) fails { Unsupported } {
+    require(!rules.contains("@signature:Generic"))?
+    rules.insert("@signature:Generic", ["typing:Generic", "typing:TypeVar", "typing:ParamSpec", "builtins:tuple"])
+}
+
+test "generic signature cannot ground its own tuple" {
+    let rules = Map.new<str, Vec<str>>()
+    generic_signature(mut rules)?
+    for key in ["typing:Generic", "typing:TypeVar", "typing:ParamSpec"] { rules.insert(key.clone(), []) }
+    let missing = try ground_bindings(rules)
+    assert missing.is_err()
+    rules.insert("builtins:tuple", ["typing:Generic", "@signature:Generic"])
+    let circular = try ground_bindings(rules)
+    assert circular.is_err()
+    rules.insert("builtins:tuple", ["typing:Generic"])
+    ground_bindings(rules)?
+}
+
+test "generic annotations cannot supply the classmethod provider" {
+    let rules = Map.new<str, Vec<str>>()
+    generic_signature(mut rules)?
+    rules.insert("typing:Generic", ["builtins:classmethod"])
+    rules.insert("builtins:tuple", ["typing:Generic"])
+    rules.insert("typing:TypeVar", ["builtins:tuple"])
+    rules.insert("typing:ParamSpec", ["typing:TypeVar"])
+    let missing = try ground_bindings(rules)
+    assert missing.is_err()
+    rules.insert("builtins:classmethod", ["@signature:Generic"])
+    let cycle = try ground_bindings(rules)
+    assert cycle.is_err()
+    rules.insert("builtins:classmethod", [])
+    ground_bindings(rules)?
 }
 
 priv fn paramspec_rule(mut rules: Map<str, Vec<str>>) fails { Unsupported } {
@@ -1836,7 +1906,10 @@ priv fn StubContract.factory_header(mut m: StubContract, name: str, unit: RootUn
         return
     }
     require(m.prerequisites.contains("TypeVar"))?
-    if name == "NewType" {
+    if name == "_ProtocolMeta" {
+        require(m.symbols.contains("ABCMeta") && (unit.sources.get("ABCMeta") ?? "") == "abc:ABCMeta")?
+        m.prerequisites.insert(name.clone(), ["typing:ABCMeta", "typing:Any"])
+    } else if name == "NewType" {
         m.prerequisites.insert(name.clone(), ["typing:TypeVar", "typing:Any", "typing:_SpecialForm",
             "builtins:staticmethod", "builtins:type", "builtins:str"])
     } else if name == "TypeVarTuple" {
@@ -1870,6 +1943,81 @@ test "nominal factory needs an independent staticmethod provider" {
     ground_bindings(rules)?
 }
 
+// Keep method annotations out of the base graph: Iterator derives from
+// Iterable, while both methods return Iterator. Neither is a client form.
+priv fn StubContract.runtime_protocol(mut m: StubContract, lines: Vec<Line>, start: u64, unit: RootUnit, d: Diagnostics) -> u64 fails { Unsupported } {
+    require(start + 2 < lines.len() && !d.ignores.contains(lines[start].row))?
+    let head = lines[start + 1].clone()
+    require(head.indent == 0 && head.tokens.len() > 5 && !d.ignores.contains(head.row))?
+    let name = head.tokens[1].value
+    require(unit.canonical.contains(name) && !unit.sources.contains(name) && m.symbols.insert(name.clone()))?
+    require(m.prerequisites.contains("runtime_checkable") && m.prerequisites.contains("_ProtocolMeta") &&
+        unit.product("Protocol") && m.symbols.contains("Protocol"))?
+    require((unit.sources.get("abstractmethod") ?? "") == "abc:abstractmethod" && m.symbols.contains("abstractmethod"))?
+    let deps: Vec<str> = ["typing:Protocol", "typing:_ProtocolMeta", "typing:runtime_checkable",
+        "typing:abstractmethod", "@identity:abstractmethod"]
+    let body = Vec.new<str>()
+    if name.starts_with("Supports") {
+        body.push("__slots__ = ( )")
+        deps.push("builtins:tuple")
+    }
+    let scalar = " SupportsInt SupportsFloat SupportsComplex SupportsBytes SupportsIndex Sized Hashable ".contains(" $name ")
+    if scalar {
+        require(matches_line(head, "class $name ( Protocol , metaclass = ABCMeta ) :"))?
+        deps.push("typing:ABCMeta")
+        let op = if name == "SupportsInt" { "int" } else if name == "SupportsFloat" { "float" }
+            else if name == "SupportsComplex" { "complex" } else if name == "SupportsBytes" { "bytes" }
+            else if name == "SupportsIndex" { "index" } else if name == "Sized" { "len" } else { "hash" }
+        let result = if " index len hash ".contains(" $op ") { "int" } else { op.clone() }
+        require(!unit.shadows.contains(result))?
+        deps.push("builtins:$result")
+        body.push("@ abstractmethod")
+        body.push("def __${op}__ ( self ) -> $result : ...")
+    } else {
+        let item = head.tokens[5].value
+        require(unit.canonical.contains(item) && (m.variance.get(item) ?? "") == "covariant" && !m.defaults.contains(item))?
+        deps.push("typing:TypeVar")
+        if name == "Iterator" || name == "Reversible" {
+            require(matches_line(head, "class $name ( Iterable [ $item ] , Protocol [ $item ] ) :") &&
+                m.runtime_protocols.contains("Iterable"))?
+            deps.push("typing:Iterable")
+        } else { require(matches_line(head, "class $name ( Protocol [ $item ] ) :"))? }
+        if name == "SupportsRound" {
+            require(unit.decorators.names.contains("overload") && m.symbols.contains("overload") && !unit.shadows.contains("int"))?
+            deps.push("typing:overload")
+            deps.push("builtins:int")
+            body.push("@ overload")
+            body.push("@ abstractmethod")
+            body.push("def __round__ ( self ) -> int : ...")
+            body.push("@ overload")
+            body.push("@ abstractmethod")
+            body.push("def __round__ ( self , ndigits : int , / ) -> $item : ...")
+        } else {
+            body.push("@ abstractmethod")
+            if name == "SupportsAbs" { body.push("def __abs__ ( self ) -> $item : ...") }
+            else if name == "Iterable" { body.push("def __iter__ ( self ) -> Iterator [ $item ] : ...") }
+            else if name == "Iterator" {
+                body.push("def __next__ ( self ) -> $item : ...")
+                body.push("def __iter__ ( self ) -> Iterator [ $item ] : ...")
+            } else {
+                require(name == "Reversible")?
+                body.push("def __reversed__ ( self ) -> Iterator [ $item ] : ...")
+            }
+        }
+    }
+    let indent = lines[start + 2].indent
+    let next = start + 2
+    for pattern in body {
+        require(next < lines.len() && indent > 0 && lines[next].indent == indent &&
+            !d.ignores.contains(lines[next].row) && matches_line(lines[next], pattern))?
+        next += 1
+    }
+    require(next == lines.len() || lines[next].indent == 0)?
+    let _ = m.runtime_protocols.insert(name.clone())
+    m.prerequisites.insert(name.clone(), move deps)
+    next
+}
+
 priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d: Diagnostics, required: str, unit: RootUnit, cast: CastContract) -> Set<str> fails { Unsupported } {
     let private = if m.shared && m.module_name == "typing" { private_classes(lines, Set.new<u64>(), unit.canonical) }
         else { PrivateClasses {} }
@@ -1885,6 +2033,22 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     } else { Set.new<u64>() }
     let family = if !factory.is_empty() {
         paramspec_family(lines, private, unit, mut filters) ?? Set.new<u64>()
+    } else { Set.new<u64>() }
+    // A private class only supplies Generic through its checked metatype binding.
+    let helper = ""
+    if !family.is_empty() {
+        for l in lines {
+            if l.indent == 0 && l.tokens.len() == 6 && l.peek() == "Generic" &&
+                private_name(l.tokens[4].value) && matches_line(l, "Generic : type [ ${l.tokens[4].value} ]") {
+                helper = l.tokens[4].value.clone()
+            }
+        }
+    }
+    let generic = if !helper.is_empty() {
+        factory_body(lines, private, "Generic", mut filters, helper) ?? Set.new<u64>()
+    } else { Set.new<u64>() }
+    let meta = if !factory.is_empty() {
+        factory_body(lines, private, "_ProtocolMeta", mut filters) ?? Set.new<u64>()
     } else { Set.new<u64>() }
     // Track dependency-only names before reading even the first declaration:
     // a later import can shadow an earlier annotation. Never publish a slot.
@@ -1908,8 +2072,37 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     let imported_factories = Set.new<str>()
     let indent: u64 = 0
     let decorated = false
-    for l in move lines {
+    let next: u64 = 0
+    for i in 0..lines.len() {
+        if i < next { continue }
+        let l = lines[i].clone()
         m.current_row = l.row
+        if m.shared && l.indent == 0 && !decorated && m.signatures.is_empty() {
+            if m.module_name == "typing" && matches_line(l, "@ runtime_checkable") {
+                next = m.runtime_protocol(lines, i, unit, d)?
+                m.owner = ""
+                continue
+            }
+            if m.module_name == "abc" && i + 1 < lines.len() && private_name(l.peek()) && l.tokens.len() > 4 {
+                let var = l.peek()
+                let literal = l.tokens[4].value
+                if quoted(literal) && l.tokens[4].decoded == var &&
+                    matches_line(l, "$var = TypeVar ( $literal , bound = Callable [ ... , Any ] )") {
+                    let method = lines[i + 1].clone()
+                    require(method.indent == 0 && matches_line(method, "def abstractmethod ( funcobj : $var ) -> $var : ..."))?
+                    require(!d.ignores.contains(l.row) && !d.ignores.contains(method.row))?
+                    for dep in ["Callable", "Any", "TypeVar"] {
+                        require(m.symbols.contains(dep) && (unit.sources.get(dep) ?? "") == "typing:$dep")?
+                    }
+                    require(m.symbols.insert(var.clone()) && m.symbols.insert("abstractmethod"))?
+                    m.prerequisites.insert(var.clone(), ["abc:TypeVar", "abc:Callable", "abc:Any"])
+                    m.prerequisites.insert("abstractmethod", ["abc:$var"])
+                    m.owner = ""
+                    next = i + 2
+                    continue
+                }
+            }
+        }
         require(l.annotation.is_empty())?
         // Export strings name slots, not annotations. Check them against
         // the completed contract and its binding closure in root_contract.
@@ -1969,7 +2162,40 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
             m.owner = ""
             continue
         }
-        if family.contains(l.row) || nominal.contains(l.row) || variadic.contains(l.row) || factory.contains(l.row) {
+        if generic.contains(l.row) {
+            require(!decorated && m.signatures.is_empty() && !d.ignores.contains(l.row))?
+            if l.indent == 0 && l.peek() == "class" {
+                let form = private.classes.get("_SpecialForm") ?? { fail Unsupported {} }
+                require(form.base == "_Final" && unit.canonical.contains("_Final") && layouts.contains("_Final"))?
+                for dep in ["type_check_only", "_SpecialForm", "TypeVar", "ParamSpec"] {
+                    require(unit.canonical.contains(dep) && m.symbols.contains(dep))?
+                }
+                require(m.prerequisites.contains("ParamSpec") && unit.canonical.contains(helper) &&
+                    !unit.sources.contains(helper) && m.symbols.insert(helper.clone()))?
+                m.prerequisites.insert(helper.clone(), ["typing:type_check_only", "typing:_SpecialForm", "builtins:classmethod"])
+            }
+            m.owner = ""
+            continue
+        }
+        if !generic.is_empty() && l.indent == 0 && l.peek() == "Generic" {
+            require(!decorated && m.signatures.is_empty() && !d.ignores.contains(l.row))?
+            require(matches_line(l, "Generic : type [ $helper ]") && m.prerequisites.contains(helper))?
+            require(unit.canonical.contains("Generic") && !unit.sources.contains("Generic") && m.symbols.insert("Generic"))?
+            m.prerequisites.insert("Generic", ["typing:$helper", "builtins:type"])
+            m.owner = ""
+            continue
+        }
+        if !m.metatypes.is_empty() && l.indent == 0 && l.tokens.len() == 11 && l.tokens[1].value == "runtime_checkable" {
+            let variable = l.tokens[5].value
+            require(!decorated && m.signatures.is_empty() && !d.ignores.contains(l.row))?
+            require(m.metatypes.contains(variable) && unit.canonical.contains("runtime_checkable") &&
+                matches_line(l, "def runtime_checkable ( cls : $variable ) -> $variable : ..."))?
+            require(m.symbols.insert("runtime_checkable"))?
+            m.prerequisites.insert("runtime_checkable", ["typing:$variable"])
+            m.owner = ""
+            continue
+        }
+        if meta.contains(l.row) || family.contains(l.row) || nominal.contains(l.row) || variadic.contains(l.row) || factory.contains(l.row) {
             require(!decorated && m.signatures.is_empty())?
             if filters.contains(l.row) { require((d.ignores.remove(l.row) ?? "") == ",assignment,")? }
             else { require(!d.ignores.contains(l.row))? }
@@ -2529,7 +2755,10 @@ priv fn version_builtins(units: Map<str, RootUnit>, mut inequality: Map<str, str
         b.inequality(base, "object", mut inequality)?
         let _ = b.expect("int", "class int :")?
         let typing = foundation(units.get("typing") ?? { fail Unsupported {} })?
-        let _ = typing.expect("Generic", "Generic = 0")?
+        if !matches_line(typing.lines[typing.declaration("Generic")?], "Generic = 0") {
+            typing.identity("type_check_only", "TypeVar", " , bound = Callable [ ... , Any ] | type")?
+            typing.generic_base()?
+        }
         let factory = typing.slots.get("TypeVar") ?? { fail Unsupported {} }
         require(factory < typing.lines.len())?
         if matches_line(typing.lines[factory], "class TypeVar :") {
@@ -2658,6 +2887,20 @@ priv fn Foundation.special_base(typing: Foundation) fails { Unsupported } {
     let _ = typing.expect("_SpecialForm", "class _SpecialForm ( _Final ) :", "final")?
 }
 
+priv fn Foundation.generic_base(typing: Foundation) fails { Unsupported } {
+    let binding = typing.lines[typing.declaration("Generic")?]
+    require(binding.tokens.len() == 6)?
+    let name = binding.tokens[4].value
+    require(private_name(name) && matches_line(binding, "Generic : type [ $name ]"))?
+    let base = typing.expect(name, "class $name :", "type_check_only")?
+    // A comparison hidden under a guard could invalidate selection itself.
+    let absent = Map.new<str, str>()
+    for op in ["__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"] {
+        absent.insert(op.clone(), "")
+    }
+    typing.methods(base, mut absent)?
+}
+
 priv fn version_mixin(system: RootUnit, units: Map<str, RootUnit>) -> str fails { Unsupported } {
     let provider = units.get("typing") ?? { fail Unsupported {} }
     let peer = units.get("_typeshed") ?? { fail Unsupported {} }
@@ -2676,15 +2919,7 @@ priv fn version_mixin(system: RootUnit, units: Map<str, RootUnit>) -> str fails 
     if matches_line(typing.lines[typing.declaration("Generic")?], "Generic = 0") {
         let _ = typing.expect("Any", "Any = object ( )")?
     } else {
-        let _ = typing.expect("Generic", "Generic : type [ _Generic ]")?
-        let base = typing.expect("_Generic", "class _Generic :", "type_check_only")?
-        // An inherited comparison would also precede tuple, even if its
-        // declaration is hidden under an inactive guard.
-        let absent = Map.new<str, str>()
-        for op in ["__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"] {
-            absent.insert(op.clone(), "")
-        }
-        typing.methods(base, mut absent)?
+        typing.generic_base()?
     }
     mixin_shape(peer)?
 }

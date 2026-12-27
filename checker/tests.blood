@@ -1,5 +1,10 @@
 namespace checker
 
+test "generator expressions shadow only while checking the item" {
+    let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
 test "string joins check the item type and return str" {
     let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"

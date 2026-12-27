@@ -370,7 +370,8 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
 }
 
-fn literal_parameter(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
+// Literals and generator expressions need the bound parameter for context.
+fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
     let sig = m.functions.get(target) ?? { fail Unsupported {} }
     if keyword.is_empty() {
         let index = if m.bases.contains(target) { position + 1 } else { position }
@@ -381,6 +382,81 @@ fn literal_parameter(m: Module, target: str, position: u64, keyword: str) -> str
         if !p.positional_only && p.name == keyword { return p.typ.clone() }
     }
     fail Unsupported {}
+}
+
+fn iteration_item(mut l: Line, mut c: Context, depth: u64) -> str fails { Unsupported } {
+    let source = expression(mut l, mut c, depth, "", true)?
+    require(!source.void_call)?
+    let typ = source.typ.clone()
+    if generator_type(typ) { return generator_item(typ) }
+    if container_type(typ) { return container_args(typ)[0].clone() }
+    if typ == "str" || typ == "IO[str]" { return "str" }
+    if typ == "bytes" { return "int" }
+    if typ == "IO[bytes]" { return "bytes" }
+    if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
+    let hint = ""
+    if typ == "int" || typ == "float" { hint = "; maybe \"__int__\"?" }
+    else if typ == "bool" { hint = "; maybe \"__invert__\"?" }
+    else if typ == "object" { hint = "; maybe \"__dir__\" or \"__str__\"?" }
+    else { require(typ == "None")? }
+    c.diagnostics.range_error(source.row, source.col, source.end_row, "\"$typ\" has no attribute \"__iter__\"${hint} (not iterable)", "attr-defined")
+    "<error>"
+}
+
+// Find a clause at this argument level, not inside another call.
+priv fn generator_for(l: Line, start: u64) -> u64 {
+    let nesting: u64 = 0
+    for i in start..l.tokens.len() {
+        let token = l.tokens[i].value
+        if token == "(" || token == "[" || token == "{" { nesting = nesting + 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            if nesting == 0 { break }
+            nesting = nesting - 1
+        } else if nesting == 0 {
+            if token == "," { break }
+            if token == "for" { return i }
+        }
+    }
+    l.tokens.len()
+}
+
+@derive(Copy)
+struct GeneratorClause { index: u64, wrapped: bool = false }
+
+priv fn generator_clause(l: Line) -> GeneratorClause {
+    let clause = generator_for(l, l.pos)
+    if clause == l.tokens.len() && l.peek() == "(" {
+        return GeneratorClause { index: generator_for(l, l.pos + 1), wrapped: true }
+    }
+    GeneratorClause { index: clause }
+}
+
+priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let start = l.pos
+    l.pos = clause.index + 1
+    let name = l.name()?
+    require(l.accept("in") && !c.module.known(name) && !c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+    // Evaluate the iterable before shadowing the enclosing binding.
+    let item = iteration_item(mut l, mut c, depth + 1)?
+    require(l.peek() == ")")?
+    let end = l.pos
+    let key = "${c.scope}:$name"
+    let outer = c.vars.remove(key)
+    c.vars.insert(key.clone(), Binding { declared: item.clone(), current: item.clone() })
+    l.pos = start
+    if clause.wrapped { l.pos = start + 1 }
+    let body = expression(mut l, mut c, depth + 1, "", true)?
+    let _ = c.vars.remove(key)
+    if outer is .Some(saved) { c.vars.insert(key, saved) }
+    require(l.pos == clause.index && !body.void_call)?
+    if !c.module.subtype(body.typ, expected) {
+        let got = c.diagnostics.display(body.typ)
+        c.diagnostics.range_error(body.row, body.col, body.end_row, "Generator has incompatible item type \"$got\"; expected \"$expected\"", "misc")
+    }
+    l.pos = end
+    if clause.wrapped { l.pos = end + 1 }
+    Value { typ: "Generator[$expected, None, None]", row: body.row, col: body.col, end_row: l.tokens[l.pos - 1].row }
 }
 
 priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool, position: u64, keyword: str) -> Value fails { Unsupported } {
@@ -403,9 +479,15 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         let _ = l.take()?
         return Value { typ: "*", row, col, end_row: row }
     }
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        let param = parameter_type(c.module, target, position, keyword)?
+        require(generator_type(param) && (clause.wrapped || (position == 0 && keyword.is_empty())))?
+        return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
+    }
     let expected = ""
     if l.peek() == "[" || l.peek() == "{" {
-        expected = literal_parameter(c.module, target, position, keyword)?
+        expected = parameter_type(c.module, target, position, keyword)?
     }
     expression(mut l, mut c, depth, expected)?
 }
@@ -600,7 +682,10 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
 }
 
 priv fn string_join(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
-    let arg = expression(mut l, mut c, depth + 1, "list[str]")?
+    let clause = generator_clause(l)
+    let arg = if clause.index < l.tokens.len() {
+        generator_argument(mut l, mut c, depth + 1, clause, "str")?
+    } else { expression(mut l, mut c, depth + 1, "list[str]")? }
     let _ = l.accept(",")
     require(l.accept(")") && (arg.typ.starts_with("list[") || generator_type(arg.typ)))?
     let item = if generator_type(arg.typ) { generator_item(arg.typ) } else { container_args(arg.typ)[0].clone() }

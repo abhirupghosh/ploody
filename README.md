@@ -155,10 +155,16 @@ mappings yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
 
 Named strings and string literals support `join` with one positional
-argument: a typed list, a list of scalar literals or a typed generator.
-The checker compares the element type against `str` and keeps the result
-type `str` even on an argument error. Generator expressions and other
-iterable types are unsupported here.
+argument: a typed list, a list of scalar literals, a typed generator or a
+generator expression. The result stays `str` even on an argument error.
+
+A generator expression such as `", ".join(str(n) for n in numbers)` checks
+the source using the same iteration rules as a loop. The target shadows
+an outer variable only inside the item expression. The item must match
+`str` for a join or `T` for a `Generator[T, None, None]` parameter.
+Only one synchronous clause with a single name is supported. Filters,
+unpacking, multiple clauses and standalone generator expressions are
+unsupported.
 
 For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
 checks both targets against the ordered pair K, V. The receiver can also

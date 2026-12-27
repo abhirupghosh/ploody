@@ -426,3 +426,337 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
     for name in ["__init__", "__iter__", "__getitem__", "__len__", "append", "extend"] { require(env.methods.contains("list.$name"))? }
     env.classes
 }
+
+// A TypedDict projects to Mapping[str, object]. Check the declarations on
+// both sides of that projection, not just the special-form assignment.
+// @0 and @1 denote class slots in binding order; @F is a fresh method slot.
+struct MappingContract {
+    module_name: str, symbols: Set<str> = Set.new<str>(),
+    variance: Map<str, str> = Map.new<str, str>(),
+    slots: Map<str, str> = Map.new<str, str>(), free: str = "",
+    owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
+    pending: str = ""
+}
+
+priv fn MappingContract.imports(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+    if l.accept("import") {
+        require(m.module_name == "builtins" && l.accept("_typeshed") && m.symbols.insert("_typeshed"))?
+        return
+    }
+    require(l.accept("from"))?
+    let source = l.name()?
+    require(l.accept("import"))?
+    let allowed = if m.module_name == "typing" && source == "abc" { " ABCMeta " }
+        else if m.module_name == "builtins" && source == "_typeshed" { " SupportsKeysAndGetItem " }
+        else {
+            require(source == "typing")?
+            if m.module_name == "abc" { " Type Any TypeVar " }
+            else if m.module_name == "_typeshed" { " Protocol TypeVar Iterable " }
+            else {
+                require(m.module_name == "builtins")?
+                " TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence Self "
+            }
+        }
+    let grouped = l.accept("(")
+    loop {
+        let name = l.name()?
+        require(allowed.contains(" $name ") && m.symbols.insert(name))?
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    if grouped { require(l.accept(")"))? }
+}
+
+priv fn MappingContract.assignment(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+    let name = l.name()?
+    require(m.symbols.insert(name.clone()) && l.accept("="))?
+    if l.accept("TypeVar") {
+        // abc's Type[Any] uses the builtin type alias, never a local variable.
+        require(name != "Type" && name != "TypeVar")?
+        require(m.symbols.contains("TypeVar") && l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+        let _ = l.take()?
+        let variance = "invariant"
+        if l.accept(",") {
+            if l.accept("bound") {
+                require(m.module_name == "abc" && l.accept("=") && l.accept("Type") && l.accept("[") && l.accept("Any") && l.accept("]"))?
+                variance = "metatype"
+            } else {
+                require(l.accept("covariant") && l.accept("=") && l.accept("True"))?
+                variance = "covariant"
+            }
+        }
+        require(l.accept(")") && !name.starts_with("__"))?
+        m.variance.insert(name, variance)
+    } else if (m.module_name == "typing" && name == "Any") ||
+            (m.module_name == "abc" && (name == "abstractmethod" || name == "abstractproperty")) {
+        require(l.accept("object") && l.accept("(") && l.accept(")"))?
+    } else {
+        require(m.module_name == "typing" && l.accept("0"))?
+        require(" cast assert_type overload Union Optional TypeVar Generic Protocol Tuple Callable NamedTuple Final Literal TypedDict NoReturn NewType Required NotRequired ReadOnly Self ClassVar TYPE_CHECKING ".contains(" $name "))?
+    }
+}
+
+priv fn MappingContract.contract_type(mut m: MappingContract, mut l: Line, base: bool, depth: u64 = 0) -> str fails { Unsupported } {
+    require(depth < 5)?
+    if quoted(l.peek()) {
+        require(!base && depth == 0)?
+        let d = new_diagnostics("", "", false)
+        let lines = logical_lines(l.tokens[l.pos].decoded, mut d)?
+        let _ = l.take()?
+        require(lines.len() == 1 && !d.has_errors && d.ignores.len() == 0 && lines[0].annotation.is_empty())?
+        let result = m.contract_type(mut lines[0], false, depth + 1)?
+        require(lines[0].peek().is_empty())?
+        return result
+    }
+    if l.accept("None") { return "None" }
+    if l.accept("...") { return "..." }
+    let name = l.name()?
+    if m.variance.lookup(name) is .Some(v) {
+        if m.slots.lookup(name) is .Some(slot) { return slot.clone() }
+        if base {
+            require(m.slots.len() < 2)?
+            let slot = "@${m.slots.len()}"
+            m.slots.insert(name, slot.clone())
+            return slot
+        }
+        require(v == (if m.module_name == "abc" { "metatype" } else { "invariant" }))?
+        require(m.free.is_empty() || m.free == name)?
+        m.free = name
+        return "@F"
+    }
+    if !l.accept("[") { return name }
+    let args = Vec.new<str>()
+    loop {
+        args.push(m.contract_type(mut l, base, depth + 1)?)
+        if !l.accept(",") { break }
+    }
+    require(l.accept("]"))?
+    "${name}[${std.text.join(args, ",")}]"
+}
+
+priv fn MappingContract.class_contract(mut m: MappingContract, bases: str) fails { Unsupported } {
+    let owner = m.owner.clone()
+    let expected = ""
+    let variance = ""
+    if m.module_name == "typing" {
+        if owner == "Sized" {
+            expected = "Protocol"
+            m.signatures.insert("__len__", "self->int")
+        } else if owner == "Iterable" {
+            expected = "Protocol[@0]"
+            variance = "+"
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+        } else if owner == "Iterator" {
+            expected = "Iterable[@0],Protocol"
+            variance = "+"
+            m.signatures.insert("__next__", "self->@0")
+        } else if owner == "Sequence" {
+            expected = "Iterable[@0]"
+            variance = "+"
+            m.signatures.insert("__getitem__", "self,n:Any->@0")
+        } else if owner == "Mapping" {
+            expected = "Iterable[@0],Generic[@0,@1],metaclass=ABCMeta"
+            variance = "=+"
+            m.signatures.insert("keys", "self->Iterable[@0]")
+            m.signatures.insert("__getitem__", "self,key:@0->@1")
+            m.signatures.insert("get", "self,key:@0,/->Optional[@1];self,key:@0,default:@1,/->@1;self,key:@0,default:@F,/->Union[@1,@F]")
+            m.signatures.insert("values", "self->Iterable[@1]")
+            m.signatures.insert("__len__", "self->int")
+            m.signatures.insert("__contains__", "self,arg:object->int")
+        } else if owner == "MutableMapping" {
+            expected = "Mapping[@0,@1],Generic[@0,@1],metaclass=ABCMeta"
+            variance = "=="
+            m.signatures.insert("clear", "self->None")
+        } else if owner == "_TypedDict" {
+            expected = "Mapping[str,object]"
+            m.signatures.insert("__iter__", "self->Iterator[str]")
+            m.signatures.insert("copy", "self:@F->@F")
+            m.signatures.insert("setdefault", "self,k:NoReturn,default:object->object")
+            m.signatures.insert("pop", "self,k:NoReturn,default:@F=...->object")
+            m.signatures.insert("update", "self:@F,__m:@F->None")
+            m.signatures.insert("__delitem__", "self,k:NoReturn->None")
+        } else { require(owner == "_SpecialForm")? }
+    } else if m.module_name == "abc" {
+        if owner == "ABCMeta" {
+            expected = "type"
+            m.signatures.insert("register", "cls,tp:@F->@F")
+        } else {
+            require(owner == "ABC")?
+            expected = "metaclass=ABCMeta"
+        }
+    } else if m.module_name == "_typeshed" {
+        require(owner == "SupportsKeysAndGetItem")?
+        expected = "Protocol[@0,@1]"
+        variance = "=+"
+        m.signatures.insert("keys", "self->Iterable[@0]")
+        m.signatures.insert("__getitem__", "self,__key:@0->@1")
+    } else if owner == "object" {
+        m.signatures.insert("__init__", "self->None")
+        m.signatures.insert("__eq__", "self,other:object->bool")
+    } else if owner == "dict" {
+        expected = "Mapping[@0,@1]"
+        variance = "=="
+        m.signatures.insert("__init__", "self,**kwargs:@1->None;self,arg:Iterable[Tuple[@0,@1]],**kwargs:@1->None")
+        m.signatures.insert("__getitem__", "self,key:@0->@1")
+        m.signatures.insert("__setitem__", "self,k:@0,v:@1->None")
+        m.signatures.insert("__iter__", "self->Iterator[@0]")
+        m.signatures.insert("__contains__", "self,item:object->int")
+        m.signatures.insert("update", "self,a:SupportsKeysAndGetItem[@0,@1]->None")
+        m.signatures.insert("get", "self,key:@0,default:None=None,/->Optional[@1];self,key:@0,default:@1,/->@1;self,key:@0,default:@F,/->Union[@1,@F]")
+        m.signatures.insert("__len__", "self->int")
+    } else if owner == "int" {
+        m.signatures.insert("__add__", "self,x:Union[int,complex]->int")
+        m.signatures.insert("__radd__", "self,x:int->int")
+        m.signatures.insert("__sub__", "self,x:Union[int,complex]->int")
+    } else if owner == "list" {
+        expected = "Sequence[@0]"
+        variance = "="
+        m.signatures.insert("__getitem__", "self,x:int->@0")
+        m.signatures.insert("__iter__", "self->Iterator[@0]")
+        m.signatures.insert("__mul__", "self,x:int->list[@0]")
+        m.signatures.insert("__contains__", "self,item:object->bool")
+        m.signatures.insert("append", "self,item:@0->None")
+    } else if owner == "tuple" {
+        expected = "Generic[@0]"
+        variance = "="
+    } else if owner == "bool" {
+        expected = "int"
+    } else {
+        require(" str type bytes function float complex ellipsis BaseException ".contains(" $owner "))?
+    }
+    require(bases == expected && variance.len() == m.slots.len())?
+    for key in m.slots.keys_view() {
+        let i: u64 = if (m.slots.get(key) ?? "") == "@0" { 0 } else { 1 }
+        require((m.variance.get(key) ?? "") == (if variance[i..i + 1] == "+" { "covariant" } else { "invariant" }))?
+    }
+}
+
+priv fn MappingContract.header(mut m: MappingContract, mut l: Line) fails { Unsupported } {
+    m.owner = l.name()?
+    require(m.symbols.insert(m.owner.clone()))?
+    let bases = Vec.new<str>()
+    if l.accept("(") {
+        loop {
+            if l.accept("metaclass") {
+                require(l.accept("=") && l.accept("ABCMeta") && m.symbols.contains("ABCMeta"))?
+                bases.push("metaclass=ABCMeta")
+            } else {
+                require(m.symbols.contains(l.peek()) || (m.module_name == "abc" && l.peek() == "type"))?
+                bases.push(m.contract_type(mut l, true)?)
+            }
+            if !l.accept(",") { break }
+        }
+        require(l.accept(")"))?
+    }
+    require(l.accept(":"))?
+    m.class_contract(std.text.join(bases, ","))?
+    if m.signatures.len() == 0 {
+        empty_suite(mut l)?
+        m.owner = ""
+    }
+}
+
+priv fn MappingContract.method(mut m: MappingContract, mut l: Line, decorated: bool, ignore: str) fails { Unsupported } {
+    require(l.accept("def"))?
+    let name = l.name()?
+    if m.owner.is_empty() {
+        require(m.module_name == "builtins" && m.symbols.insert(name.clone()))?
+        if name == "iter" { m.signatures.insert(name.clone(), "__iterable:Iterable[@F]->Iterator[@F]") }
+        if name == "isinstance" { m.signatures.insert(name.clone(), "x:object,t:Union[type,Tuple[type,...]]->bool") }
+    } else { require(!m.variance.contains(name))? }
+    let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
+    require(m.pending.is_empty() || m.pending == name)?
+    require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
+    m.free = ""
+    let args = Vec.new<str>()
+    loop {
+        if l.accept("/") { args.push("/") }
+        else {
+            let prefix = if l.accept("**") { "**" } else { "" }
+            let param = l.name()?
+            let arg = "$prefix$param"
+            if l.accept(":") { arg.push(":${m.contract_type(mut l, false)?}") }
+            if l.accept("=") {
+                let value = l.take()?
+                require(value == "None" || value == "...")?
+                arg.push("=$value")
+            }
+            args.push(arg)
+        }
+        if !l.accept(",") { break }
+    }
+    require(l.accept(")") && l.accept("->"))?
+    let result = m.contract_type(mut l, false)?
+    require(l.accept(":"))?
+    empty_suite(mut l)?
+    let actual = "${std.text.join(args, ",")}->$result"
+    let variants = expected.split(";")
+    require(actual == variants[0])?
+    if !ignore.is_empty() {
+        require((m.owner == "Sequence" && name == "__getitem__" && ignore == ",explicit-any,") ||
+            (m.owner == "Mapping" && name == "get" && result == "@1" && ignore == ",misc,"))?
+    }
+    m.pending = ""
+    if variants.len() > 1 {
+        m.pending = name.clone()
+        m.signatures.insert(name, std.text.join(variants.slice(1, variants.len()), ";"))
+    }
+}
+
+priv fn mapping_module(module_name: str, src: str, required: str) -> Set<str> fails { Unsupported } {
+    require(src.len() <= 65536)?
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    require(!d.has_errors && lines.len() <= 256)?
+    let m = MappingContract { module_name: module_name.clone() }
+    let indent: u64 = 0
+    let decorated = false
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if l.indent == 0 {
+            require(!decorated && m.signatures.len() == 0)?
+            m.owner = ""
+            m.slots = Map.new<str, str>()
+            indent = 0
+            if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
+            else if l.accept("class") { m.header(mut l)? }
+            else if l.peek() == "def" { m.method(mut l, false, "")? }
+            else { m.assignment(mut l)? }
+        } else {
+            require(!m.owner.is_empty() && (indent == 0 || l.indent == indent))?
+            indent = l.indent
+            if l.accept("@") {
+                require(!decorated && l.accept("overload") && m.symbols.contains("overload"))?
+                decorated = true
+            } else {
+                let ignore = d.ignores.remove(l.row) ?? ""
+                m.method(mut l, decorated, ignore)?
+                decorated = false
+            }
+        }
+        require(l.peek().is_empty())?
+    }
+    require(!decorated && m.signatures.len() == 0 && d.ignores.len() == 0)?
+    for name in required.split(" ") {
+        require(m.symbols.contains(name) && !m.variance.contains(name))?
+    }
+    for name in m.variance.keys_view() {
+        require(!" object str int type bool bytes float complex list dict tuple function ellipsis BaseException ".contains(" $name "))?
+        let _ = m.symbols.remove(name)
+    }
+    m.symbols
+}
+
+fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str, protocols: str) fails { Unsupported } {
+    let exports = mapping_module("typing", src,
+        "ABCMeta TypeVar Generic Protocol Any Tuple Union Optional NoReturn overload TypedDict Iterable Iterator Sequence Mapping _TypedDict")?
+    let _ = mapping_module("abc", abc, "Type Any TypeVar ABCMeta")?
+    let _ = mapping_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    let imports = mapping_module("builtins", builtins,
+        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes")?
+    if imports.contains("Self") { require(exports.contains("Self"))? }
+    for name in names.items_view() {
+        if name == "@module" { continue }
+        require(exports.contains(name) && " TypedDict Mapping Required NotRequired Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+    }
+}

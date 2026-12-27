@@ -69,7 +69,8 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
             fields.push("'${item.name}'$mark: $shown")
             require(fields.len() < 65536)?
         }
-        return "TypedDict($name, {$fields})"
+        if c.diagnostics.cli { return "TypedDict($name, {$fields})" }
+        return "TypedDict('$name', {$fields})"
     }
     if c.module.tuple_bases.lookup(t) is .Some(shape) {
         let record = c.revealed(Value { typ: shape.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
@@ -2413,6 +2414,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
     while value.typ == "str" && l.accept("[") {
+        require(!c.module.supplied_mapping)?
         string_subscript(mut l, mut c, depth + 1)?
         value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
@@ -2465,6 +2467,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
         let name = l.qualified(atom)?
+        if c.module.supplied_mapping && l.peek() == "(" && name != "reveal_type" {
+            let callee = c.module.resolve_name(name)
+            require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee))?
+        }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
         if local.class_receiver {
             require(!revealing && l.accept("("))?

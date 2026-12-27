@@ -1480,6 +1480,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let imports = Map.new<str, u64>()
     for stmt in body {
         let tokens = stmt.line.tokens
+        // The supplied mapping graph proves field and key operations, not
+        // the intrinsic arithmetic, formatting or comparison protocols.
+        if m.supplied_mapping {
+            for token in tokens {
+                require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?
+            }
+        }
         if !stmt.local_alias.is_empty() {
             let key = "${stmt.scope}:${stmt.local_alias}"
             require(!imports.contains(key))?
@@ -1496,6 +1503,25 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    if c.module.supplied_mapping {
+        for name in ["str", "int", "float", "bool", "object", "bytes", "complex"] {
+            require_builtin(c, name)?
+            require(name == "object" || !c.module.functions.contains(name))?
+        }
+        // Only earlier local shapes may be nested. Don't publish recursive
+        // definitions just because no reveal forced expansion.
+        let ready = Set.new<str>()
+        for name in c.module.class_order {
+            if c.module.typed_dicts.lookup(name) is .Some(shape) {
+                for item in shape.items {
+                    for arm in item.typ.split(" | ") {
+                        if c.module.typed_dicts.contains(arm) { require(ready.contains(arm))? }
+                    }
+                }
+                let _ = ready.insert(name.clone())
+            }
+        }
+    }
     for owner in c.module.typed_dicts.keys() {
         if owner.contains(":") { continue }
         let shape = c.module.typed_dicts.get(owner) ?? { fail Unsupported {} }

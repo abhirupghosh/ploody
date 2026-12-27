@@ -67,6 +67,102 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_checked_cli_paths(self):
+        source = """import sys as runtime
+from ops import total
+def run(probe) -> None:
+    if len(runtime.argv) != 2:
+        print(total("short", 0))
+        return
+    try:
+        n = float(runtime.argv[1])
+        result = total(n, "parse")
+    except ValueError:
+        print(total("handler", 1))
+        return
+    print(f"{result:g}")
+    probe.send(runtime, [total("nested", n)])
+    value = probe.receive()
+    assert value.text == "yes"
+    total(n, "later")
+if __name__ == "__main__":
+    total("guard", 4)
+"""
+        errors = [(5, 21, 1), (9, 27, 2), (11, 21, 1), (14, 32, 1),
+                  (17, 14, 2), (19, 11, 1)]
+        expected = "".join(
+            f'main.py:{row}:{col}: error: Argument {arg} to "total" has incompatible '
+            'type "str"; expected "float"  [arg-type]\n'
+            for row, col, arg in errors
+        )
+        api = "def total(x: float, y: float) -> float: return x + y"
+        self.project({"main.py": source, "ops.py": api}, expected, oracle=True)
+
+    def test_cli_success_paths_keep_precise_types(self):
+        self.project({"main.py": """import sys
+def parse() -> None:
+    try:
+        x = float(sys.argv[1])
+    except ValueError:
+        return
+    try:
+        y = x + 1
+    except ValueError:
+        print(x)
+        return
+    reveal_type(sys.argv)
+    reveal_type(sys.argv[1])
+    reveal_type(y)
+"""}, 'main.py:12:17: note: Revealed type is "list[str]"\n'
+      'main.py:13:17: note: Revealed type is "str"\n'
+      'main.py:14:17: note: Revealed type is "float"\n', oracle=True)
+
+    def test_cli_failures_discard_all_reports(self):
+        prefix = """import sys
+def run(probe) -> None:
+    try:
+        n = float(sys.argv[1])
+"""
+        handler = "    except ValueError:\n        return\n"
+        for source in (
+            prefix, prefix + handler.replace("return", "pass"),
+            prefix + handler.replace("return", "print(n)\n        return"),
+            prefix + handler + "        print(1)",
+            prefix + handler + "    probe.send([unknown()])",
+            prefix + handler + "    print(sys.path)",
+            prefix + handler + "    print(sys.argv['index'])",
+            prefix + handler + "    print(n + 'oops')",
+            prefix.replace("probe", "ValueError") + handler,
+            prefix.replace("probe", "sys") + handler,
+            prefix.replace("probe", "probe: int") + handler + "    probe.send()",
+            prefix.replace("probe", "probe: int") + handler + "    print(probe.text)",
+            "if __name__ == '__main__':\n    unknown()",
+            "__name__ = 'other'\nif __name__ == '__main__':\n    pass",
+            "def run(probe):\n    probe.send()",
+        ):
+            with self.subTest(source=source):
+                self.project({"first.py": "x: int = 'bad'", "main.py": source},
+                             "", "first.py", "main.py", unsupported=True)
+
+    def test_dynamic_receivers_and_sys_shadowing(self):
+        for source in (
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    x.send()",
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    y: str = x",
+            "from typing import Any\ndef f(p: Any) -> None:\n    p.send()",
+            "def f(p) -> None:\n    p.send([missing])",
+            "def f(p) -> None:\n    p.send(unknown.member())",
+            "def f(p) -> None:\n    p.send(type(missing()).__name__)",
+            "import sys as cli\ndef f(cli) -> None:\n    cli.argv()",
+            "import sys\ndef f(sys) -> None:\n    print(sys.argv)",
+            "import sys\ndef f(p, sys: int) -> None:\n    p.send(sys)",
+        ):
+            with self.subTest(source=source):
+                self.project({"main.py": "bad: int = 'oops'\n" + source}, unsupported=True)
+        for path in ("sys.py", "sys.pyi", "sys/__init__.py"):
+            with self.subTest(path=path):
+                self.project({"main.py": "import sys as cli\nprint(cli.argv)",
+                              path: "argv: str = 'local'"}, unsupported=True)
+
     def test_signed_keyword_through_reexport(self):
         # Tomli-W tests/test_invalid.py:22, isolated from the pytest context manager.
         caller = "tests/test_invalid.py"

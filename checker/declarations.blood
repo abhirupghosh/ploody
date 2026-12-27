@@ -95,7 +95,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (legacy.contains(" $name ") || " Self overload Callable Literal TypeVar Generic TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (legacy.contains(" $name ") || " Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
@@ -485,7 +485,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let pending = false
     let first_line = true
     let allow_future = true
-    let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let imported_sys = false
     let qualified_names = Map.new<str, Set<str>>()
@@ -587,6 +586,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if in_class && m.typed_dicts.contains(context.owner) {
                 dict_field(mut l, mut m, context.owner)?
                 continue
+            }
+            if in_class && m.protocols.contains(context.owner) {
+                require(head == "def" || (l.tokens.len() >= 3 && l.tokens[1].value == ":"))?
             }
             let sealed = pending_final
             let type_only = pending_type_only
@@ -811,7 +813,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             let first = l.name()?
                             base = l.qualified(first)?
                         }
-                        if l.peek() == "[" {
+                        if typing_form(m, base) == "@typing.Protocol" {
+                            require(!sealed && !type_only && !disjoint && l.peek() == ")")?
+                            let _ = m.typing_names.insert("Protocol")
+                            m.protocols.insert(name.clone(), [])
+                            base = "object"
+                        } else if l.peek() == "[" {
                             require(!type_only && !disjoint && !m.private_members.contains(base))?
                             let spec = ClassSpec {}
                             if typing_form(m, base) == "@typing.Generic" {
@@ -873,6 +880,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     }
                     decorator_row = 0
                     group = if variant { child.scope.clone() } else { "" }
+                    if m.protocols.contains(context.owner) {
+                        require(!variant && child.scope.contains("@") && !child.scope.contains("@__"))?
+                        require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+                        continue
+                    }
                     if variant {
                         require(l.accept(":"))?
                         variant_body = l.peek().is_empty()
@@ -980,11 +992,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
-                let reassign_final = final_fields.contains(key)
+                let reassign_final = m.final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
                     if (m.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
-                        let _ = final_fields.insert(key.clone())
+                        let _ = m.final_fields.insert(key.clone())
                         if l.accept("[") {
                             m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?)
                             require(l.accept("]"))?

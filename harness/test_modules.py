@@ -69,6 +69,238 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_plain_source_instance_method(self):
+        self.project({"impl.py": """class Base:
+    def read(self, size: object) -> bool: return True
+class Good(Base): pass
+""", "main.py": """from impl import Good
+g = Good()
+reveal_type(g.read(1))
+"""}, 'main.py:3:13: note: Revealed type is "bool"\n', oracle=True)
+        self.project({"impl.py": """class Broken:
+    def read(self, size: int) -> int: return "wrong"
+""", "main.py": "from impl import Broken\n"},
+                     'impl.py:2:46: error: Incompatible return value type (got "str", expected "int")  [return-value]\n',
+                     oracle=True)
+
+    def test_protocol_arity_and_method_bodies(self):
+        self.project({"main.py": """from typing import Protocol
+class Reader(Protocol):
+    def read(self, n: int) -> str: ...
+class Impl:
+    def read(self, n: int) -> str: return n
+    def other(self, *xs: int, **kw: str) -> int: return kw["x"]
+class MissingArg:
+    def read(self) -> str: return ""
+class ExtraArg:
+    def read(self, n: int, m: int) -> str: return ""
+i = Impl()
+i.read()
+i.read(1, 2)
+i.other(1, "bad", x=2)
+a: Reader = MissingArg()
+b: Reader = ExtraArg()
+def use(x: Reader) -> None:
+    x.read()
+    x.read(1, 2)
+"""}, """main.py:5:43: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:6:57: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:1: error: Missing positional argument "n" in call to "read" of "Impl"  [call-arg]
+main.py:13:1: error: Too many arguments for "read" of "Impl"  [call-arg]
+main.py:14:12: error: Argument 2 to "other" of "Impl" has incompatible type "str"; expected "int"  [arg-type]
+main.py:14:21: error: Argument "x" to "other" of "Impl" has incompatible type "int"; expected "str"  [arg-type]
+main.py:15:13: error: Incompatible types in assignment (expression has type "MissingArg", variable has type "Reader")  [assignment]
+main.py:15:13: note: Following member(s) of "MissingArg" have conflicts:
+main.py:15:13: note:     Expected:
+main.py:15:13: note:         def read(self, n: int) -> str
+main.py:15:13: note:     Got:
+main.py:15:13: note:         def read(self) -> str
+main.py:16:13: error: Incompatible types in assignment (expression has type "ExtraArg", variable has type "Reader")  [assignment]
+main.py:16:13: note: Following member(s) of "ExtraArg" have conflicts:
+main.py:16:13: note:     Expected:
+main.py:16:13: note:         def read(self, n: int) -> str
+main.py:16:13: note:     Got:
+main.py:16:13: note:         def read(self, n: int, m: int) -> str
+main.py:18:5: error: Missing positional argument "n" in call to "read" of "Reader"  [call-arg]
+main.py:19:5: error: Too many arguments for "read" of "Reader"  [call-arg]
+""", oracle=True)
+
+    def test_variadic_protocol_members_are_atomic(self):
+        for want, got in (("*xs", "x"), ("x", "*xs"), ("**kw", "x"), ("x", "**kw")):
+            with self.subTest(want=want, got=got):
+                self.project({"contract.py": f"""from typing import Protocol
+class P(Protocol):
+    def read(self, {want}: int) -> int: ...
+""", "main.py": f"""from contract import P
+class Impl:
+    def read(self, {got}: int) -> int: return 1
+bad: str = 1
+p: P = Impl()
+"""}, unsupported=True)
+
+    def test_protocol_reexport(self):
+        self.project({
+            "contract.py": """from typing import Protocol as Shape
+class Reader(Shape):
+    label: str
+    def read(self, size: int) -> int: ...
+""",
+            "bridge.py": """from contract import Reader as Port
+""",
+            "impl.pyi": """class Base:
+    label: str
+    def read(self, size: object) -> bool: ...
+class Side: ...
+class Stream(Side, Base): ...
+""",
+            "main.py": """from bridge import Port
+from impl import Stream
+def supply() -> Port: return Stream()
+def consume(p: Port) -> int:
+    p.label = "input"
+    return p.read(1)
+p: Port = Stream()
+consume(Stream())
+reveal_type(p.read(1))
+reveal_type(p.label)
+""",
+        }, """main.py:9:13: note: Revealed type is "int"
+main.py:10:13: note: Revealed type is "str"
+""", oracle=True)
+
+    def test_protocol_variance(self):
+        self.project({
+            "contract.pyi": """import typing as t
+class P(t.Protocol):
+    x: int
+    def read(self, size: int) -> int: ...
+""",
+            "impl.py": """class Good:
+    x: int
+    def read(self, size: object) -> bool: return True
+class Narrow:
+    x: bool
+    def read(self, size: bool) -> int: return 1
+class Wide:
+    x: int
+    def read(self, size: int) -> object: return size
+class Missing:
+    x: int
+class Empty: pass
+""",
+            "main.py": """from contract import P
+from impl import Good, Narrow, Wide, Missing, Empty
+a: P = Good()
+b: P = Narrow()
+def take(p: P) -> None: pass
+take(Wide())
+def create() -> P: return Missing()
+e: P = Empty()
+""",
+        }, """main.py:4:8: error: Incompatible types in assignment (expression has type "Narrow", variable has type "P")  [assignment]
+main.py:4:8: note: Following member(s) of "Narrow" have conflicts:
+main.py:4:8: note:     Expected:
+main.py:4:8: note:         def read(self, size: int) -> int
+main.py:4:8: note:     Got:
+main.py:4:8: note:         def read(self, size: bool) -> int
+main.py:4:8: note:     x: expected "int", got "bool"
+main.py:6:6: error: Argument 1 to "take" has incompatible type "Wide"; expected "P"  [arg-type]
+main.py:6:6: note: Following member(s) of "Wide" have conflicts:
+main.py:6:6: note:     Expected:
+main.py:6:6: note:         def read(self, size: int) -> int
+main.py:6:6: note:     Got:
+main.py:6:6: note:         def read(self, size: int) -> object
+main.py:7:27: error: Incompatible return value type (got "Missing", expected "P")  [return-value]
+main.py:7:27: note: "Missing" is missing following "P" protocol member:
+main.py:7:27: note:     read
+main.py:8:8: error: Incompatible types in assignment (expression has type "Empty", variable has type "P")  [assignment]
+""", oracle=True)
+
+    def test_protocol_fields(self):
+        self.project({
+            "impl.pyi": """from typing import ClassVar
+class Shared:
+    x: ClassVar[int]
+class Frozen:
+    @property
+    def x(self) -> int: ...
+""",
+            "main.py": """from typing import Protocol, Final
+from impl import Shared, Frozen
+class P(Protocol):
+    x: int
+class Fixed:
+    def __init__(self) -> None:
+        self.x: Final[int] = 1
+a: P = Shared()
+b: P = Frozen()
+c: P = Fixed()
+""",
+        }, """main.py:8:8: error: Incompatible types in assignment (expression has type "Shared", variable has type "P")  [assignment]
+main.py:8:8: note: Protocol member P.x expected instance variable, got class variable
+main.py:9:8: error: Incompatible types in assignment (expression has type "Frozen", variable has type "P")  [assignment]
+main.py:9:8: note: Protocol member P.x expected settable variable, got read-only attribute
+main.py:10:8: error: Incompatible types in assignment (expression has type "Fixed", variable has type "P")  [assignment]
+main.py:10:8: note: Protocol member P.x expected settable variable, got read-only attribute
+""", oracle=True)
+
+    def test_protocol_parameters(self):
+        self.project({
+            "contract.py": """from typing import Protocol
+class P(Protocol):
+    def convert(self, item: int) -> str: ...
+class Q(Protocol):
+    def convert(self, item: int, /) -> str: ...
+""",
+            "main.py": """from contract import P, Q
+class Format:
+    def convert(self, n: int) -> str: return "x"
+class Position:
+    def convert(self, n: int, /) -> str: return "x"
+a: P = Format()
+b: Q = Format()
+c: P = Position()
+d: Q = Position()
+""",
+        }, oracle=True)
+
+    def test_protocol_runtime_is_not_structural(self):
+        self.project({
+            "api.py": """from typing import Protocol
+class P(Protocol):
+    x: int
+""",
+            "main.py": """from api import P
+bad: str = 1
+def f(value: object) -> bool:
+    if isinstance(value, P):
+        return True
+    return False
+""",
+        }, unsupported=True, oracle=True, reference="""main.py:2:12: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:4:8: error: Only @runtime_checkable protocols can be used with instance and class checks  [misc]
+""")
+
+    def test_protocol_atomic_boundaries(self):
+        contract = "from typing import Protocol\nclass P(Protocol):\n    x: int\n"
+        for api, use in (
+            (contract, "p = P()"),
+            (contract.replace("x: int", "def upper(self) -> str: ..."), 'item: P = "text"'),
+            (contract, "class Child(P): pass"),
+            (contract, "def test(p: P) -> None:\n    if isinstance(p, int):\n        pass"),
+            (contract.replace("x: int", "x: P"), "pass"),
+            (contract.replace("x: int", "def read(self) -> int: return 1"), "pass"),
+            (contract.replace("x: int", "def read(self, *, x: int) -> int: ..."), "pass"),
+            (contract.replace("class P", "@runtime_checkable\nclass P").replace(
+                "import Protocol", "import Protocol, runtime_checkable"), "pass"),
+            ("from typing import Protocol, TypeVar\nT = TypeVar('T')\n"
+             "class P(Protocol[T]):\n    x: T\n", "pass"),
+        ):
+            with self.subTest(api=api, use=use):
+                self.project({"first.py": "bad: str = 1\n", "api.py": api,
+                              "main.py": "from api import P\n" + use + "\n"},
+                             "", "first.py", "main.py", unsupported=True)
+
     def test_stub_truth(self):
         files = {
             "lib.pyi": """class Root:
@@ -1518,6 +1750,17 @@ main.py:6:1: error: Too few arguments for "f"  [call-arg]
 main.py:6:5: error: Argument "x" to "f" has incompatible type "int"; expected "str"  [arg-type]
 main.py:8:1: error: Too many arguments for "g"  [call-arg]
 main.py:10:1: error: Unexpected keyword argument "a" for "h"  [call-arg]
+""", oracle=True)
+
+    def test_duplicate_fixed_slot_still_checks_type(self):
+        self.project({"main.py": """def f(x: int, *args: str, **kw: str) -> None: pass
+f(1, x="bad")  # type: ignore[misc]
+def g(*, flag: bool, **kw: int) -> None: pass
+g(True, flag=1)
+"""}, """main.py:2:8: error: Argument "x" to "f" has incompatible type "str"; expected "int"  [arg-type]
+main.py:2:8: note: Error code "arg-type" not covered by "type: ignore" comment
+main.py:4:1: error: "g" gets multiple values for keyword argument "flag"  [misc]
+main.py:4:14: error: Argument "flag" to "g" has incompatible type "int"; expected "bool"  [arg-type]
 """, oracle=True)
 
     def test_variadic_exports(self):

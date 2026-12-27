@@ -48,6 +48,16 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_protocol_marker_does_not_prove_structural_semantics(self):
+        for source in (
+            "from typing import Protocol as Base\nclass P(Base):\n    x: int\n",
+            "import typing as t\nclass P(t.Protocol):\n    x: int\n",
+        ):
+            with self.subTest(source=source):
+                self.check(source, unknown=True)
+                self.write("typing.pyi", API)
+                self.check(source, unknown=True, cli=True)
+
     def test_required_exports(self):
         for name, src in (
             ("Literal", "from typing import Literal as L\nx: L[1] = 1"),

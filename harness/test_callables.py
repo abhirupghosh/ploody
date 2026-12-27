@@ -62,6 +62,12 @@ main.py:14:1: error: Function gets multiple values for keyword argument "y"  [mi
 """)
         self.check(source + 'def broken() -> int: return "wrong"\nkeep(broken)()\n',
                    'main.py:7:29: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+        for call in ("keep(consume)(1)", "g(1)"):
+            self.check(source + f"""def consume(x: int) -> None: pass
+g = keep(consume)
+a = {call}
+b: str = {call}
+""", 'main.py:10:10: error: Incompatible types in assignment (expression has type "None", variable has type "str")  [assignment]\n')
         for tail in ('keep(1)', 'keep(keep)', 'keep(label, number)', 'keep(wrong=label)',
                      '@keep\ndef decorated() -> int: return "bad"',
                      'def var(*xs: int) -> int: return 0\nkeep(var)'):

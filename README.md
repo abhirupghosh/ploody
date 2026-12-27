@@ -303,9 +303,13 @@ check argument types contravariantly and results covariantly. A named
 function passed, returned or assigned at declaration can have extra
 defaulted positional parameters. Anonymous callback calls reject keywords;
 `Callable[..., R]` checks argument expressions but not their number or types.
-Callbacks can take and return callbacks. Lambdas, ParamSpec, overloaded or
-keyword-only function values, and narrowing by reassignment to a named
-function are unsupported.
+Callbacks can take and return callbacks. A single-argument identity helper
+with matching `Callable[P, T]` input and result can forward a checked named
+function, preserving positional-only and keyword-only parameters and
+defaults. This requires a local ParamSpec and an unconstrained invariant
+result variable. Direct and stored calls check each signature independently.
+This does not implement general decorators, variadic forwarding or overloaded
+function values. Lambdas and narrowing by reassignment remain unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield` or
@@ -967,7 +971,7 @@ validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation already fails on the complete
 `sys` interface at `platform: LiteralString` (row 48). Only a copy with
 `platform: str` reaches the `version_info` rejection at row 343. The later
-`no_type_check_decorator` import at 65:29 is the reported
+`_TypedDict` declaration at 233:25 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
@@ -979,7 +983,8 @@ forwarded typing imports keep their identities. Overloads still require
 checked groups; `@override` requires an inherited compatible instance
 method and checks its body normally. Applying `@no_type_check` is
 unsupported, not permission to ignore the body or weaken the signature.
-The separate ParamSpec decorator factory is not covered.
+A verified `no_type_check_decorator` signature can forward an ordinary
+function in a direct call. Decorator application remains unsupported.
 
 In the reduced shared library, `cast` needs an identity overload decorator
 with a callable bound, an invariant type variable and three ordered
@@ -1375,7 +1380,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.no_type_check_decorator` import (65:29). This explanatory location
+at the `_TypedDict` declaration (233:25). This explanatory location
 does not supersede the earlier shared-root failure. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

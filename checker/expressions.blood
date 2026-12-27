@@ -3610,12 +3610,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 typ = c.call(projected, more, row, col, l.tokens[l.pos - 1].row)?
                 projected = ""
             }
+            let inferred_result = target == "#forwarded" || !forwarded.is_empty()
             while typ.starts_with("Callable[") && l.accept("(") {
+                inferred_result = false
                 callback_call = true
                 let more = call_arguments(mut l, mut c, depth, typ)?
                 typ = invoke_callback(mut c, typ, more, row, col, l.tokens[l.pos - 1].row)?
             }
-            void_call = typ == "None"
+            void_call = typ == "None" && !inferred_result
         } else {
             typ = c.variable(atom, name, target, row, col, revealing)?
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {

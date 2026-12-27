@@ -586,7 +586,7 @@ Checked function bodies accept `assert predicate()` for calls returning
 as well as equality between two dictionaries.
 Both operands and the optional message use the ordinary expression checker,
 including nested calls and single-positional-argument `str(value)` conversions.
-This checks types, not whether the assertion will pass. Bare truth tests,
+This checks types, not whether the assertion will pass. Except for the stub method below, bare truth tests,
 union comparisons, chained comparisons and narrowing assertions are unsupported.
 
 `from __future__ import annotations` is accepted at the start of a module,
@@ -651,16 +651,33 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. Bounds, constraints, generic classes,
+distinct variables infer independently. Bounds, constraints,
 nested annotations such as `list[T]`, and joins requiring structural protocols
 are outside this subset. Replacement typing interfaces remain unsupported.
+
+For generic classes, `class Box(Generic[T])` binds up to eight distinct
+module-level TypeVars. Arguments are concrete nominal types, including
+primitives. Use `Box[int](1)`, or let a direct constructor infer from its
+parameters or a matching annotation. A single parameterized base can fix,
+forward or reorder arguments; `class Flip(Pair[Y, X], Generic[X, Y])`
+specifies the order explicitly. The checker substitutes bare class parameters
+in constructors, fields and ordinary instance methods, including inherited
+members and override checks, across Python and stub dependencies.
+
+Parameters are invariant by default. `covariant=True` permits widening and
+`contravariant=True` permits narrowing. The checker diagnoses conflicting
+base variance, covariant inputs (except constructors) and contravariant
+returns. Mutable fields containing a variant parameter, unbound or duplicate
+parameters, nested applications, raw generic annotations and unresolved
+constructor arguments are unsupported rather than erased to `Any`.
+Multiple inheritance involving a generic base and incompatible overrides
+also stop the check rather than guessing diagnostics.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for generic classes,
-most methods, plugins, caches or arbitrary Python.
+typing runtime or typeshed. There is no support for most methods, plugins, caches or arbitrary Python.
 
 ### Import roots
 
@@ -710,7 +727,8 @@ with the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
 reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
 base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default
-checks moves the parse stop to `decimal.pyi:80:17` in `Decimal.__bool__`, before
+checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
+parse stop to `decimal.pyi:86:16` in `Decimal.__abs__`, before
 signature checking. The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -728,12 +746,14 @@ computed parameters and nested `Literal` forms are unsupported.
 Source and stub functions and ordinary instance methods can use consecutive
 `@typing.overload` signatures (including direct imports and aliases) with
 `...` or `pass` bodies. A source implementation is checked separately:
-its signature must cover the variants and its body is checked against its
+its signature, if annotated, must cover the variants and its body is checked against its
 own annotations. It never serves as a fallback for calls. Only the ordered
 variants participate in positional and keyword binding, including defaults,
-scalar literals and nominal types across imports. An ambiguous `Any` argument
-with different result types gives `Any`; one union argument can distribute
-across variants. Multiple union arguments, container parameters, nontrivial
+scalar literals and nominal types across imports. An `Any` argument causes
+ambiguity only when matches differ in the corresponding parameter type and
+in their results. Union order alone doesn't cause ambiguity. A concrete
+non-union result for the whole argument takes priority over splitting one
+union across variants. Multiple union arguments, container parameters, nontrivial
 variant bodies, overload overrides and uncertain overlaps are unsupported.
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
 after building and setting up the pinned harness.
@@ -742,7 +762,7 @@ In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
-The checker also recognizes imports of `Generic`, `NamedTuple`,
+The checker also recognizes imports of `NamedTuple`,
 `NoReturn` and `SupportsIndex`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
@@ -763,9 +783,10 @@ Source and stub getters can also expose function and descriptor metadata such as
 hooks, inherited `object` fields and unknown double-underscore names are
 unsupported. The isolated `MethodType.__self__` test copies one getter,
 not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
-now rejects the covariant `_KT_co` declaration (68:28) before reaching
-`FunctionType`. Earlier builds reached `__code__` (76:13) without validating
-the TypeVar declarations. The nullable getter is tested separately.
+now parses the covariant `_KT_co` and `_VT_co` declarations (previously
+blocked at 68:28), then stops at `FunctionType.__code__` (76:13).
+This is still an unsupported dependency, not a successful check of
+`types`. The nullable getter is tested separately.
 
 Stub classes can derive from multiple named nominal classes. After imports
 resolve, the checker merges parent orders and the direct base list using
@@ -816,13 +837,28 @@ use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
 and source implementations are unsupported.
 
-In dependency stubs, a bare `@classmethod` can decorate a typed method
-with an unannotated class parameter and an inline ellipsis body. Calls
+In source and dependency stubs, a bare `@classmethod` can decorate a typed
+method with an unannotated class parameter. Stubs require an inline
+ellipsis. Source bodies are checked, including constructor arguments in
+`cls(...)` and calls to other class methods via `cls`. A source method
+returning `Self` from `typing` can directly return either construction
+through the class parameter or another such factory's `Self` result via
+that parameter. Returning a concrete `Base()` cannot promise `Self` to
+subclasses. Rebinding the class parameter, taking it as a value and
+tracking `Self` through local aliases are unsupported. Calls
 through a class or typed variable bind that parameter implicitly and
 check the nearest inherited signature, including defaults and keyword
 arguments. A direct `Self` return follows the receiver's static class;
 an explicit base return stays the base. Method values, stacked decorators,
 and changes of binding kind in overrides remain unsupported.
+
+Stub classes can declare an undecorated `def __bool__(self) -> bool: ...`
+with one unannotated receiver. The nearest C3 definition governs explicit
+calls on typed variables and truth tests. Checked functions can use these
+instances in guards, assertions and conditional tests, or convert them
+with `bool(x)` and `not x`. Both branches remain possible; the test does
+not narrow the receiver. No default object truth, `__len__` fallback,
+literal returns or value-producing `and`/`or` are inferred.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

@@ -1443,8 +1443,20 @@ and a fixed tuple of 2–32 scalar slots. The guarded pattern names, ordered
 properties and tuple types must agree. References to such records may
 precede them, but they cannot establish target facts. These declarations
 do not authorize new consumer operations or skip any supplied root.
-Unproved imports, aliases, other record layouts and filtered overloads
+Unproved imports, aliases and other record layouts
 still prevent accepting the complete typeshed provider.
+
+Selected target-provider stubs may also declare consecutive groups of
+2–8 single-line ellipsis signatures with a directly imported, verified
+`typing.overload`. Each takes one required positional-only argument.
+Argument and result types are `str`, `bytes`, `int`, `object` or verified
+`LiteralString` (treated as `str`). An equal or broader earlier argument
+shadows the later signature. Only a bounded declaration filter covering
+`overload-cannot-match` (including its parent `misc`) on that later
+definition discharges it. Missing or wrong filters refuse the contract;
+no partial diagnostics are published. Unused filters here, unsafe overlap,
+split groups and same-name plain declarations remain unsupported. This does not enable
+calls through these stubs or relax import, cycle or other provider checks.
 
 Like mypy 1.20.2, annotations using the checked `typing.LiteralString`
 special form accept ordinary `str` and report `str` in diagnostics. Direct

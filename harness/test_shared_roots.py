@@ -742,6 +742,115 @@ else:
             self.write(self.lib / "typing_extensions.pyi", invalid)
             self.check(None, platform="linux")
 
+    def overload_system(self):
+        provider = self.special_library().replace("overload = 0\n", "").replace(
+            "Key = TypeVar", '''_F = TypeVar("_F", bound=Callable[..., Any])
+def overload(func: _F) -> _F: ...
+Key = TypeVar''')
+        self.write(self.lib / "typing.pyi", provider)
+        self.write("main.py", 'from typing import LiteralString\ns: LiteralString = "text"\n')
+        return provider, '''from typing import LiteralString, overload
+version_info: tuple[int, int]
+platform: str
+@overload
+def intern(string: LiteralString, /) -> LiteralString: ...
+@overload
+def intern(string: str, /) -> str: ...  # type: ignore[misc]
+'''
+
+    def test_overload_filters(self):
+        _, system = self.overload_system()
+        path = self.lib / "sys.pyi"
+        for platform in ("linux", "win32"):
+            for code in ("misc", "overload-cannot-match", "assignment,misc"):
+                self.write(path, system.replace("misc", code))
+                self.check(platform=platform)
+            for code in ("", "assignment", "overload-overlap"):
+                comment = f"  # type: ignore[{code}]" if code else ""
+                self.write(path, system.replace("  # type: ignore[misc]", comment))
+                self.check(None, platform=platform)
+                rc, out, err = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                                             "--platform", platform, "--explain-interface",
+                                             "typing:LiteralString", "main.py", "other.py")
+                self.assertEqual((rc, out), (3, ""))
+                self.assertIn("overload-cannot-match at row 7", err)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    expected = ("reduced/stdlib/sys.pyi:7:1: error: Overloaded function signature 2 will never "
+                                "be matched: signature 1's parameter type(s) are the same or broader  "
+                                "[overload-cannot-match]\n")
+                    if code:
+                        expected += ('reduced/stdlib/sys.pyi:7:1: note: Error code "overload-cannot-match" '
+                                     'not covered by "type: ignore" comment\n')
+                    oracle = self.run_tool(MYPY, *FLAGS, "--platform", platform, "--custom-typeshed-dir",
+                                           "reduced", "--no-silence-site-packages", "--no-incremental",
+                                           "--cache-dir=/dev/null", "main.py", "other.py")
+                    self.assertEqual(oracle, (1, expected, ""))
+
+    def test_overload_group_proof(self):
+        provider, system = self.overload_system()
+        path = self.lib / "sys.pyi"
+        prefix, group = system.split("@", 1)
+        group = "@" + group.replace("intern", "normalize").replace("string:", "text:")
+        first, second = group.split("@overload\n")[1:]
+        first = "@overload\n" + first
+        second = "@overload\n" + second
+        unrelated = second.split("  #")[0].replace(": str,", ": bytes,") + "\n"
+        self.write(path, prefix + first + unrelated + second + group.replace("normalize", "convert"))
+        self.check(platform="linux")
+        self.write(path, prefix + first + second * 7)
+        self.check(platform="win32")
+        guarded = "import sys\n" + prefix + 'if sys.platform == "linux":\n' + "".join(
+            "    " + line for line in group.splitlines(True)) + "else:\n    x: Missing\n"
+        self.write(path, guarded)
+        self.check(platform="linux")
+        self.check(None, platform="win32")
+        self.write(path, guarded.replace("ignore[misc]", "ignore[assignment]").replace("x: Missing", "x: str"))
+        self.check(None, platform="linux")
+        self.check(platform="win32")
+        self.write(path, "import sys\n" + prefix + first + 'if sys.platform == "win32":\n    x: str\n' + second)
+        self.check(None, platform="linux")
+        self.write(path, prefix + first + unrelated)
+        self.check(platform="linux")
+        self.write(path, prefix + first.replace(": LiteralString,", ": object,") + second)
+        self.check(platform="linux")
+        for bad in (
+            group + "def normalize(x: object) -> str: ...\n",
+            "def normalize(x: object) -> str: ...\n" + group,
+            group + "def other(x: __Missing) -> int: ...\n",
+            group + "def other(__debug__: int) -> str: ...\n",
+            first + second.replace("text:", "__debug__:"),
+            first + "@other\n" + second, "@other\n" + group,
+            group + "def other() -> int: ...  # type: ignore[misc]\n",
+            first, first + second * 8, first + unrelated + group, first + "gap: int\n" + second,
+            group.replace("[misc]", ""), group.replace("misc", "misc,unknown"),
+            group.replace("misc", "misc-extra"), group.replace("str,", "Missing,"),
+            group.replace(": str,", ": bytes,"), group.replace("text:", "def:"),
+            group + "gap: int\n" + group, group.replace("normalize", "str"),
+            group.replace("-> str", "-> Missing"), group.replace(", /", ", *args"),
+            group.replace("...", "return text"), group.replace("@overload", "@other"),
+            group.replace("  # type: ignore[misc]", "").replace("@overload", "@overload  # type: ignore[misc]"),
+            group.replace("  # type: ignore[misc]", "").replace("...\n", "...  # type: ignore[misc]\n", 1),
+            first + second.replace(": str,", ": object,").replace("-> str", "-> int"),
+            group + "bad: Missing\n", group + "from absent import Something\n",
+        ):
+            with self.subTest(bad=bad):
+                self.write(path, prefix + bad)
+                self.check(None, platform="linux")
+        for bad in (system.replace(", overload", ""), system.replace("LiteralString, ", ""),
+                    system.replace(", overload", "") + "from typing import overload\n",
+                    system.replace("LiteralString, overload", "LiteralString, overload as fake")):
+            self.write(path, bad)
+            self.check(None, platform="linux")
+        self.write(self.lib / "typing_extensions.pyi", "from typing import LiteralString as LiteralString\n")
+        self.write(path, system.replace("LiteralString, overload", "overload\nfrom typing_extensions import LiteralString"))
+        self.check(None, platform="linux")
+        self.write(path, system)
+        for old, new in (("def overload(func: _F) -> _F: ...", "overload = 0"),
+                         ("bound=Callable[..., Any]", "bound=Any"),
+                         ("LiteralString: _SpecialForm", "LiteralString = 0")):
+            self.write(self.lib / "typing.pyi", provider.replace(old, new))
+            self.check(None, platform="linux")
+
     def test_literal_string_target(self):
         source = self.special_library()
         system = self.literal_system("typing")

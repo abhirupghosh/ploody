@@ -50,6 +50,27 @@ test "tuple classinfo leaves only unmatched arms after an exit" {
     assert late.is_err()
 }
 
+test "nearest marked bases conflict only across incomparable branches" {
+    let m = new_module()
+    for root in ["Left", "Right"] {
+        m.bases.insert(root.clone(), "Common")
+        let _ = m.disjoint_classes.insert(root.clone())
+        m.bases.insert("${root}Child", root.clone())
+    }
+    m.bases.insert("Common", "object")
+    let _ = m.disjoint_classes.insert("Common")
+    m.bases.insert("Mixin", "object")
+    m.bases.insert("Sibling", "Left")
+    let names = ["Left", "Right", "LeftChild", "RightChild", "Common", "Mixin", "Sibling"]
+    for a in names {
+        for b in names {
+            let conflict = ((a.starts_with("Left") || a == "Sibling") && b.starts_with("Right")) ||
+                ((b.starts_with("Left") || b == "Sibling") && a.starts_with("Right"))
+            assert m.incompatible_bases(a, b) == conflict
+        }
+    }
+}
+
 test "isinstance removes only the terminated path" {
     let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()

@@ -11,6 +11,8 @@ Revert tail latency barely changed. Do not assume a daemon helps one-shot CI. Fo
 
 ## What the tools saw
 
+See the [Pyright, basedpyright and Pyrefly comparison](Competitors.md) for the same source edits without speed rankings.
+
 Replayed the actual three source changes to metadata, tags and version between [parent](https://github.com/pypa/packaging/tree/d1a9f938343de11f7322151c1f6de25cbb61718b) and [fix](https://github.com/pypa/packaging/commit/4dc334c86d43f83371b194ca91618ed99e0e49ca). Checked the whole source package (16 Python files, 5,649 lines before). Kept settings fixed at Python 3.12 defaults rather than replaying tooling changes or the historical 3.8 configuration.
 
 - Fresh mypy: **5 → 1 → 5 errors**. The patch removes an ExceptionGroup redefinition and two payload assignment errors, and explicitly suppresses one overload error. The remaining missing _manylinux import is normally ignored by the project's config. Both states exit 1, so checking only exit codes would miss the change.

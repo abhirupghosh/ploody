@@ -2,7 +2,7 @@ BLOOD := $(CURDIR)/.tools/blood
 export BLOOD_CPU := generic
 PYTHON ?= python3.12
 
-.PHONY: demo build test challenge
+.PHONY: demo build test boundaries challenge package test-package
 
 demo: build
 	@./smoke.sh
@@ -19,15 +19,34 @@ $(BLOOD):
 build: $(BLOOD)
 	cd checker && "$(BLOOD)" build --release -o ../check
 
-test: build
+boundaries: $(BLOOD)
+	$(PYTHON) harness/boundaries.py "$(BLOOD)"
+	$(PYTHON) harness/test_boundaries.py
+
+test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	./smoke.sh
 	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check
+	$(PYTHON) harness/test_untyped.py
+	$(PYTHON) harness/test_with.py
+	$(PYTHON) harness/test_containers.py
+	$(PYTHON) harness/test_strings.py
+	$(PYTHON) harness/test_ordering.py
 	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
 	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
 	cmp score.json "$$result"; echo "28/46 exact; six controls passed"
 	$(PYTHON) harness/test_modules.py
+	$(PYTHON) harness/test_roots.py
 
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py
+
+package:
+	bash package.sh
+
+test-package: package
+	@set -eu; saved=$$(mktemp); trap 'rm -f "$$saved"' EXIT; \
+	cp dist/ploody-linux-x86_64.tar.gz "$$saved"; \
+	bash package.sh; cmp "$$saved" dist/ploody-linux-x86_64.tar.gz; \
+	echo "Independent archives match"

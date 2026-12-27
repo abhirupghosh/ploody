@@ -1,0 +1,90 @@
+"""Scalar ordering and bounded suites; VERIFY_MYPY=1 compares with mypy 1.20.2."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+
+HEADER = """def take(n: int) -> None: pass
+def run(n: int, s: str) -> None:
+"""
+ARG = 'error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+
+
+class Ordering(unittest.TestCase):
+    def check(self, source, expected=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "main.py").write_text(source)
+            Path(tmp, "empty.ini").write_text("[mypy]\n")
+
+            def run(*args):
+                p = subprocess.run([*args, "main.py"], cwd=tmp, env=ENV,
+                                   text=True, capture_output=True, timeout=15)
+                return p.returncode, p.stdout, p.stderr
+
+            result = run(ROOT.parent / "check", "--cli")
+            if expected is None:
+                self.assertEqual(result, (3, "", "UNSUPPORTED\n"))
+                return
+            status = int(": error:" in expected)
+            self.assertEqual(result, (status, expected, "SUPPORTED\n"))
+            if os.getenv("VERIFY_MYPY") == "1":
+                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+
+    def test_scalars(self):
+        self.check("""def less(n: int, f: float) -> bool: return n < f
+def run(indent: int, s: str, b: bool) -> None:
+    if indent < 0:
+        pass
+    if (s >= "a"):
+        less(-1, 2.0)
+    else:
+        pass
+    reveal_type(b <= indent)
+    reveal_type(1.0 > b)
+""", 'main.py:9:17: note: Revealed type is "bool"\n'
+     'main.py:10:17: note: Revealed type is "bool"\n')
+
+    def test_both_branches_and_dedent(self):
+        for right in ("0", "s"):
+            operator = ('main.py:3:12: error: Unsupported operand types for < '
+                        '("int" and "str")  [operator]\n' if right == "s" else "")
+            self.check(HEADER + f"""    if n < {right}:
+        take("bad")
+    else:
+        take("also bad")
+    take(s)
+""", operator + "".join(f"main.py:{loc}: {ARG}" for loc in ("4:14", "6:14", "7:10")))
+
+    def test_reverse_and_ignore(self):
+        self.check(HEADER + """    if s >= -2:
+        pass
+    reveal_type(s <= 0)
+    wrong = s > n  # type: ignore[operator]
+""", 'main.py:3:13: error: Unsupported operand types for >= ("str" and "int")  [operator]\n'
+     'main.py:5:17: note: Revealed type is "Any"\n'
+     'main.py:5:22: error: Unsupported operand types for <= ("str" and "int")  [operator]\n')
+
+    def test_no_partial_results(self):
+        prefix = HEADER + "    if n < s:\n        take(s)\n"
+        for tail in (
+            "    else:\n        n = 2", "    else:\n        raise ValueError(s)",
+            "    else:\n        return", "    else:\n        pass\n    else:\n        pass",
+            "    elif n > 2:\n        pass", "        if n > 2:\n            pass",
+            "    take(s)\n    else:\n        pass", "    else:", "    else:\n        int(1)",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+        for guard in ("n", "n < 1 < 2", "n < 1 and s", "n is None", "None < n", "n <"):
+            with self.subTest(guard=guard):
+                self.check(HEADER + f"    if {guard}:\n        take(s)\n", None)
+        for annotation in ("object", "int | str", "list[int]", "Any"):
+            self.check(f"from typing import Any\ndef f(x: {annotation}) -> bool: return x < x\n", None)
+
+
+if __name__ == "__main__":
+    unittest.main()

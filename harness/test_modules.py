@@ -1,13 +1,14 @@
 """Offline, exact-output tests for the module checkpoint."""
 
 import json
+import os
 import secrets
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from common import ENV, ROOT
+from common import ENV, FLAGS, MYPY, ROOT
 from score import check, evaluate
 
 BINARY = ROOT.parent / "check"
@@ -32,14 +33,27 @@ class Modules(unittest.TestCase):
                 )
                 self.assertTrue(nested["match"], (case, nested))
 
-    def project(self, files, output="", *roots, unsupported=False):
+    def project(self, files, output="", *roots, unsupported=False, oracle=False):
         with tempfile.TemporaryDirectory() as tmp:
             for name, content in files.items():
                 path = Path(tmp) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
+            roots = roots or ("main.py",)
+            if oracle and os.environ.get("PLOODY_COMPARE_MYPY"):
+                (Path(tmp) / "empty.ini").write_text("[mypy]\n")
+                reference = subprocess.run(
+                    [MYPY, *FLAGS, "--no-incremental", *roots],
+                    cwd=tmp,
+                    env=ENV,
+                    capture_output=True,
+                    timeout=30,
+                )
+                self.assertEqual(reference.stderr, b"")
+                self.assertEqual(reference.stdout, output.encode())
+                self.assertEqual(reference.returncode, int(": error: " in output))
             result = subprocess.run(
-                [BINARY, "--cli", *(roots or ("main.py",))],
+                [BINARY, "--cli", *roots],
                 cwd=tmp,
                 env=ENV,
                 capture_output=True,
@@ -52,6 +66,462 @@ class Modules(unittest.TestCase):
             self.assertEqual(
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
+
+    def test_checked_cli_paths(self):
+        source = """import sys as runtime
+from ops import total
+def run(probe) -> None:
+    if len(runtime.argv) != 2:
+        print(total("short", 0))
+        return
+    try:
+        n = float(runtime.argv[1])
+        result = total(n, "parse")
+    except ValueError:
+        print(total("handler", 1))
+        return
+    print(f"{result:g}")
+    probe.send(runtime, [total("nested", n)])
+    value = probe.receive()
+    assert value.text == "yes"
+    total(n, "later")
+if __name__ == "__main__":
+    total("guard", 4)
+"""
+        errors = [(5, 21, 1), (9, 27, 2), (11, 21, 1), (14, 32, 1),
+                  (17, 14, 2), (19, 11, 1)]
+        expected = "".join(
+            f'main.py:{row}:{col}: error: Argument {arg} to "total" has incompatible '
+            'type "str"; expected "float"  [arg-type]\n'
+            for row, col, arg in errors
+        )
+        api = "def total(x: float, y: float) -> float: return x + y"
+        self.project({"main.py": source, "ops.py": api}, expected, oracle=True)
+
+    def test_cli_success_paths_keep_precise_types(self):
+        self.project({"main.py": """import sys
+def parse() -> None:
+    try:
+        x = float(sys.argv[1])
+    except ValueError:
+        return
+    try:
+        y = x + 1
+    except ValueError:
+        print(x)
+        return
+    reveal_type(sys.argv)
+    reveal_type(sys.argv[1])
+    reveal_type(y)
+"""}, 'main.py:12:17: note: Revealed type is "list[str]"\n'
+      'main.py:13:17: note: Revealed type is "str"\n'
+      'main.py:14:17: note: Revealed type is "float"\n', oracle=True)
+
+    def test_cli_failures_discard_all_reports(self):
+        prefix = """import sys
+def run(probe) -> None:
+    try:
+        n = float(sys.argv[1])
+"""
+        handler = "    except ValueError:\n        return\n"
+        for source in (
+            prefix, prefix + handler.replace("return", "pass"),
+            prefix + handler.replace("return", "print(n)\n        return"),
+            prefix + handler + "        print(1)",
+            prefix + handler + "    probe.send([unknown()])",
+            prefix + handler + "    print(sys.path)",
+            prefix + handler + "    print(sys.argv['index'])",
+            prefix + handler + "    print(n + 'oops')",
+            prefix.replace("probe", "ValueError") + handler,
+            prefix.replace("probe", "sys") + handler,
+            prefix.replace("probe", "probe: int") + handler + "    probe.send()",
+            prefix.replace("probe", "probe: int") + handler + "    print(probe.text)",
+            "if __name__ == '__main__':\n    unknown()",
+            "__name__ = 'other'\nif __name__ == '__main__':\n    pass",
+            "def run(probe):\n    probe.send()",
+        ):
+            with self.subTest(source=source):
+                self.project({"first.py": "x: int = 'bad'", "main.py": source},
+                             "", "first.py", "main.py", unsupported=True)
+
+    def test_dynamic_receivers_and_sys_shadowing(self):
+        for source in (
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    x.send()",
+            "def f(p) -> None:\n    x: int = 1\n    x = p.value\n    y: str = x",
+            "from typing import Any\ndef f(p: Any) -> None:\n    p.send()",
+            "def f(p) -> None:\n    p.send([missing])",
+            "def f(p) -> None:\n    p.send(unknown.member())",
+            "def f(p) -> None:\n    p.send(type(missing()).__name__)",
+            "import sys as cli\ndef f(cli) -> None:\n    cli.argv()",
+            "import sys\ndef f(sys) -> None:\n    print(sys.argv)",
+            "import sys\ndef f(p, sys: int) -> None:\n    p.send(sys)",
+        ):
+            with self.subTest(source=source):
+                self.project({"main.py": "bad: int = 'oops'\n" + source}, unsupported=True)
+        for path in ("sys.py", "sys.pyi", "sys/__init__.py"):
+            with self.subTest(path=path):
+                self.project({"main.py": "import sys as cli\nprint(cli.argv)",
+                              path: "argv: str = 'local'"}, unsupported=True)
+
+    def test_signed_keyword_through_reexport(self):
+        # Tomli-W tests/test_invalid.py:22, isolated from the pytest context manager.
+        caller = "tests/test_invalid.py"
+        files = {
+            "tests/__init__.py": "",
+            caller: (
+                "import tomli_w\n" + "\n" * 18
+                + "def test_negative_indent():\n\n"
+                '        tomli_w.dumps({"k": "v"}, indent=-1)\n'
+            ),
+            "tomli_w/__init__.py": 'from ._writer import dumps\n__all__ = ["dumps"]\n',
+        }
+        renamed = (
+            f'{caller}:22:9: error: Unexpected keyword argument "indent" for "dumps"  [call-arg]\n'
+            f'{caller}:22:9: note: "dumps" defined in "tomli_w._writer"\n'
+        )
+        wrong_type = (
+            f'{caller}:22:42: error: Argument "indent" to "dumps" has incompatible type '
+            '"int"; expected "str"  [arg-type]\n'
+        )
+        for param, expected in (
+            ("indent: int = 4", ""),
+            ("indent_width: int = 4", renamed),
+            ("indent: str = '4'", wrong_type),
+        ):
+            files["tomli_w/_writer.py"] = (
+                f"def dumps(data: dict[str, object], *, {param}) -> str:\n"
+                "    return ''\n"
+            )
+            self.project(files, expected, "--check-untyped-defs", caller, oracle=True)
+
+    def test_guarded_reexport_preserves_container_and_union_signature(self):
+        files = {
+            "api.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from core import pack\n"
+                '__all__ = ["pack"]\n'
+            ),
+            "core.py": (
+                "def pack(xs: list[int], limit: int | None = None) -> list[int]:\n"
+                "    return xs\n"
+            ),
+            "main.py": "from api import *\nreveal_type(pack([1], None))\n",
+        }
+        self.project(files, 'main.py:2:13: note: Revealed type is "list[int]"\n', oracle=True)
+        files["main.py"] = 'from api import *\npack(["bad"], None)\n'
+        self.project(
+            files,
+            'main.py:2:7: error: List item 0 has incompatible type "str"; '
+            'expected "int"  [list-item]\n',
+            oracle=True,
+        )
+
+    def test_rename_through_package_reexport(self):
+        files = {
+            "paint/__init__.py": "from .core import draw\n",
+            "main.py": (
+                "import paint\nfrom paint import draw as render\n"
+                'x: str = paint.draw("x", width=1)\n'
+                'render(\n    "y",\n    width=2,\n    border=True,\n)\n'
+                'paint.draw("z")\n'
+            ),
+        }
+        errors = "".join(
+            f'main.py:{loc}: error: Unexpected keyword argument "width" for "draw"  [call-arg]\n'
+            f'main.py:{loc}: note: "draw" defined in "paint.core"\n'
+            for loc in ("3:10", "4:1")
+        )
+        for parameter, output in (("width", ""), ("thickness", errors), ("width", "")):
+            files["paint/core.py"] = (
+                f"def draw(data: str, /, *, border: bool = False, {parameter}: int = 4) -> str:\n"
+                "    return data\n"
+            )
+            self.project(files, output, oracle=True)
+
+    def test_explicit_exports_keep_original_signature(self):
+        files = {
+            "paint/api.py": "from .core import draw as emit\n__all__ = ['emit']\n",
+            "main.py": (
+                "import paint\nfrom paint import render as run\nfrom paint import *\n"
+                "x: str = render(width=1)\nrun(width=2)\npaint.render(width=3)\n"
+            ),
+        }
+        errors = "".join(
+            f'main.py:{loc}: error: Unexpected keyword argument "width" for "draw"  [call-arg]\n'
+            f'main.py:{loc}: note: "draw" defined in "paint.core"\n'
+            for loc in ("4:10", "5:1", "6:1")
+        )
+        for suffix, declaration in (("py", "(\n    'render',\n)"), ("pyi", '["render",]')):
+            init = f"paint/__init__.{suffix}"
+            files[init] = f"__all__ = {declaration}\nfrom .api import emit as render\n"
+            for param, output in (("width", ""), ("thickness", errors), ("width", "")):
+                files["paint/core.py"] = f"def draw(*, {param}: int = 1) -> str: return 'ok'\n"
+                self.project(files, output, oracle=True)
+            del files[init]
+
+    def test_wildcard_filters_without_inventing_names(self):
+        self.project(
+            {
+                "api.py": (
+                    "def _send() -> None: pass\ndef hidden() -> None: pass\n"
+                    "__all__ = ('_send', 'missing')\n"
+                ),
+                "main.py": (
+                    "from api import *\nfrom api import hidden as direct\n"
+                    "_send()\ndirect()\nhidden()\nmissing()\n"
+                ),
+            },
+            'main.py:5:1: error: Name "hidden" is not defined  [name-defined]\n'
+            'main.py:6:1: error: Name "missing" is not defined  [name-defined]\n',
+            oracle=True,
+        )
+        for empty in ("()", "[]"):
+            self.project(
+                {
+                    "api.py": f"x: int = 1\n__all__ = {empty}\n",
+                    "main.py": "from api import *\nreveal_type(x)\n",
+                },
+                'main.py:2:13: error: Name "x" is not defined  [name-defined]\n'
+                'main.py:2:13: note: Revealed type is "Any"\n',
+                oracle=True,
+            )
+
+    def test_missing_and_private_exports(self):
+        self.project(
+            {
+                "pkg/core.py": "def send() -> None: pass\n",
+                "pkg/__init__.pyi": "from .core import send\n__all__ = ['missing']\n",
+                "main.py": "from pkg import missing\nfrom pkg import send\nimport pkg\npkg.send()\n",
+            },
+            'main.py:1:1: error: Module "pkg" has no attribute "missing"  [attr-defined]\n'
+            'main.py:2:1: error: Module "pkg" does not explicitly export attribute "send"  [attr-defined]\n'
+            'main.py:4:1: error: Module "pkg" does not explicitly export attribute "send"  [attr-defined]\n',
+            oracle=True,
+        )
+
+    def test_unsupported_exports_abort_project(self):
+        for body in (
+            "names = 'x'\n__all__ = names", "__all__ = ('x')", "__all__ = [1]",
+            "__all__ = [x]", "__all__ = ['x'] + ['y']", "__all__ = ['not valid']",
+            "__all__ = []\n__all__.append('x')", "__all__ = []\n__all__ = ()",
+            "if bool():\n    __all__ = ['x']", "__all__ = []\nreveal_type(__all__)",
+        ):
+            with self.subTest(body=body):
+                self.project(
+                    {"main.py": "import api\n", "api.py": "x: int = 'bad'\n" + body},
+                    unsupported=True,
+                )
+        self.project({"api.py": "x = 1", "main.py": "from api import *"}, unsupported=True)
+        self.project(
+            {"api.py": "count = 1\n__all__ = ['count']", "main.py": "from api import counts"},
+            unsupported=True,
+        )
+
+    def test_keyword_binding_from_stub(self):
+        self.project(
+            {
+                "api.pyi": "def send(message: str, retries: int = ..., *, secure: bool) -> None: ...\n",
+                "main.py": (
+                    "from api import send\n"
+                    'send(secure=True, message="ok")\n'
+                    'send("ok", secure=1)\n'
+                    'send("ok")\n'
+                    'send("ok", message="duplicate", secure=True)\n'
+                    'send("ok", 1, True)\n'
+                    'send("ok", secure=True, retired=False) # type: ignore[call-arg]\n'
+                ),
+            },
+            'main.py:3:19: error: Argument "secure" to "send" has incompatible type "int"; expected "bool"  [arg-type]\n'
+            'main.py:4:1: error: Missing named argument "secure" for "send"  [call-arg]\n'
+            'main.py:4:1: note: "send" defined in "api"\n'
+            'main.py:5:1: error: "send" gets multiple values for keyword argument "message"  [misc]\n'
+            'main.py:6:1: error: Too many positional arguments for "send"  [misc]\n',
+            oracle=True,
+        )
+
+    def test_legacy_positional_only_and_dunder_names(self):
+        self.project(
+            {
+                "main.py": (
+                    "def consume(__item: int, __tag__: str) -> None: pass\n"
+                    'consume(1, __tag__="a")\n'
+                    'consume(__item=1, __tag__="a")\n'
+                    'consume(__tag__="a")\n'
+                    "def other(__data: int, /) -> None: pass\n"
+                    "other(2)\nother()\n"
+                ),
+            },
+            'main.py:3:1: error: Unexpected keyword argument "__item" for "consume"  [call-arg]\n'
+            'main.py:4:1: error: Too few arguments for "consume"  [call-arg]\n'
+            'main.py:7:1: error: Too few arguments for "other"  [call-arg]\n',
+            oracle=True,
+        )
+
+    def test_keyword_suggestions_rank_types_then_spelling(self):
+        self.project(
+            {
+                "main.py": (
+                    "def choose(*, bells: int, balls: float, bulls: object, bills: int) -> None: pass\n"
+                    "choose(bolls=1)\n"
+                    "def send(*, address: int) -> None: pass\n"
+                    "send(adress='bad')\n"
+                    "def pick(*, colour: int, colors: str) -> None: pass\n"
+                    "pick(color=1)\n"
+                    "def label(code: int, /, *, mode: int = 0) -> None: pass\n"
+                    "label(1, code=2)\n"
+                ),
+            },
+            'main.py:2:1: error: Unexpected keyword argument "bolls" for "choose"; did you mean "balls", "bells", or "bills"?  [call-arg]\n'
+            'main.py:4:1: error: Unexpected keyword argument "adress" for "send"; did you mean "address"?  [call-arg]\n'
+            'main.py:6:1: error: Unexpected keyword argument "color" for "pick"; did you mean "colour"?  [call-arg]\n'
+            'main.py:8:1: error: Unexpected keyword argument "code" for "label"  [call-arg]\n',
+            oracle=True,
+        )
+
+    def test_required_parameter_rename(self):
+        files = {
+            "api.py": "def emit(payload: str) -> None: pass",
+            "main.py": 'from api import emit\nemit(text="hello")\n',
+        }
+        self.project(
+            files,
+            'main.py:2:1: error: Unexpected keyword argument "text" for "emit"  [call-arg]\n'
+            'main.py:2:1: note: "emit" defined in "api"\n',
+            oracle=True,
+        )
+
+    def test_unsupported_after_keyword_error_discards_notes(self):
+        for call in ("f(**opts)", "f(*args)", "f(x=1, x=2)", "f(x=1, 2)", "f(x=unknown())"):
+            with self.subTest(call=call):
+                self.project(
+                    {
+                        "api.py": "def f(x: int) -> None: pass",
+                        "main.py": f"from api import f\nf(old=1)\n{call}\n",
+                    },
+                    unsupported=True,
+                )
+
+    def test_postponed_signature_uses_later_import(self):
+        self.project(
+            {
+                "models.py": "class Item: pass",
+                "api.py": (
+                    "from __future__ import annotations\n"
+                    "def echo(x: t.Item) -> 't.Item': return x\n"
+                    "import models as t\n"
+                ),
+                "main.py": "import api\nreveal_type(api.echo(1))",
+            },
+            'main.py:2:13: note: Revealed type is "models.Item"\n'
+            'main.py:2:22: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n',
+        )
+
+    def test_typing_guard_preserves_imported_identity(self):
+        for binding, guard in (
+            ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
+            ("from typing import (Any, TYPE_CHECKING as TC,)", "TC"),
+            ("import typing", "typing.TYPE_CHECKING"),
+            ("import typing as t", "t.TYPE_CHECKING"),
+        ):
+            with self.subTest(guard=guard):
+                files = {
+                    "pkg/__init__.py": "",
+                    "pkg/models.py": "class Item: pass",
+                    "pkg/api.py": (
+                        "from __future__ import annotations\n"
+                        f"{binding}\n"
+                        "def echo(x: Model) -> 'm.Item': return x\n"
+                        f"if {guard}:\n"
+                        "    from .models import Item as Model\n"
+                        "    import pkg.models as m\n"
+                    ),
+                    "main.py": (
+                        "from pkg.api import echo\n"
+                        "from pkg.models import Item\n"
+                        "ok: Item = echo(Item())\n"
+                    ),
+                }
+                self.project(files, oracle=True)
+                files["main.py"] += "echo(1)\nbad: str = echo(Item())\n"
+                self.project(
+                    files,
+                    'main.py:4:6: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n'
+                    'main.py:5:12: error: Incompatible types in assignment (expression has type "Item", variable has type "str")  [assignment]\n',
+                    oracle=True,
+                )
+
+    def test_guard_alias_shadowed_by_parameter(self):
+        self.project(
+            {
+                "models.py": "class Item: pass",
+                "main.py": (
+                    "from typing import TYPE_CHECKING as TC\n"
+                    "if TC:\n    from models import Item\n"
+                    "def f(TC: int) -> 'Item': return TC\n"
+                ),
+            },
+            'main.py:4:34: error: Incompatible return value type (got "int", expected "Item")  [return-value]\n',
+            oracle=True,
+        )
+
+    def test_guarded_private_import_location(self):
+        self.project(
+            {
+                "models.pyi": "class Item: ...",
+                "lib.pyi": "from models import Item",
+                "main.py": (
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n    from lib import Item\n"
+                ),
+            },
+            'main.py:3:5: error: Module "lib" does not explicitly export attribute "Item"  [attr-defined]\n',
+            oracle=True,
+        )
+
+    def test_only_bound_typing_guards_authorize_import_suites(self):
+        for prefix in (
+            "if TYPE_CHECKING:",
+            "TYPE_CHECKING = True\nif TYPE_CHECKING:",
+            "from flags import TYPE_CHECKING\nif TYPE_CHECKING:",
+            "import flags as typing\nif typing.TYPE_CHECKING:",
+            "from typing import TYPE_CHECKING as TC\nTC = False\nif TC:",
+            "import typing as t\nimport flags as t\nif t.TYPE_CHECKING:",
+            "import typing as t\nclass t: pass\nif t.TYPE_CHECKING:",
+            "import typing\nif typing.OTHER:",
+            "import typing\nif typing.TYPE_CHECKING and True:",
+            "if bool():",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    pass",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    if bool(): pass",
+        ):
+            with self.subTest(prefix=prefix):
+                self.project(
+                    {
+                        "flags.py": "TYPE_CHECKING = False",
+                        "models.py": "class Item: pass",
+                        "main.py": f"x: str = 1\n{prefix}\n    from models import Item\n",
+                    },
+                    unsupported=True,
+                )
+        self.project(
+            {
+                "typing.py": "TYPE_CHECKING = False",
+                "models.py": "class Item: pass",
+                "main.py": "import typing\nif typing.TYPE_CHECKING:\n    import models",
+            },
+            unsupported=True,
+        )
+
+    def test_unknown_postponed_type_discards_earlier_diagnostics(self):
+        self.project(
+            {
+                "main.py": (
+                    "from __future__ import annotations\n"
+                    "x: str = 1\nreveal_type(x)\ny: 'Missing'\n"
+                ),
+            },
+            unsupported=True,
+        )
 
     def test_multiline_reveal_from_stub(self):
         self.project(

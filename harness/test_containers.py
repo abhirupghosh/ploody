@@ -1013,6 +1013,24 @@ def run(t: Token) -> None:
                      'bytearray = 1\n    send({"x": bytearray()})'):
             self.check(source + "    " + tail + "\n", None, api)
 
+    def test_sequence_union_preserves_narrowing_and_list_types(self):
+        self.check("""def strict(xs: list[str]) -> None: pass
+def either(xs: tuple | list) -> None: pass
+def use(x: str | int | None, xs: list[int], ys: list | tuple) -> None:
+    if isinstance(x, (int, str)):
+        if isinstance(x, str):
+            return
+        reveal_type(x)
+        either(xs)
+        strict(xs)
+        strict(ys)
+    reveal_type(x)
+""", """main.py:7:21: note: Revealed type is "int"
+main.py:9:16: error: Argument 1 to "strict" has incompatible type "list[int]"; expected "list[str]"  [arg-type]
+main.py:10:16: error: Argument 1 to "strict" has incompatible type "list[Any] | tuple[Any, ...]"; expected "list[str]"  [arg-type]
+main.py:11:17: note: Revealed type is "int | None"
+""")
+
     def test_sequence_union_clean(self):
         self.check('''def render(obj: list | tuple) -> str:
     if not obj:

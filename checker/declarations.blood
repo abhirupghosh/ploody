@@ -453,6 +453,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
                 let child = context.clone()
                 child.conditional = true
                 child.ordered = true
@@ -513,7 +514,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     }
                 } else {
                     require(!in_class)?
-                    // Keep non-narrowing conditions as expressions for the checking pass.
+                    // Resolve guard names only once all local bindings are known.
                     let start = l.pos
                     if head == "if" {
                         let callee = l.peek()

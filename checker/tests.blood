@@ -5,6 +5,13 @@ test "string joins check the item type and return str" {
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
 }
 
+test "isinstance removes only the terminated path" {
+    let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let both = "def g(x: int | str) -> int:\n    if isinstance(x, int):\n        return x\n    else:\n        return x\n"
+    assert render_source(both, "m.py", true, false)? == "m.py:5:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+}
+
 test "interpolation looks up fields and yields str, not a literal" {
     let src = "name = \"root\"\ndef describe(n: int) -> str:\n    return F'{{{name}}}: { n }'\nreveal_type(f\"{name}\")\nbad: int = f\"é{missing} {missing} {other}\"\n"
     assert render_source(src, "sample.py", true, false)? == "sample.py:4:13: note: Revealed type is \"str\"\nsample.py:5:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\nsample.py:5:16: error: Name \"missing\" is not defined  [name-defined]\nsample.py:5:36: error: Name \"other\" is not defined  [name-defined]\n"

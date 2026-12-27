@@ -966,10 +966,19 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation already fails on the complete
 `sys` interface: its imports and declarations go beyond the supported
-version and platform contract. The later `no_type_check` import at 64:19 is the reported
+version and platform contract. The later `no_type_check_decorator` import at 65:29 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
+
+For supplied shared roots, the checker validates the same callable-bounded
+type variable on both sides of `overload`, `no_type_check` and `override`.
+Only `override` takes a positional-only parameter. Direct and explicitly
+forwarded typing imports keep their identities. Overloads still require
+checked groups; `@override` requires an inherited compatible instance
+method and checks its body normally. Applying `@no_type_check` is
+unsupported, not permission to ignore the body or weaken the signature.
+The separate ParamSpec decorator factory is not covered.
 
 In the reduced shared library, `cast` needs an identity overload decorator
 with a callable bound, an invariant type variable and three ordered
@@ -1357,7 +1366,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.no_type_check` import (64:19). This explanatory location
+at the `typing.no_type_check_decorator` import (65:29). This explanatory location
 does not supersede the earlier shared-root failure. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

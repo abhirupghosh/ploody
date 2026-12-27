@@ -335,6 +335,115 @@ bad: Optional[1] = 2
                 self.write("main.py", f"from typing import Never, Literal\n{expr}\n")
                 self.check(None, platform="linux")
 
+    def decorator_library(self):
+        source = LIBRARY["typing.pyi"].replace("overload = 0", '''Callable = 0
+_Fn = TypeVar("_Fn", bound=Callable[..., Any])
+def overload(func: _Fn) -> _Fn: ...
+def no_type_check(arg: _Fn) -> _Fn: ...
+def override(method: _Fn, /) -> _Fn: ...''')
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "typing_extensions.pyi",
+                   "from typing import overload as overload, override as override, no_type_check as no_type_check\n")
+        self.write("other.py", "")
+        return source
+
+    def test_decorator_effects(self):
+        self.decorator_library()
+        for provider in ("typing", "typing_extensions"):
+            with self.subTest(provider=provider):
+                self.write("main.py", f"""from {provider} import overload as mark
+@mark
+def f(x: int) -> int: ...
+@mark
+def f(x: str) -> str: ...
+def f(x: object) -> object: return x
+reveal_type(f(1))
+""")
+                self.check('main.py:7:13: note: Revealed type is "int"\n')
+                self.write("main.py", f"""from {provider} import override as mark
+class Base:
+    def read(self) -> int: return 1
+class Derived(Base):
+    @mark
+    def read(self) -> int: return "bad"
+""")
+                self.check('main.py:6:35: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+                self.write("main.py", f'from {provider} import no_type_check as mark\nx: int = "bad"\n')
+                self.check('main.py:2:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+        self.write("main.py", """import typing as t
+class Base:
+    def read(self) -> int: return 1
+class Derived(Base):
+    @t.override
+    def read(self) -> int: return 2
+""")
+        self.check()
+
+    def test_decorator_contract_refusals(self):
+        source = self.decorator_library()
+        self.write("main.py", "from typing import no_type_check, overload, override\n")
+        self.check()
+        for old, new in (
+            ("bound=Callable[..., Any]", "bound=Callable[..., int]"),
+            ("bound=Callable[..., Any]", "bound=type[object]"),
+            ("bound=Callable[..., Any]", "bound=Callable[[int], Any]"),
+            ('TypeVar("_Fn"', 'TypeVar("_Different"'),
+            ("Callable = 0", "Callable = TypeVar('Callable')"),
+            ("Callable = 0", "from other import Callable"),
+            ("def no_type_check(arg: _Fn) -> _Fn",
+             '_G = TypeVar("_G", bound=Callable[..., Any])\ndef no_type_check(arg: _Fn) -> _G'),
+            ("arg: _Fn", "arg: Any"),
+            ("arg: _Fn", "arg: _Fn, /"),
+            ("func: _Fn", "func: _Fn, /"),
+            ("func: _Fn", "__func: _Fn"),
+            ("method: _Fn, /", "method: _Fn"),
+            ("method: _Fn, /", "*, method: _Fn"),
+            ("arg: _Fn", "arg: _Fn = ..."),
+            ("def no_type_check", "@overload\ndef no_type_check"),
+            ("arg: _Fn) -> _Fn: ...", "arg: _Fn) -> _Fn: return arg"),
+            ("arg: _Fn) -> _Fn: ...", "arg: _Fn) -> _Fn: ...  # type: ignore"),
+            ("def overload(func: _Fn) -> _Fn: ...", "overload = 0"),
+        ):
+            with self.subTest(change=new):
+                changed = source.replace(old, new)
+                self.assertNotEqual(changed, source)
+                self.write(self.lib / "typing.pyi", changed)
+                self.check(None)
+
+    def test_unsupported_decorator_uses(self):
+        self.decorator_library()
+        for body in (
+            'from typing import no_type_check as skip\n@skip\ndef f() -> int: return "bad"',
+            'from typing_extensions import no_type_check\n@no_type_check\nclass C: ...',
+            'from typing import override\n@override\ndef f() -> int: return 1',
+            'from typing import override\nclass C:\n    @override\n    def f(self) -> int: return 1',
+            'from typing import override\nclass B:\n    def f(self) -> int: return 1\nclass C(B):\n    @override\n    def f(self) -> str: return "bad"',
+            'from typing import overload\n@overload\ndef f(x: int) -> int: return x',
+            'from typing import no_type_check\nreveal_type(no_type_check)',
+            'from typing import override\noverride(1)',
+        ):
+            with self.subTest(body=body):
+                self.write("main.py", body + "\n")
+                self.check(None)
+        self.write(self.lib / "typing_extensions.pyi",
+                   'from typing import no_type_check as override\n__all__ = ["override"]\n')
+        self.write("main.py", """from typing_extensions import override
+class Base:
+    def read(self) -> int: return 1
+class Child(Base):
+    @override
+    def read(self) -> int: return 2
+""")
+        self.check(None)
+
+    def test_ordinary_decorator_names(self):
+        self.decorator_library()
+        self.write("helper.py", "def override(x: int) -> str: return 'ok'\n")
+        self.write("main.py", "from helper import override\nreveal_type(override(1))\n")
+        self.check('main.py:2:13: note: Revealed type is "str"\n')
+        self.write("main.py", "from helper import override\n@override\ndef f() -> int: return 1\n")
+        self.check(None)
+
     def cast_library(self):
         source = LIBRARY["typing.pyi"].replace("overload = 0", '''Callable = 0
 _F = TypeVar("_F", bound=Callable[..., Any])

@@ -13,6 +13,7 @@ struct Project {
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     special: Map<str, str> = Map.new<str, str>(),
     contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
+    decorators: Set<str> = Set.new<str>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
     identities: Map<str, str> = Map.new<str, str>(),
@@ -452,8 +453,16 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             let _ = p.private_typing.insert(name.clone())
         }
     }
+    let canonical = Set.new<str>()
+    for name in provider.locals.items_view() {
+        let key = "typing:$name"
+        if name == "_SpecialForm" && !p.private_typing.contains(name) { continue }
+        if (p.identities.get(key) ?? "") == key { let _ = canonical.insert(name.clone()) }
+    }
+    let decorators = decorator_contracts(provider.source, provider.selected, canonical) ?? DecoratorContracts {}
+    p.decorators = decorators.names.clone()
     let cast = if provider.functions.contains("cast") && (p.identities.get("typing:cast") ?? "") == "typing:cast" {
-        cast_contract(provider.source, provider.selected) ?? CastContract {}
+        cast_contract(provider.source, provider.selected, decorators) ?? CastContract {}
     } else { CastContract {} }
     p.verified_cast = !cast.variable.is_empty()
     let products = Map.new<u64, str>()
@@ -484,7 +493,10 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             }
         }
         let unit = RootUnit { source: idx.source.clone(), selected: idx.selected.clone(), guards: idx.guards.clone() }
-        if id == "typing" { unit.products = products.clone() }
+        if id == "typing" {
+            unit.products = products.clone()
+            unit.decorators = decorators.clone()
+        }
         for edge in idx.edges {
             let identity = p.identities.get("$id:${edge.alias}") ?? ""
             let bindings = unit.imports.get(edge.row) ?? Vec.new<str>()
@@ -667,6 +679,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     m.stub = path.ends_with(".pyi")
     m.resolved = true
     m.special = p.special.clone()
+    m.decorators = p.decorators.clone()
     m.verified_cast = p.verified_cast
     m.private_typing = p.private_typing.clone()
     let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
@@ -756,7 +769,8 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
         for name in m.typing_names.items_view() {
-            if name == "@module" && m.verified_cast && m.typing_names.contains("cast") { continue }
+            if name == "@module" && ((m.verified_cast && m.typing_names.contains("cast")) ||
+                m.typing_names.contains("overload") || m.typing_names.contains("override")) { continue }
             require(p.shared.contains(name))?
             if m.private_typing.contains(name) {
                 let key = "typing:$name"
@@ -873,8 +887,9 @@ priv fn Project.verify_identities(p: Project, exports: Exports) fails { Unsuppor
             require((p.identities.get("${exports.id}:$name") ?? "") == "typing:$form")?
             continue
         }
-        if key == "@typing.cast" {
-            require(p.shared.contains("cast") && (p.identities.get("${exports.id}:$name") ?? "") == "typing:cast")?
+        if key == "@typing.cast" || (key.starts_with("@typing.") && p.decorators.contains(key.split(".")[1])) {
+            let member = key.split(".")[1].clone()
+            require(p.shared.contains(member) && (p.identities.get("${exports.id}:$name") ?? "") == "typing:$member")?
             continue
         }
         if !exports.bases.contains(key) && !exports.functions.contains(key) { continue }

@@ -68,7 +68,10 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
         let nominal = from && m.private_typing.contains(name)
         let form = if name == "Final" { "@Final" } else { "@typing.$name" }
         let product = from && m.special.contains(form)
-        let key = if product { form.clone() } else if nominal { "typing:$name" } else if from { typing_key(name, m.stub) } else { "@typing" }
+        let key = if product { form.clone() } else if nominal { "typing:$name" }
+            else if !from { "@typing" }
+            else if m.decorators.contains(name) { "@typing.$name" }
+            else { typing_key(name, m.stub) }
         require(!key.is_empty())?
         let renamed = l.accept("as")
         let alias = if renamed { l.name()? } else { name.clone() }
@@ -327,6 +330,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     require(!class_method || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
+    if decorator == "@typing.override" {
+        require(instance && !name.starts_with("__") && m.overrides.insert(key.clone()))?
+    }
     if getter {
         require(instance && property_name(name) && !m.attributes.contains(key) && l.annotation.is_empty())?
         require(!m.functions.contains(key))?
@@ -552,14 +558,18 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
 
 // Reserve only direct marker imports for decorators in this pass. Project
 // resolution still validates the whole edge, including module shadowing.
-priv fn reserve_extension_decorators(mut l: Line, mut m: Module) fails { Unsupported } {
+priv fn reserve_extension_decorators(mut l: Line, mut m: Module, mut candidates: Map<str, str>) fails { Unsupported } {
     require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
     if l.peek() == "*" { return }
     let grouped = l.accept("(")
     loop {
         let member = l.name()?
         let alias = if l.accept("as") { l.name()? } else { member.clone() }
-        if member == "disjoint_base" || member == "deprecated" {
+        if m.decorators.contains(member) {
+            require(!candidates.contains(alias) && !m.aliases.contains(alias))?
+            candidates.insert(alias.clone(), "@typing.$member")
+        }
+        if m.stub && (member == "disjoint_base" || member == "deprecated") {
             require(!m.aliases.contains(alias))?
             m.aliases.insert(alias.clone(), "@typing.$member")
         }
@@ -577,6 +587,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let allow_future = true
     let sentinel_row: u64 = 0
     let imported_sys = false
+    let candidates = Map.new<str, str>()
     let qualified_names = Map.new<str, Set<str>>()
     let pending_final = false
     let pending_disjoint = false
@@ -748,6 +759,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let form = l.qualified(first)?
                 decorator_indent = l.indent
                 let binding = m.aliases.get(form) ?? ""
+                if candidates.lookup(form) is .Some(expected) {
+                    require(binding.is_empty())?
+                    m.extension_decorators.insert(form.clone(), expected.clone())
+                    binding = expected
+                }
+                if form == "$first.override" && (m.aliases.get(first) ?? "") == "@typing" && m.decorators.contains("override") {
+                    binding = "@typing.override"
+                }
+                // Suppressing checks needs a different body and call policy.
+                if binding == "@typing.no_type_check" { fail Unsupported { reason: "unsupported no_type_check decorator" } }
                 if binding == "@typing.deprecated" {
                     require(m.stub && in_class && form == first)?
                     let key = "${context.owner}@$first"
@@ -762,6 +783,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 require(method_decorator.is_empty() && l.peek().is_empty())?
                 let qualified = form == "$first.overload" && (m.aliases.get(first) ?? "") == "@typing"
+                if binding == "@typing.override" {
+                    require(in_class && !sealed && !type_only && !disjoint)?
+                    require(!m.attributes.contains("${context.owner}@$first") && !m.functions.contains("${context.owner}@$first"))?
+                    let _ = m.typing_names.insert("override")
+                    decorator = binding.clone()
+                    group = ""
+                    continue
+                }
                 if binding == "@typing.overload" || qualified {
                     require((root || in_class) && !sealed && !type_only && !disjoint)?
                     require(!in_class || (!m.attributes.contains("${context.owner}@$first") && !m.functions.contains("${context.owner}@$first")))?
@@ -1115,9 +1144,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         e => fail l.problem(e, "unsupported typing import")
                     }
                 } else {
-                    if root && m.stub && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
+                    if root && (m.stub || !m.decorators.is_empty()) && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
                         let probe = l.clone()
-                        reserve_extension_decorators(mut probe, mut m)?
+                        reserve_extension_decorators(mut probe, mut m, mut candidates)?
                     }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
@@ -1204,7 +1233,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     for alias in m.aliases.keys_view() {
         let binding = m.aliases.get(alias) ?? ""
         if m.public_names.contains(alias) {
-            require(m.special.contains(binding) || binding == "@typing.cast" || (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
+            require(m.special.contains(binding) || binding == "@typing.cast" ||
+                (binding.starts_with("@typing.") && m.decorators.contains(binding.split(".")[1])) ||
+                (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
             let _ = m.hidden.remove(alias)
         }
         if binding == "@typing" {

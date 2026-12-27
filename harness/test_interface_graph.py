@@ -214,12 +214,15 @@ def unrelated() -> Unknown: ...
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:cast", "typing:cast"),
+                             ("typing_extensions:no_type_check", "typing:no_type_check"),
+                             ("typing_extensions:overload", "typing:overload"),
+                             ("typing:override", "typing:override"),
                              ("typing_extensions:Buffer", "_collections_abc:Buffer"),
                              ("typing_extensions:CapsuleType", "typing_extensions:CapsuleType"),
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("typing_extensions.pyi:64:19: unsupported typing import", err)
+            self.assertIn("typing_extensions.pyi:65:29: unsupported typing import", err)
             self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
@@ -228,7 +231,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
             if visibility:
-                self.assertIn("typing_extensions.pyi:64:19:", err)
+                self.assertIn("typing_extensions.pyi:65:29:", err)
                 self.assertIn(f"[{visibility} type-only class; local contract only]", err)
             else:
                 self.assertIn("typing_extensions.pyi:61:11:", err)
@@ -238,6 +241,10 @@ def unrelated() -> Unknown: ...
         typing = changed / "typing.pyi"
         source = typing.read_text()
         for old, new in (("def overload(func: _F) -> _F", "def overload(func: _F) -> Any"),
+                         ("Callable: _SpecialForm", "Callable: object"),
+                         ('_F = TypeVar("_F", bound=Callable[..., Any])', '_F = TypeVar("_F", bound=Callable[..., int])'),
+                         ("def no_type_check(arg: _F) -> _F", "def no_type_check(arg: _F) -> _T"),
+                         ("def override(method: _F, /)", "def override(method: _F)"),
                          ("def cast(typ: type[_T], val: Any) -> _T", "def cast(typ: type[_T], val: Any) -> Any"),
                          ("def cast(typ: str,", "def cast(typ: bytes,"),
                          ("def cast(typ: object,", "def cast(typ: str,")):
@@ -256,7 +263,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_SpecialForm -> typing:_SpecialForm", err)
             self.assertEqual("hidden type-only class; local contract only" in err, proved)
-            position = "64:19" if proved else "62:17"
+            position = "65:29" if proved else "62:17"
             self.assertIn(f"typing_extensions.pyi:{position}:", err)
 
         operator(stdlib, True)

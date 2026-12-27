@@ -988,21 +988,67 @@ priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses 
     result
 }
 
+// Candidate signatures are not exports. The graph supplies canonical locals;
+// the shared component must still validate every dependency and other row.
+struct DecoratorContracts {
+    rows: Map<u64, str> = Map.new<u64, str>(), names: Set<str> = Set.new<str>()
+}
+
+fn decorator_contracts(src: str, selected: Set<u64>, canonical: Set<str>) -> DecoratorContracts fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    let proof = DecoratorContracts {}
+    let bounds = Map.new<str, u64>()
+    let dependencies = Set.new<str>()
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if !selected.contains(l.row) { continue }
+        let t = l.tokens
+        if t.len() < 2 { continue }
+        let function = l.peek() == "def"
+        let name = if function || l.peek() == "class" { t[1].value.clone() } else { l.peek() }
+        if !canonical.contains(name) { continue }
+        if function && " overload no_type_check override ".contains(" $name ") {
+            require(proof.names.insert(name.clone()) && !d.ignores.contains(l.row))?
+            require(i == 0 || lines[i - 1].peek() != "@")?
+            require(i + 1 == lines.len() || lines[i + 1].indent <= l.indent)?
+            require(t.len() >= 11 && identifier(t[3].value))?
+            // A leading double underscore can imply positional-only even without /.
+            require(!t[3].value.starts_with("__"))?
+            let variable = t[5].value.clone()
+            let row = bounds.get(variable) ?? { fail Unsupported {} }
+            let kind = if name == "override" { " , /" } else { "" }
+            require(matches_line(l, "def $name ( ${t[3].value} : $variable$kind ) -> $variable : ..."))?
+            proof.rows.insert(row, variable)
+            proof.rows.insert(l.row, name.clone())
+        } else if !d.ignores.contains(l.row) {
+            if matches_line(l, "Callable = 0") || (canonical.contains("_SpecialForm") && matches_line(l, "Callable : _SpecialForm")) {
+                let _ = dependencies.insert("Callable")
+            }
+            if matches_line(l, "class Any : ...") || matches_line(l, "Any = object ( )") { let _ = dependencies.insert("Any") }
+            if matches_line(l, "class TypeVar :") || matches_line(l, "TypeVar = 0") { let _ = dependencies.insert("TypeVar") }
+            if dependencies.len() == 3 && private_name(name) && t.len() > 4 && quoted(t[4].value) &&
+                t[4].decoded == name && matches_line(l, "$name = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] )") {
+                bounds.insert(name.clone(), l.row)
+            }
+        }
+    }
+    proof
+}
+
 // A local proof lets declaration parsing continue even when the surrounding
 // component is unsupported. Only contract_module can publish these rows.
 struct CastContract {
     rows: Map<u64, str> = Map.new<u64, str>(), variable: str = ""
 }
 
-fn cast_contract(src: str, selected: Set<u64>) -> CastContract fails { Unsupported } {
+fn cast_contract(src: str, selected: Set<u64>, decorators: DecoratorContracts) -> CastContract fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     let proof = CastContract {}
     let variables = Set.new<str>()
-    let bounds = Map.new<str, u64>()
     let decorator = false
     let any = false
-    let callable = false
     let factory = false
     let variants: u64 = 0
     let next: u64 = 0
@@ -1019,25 +1065,15 @@ fn cast_contract(src: str, selected: Set<u64>) -> CastContract fails { Unsupport
             require(l.peek() != "def" || t[1].value != "cast")?
             continue
         }
-        if matches_line(l, "Callable : _SpecialForm") || matches_line(l, "Callable = 0") { callable = true }
         if matches_line(l, "class Any : ...") || matches_line(l, "Any = object ( )") { any = true }
         if matches_line(l, "class TypeVar :") || matches_line(l, "TypeVar = 0") { factory = true }
         if factory && t.len() > 4 && identifier(t[0].value) && quoted(t[4].value) && t[4].decoded == t[0].value {
             if matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} )") {
                 let _ = variables.insert(t[0].value.clone())
             }
-            if callable && any && private_name(t[0].value) && matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] )") {
-                bounds.insert(t[0].value.clone(), l.row)
-            }
         }
         require(l.peek() != "async" || t.len() < 3 || t[2].value != "cast")?
-        if t.len() == 11 && identifier(t[3].value) && matches_line(l, "def overload ( ${t[3].value} : ${t[5].value} ) -> ${t[5].value} : ...") {
-            require(!decorator && (i == 0 || lines[i - 1].peek() != "@"))?
-            let row = bounds.get(t[5].value) ?? { fail Unsupported {} }
-            proof.rows.insert(row, t[5].value.clone())
-            proof.rows.insert(l.row, "overload")
-            decorator = true
-        }
+        if (decorators.rows.get(l.row) ?? "") == "overload" { decorator = true }
         if l.peek() != "def" || t[1].value != "cast" { continue }
         require(any && decorator && i > 0 && variants < 3 && (variants == 0 || i == next))?
         let marker = lines[i - 1].clone()
@@ -1099,6 +1135,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
     source: str = "", selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
     imports: Map<u64, Vec<str>> = Map.new<u64, Vec<str>>(), exports: Set<str> = Set.new<str>()
@@ -1182,12 +1219,19 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
             }
             require(l.indent != 0 || !special_name(l.peek()))?
         }
+        if unit.decorators.rows.lookup(l.row) is .Some(symbol) {
+            require(!decorated && m.signatures.len() == 0 && l.indent == 0)?
+            for dep in ["TypeVar", "Callable", "Any"] {
+                require(m.symbols.contains(dep) && !m.variance.contains(dep))?
+            }
+            require(m.symbols.insert(symbol.clone()))?
+            m.owner = ""
+            continue
+        }
         if cast.rows.lookup(l.row) is .Some(symbol) {
             require(!decorated && m.signatures.len() == 0)?
             if symbol == "cast" {
                 require(m.symbols.contains("overload") && (m.variance.get(cast.variable) ?? "") == "invariant")?
-            } else if !symbol.is_empty() {
-                require(m.symbols.contains("Callable") && !m.variance.contains("Callable"))?
             }
             if !symbol.is_empty() { require(m.symbols.insert(symbol.clone()))? }
             m.owner = ""
@@ -1461,6 +1505,10 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         let name = provider.products.get(row) ?? { fail Unsupported {} }
         require(typing.contains(name))?
         let _ = forms.insert(name)
+    }
+    for name in provider.decorators.names.items_view() {
+        require(typing.contains(name))?
+        let _ = forms.insert(name.clone())
     }
     for name in private.items_view() {
         require(typing.contains(name))?

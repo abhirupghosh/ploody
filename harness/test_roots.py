@@ -976,6 +976,23 @@ main.py:14:23: error: Incompatible types in assignment (expression has type "Lit
 main.py:16:12: error: Incompatible return value type (got "Literal[False]", expected "Literal[True]")  [return-value]
 ''')
 
+    def test_literal_and_repeated_tuple_arguments(self):
+        self.write("interfaces/api.pyi", """from typing import Literal
+class Row:
+    digits: tuple[int, ...]
+    exponent: int | Literal["n", "N", "F"]
+def encode(digits: tuple[int, ...], exponent: int | Literal["n", "N", "F"]) -> Literal["ok"]: ...
+""")
+        self.check("""from api import Row, encode
+def check(row: Row) -> None:
+    encode(row.digits, row.exponent)
+    reveal_type(encode((1, 2), "F"))
+    encode((1, "x"), "f")
+""", """main.py:4:17: note: Revealed type is "Literal['ok']"
+main.py:5:12: error: Argument 1 to "encode" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:5:22: error: Argument 2 to "encode" has incompatible type "Literal['f']"; expected "Literal['n', 'N', 'F'] | int"  [arg-type]
+""")
+
     def test_literal_source_and_reexport(self):
         self.write("src/choices.py", '''from typing import Literal
 def choose(x: Literal["yes", "no"] = "yes") -> Literal["yes", "no"]:

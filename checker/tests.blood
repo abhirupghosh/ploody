@@ -1,5 +1,63 @@
 namespace checker
 
+test "interpolation looks up fields and yields str, not a literal" {
+    let src = "name = \"root\"\ndef describe(n: int) -> str:\n    return F'{{{name}}}: { n }'\nreveal_type(f\"{name}\")\nbad: int = f\"é{missing} {missing} {other}\"\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:4:13: note: Revealed type is \"str\"\nsample.py:5:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\nsample.py:5:16: error: Name \"missing\" is not defined  [name-defined]\nsample.py:5:36: error: Name \"other\" is not defined  [name-defined]\n"
+    let escaped = "n = 1\ns: str = f'\\'{{unknown}}\\\\\\n{n}'\ns = f\"{missing}\"  # type: ignore[name-defined]\n"
+    assert render_source(escaped, "m.py", true, false)?.is_empty()
+}
+
+test "unsupported interpolations discard earlier diagnostics" {
+    for tail in [
+        "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
+        "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
+        "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
+        "f'{n}' 'more'", "f'{len}'", "f'{later}'\nlater = 1"
+    ] {
+        let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+    for src in [
+        "s: f'{n}' = 1", "__all__ = [f'{n}']", "def f(s: str = f'{n}') -> None: pass",
+        "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s",
+        "len = 1\ns = f'{missing:{n-len(n)}}'",
+        "s = f'''{missing}\n{n:>{later}}'''\nlater = 1",
+        "s = f'{missing} {unknown(n)}'",
+        "def fmt(n: int) -> int: return n\ndef use(fmt: int) -> str: return f'{fmt(n)}'"
+    ] {
+        let attempt = try render_source("n = 1\n$src", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "optional parameter with a None default and numeric promotion" {
+    let src = "from __future__ import annotations\ndef benchmark(\n    compare_to: float | None = None,\n) -> float | None:\n    return compare_to\nbenchmark()\nbenchmark(None)\nbenchmark(1)\nbenchmark(\"bad\")\nreveal_type(benchmark())\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:9:11: error: Argument 1 to \"benchmark\" has incompatible type \"str\"; expected \"float | None\"  [arg-type]\nsample.py:10:13: note: Revealed type is \"float | None\"\n"
+}
+
+test "all source arms must match but may use different destinations" {
+    let src = "def convert(x: int | str) -> float | str | None: return x\ndef bad(x: str | None) -> int | str: return x\nx: int | str = None\nreveal_type(convert(1))\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:2:45: error: Incompatible return value type (got \"str | None\", expected \"int | str\")  [return-value]\nsample.py:3:16: error: Incompatible types in assignment (expression has type \"None\", variable has type \"int | str\")  [assignment]\nsample.py:4:13: note: Revealed type is \"float | str | None\"\n"
+    assert render_source("x: str | None = None\nreveal_type(x)", "m.py", false, false)? == "main:2: note: Revealed type is \"builtins.str | None\"\n"
+}
+
+test "a possible None is neither always None nor always a number" {
+    let src = "def number(x: float) -> None: pass\ndef bad(x: float | None) -> None:\n    number(x)\n    return x\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:12: error: Argument 1 to \"number\" has incompatible type \"float | None\"; expected \"float\"  [arg-type]\nm.py:4:5: error: No return value expected  [return-value]\n"
+}
+
+test "unsupported pipes discard earlier diagnostics" {
+    for tail in [
+        "x = 1 | 2", "Alias = int | str", "x: int | str = 1 | 2", "x: int |",
+        "x: int | Missing", "x: int | 'str'", "x: int | int", "x: None | int",
+        "x: int | list[str]", "x = 1  # type: int | str", "class C: pass\nx: C | None",
+        "def f(x: int | str = None) -> None: pass", "from typing import Any\nx: Any | int"
+    ] {
+        let attempt = try render_source("bad: int = 's'\n$tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "return and assignment diagnostic order and columns" {
     let src = "def make() -> 'Widget':\n    return Other()\nclass Widget: pass\nclass Other: pass\nw: Widget = Other()\n"
     let errors = render_source(src, "factory.py", true, false)?
@@ -132,7 +190,13 @@ test "logical lines keep one-based byte spans, including after UTF-8" {
     assert lines[0].tokens[4].col == 8 && lines[0].tokens[6].row == 5
 }
 
-test "mixed delimiters join lines but do not model containers" {
+test "container diagnostics and verbose reveals in fixture mode" {
+    let src = "xs: list[float] = [1, 'bad']\nd: dict[str, int] = {False: 1}\nreveal_type(xs)\nreveal_type(d)\n"
+    let output = render_source(src, "main.py", false, false)?
+    assert output == "main:1: error: List item 1 has incompatible type \"str\"; expected \"float\"\nmain:2: error: Dict entry 0 has incompatible type \"bool\": \"int\"; expected \"str\": \"int\"\nmain:3: note: Revealed type is \"builtins.list[builtins.float]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.int]\"\n"
+}
+
+test "mixed delimiters join lines without inferring containers" {
     let d = new_diagnostics("m.py", "m", true)
     let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
     let lines = logical_lines(src, mut d)?
@@ -164,14 +228,27 @@ test "docstrings preserve indentation, content and physical byte spans" {
     assert d.ignores.len() == 0
 }
 
+test "embedded strings retain spelling, decoded content and physical spans" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "  f('''a\\n\n\n# type: ignore ]\né''', '\\u005C')\npass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 5
+    let t = lines[0].tokens[2].clone()
+    assert t.value == "'''a\\n\n\n# type: ignore ]\né'''"
+    assert t.decoded == "a\n\n\n# type: ignore ]\né"
+    assert t.row == 1 && t.col == 5 && t.end_row == 4 && t.end_col == 6
+    assert lines[0].tokens[4].decoded == "\\" && lines[0].tokens[4].col == 8
+    assert d.ignores.len() == 0
+}
+
 test "module class and function docs do not hide later errors" {
     let src = "# header\n\"\"\"module\n''' ]\n\"\"\"\nclass C:\n  '''class\n  doc'''\ndef f() -> int:\n  \"\"\"function\n  \\\"\"\" # type: ignore\n  \"\"\"\n  return 'bad'\nx: str = 1"
     let errors = render_source(src, "m.py", true, false)?
     assert errors == "m.py:12:10: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nm.py:13:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
 }
 
-test "reject unterminated docs, non-doc strings and unmodeled string expressions" {
-    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "x = '''a\nb'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+test "reject unterminated docs, misplaced standalone strings and unmodeled string expressions" {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
         let result = try check_source(src, "m.py", true, false)
         assert result.is_err()
     }

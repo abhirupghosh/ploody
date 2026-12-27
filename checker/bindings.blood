@@ -8,12 +8,16 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
 }
 
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
+    require(alias != "__all__")?
     require(!m.bases.contains(alias) && !m.functions.contains(alias))?
     require((m.aliases.get(alias) ?? key.clone()) == key)?
     m.aliases.insert(alias.clone(), key.clone())
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.attributes.keys_view() {
+        m.attributes.insert(k.clone(), e.attributes.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.bases.keys_view() {
         m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
     }
@@ -44,15 +48,18 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
+    // Union annotations contain only builtins, never module-local names.
+    if name.contains(" | ") { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
-    if name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
+    if container_type(name) || name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
+        explicit: c.module.explicit, public_names: c.module.public_names.clone(),
         id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
-        functions: Map.new<str, Signature>(), values: Map.new<str, str>()
+        attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, str>()
     }
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
@@ -61,10 +68,15 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         let base = c.module.bases.get(name) ?? { fail Unsupported {} }
         e.bases.insert(key.clone(), c.module.external(id, base))
     }
+    for name in c.module.attributes.keys_view() {
+        let typ = c.module.attributes.get(name) ?? { fail Unsupported {} }
+        e.attributes.insert(c.module.external(id, name), c.module.external(id, typ))
+    }
     for name in c.module.functions.keys_view() {
         if name == "object" { continue }
         let key = c.module.external(id, name)
-        if key != name { e.names.insert(name.clone(), key.clone()) }
+        // Protocol methods travel with the nominal class, not as module members.
+        if key != name && !name.contains("@") { e.names.insert(name.clone(), key.clone()) }
         let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
         sig.result = c.module.external(id, sig.result)
         for param in mut sig.params {
@@ -89,6 +101,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    explicit: bool, public_names: Set<str>,
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
-    functions: Map<str, Signature>, values: Map<str, str>
+    attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, str>
 }

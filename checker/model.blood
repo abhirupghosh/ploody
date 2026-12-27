@@ -4,16 +4,18 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
-struct Signature { params: Vec<Param>, result: str }
+struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
 struct Module {
-    bases: Map<str, str>, functions: Map<str, Signature>,
+    attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
     hidden: Set<str>, private_members: Map<str, str>,
-    resolved: bool = false, stub: bool = false, typing: bool = false, dynamic: bool = false
+    explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
+    resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false
 }
 
 fn new_module() -> Module {
     let m = Module {
+        attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
         values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
@@ -27,15 +29,43 @@ fn new_module() -> Module {
     m
 }
 
+// Only flat, builtin-only specializations have a canonical bracketed name.
+fn container_type(t: str) -> bool {
+    t.starts_with("list[") || t.starts_with("dict[")
+}
+
+fn container_args(t: str) -> Vec<str> {
+    t[5..t.len() - 1].clone().split(", ")
+}
+
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
-    m.is_dynamic(t) || t == "None" || m.bases.contains(t)
+    if t.contains(" | ") {
+        for arm in t.split(" | ") {
+            if arm != "None" && !m.bases.contains(arm) { return false }
+        }
+        return true
+    }
+    m.is_dynamic(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    // Distribute the source first: different arms can match different targets.
+    if actual.contains(" | ") {
+        for arm in actual.split(" | ") {
+            if !m.subtype(arm, expected) { return false }
+        }
+        return true
+    }
+    if expected.contains(" | ") {
+        for arm in expected.split(" | ") {
+            if m.subtype(actual, arm) { return true }
+        }
+        return false
+    }
     let t = actual.clone()
     loop {
         if t == expected || (t == "int" && expected == "float") { return true }

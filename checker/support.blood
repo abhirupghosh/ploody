@@ -1,7 +1,16 @@
 namespace checker
 
-@derive(Copy)
-struct Unsupported {}
+struct Unsupported {
+    reason: str = "", path: str = "", row: u64 = 0, col: u64 = 0
+}
+
+// Add context only when the failing pass did not supply a more precise site.
+fn Unsupported.context(e: Unsupported, reason: str, row: u64 = 0, col: u64 = 0) -> Unsupported {
+    if !e.path.is_empty() || e.row != 0 { return e.clone() }
+    let detail = if e.reason.is_empty() { reason.clone() } else { e.reason.clone() }
+    Unsupported { reason: detail, row, col }
+}
+
 fn require(ok: bool) fails { Unsupported } {
     if !ok { fail Unsupported {} }
 }

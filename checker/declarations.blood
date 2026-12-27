@@ -310,11 +310,19 @@ priv fn static_exports(mut l: Line, mut m: Module) fails { Unsupported } {
     m.explicit = true
 }
 
+// Only passive metadata: protocol hooks affect implicit operations, and
+// object fields like __dict__ would require override checks.
+priv fn property_name(name: str) -> bool {
+    if !name.starts_with("__") { return name != "property" }
+    " __name__ __qualname__ __closure__ __code__ __defaults__ __kwdefaults__ __globals__ __builtins__ ".contains(" $name ") ||
+        " __self__ __func__ __objclass__ __wrapped__ __signature__ __text_signature__ __type_params__ ".contains(" $name ")
+}
+
 priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("def"))?
     let member = l.name()?
     let key = "$owner@$member"
-    require(!member.starts_with("__") && member != "property" && !m.attributes.contains(key))?
+    require(property_name(member) && !m.attributes.contains(key))?
     require(l.accept("("))?
     let _ = l.name()?
     if l.accept(",") { require(l.accept("/"))? }

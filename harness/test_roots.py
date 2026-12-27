@@ -698,6 +698,31 @@ bad: int = s.value
      'main.py:5:13: note: Revealed type is "str"\n'
      'main.py:6:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
 
+    def test_metadata_properties(self):
+        self.write("interfaces/records.pyi", """class Record:
+    @property
+    def __closure__(self, /) -> int: ...
+    @property
+    def __name__(self) -> str: ...
+""")
+        caller = "from records import Record\nclass Child(Record): pass\nx = Child()\n"
+        self.check(caller + "n: int = x.__closure__\ns: str = x.__name__")
+        self.check(caller + "s: str = x.__closure__\nx.__name__ = 'new'",
+                   'main.py:4:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+                   'main.py:5:1: error: Property "__name__" defined in "Record" is read-only  [misc]\n')
+        self.check(caller + "x.__closure__()", unsupported=True, oracle_code="operator")
+        self.check(caller + "bad: str = 1\nx.__closure__()", unsupported=True)
+        self.check(caller + "v = Child.__name__", unsupported=True, oracle_clean=True)
+
+    def test_unsupported_special_properties(self):
+        for name in ("__init__", "__new__", "__call__", "__len__", "__iter__", "__getitem__",
+                     "__enter__", "__exit__", "__eq__", "__hash__", "__lt__", "__getattr__",
+                     "__dict__", "__class__", "__module__", "__doc__", "__private", "__unknown__"):
+            with self.subTest(name=name):
+                self.write("interfaces/records.pyi",
+                           f"class Record:\n    @property\n    def {name}(self) -> int: ...\n")
+                self.check("bad: str = 1\nimport records", unsupported=True)
+
     def test_inherited_property_interface_edit(self):
         caller = """from readings import Sample
 class Child(Sample): pass
@@ -789,6 +814,8 @@ class Theme:
     def test_invalid_typing_declarations(self):
         # Ask mypy about the stub itself; it may silence dependency errors.
         for declaration, code in (
+            ("class Data:\n    @property\n    def __dict__(self) -> int: ...", "override"),
+            ("class Data:\n    @property\n    def __closure__(self) -> Missing: ...", "name-defined"),
             ("from typing import NotThere", "attr-defined"),
             ("from typing import final, type_check_only\n@final\n@type_check_only\n"
              "class Pair(tuple[int, Missing]): ...", "name-defined"),
@@ -844,7 +871,8 @@ class Theme:
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
         for module, owner, member, typ in (("datetime", "date", "year", "int"),
-                                           ("_bz2", "BZ2Decompressor", "eof", "bool")):
+                                           ("_bz2", "BZ2Decompressor", "eof", "bool"),
+                                           ("types", "MethodType", "__self__", "object")):
             lines = (stdlib / f"{module}.pyi").read_text().splitlines()
             start = lines.index(f"class {owner}:")
             end = lines.index(f"    def {member}(self) -> {typ}: ...", start)

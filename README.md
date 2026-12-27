@@ -708,6 +708,13 @@ distinct variables infer independently. Bounds, constraints,
 nested annotations such as `list[T]`, and joins requiring structural protocols
 are outside this subset. Replacement typing interfaces remain unsupported.
 
+`typing.ChainMap[K, V]` uses two invariant scalar types from the same
+subset as `AbstractSet`. A chain is not a dict. A read-only `Mapping`
+view can widen its values but not its keys. Construction accepts one or
+more dict or chain layers with identical concrete types. Indexing, indexed
+writes, key iteration and `len` are checked. Empty construction, mixed
+layer types and chain-specific methods are unsupported.
+
 The built-in constraint on `typing.AnyStr` is supported separately. Fixed
 function parameters share one solution per call: text or bytes. Mixed
 text and bytes produce a type-variable error; a dynamic argument propagates

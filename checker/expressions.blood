@@ -86,13 +86,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
         return applied(root, args)
     }
+    if chain_map(t) { t = t.replace("typing:", "collections.") }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
     }
-    if t == "Sequence[object]" || sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
+    if t.starts_with("collections.ChainMap[") || t == "Sequence[object]" || sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
@@ -947,7 +948,7 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -
     if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
     if generator_type(typ) { return generator_item(typ) }
     if typ == "dict[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
-    if container_type(typ) { return container_args(typ)[0].clone() }
+    if chain_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" { return "str" }
     if typ == "bytes" { return "int" }
     let element = abstract_set_item(typ)
@@ -1328,10 +1329,34 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
     "<error>"
 }
 
+priv fn chain_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str fails { Unsupported } {
+    let args = container_args(typ)
+    let key = expression(mut l, mut c, depth + 1)?
+    require(!key.void_call && l.accept("]"))?
+    if !c.module.subtype(key.typ, args[0]) {
+        let got = c.diagnostics.display(key.typ)
+        let owner = c.diagnostics.display(typ)
+        c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"${args[0]}\"", "index")
+    }
+    args[1].clone()
+}
+
 fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Unsupported } {
     require(l.annotation.is_empty())?
     let typ = c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)?
     require(!c.module.private_members.contains(name))?
+    if chain_map(typ) {
+        let expected = chain_index(mut l, mut c, typ, 0)?
+        if l.peek().is_empty() { return }
+        require(l.accept("="))?
+        let v = expression(mut l, mut c, 0, expected)?
+        require(!v.void_call)?
+        if !c.module.subtype(v.typ, expected) {
+            let got = c.diagnostics.display(v.typ)
+            c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", target has type \"$expected\")", "assignment")?
+        }
+        return
+    }
     let start = l.pos
     let expected = dict_index(mut l, mut c, typ, 0, true)?
     while l.accept("[") {
@@ -1398,7 +1423,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             }
         }
         if l.peek() == "[" || l.peek() == "{" {
-            require(container_type(expected) || !abstract_set_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
+            require(chain_map(expected) || container_type(expected) || !abstract_set_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
             return container_literal(mut l, mut c, depth, expected)?
         }
         let value = if expected.contains("Literal[") && whole_call(l) {
@@ -1513,7 +1538,7 @@ priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> 
 }
 
 priv fn known_length(m: Module, arg: str) -> bool {
-    arg == "str" || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
+    arg == "str" || chain_map(arg) || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
         !tuple_shape(m, arg).is_empty() || !abstract_set_item(arg).is_empty()
 }
 
@@ -2132,6 +2157,10 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
+    if chain_map(value.typ) && l.accept("[") {
+        let typ = chain_index(mut l, mut c, value.typ, depth)?
+        value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
     while c.module.typed_dicts.contains(value.typ) && l.accept("[") {
         let typ = dict_index(mut l, mut c, value.typ, depth, false)?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
@@ -2249,6 +2278,21 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+        }
+        if target == "@typing.ChainMap" {
+            require(owner.is_empty() && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
+            loop {
+                let layer = expression(mut l, mut c, depth + 1)?
+                require(layer.typ.starts_with("dict[") || chain_map(layer.typ))?
+                let args = container_args(layer.typ)
+                for arg in args { require(" bool int float str bytes object ".contains(" $arg "))? }
+                let current = applied("typing:ChainMap", args)
+                require(typ.is_empty() || typ == current)?
+                typ = current.clone()
+                if !l.accept(",") || l.peek() == ")" { break }
+            }
+            require(l.accept(")"))?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         if !context.is_empty() && !c.module.parameters(class_head(context)).is_empty() {
             require(class_head(context) == target && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?

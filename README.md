@@ -66,11 +66,19 @@ checking. A nested width may subtract `len(name)`, as in
 `f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
 
 Specs support optional right alignment, decimal or nested widths and
-decimal precision ending in `g`, `f` or `%`, or a bare `g`. This checks operands, not
+decimal precision ending in `g`, `f` or `%`, or a single presentation code
+from `bcdoxXneEfFgGs%`. This checks operands, not
 runtime formatting validity. Other expressions and specs, conversions,
 debug syntax, raw prefixes, field-free strings and unresolved forward
 references remain unsupported. F-strings are not static literals for
-annotations, defaults or exports.
+annotations, defaults or exports. Bytes fields decline rather than dropping
+mypy’s bytes-to-string warning.
+
+Stub `__format__` methods take a positional string and may have a second
+positional, defaulted nullable context. They must return `str`. Direct
+calls check the inherited signature. In contrast, the unshadowed builtin
+`format(value, spec)` accepts any value and an optional positional string,
+not the context. F-strings do not look up a local function named `format`.
 
 The one-argument builtin `type(value)` supports `.__name__`, `.__qualname__`
 and `.__module__` reads as `str`. Ordinary expressions check the operand
@@ -836,7 +844,8 @@ at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
 at `118:20`. Complex conversion reached the first `Decimal.__round__`
 overload at `120:18`. Rounding reached `Decimal.__reduce__` at `172:19`.
 Class-object tuple returns reached `Decimal.__copy__` at `173:17`.
-Copy protocols now reach `Decimal.__format__` at `175:19`,
+Copy protocols reached `Decimal.__format__` at `175:19`. Formatting now
+reaches the `Context.traps` declaration at `190:26`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
@@ -1056,8 +1065,8 @@ Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. The isolated date probe
 uses only five factory declarations. With the unmodified mypy 1.20.2
-stdlib root, parsing passes those declarations but stops at `__format__`
-in `datetime.pyi` (90:19), before resolving imports or checking signatures.
+stdlib root, parsing passes those declarations but stops at the first overloaded
+`date.__sub__` in `datetime.pyi` (106:16), before resolving imports or checking signatures.
 The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

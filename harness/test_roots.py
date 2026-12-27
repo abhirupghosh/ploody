@@ -860,7 +860,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:175:19: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:190:26: unsupported declaration"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -3106,6 +3106,155 @@ main.py:9:5: error: Too few arguments for "__deepcopy__" of "Decimal"  [call-arg
 main.py:10:16: error: Incompatible types in assignment (expression has type "Price", variable has type "int")  [assignment]
 """)
 
+    def test_format_shadowing(self):
+        self.check("""def format(x: int, n: int) -> bool: return True
+out: bool = format(1, 2)
+""")
+        self.write("interfaces/custom.pyi", "def show(x: int) -> int: ...\n")
+        self.check("from custom import show as format\nn: int = format(1)\n")
+        self.check("""def f(x: int, format: int) -> str:
+    return f"{x:04d}"
+""")
+        self.check("""def f(x: int, format: int) -> str:
+    return format(x)
+""", unsupported=True, oracle_code="operator")
+        self.check("""def f(x: int, format: int) -> str:
+    return f"{format(x)}"
+""", unsupported=True, oracle_code="operator")
+
+    def test_format_boundaries(self):
+        prefix = 'from custom import X\nbad: int = "s"\nreveal_type(1)\n'
+        for signature in ("self) -> str", "self, s: int) -> str", "self, s: str) -> int",
+                          "self, s: str) -> Any", "self, s: Any) -> str", "self, s) -> str",
+                          "self, *args: str) -> str", "self, *, s: str) -> str",
+                          "self, s: str, ctx: int) -> str", "self, s: str, ctx: Unknown | None = None) -> str",
+                          "self, s: str, ctx: int | None = None, n: int = ...) -> str"):
+            with self.subTest(signature=signature):
+                self.write("interfaces/custom.pyi", f"""from typing import Any
+class X:
+    def __format__({signature}: ...
+""")
+                self.check(prefix + 'def f(x: X) -> str: return f"{x}"\n', unsupported=True)
+        self.write("interfaces/custom.pyi", """class X:
+    def __format__(self, s: str, /) -> str: ...
+""")
+        for expr in ('f"{x!r}"', 'f"{x:unknown}"', 'f"{x:{x:{x}}}"', 'format(*args)',
+                     'x.__format__(*args)', 'format(x, "s", 1, 2)'):
+            with self.subTest(expr=expr):
+                self.check(prefix + "def f(x: X, args: tuple[str]) -> None:\n"
+                           + f"    reveal_type(format(x))\n    {expr}\n", unsupported=True)
+        self.check('def show(x: bytes) -> str: return f"{x}"\n', unsupported=True,
+                   oracle_code="str-bytes-safe")
+
+    def test_format_hooks(self):
+        self.write("interfaces/base.pyi", """class Base:
+    def __format__(self, spec: str, context: Context | None = None, /) -> str: ...
+class Context: ...
+class Named:
+    def __format__(self, spec: str) -> str: ...
+""")
+        self.write("interfaces/items.pyi", """from base import Base
+class Child(Base): ...
+class Other: ...
+""")
+        self.check("""from items import Child, Other
+from base import Context, Named
+def f(x: Child, y: Other, ctx: Context, n: Named, spec: str) -> None:
+    reveal_type(x.__format__(spec))
+    reveal_type(x.__format__("s", None))
+    reveal_type(x.__format__(".2f", ctx))
+    reveal_type(n.__format__(spec="x"))
+    reveal_type(format(x))
+    reveal_type(format(x, spec))
+    reveal_type(format(y, ".3f"))
+    bad: int = x.__format__("")
+    bad2: int = format(x, "s")
+    x.__format__()
+    x.__format__(1)
+    x.__format__(spec, y)
+    x.__format__(spec, ctx, ctx)
+    x.__format__(spec="s")
+    n.__format__(spec=1)
+    format(x, 1)
+    format(x, None)
+    format(x, spec, ctx)
+    format()
+    format(value=x)
+    format(x, format_spec="s")
+""", """main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "str"
+main.py:6:17: note: Revealed type is "str"
+main.py:7:17: note: Revealed type is "str"
+main.py:8:17: note: Revealed type is "str"
+main.py:9:17: note: Revealed type is "str"
+main.py:10:17: note: Revealed type is "str"
+main.py:11:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:12:17: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:13:5: error: Too few arguments for "__format__" of "Base"  [call-arg]
+main.py:14:18: error: Argument 1 to "__format__" of "Base" has incompatible type "int"; expected "str"  [arg-type]
+main.py:15:24: error: Argument 2 to "__format__" of "Base" has incompatible type "Other"; expected "Context | None"  [arg-type]
+main.py:16:5: error: Too many arguments for "__format__" of "Base"  [call-arg]
+main.py:17:5: error: Unexpected keyword argument "spec" for "__format__" of "Base"  [call-arg]
+main.py:17:5: note: "__format__" defined in "base"
+main.py:18:23: error: Argument "spec" to "__format__" of "Named" has incompatible type "int"; expected "str"  [arg-type]
+main.py:19:15: error: Argument 2 to "format" has incompatible type "int"; expected "str"  [arg-type]
+main.py:20:15: error: Argument 2 to "format" has incompatible type "None"; expected "str"  [arg-type]
+main.py:21:5: error: Too many arguments for "format"  [call-arg]
+main.py:22:5: error: Too few arguments for "format"  [call-arg]
+main.py:23:5: error: Unexpected keyword argument "value" for "format"  [call-arg]
+main.py:24:5: error: Unexpected keyword argument "format_spec" for "format"  [call-arg]
+""")
+
+    def test_format_fields(self):
+        self.write("interfaces/shapes.pyi", """class Label:
+    def __format__(self, spec: str, /) -> str: ...
+class Item(Label): ...
+def make() -> Item: ...
+""")
+        self.check("""from shapes import Item, make
+def f(x: Item, spec: str, width: int) -> None:
+    reveal_type(f"{x}")
+    reveal_type(f"{x:>8s} {x:.2f} {make():04d}")
+    reveal_type(f"{x:>{width}.2f}")
+    reveal_type(f"{format(x, spec)}")
+    bad: int = f"{x:x}"
+    bad2: int = f"{x:{missing}}"
+    reveal_type(f"{format(x, width)}")
+""", """main.py:3:17: note: Revealed type is "str"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "str"
+main.py:6:17: note: Revealed type is "str"
+main.py:7:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:8:17: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:8:22: error: Name "missing" is not defined  [name-defined]
+main.py:9:17: note: Revealed type is "str"
+main.py:9:30: error: Argument 2 to "format" has incompatible type "int"; expected "str"  [arg-type]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_format_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        method, = (line for line in lines if line.startswith("    def __format__("))
+        self.write("interfaces/shape.pyi", f"""class Decimal:
+{method}
+class Context: ...
+class Price(Decimal): ...
+""")
+        self.check("""from shape import Price, Context
+def f(x: Price, ctx: Context) -> None:
+    reveal_type(x.__format__(".2f", ctx))
+    reveal_type(format(x, ".2f"))
+    reveal_type(f"{x:.2f}")
+    x.__format__("f", 1)
+    format(x, ".2f", ctx)
+""", """main.py:3:17: note: Revealed type is "str"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "str"
+main.py:6:23: error: Argument 2 to "__format__" of "Decimal" has incompatible type "int"; expected "Context | None"  [arg-type]
+main.py:7:5: error: Too many arguments for "format"  [call-arg]
+""")
+
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self
 class Quantity:
@@ -3335,7 +3484,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:90:19: unsupported function signature\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:106:16: unsupported function signature\n"))
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_date_factories(self):

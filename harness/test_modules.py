@@ -68,6 +68,94 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_legacy_nested_annotations(self):
+        self.project({"main.py": """from typing import (List as L, Tuple as T, Dict as D, Union as U, Optional as O,)
+import typing as t
+def pack(xs: D[str, L[T[int, str]]], key: O[U[str, int]]) -> t.Dict[str, t.List[t.Tuple[int, str]]]:
+    reveal_type(key)
+    return xs
+items: D[str, L[T[int, str]]] = {}
+reveal_type(pack(items, None))
+"""},
+            'main.py:4:17: note: Revealed type is "str | int | None"\n'
+            'main.py:7:13: note: Revealed type is "dict[str, list[tuple[int, str]]]"\n',
+            oracle=True,
+        )
+        self.project({"main.py": """from typing import Union, List, Tuple
+def render(obj: Union[List, Tuple]) -> str:
+    reveal_type(obj)
+    return "ok"
+"""}, 'main.py:3:17: note: Revealed type is "list[Any] | tuple[Any, ...]"\n', oracle=True)
+
+    def test_legacy_alias_checks(self):
+        self.project({"main.py": """import typing as t
+xs: t.List[int] = ["x"]
+x: t.Optional[str] = 0
+y: t.Union[int, str] = 2.3
+"""},
+            'main.py:2:20: error: List item 0 has incompatible type "str"; expected "int"  [list-item]\n'
+            'main.py:3:22: error: Incompatible types in assignment (expression has type "int", variable has type "str | None")  [assignment]\n'
+            'main.py:4:24: error: Incompatible types in assignment (expression has type "float", variable has type "int | str")  [assignment]\n',
+            oracle=True,
+        )
+        self.project({"main.py": """from typing import List as L
+x: L[int] = [1]
+x.append("bad")
+"""}, 'main.py:3:10: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]\n', oracle=True)
+
+    def test_legacy_stub_annotations(self):
+        api = """from typing import Optional as O, Union, List as L
+import typing as t
+def pack(xs: L[int], key: O[Union[str, int]]) -> t.Dict[str, L[int]]: ...
+"""
+        self.project({
+            "api.pyi": api,
+            "main.py": 'from api import pack\nreveal_type(pack([1], None))\npack(["x"], 3.2)\n',
+        },
+            'main.py:2:13: note: Revealed type is "dict[str, list[int]]"\n'
+            'main.py:3:7: error: List item 0 has incompatible type "str"; expected "int"  [list-item]\n'
+            'main.py:3:13: error: Argument 2 to "pack" has incompatible type "float"; expected "str | int | None"  [arg-type]\n',
+            oracle=True,
+        )
+
+    def test_legacy_atomic_fallback(self):
+        self.project({"main.py": """import typing as t
+x: int = "bad"
+xs: t.List[t.Optional[int]] = []
+"""}, unsupported=True, oracle=True, reference=(
+            'main.py:2:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        ))
+        self.project({"main.py": """from typing import Optional as Maybe
+def f(Maybe: int) -> None:
+    x: Maybe[int] = None
+"""}, unsupported=True, oracle=True, reference=(
+            'main.py:3:8: error: Variable "Maybe" is not valid as a type  [valid-type]\n'
+            'main.py:3:8: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#variables-vs-type-aliases\n'
+        ))
+        for tail in (
+            "from typing import List as L\nL = 0\nx: L[int] = []",
+            "from typing import List as L\nclass C:\n    L: int\n    xs: L[int]",
+            "import typing as t\nclass t: pass\nx: t.List[int] = []",
+            "from typing import List\nclass list: pass\nx: List = list()",
+            "from typing import List as str\nx: str[int] = []",
+            "from typing import List as L, Dict as L",
+            "from typing import Union as U\nx: U[int, int] = 1",
+            "from typing import Optional as O\nx: O[int, str] = 1",
+            "from typing import List\nx: List[int, str] = []",
+            "from typing import List\nx = List()",
+            "from typing import Dict\nx: Dict[str, Missing] = {}",
+            "import typing as t\nx: t.list[int] = []",
+            "x: List[int] = []",
+        ):
+            with self.subTest(tail=tail):
+                self.project({"main.py": "reveal_type(1)\n" + tail}, unsupported=True)
+        for header in ("import typing as t\nx: t.List[int] = []", "from typing import List\nx: List[int] = []"):
+            self.project({"main.py": header, "typing.pyi": "List: int"}, unsupported=True)
+        self.project({
+            "api.pyi": "from typing import Tuple as T\nclass C:\n    T: int\n    pair: T[str, int]",
+            "main.py": "from api import C\nreveal_type(C())",
+        }, unsupported=True)
+
     def test_disjoint_stub_hierarchy(self):
         # Isolated stubs, not a replacement for a real typeshed dependency.
         api = """from typing_extensions import disjoint_base

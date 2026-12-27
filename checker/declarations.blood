@@ -86,18 +86,20 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
+    let reserved = " list dict tuple IO Mapping Generator Final Any "
+    let legacy = " List Dict Tuple Optional Union "
     let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "Literal" || name == "TypeVar" || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (legacy.contains(" $name ") || name == "Literal" || name == "TypeVar" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
-            require(alias != "list" && alias != "dict" && alias != "IO")?
+            require(!reserved.contains(" $alias "))?
             m.aliases.insert(alias.clone(), "@typing.$name")
         } else if from && (name == "IO" || name == "Final" || name == "Mapping" || name == "Generator" || (m.stub && name == "final")) {
             m.guarded_imports = true
@@ -107,6 +109,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
             require(name == (if from { "TYPE_CHECKING" } else { "typing" }))?
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
             require(!m.aliases.contains(alias) && !m.bases.contains(alias))?
+            if !from { require(!alias.starts_with("__") && !reserved.contains(" $alias "))? }
             m.aliases.insert(alias.clone(), "@$name")
         }
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
@@ -382,6 +385,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let imported_sys = false
+    let qualified_roots = Set.new<str>()
     let pending_final = false
     let pending_disjoint = false
     let pending_type_only = false
@@ -438,6 +442,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             // Only the arm itself may consume a following elif/else, never its children.
             context.version_arm = false
             if context.inactive { continue }
+            for i in 1..l.tokens.len() {
+                if l.tokens[i].value == "." { let _ = qualified_roots.insert(l.tokens[i - 1].value.clone()) }
+            }
             require(!context.terminated)?
             require(l.indent == context.indent)?
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
@@ -656,7 +663,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
-                        if type_only && l.peek() == "tuple" {
+                        let binding = m.aliases.get(l.peek()) ?? ""
+                        if type_only && (l.peek() == "tuple" || binding == "@typing.Tuple" || binding == "@typing") {
                             // Keep the nominal class for member lookup, and the fixed
                             // record separately for structural tuple operations.
                             require(sealed && !disjoint)?
@@ -838,7 +846,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     for alias in m.aliases.keys_view() {
         require(!m.public_names.contains(alias))?
         let binding = m.aliases.get(alias) ?? ""
-        if binding == "@typing.Literal" || binding == "@typing" {
+        // A plain module import needs no intrinsic until used as a qualifier.
+        if binding == "@typing" && qualified_roots.contains(alias) { m.guarded_imports = true }
+        if binding == "@typing" || binding.starts_with("@typing.") {
             for owner in m.bases.keys_view() {
                 require(!m.attributes.contains("$owner@$alias") && !m.functions.contains("$owner@$alias"))?
             }

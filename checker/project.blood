@@ -310,7 +310,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if binding == "@typing.disjoint_base" {
             require(edge.target == "typing_extensions" && edge.member == "disjoint_base")?
         } else {
-            require(binding != "@final" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
+            require(binding != "@final" && binding != "@typing" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
         }
         let loaded = Vec.new<u64>()
         try { p.resolve(edge, mut m, mut diagnostics, mut loaded)? } catch {

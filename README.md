@@ -568,8 +568,14 @@ fixed tuples, including contextual literals. Truth tests, `len`, iteration
 and integer reads work; elements are dynamic, but a string or integer
 is still an invalid argument. Mutating the union or adding a third arm
 is unsupported.
-Other unions (including class names, quoted members and type comments),
-union aliases and runtime bitwise OR remain unsupported.
+In source and stubs, annotations can also use `typing.List`, `Dict`, `Tuple`,
+`Union` and `Optional` through direct or qualified imports, including `as`.
+For example, `Dict[str, List[Tuple[int, str]]]` and
+`Optional[Union[str, int]]` use the same checks as their modern forms.
+This does not add arbitrary nesting: `List[Optional[int]]`, like
+`list[int | None]`, remains unsupported. Shadowed typing bindings, quoted
+union members, union type comments, user-defined union aliases and runtime
+bitwise OR remain unsupported.
 
 At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
 or `if TYPE_CHECKING:` uses normal project import resolution. The guard must

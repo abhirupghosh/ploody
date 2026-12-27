@@ -143,6 +143,12 @@ and checks each body statement. Lists yield elements, dictionaries and
 mapping views yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
 
+Named strings and string literals support `join` with one positional
+argument: a typed list, a list of scalar literals or a typed generator.
+The checker compares the element type against `str` and keeps the result
+type `str` even on an argument error. Generator expressions and other
+iterable types are unsupported here.
+
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield`. Each
 yielded value is checked against T (a scalar builtin, `object` or `None`),

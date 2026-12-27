@@ -259,10 +259,11 @@ fn scalar_literal(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
     let atom = l.peek()
     require(!atom.is_empty())?
     require(quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None")?
-    let start = l.pos
-    let v = expression(mut l, mut c, 0)?
-    require(l.pos == start + 1)?
-    v
+    // Check the delimiter before restarting expression depth for a single token.
+    require(l.pos + 1 < l.tokens.len())?
+    let next = l.tokens[l.pos + 1].value
+    require(next == "," || next == ":" || next == "]" || next == "}")?
+    expression(mut l, mut c, 0)?
 }
 
 fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsupported } {
@@ -526,6 +527,18 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     Value { typ, row: left.row, col: left.col, end_row: right.end_row, ordered: true }
 }
 
+priv fn string_join(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    let arg = expression(mut l, mut c, depth + 1, "list[str]")?
+    let _ = l.accept(",")
+    require(l.accept(")") && (arg.typ.starts_with("list[") || generator_type(arg.typ)))?
+    let item = if generator_type(arg.typ) { generator_item(arg.typ) } else { container_args(arg.typ)[0].clone() }
+    if !c.module.subtype(item, "str") {
+        let msg = "Argument 1 to \"join\" of \"str\" has incompatible type \"${arg.typ}\"; expected \"Iterable[str]\""
+        c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+    }
+    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].row }
+}
+
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
@@ -582,6 +595,10 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         }
         typ = "str"
     } else if quoted(atom) {
+        if l.accept(".") {
+            require(l.accept("join") && l.accept("("))?
+            return string_join(mut l, mut c, depth, row, col)?
+        }
         typ = "str"
         if revealing { literal = string_repr(l.tokens[l.pos - 1].decoded) }
     } else if digit(atom.byte(0)) || atom == "-" || atom == "+" {
@@ -612,6 +629,9 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
             if l.accept("(") {
+                if parts[1] == "join" && receiver == "str" {
+                    return string_join(mut l, mut c, depth, row, col)?
+                }
                 if parts[1] == "encode" {
                     require(l.accept(")"))?
                     let end_row = l.tokens[l.pos - 1].row

@@ -287,7 +287,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, stub: bool = false
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 46 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {

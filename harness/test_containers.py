@@ -47,6 +47,61 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_join_lists(self):
+        self.check('''def render(sep: str, words: list[str], nums: list[int]) -> str:
+    "".join(nums)
+    sep.join(nums)
+    reveal_type(" ".join(words))
+    sep.join(["ok", 1])
+    return sep.join(words,)
+''', '''main.py:2:13: error: Argument 1 to "join" of "str" has incompatible type "list[int]"; expected "Iterable[str]"  [arg-type]
+main.py:3:14: error: Argument 1 to "join" of "str" has incompatible type "list[int]"; expected "Iterable[str]"  [arg-type]
+main.py:4:17: note: Revealed type is "str"
+main.py:5:21: error: List item 1 has incompatible type "int"; expected "str"  [list-item]
+''')
+
+    def test_join_generator_diagnostics(self):
+        self.check('''from typing import Generator
+def parts(n: int) -> Generator[int, None, None]:
+    yield 'bad'
+def consume(sep: str) -> int:
+    return sep.join(parts('bad'))
+''', '''main.py:3:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]
+main.py:5:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:5:21: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]
+main.py:5:27: error: Argument 1 to "parts" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_join_writer(self):
+        source = '''from collections.abc import Generator, Mapping
+from typing import Any
+
+class Context:
+    def __init__(self, allow_multiline: bool, indent: int) -> None:
+        pass
+
+def dumps(
+    obj: Mapping[str, Any], /, *, multiline_strings: bool = False, indent: int = 4
+) -> str:
+    ctx = Context(multiline_strings, indent)
+    return "".join(gen_table_chunks(obj, ctx, name=""))
+
+def gen_table_chunks(
+    table: Mapping[str, Any], ctx: Context, *, name: str, inside_aot: bool = False
+) -> Generator[str, None, None]:
+    yield name
+'''
+        self.check(source)
+        self.check(source.replace("Generator[str", "Generator[int"),
+                   'main.py:12:20: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]\n'
+                   'main.py:17:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]\n')
+
+    def test_join_fallback(self):
+        for call in ('"".join()', '"".join(xs, xs)', '"".join(iterable=xs)',
+                     '"".join(x for x in xs)', 'bad.join(xs)', '"".join(bad)'):
+            with self.subTest(call=call):
+                self.check(f'xs: list[int] = [1]\nbad: int = "x"\n{call}\n', None)
+
     def test_generator_producer_and_consumer(self):
         self.check(
             "from collections.abc import Generator\n"

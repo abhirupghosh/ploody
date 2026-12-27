@@ -160,7 +160,8 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
             let arm = m.resolve_name(part)
-            if !(" bool int str float bytes None ".contains(" $arm ") || arm.contains(":")) ||
+            if !(" bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+                (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
                 m.private_members.contains(part) || arms.contains(arm) { return "" }
             arms.push(arm.clone())
         }

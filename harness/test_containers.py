@@ -24,7 +24,7 @@ def compatible(actual, expected):
 
 
 class Containers(unittest.TestCase):
-    def check(self, source, expected="", dependency=None, *, flags=()):
+    def check(self, source, expected="", dependency=None, *, flags=(), rejected_oracle=None):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
             if dependency:
@@ -38,14 +38,14 @@ class Containers(unittest.TestCase):
                 return proc.returncode, proc.stdout, proc.stderr
 
             result = run(ROOT.parent / "check", "--cli")
+            oracle = rejected_oracle if expected is None else expected
             if expected is None:
                 self.assertEqual(result, (3, "", "UNSUPPORTED\n"))
-                return
-            status = int(": error:" in expected)
-            self.assertEqual(result, (status, expected, "SUPPORTED\n"))
-            if os.getenv("VERIFY_MYPY") == "1":
+            else:
+                self.assertEqual(result, (int(": error:" in expected), expected, "SUPPORTED\n"))
+            if oracle is not None and os.getenv("VERIFY_MYPY") == "1":
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
-                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+                self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
     def test_append_inference_and_zero_iterations(self):
         self.check('''def collect(xs: list[int]) -> list[int]:
@@ -1012,6 +1012,99 @@ def run(t: Token) -> None:
         for tail in ('send({"x": bytearray(1)})', 'send({"x": unknown()})',
                      'bytearray = 1\n    send({"x": bytearray()})'):
             self.check(source + "    " + tail + "\n", None, api)
+
+    def test_sequence_union_clean(self):
+        self.check('''def render(obj: list | tuple) -> str:
+    if not obj:
+        return "[]"
+    return ", ".join(obj)
+def wrap(obj: tuple | list) -> str:
+    return f"{obj[0]}: {render(obj)}"
+wrap(("a", "b"))
+wrap(["a"])
+''')
+
+    def test_sequence_union_calls_and_body(self):
+        api = """def echo(xs: tuple | list) -> list | tuple:
+    return xs
+def strict(xs: list[int]) -> None: pass
+"""
+        self.check('''from api import echo, strict
+def render(obj: tuple | list, level: int) -> str:
+    reveal_type(obj)
+    if not obj:
+        return "[]"
+    reveal_type(obj[0])
+    for item in obj:
+        reveal_type(item)
+    reveal_type(len(obj))
+    return ", ".join(str(x) for x in obj)
+def use(nums: list[int], pairs: list[tuple[str, int]]) -> None:
+    for pair in pairs:
+        echo(pair)
+    echo(())
+    echo((1,))
+    echo(xs=("a", 1))
+    echo([])
+    echo([1, "a"])
+    echo(nums)
+    reveal_type(nums)
+    mixed: tuple | list = echo(nums)
+    render(mixed, 1)
+    reveal_type(echo(mixed))
+    strict(echo(nums))
+    echo((1))
+    render(obj="bad", level="x")
+    mixed = (1, "two")
+    reveal_type(mixed)
+def broken() -> tuple | list:
+    return 1
+''', '''main.py:3:17: note: Revealed type is "tuple[Any, ...] | list[Any]"
+main.py:6:17: note: Revealed type is "Any"
+main.py:8:21: note: Revealed type is "Any"
+main.py:9:17: note: Revealed type is "int"
+main.py:20:17: note: Revealed type is "list[int]"
+main.py:23:17: note: Revealed type is "list[Any] | tuple[Any, ...]"
+main.py:24:12: error: Argument 1 to "strict" has incompatible type "list[Any] | tuple[Any, ...]"; expected "list[int]"  [arg-type]
+main.py:25:11: error: Argument 1 to "echo" has incompatible type "int"; expected "tuple[Any, ...] | list[Any]"  [arg-type]
+main.py:26:16: error: Argument "obj" to "render" has incompatible type "str"; expected "tuple[Any, ...] | list[Any]"  [arg-type]
+main.py:26:29: error: Argument "level" to "render" has incompatible type "str"; expected "int"  [arg-type]
+main.py:28:17: note: Revealed type is "tuple[int, str]"
+main.py:30:12: error: Incompatible return value type (got "int", expected "tuple[Any, ...] | list[Any]")  [return-value]
+''', dependency=api)
+
+    def test_sequence_union_keeps_concrete_list(self):
+        self.check('''def check(xs: list | tuple, nums: list[int]) -> None:
+    xs = [1]
+    for item in xs:
+        reveal_type(item)
+    nums = xs
+    reveal_type(nums)
+    xs = nums
+    reveal_type(xs)
+    nums = ["x"]
+''', '''main.py:4:21: note: Revealed type is "Any"
+main.py:6:17: note: Revealed type is "list[int]"
+main.py:8:17: note: Revealed type is "list[int]"
+main.py:9:13: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+''')
+
+    def test_sequence_union_atomic_fallback(self):
+        prefix = 'bad: int = "x"\n'
+        error = ('main.py:1:12: error: Incompatible types in assignment '
+                 '(expression has type "str", variable has type "int")  [assignment]\n')
+        for source, extra in (
+            ("class tuple: pass\ndef f(x: tuple | list) -> None: pass", ""),
+            ("def f(x: tuple | list | None) -> None: pass", ""),
+            ("def f(x: tuple | list) -> None: pass\nf((int(1),))", ""),
+            ("def f(x: tuple | list) -> None: pass\nf([missing])",
+             'main.py:3:4: error: Name "missing" is not defined  [name-defined]\n'),
+            ("def f(x: list | tuple) -> None:\n    x.append(1)",
+             'main.py:3:5: error: Item "tuple[Any, ...]" of "list[Any] | tuple[Any, ...]" '
+             'has no attribute "append"  [union-attr]\n'),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source + "\n", None, rejected_oracle=error + extra)
 
     def test_bare_dict_callers(self):
         api = """from typing import Mapping, Any

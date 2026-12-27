@@ -5,6 +5,16 @@ priv fn typing_binding(m: Module, name: str) -> bool {
 }
 
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
+    if sequence_union(typ) {
+        for kind in ["tuple", "list"] {
+            require_builtin(c, kind)?
+            require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind) && !c.module.excluded.contains(kind))?
+            if !owner.is_empty() {
+                require(!c.module.attributes.contains("$owner@$kind") && !c.module.functions.contains("$owner@$kind"))?
+            }
+        }
+        return
+    }
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
         require_builtin(c, generator_item(typ))?
@@ -65,10 +75,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
 }
 
-// A gradual dictionary assigned to the same container kind must not
+// A gradual value assigned to the same container kind must not
 // erase concrete parameters, including those of nested dictionaries.
 priv fn assigned_type(declared: str, actual: str) -> str {
-    if actual.contains("dict[Any, Any]") && container_type(declared) && declared[0..4] == actual[0..4] {
+    if (actual == "list[Any]" || actual.contains("dict[Any, Any]")) && container_type(declared) && declared[0..4] == actual[0..4] {
         return declared.clone()
     }
     actual.clone()
@@ -134,6 +144,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = c.module.resolve_name(declared) }
+        if sequence_union(declared) { validate_container(c, declared)? }
         if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -246,7 +257,7 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
 priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
     if l.pos + 2 == l.tokens.len() {
         let source = expression(mut l, mut c, 0)?
-        require(source.typ.starts_with("list[") && l.accept(":"))?
+        require(!sequence_union(source.typ) && source.typ.starts_with("list[") && l.accept(":"))?
         let item = container_args(source.typ)[0].clone()
         require(item.starts_with("tuple["))?
         let fields = tuple_fields(item)
@@ -531,7 +542,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         require(atom.peek().is_empty())?
         if !value.ordered {
             require(identifier(l.peek()))?
-            if !compound && !elif_arm && l.peek() != "all" {
+            if !compound && !elif_arm && l.peek() != "all" && !sequence_union(value.typ) {
                 let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
                 require(generator_type(sig.result) && n == 1 && value.typ == "bool")?
             }
@@ -541,7 +552,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
                 require(!binding.optional && !binding.discard)?
                 if value.typ == "bool" {
                     paths.insert(key, Paths { entry: "bool", yes: "Literal[True]", no: "Literal[False]" })
-                } else { require(value.typ == "str" || container_type(value.typ))? }
+                } else { require(value.typ == "str" || container_type(value.typ) || sequence_union(value.typ))? }
             } else {
                 require(value.typ == "bool" && l.tokens[1].value == "(" && (c.module.functions.contains(l.peek()) || l.peek() == "all"))?
             }
@@ -1050,7 +1061,7 @@ priv fn list_mutation(mut l: Line, mut c: Context, mut partial: Set<str>) -> boo
     if infer { require(!c.vars.contains(key))? }
     else {
         let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
-        if !binding.current.starts_with("list[") { return false }
+        if !binding.current.starts_with("list[") || sequence_union(binding.current) { return false }
         require(!binding.optional && !binding.discard)?
         require(c.vars.contains(key) || !c.assignments.contains(key))?
         expected = container_args(binding.current)[0].clone()

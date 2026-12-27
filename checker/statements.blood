@@ -336,6 +336,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             return
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
+        if v.typ == "@typing.NoReturn" && binding.declared.is_empty() {
+            require(name != "_" && !conditional)?
+            c.diagnostics.error(v.row, v.col, "Need type annotation for \"$name\"", "var-annotated")
+        }
         if v.void_call {
             require(v.callback_call)?
             c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
@@ -670,7 +674,7 @@ priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupport
     }
 }
 
-priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool) fails { Unsupported } {
+priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool, subtraction: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
@@ -684,7 +688,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
     }
     for v in mut sig.variants {
         v.result = m.resolve_name(v.result)
-        require(m.known(v.result) && !generator_type(v.result))?
+        require((subtraction && v.result == "@typing.NoReturn") || (m.known(v.result) && !generator_type(v.result)))?
         for p in mut v.params {
             p.typ = m.resolve_name(p.typ)
             require(m.known(p.typ) && !m.is_dynamic(p.typ))?
@@ -774,16 +778,24 @@ priv fn validate_protocols(m: Module) fails { Unsupported } {
     }
 }
 
+priv fn binary_cases(sig: Signature) -> Vec<Variant> {
+    if !sig.variants.is_empty() { return sig.variants.clone() }
+    [Variant { params: sig.params.clone(), result: sig.result.clone(), row: sig.row, col: sig.col, decorator_row: 0 }]
+}
+
 // A reflected method may win over a wider forward signature. Do not
 // silently accept incompatible results where both signatures apply.
-priv fn check_reflected_overlap(m: Module, owner: str, reverse: Signature, member: str) fails { Unsupported } {
+priv fn check_reflected_overlap(m: Module, owner: str, reverse: Variant, member: str) fails { Unsupported } {
     for arm in reverse.params[1].typ.split(" | ") {
         let order = m.bases.get(arm) ?? Vec.new<str>()
         for base in order {
             if m.functions.lookup("$base@$member") is .Some(forward) {
-                require(forward.params.len() >= 2)?
-                if m.subtype(owner, forward.params[1].typ) {
-                    require(m.subtype(reverse.result, forward.result))?
+                for candidate in binary_cases(forward) {
+                    require(candidate.params.len() >= 2)?
+                    let operand = if candidate.operand_self { arm } else { candidate.params[1].typ }
+                    if m.subtype(owner, operand) {
+                        require(m.subtype(reverse.result, candidate.result))?
+                    }
                 }
                 break
             }
@@ -859,17 +871,20 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         let op = binary_operator(parts[1])
         if !op.is_empty() {
             require(sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
-            if op == "**" && sig.params.len() == 3 {
-                let modulus = sig.params[2].clone()
-                require(modulus.has_default && !modulus.keyword_only && !m.is_dynamic(modulus.typ))?
-                require(!modulus.typ.contains("Literal["))?
-            } else { require(sig.params.len() == 2)? }
-            let other = sig.params[1].clone()
-            require(!sig.variadic() && !other.keyword_only && !other.has_default && !m.is_dynamic(other.typ))?
-            require(!other.typ.contains("Literal[") && sig.result != "None" && !m.is_dynamic(sig.result))?
-            if parts[1] == "__rpow__" || parts[1] == "__rsub__" {
-                let forward = if op == "-" { "__sub__" } else { "__pow__" }
-                check_reflected_overlap(m, parts[0], sig, forward)?
+            require(!sig.variadic() && (sig.variants.is_empty() || (op == "-" && sig.declaration_only)))?
+            for v in binary_cases(sig) {
+                if op == "**" && v.params.len() == 3 {
+                    let modulus = v.params[2].clone()
+                    require(modulus.has_default && !modulus.keyword_only && !m.is_dynamic(modulus.typ))?
+                    require(!modulus.typ.contains("Literal["))?
+                } else { require(v.params.len() == 2)? }
+                let other = v.params[1].clone()
+                require(!other.variadic && !other.keyword_only && !other.has_default && !m.is_dynamic(other.typ))?
+                require(!other.typ.contains("Literal[") && v.result != "None" && !m.is_dynamic(v.result))?
+                if parts[1] == "__rpow__" || parts[1] == "__rsub__" {
+                    let forward = if op == "-" { "__sub__" } else { "__pow__" }
+                    check_reflected_overlap(m, parts[0], v, forward)?
+                }
             }
         }
         if comparison_method(parts[1]) {
@@ -1609,8 +1624,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 diagnostics.error(sig.row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
             }
         }
-        if scope.ends_with("@__round__") {
+        let subtraction = scope.ends_with("@__sub__") || scope.ends_with("@__rsub__")
+        if scope.ends_with("@__round__") || subtraction {
             for v in mut sig.variants {
+                if subtraction {
+                    require(v.params.len() == 2)?
+                    let operand = v.params[1].typ.clone()
+                    if (m.aliases.get(operand) ?? "") == "@typing.Self" {
+                        require(!m.attributes.contains("$class_owner@$operand") && !m.functions.contains("$class_owner@$operand"))?
+                        v.operand_self = true
+                        v.params[1].typ = class_owner.clone()
+                    }
+                }
                 if (m.aliases.get(v.result) ?? "") == "@typing.Self" {
                     require(!m.attributes.contains("$class_owner@${v.result}") && !m.functions.contains("$class_owner@${v.result}"))?
                     v.returns_self = true
@@ -1618,7 +1643,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped)? }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped, subtraction)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Standalone TypeVar exports in stubs are outside the function subset.
@@ -2065,6 +2090,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
+        }
+        if c.terminating_call {
+            require(!stmt.conditional && !attempt.protected && !attempt.handler && iterations.is_empty())?
+            let _ = required.remove(c.scope)
+            let _ = ended.insert(c.scope.clone())
+            c.terminating_call = false
         }
         if stmt.handler_end {
             try {

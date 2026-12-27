@@ -330,7 +330,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let continuing = key == group
     require(method || !m.bases.contains(key))?
     if variant || continuing {
-        require(!name.starts_with("__") || (m.stub && method && name == "__round__" && variant))?
+        require(!name.starts_with("__") || (m.stub && method && variant && (name == "__round__" || binary_operator(name) == "-")))?
         require(!abstract_method && !class_method && l.annotation.is_empty())?
     }
     require(l.accept("("))?

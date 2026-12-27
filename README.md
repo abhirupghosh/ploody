@@ -918,9 +918,9 @@ In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
-The checker also recognizes imports of `NamedTuple`,
-`NoReturn` and `SupportsIndex`,
-but does not implement their uses. These bindings are not substitutes for
+The checker also recognizes imports of `NamedTuple` and `SupportsIndex`
+but does not implement their uses. Stub `NoReturn` results are supported
+only for subtraction overloads. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
 
@@ -1083,6 +1083,14 @@ check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
 
+Stub `__sub__` and `__rsub__` can have ordered overloads. The first
+matching variant of the selected method supplies the result. Both operand
+and result `Self` bind to the actual receiver, including through inheritance.
+A `NoReturn` result displays as `Never` and is compatible with any return
+or assignment target. An explicit call returning `Never` ends straight-line
+flow (later statements in that scope are unsupported); an infix subtraction
+does not. Overloaded overrides and unsafe reflected overlaps remain unsupported.
+
 Stub `__pow__` and `__rpow__` take one required positional operand and
 optionally a second positional operand with a default. Explicit calls check
 both operands. Infix `**` uses the binary dispatch rules above, associates
@@ -1101,11 +1109,12 @@ Stub classes can also declare `__hash__(self) -> int` and boolean
 one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
-operators on those instances remain unsupported. The isolated date probe
-uses only five factory declarations. With the unmodified mypy 1.20.2
-stdlib root, parsing passes those declarations but stops at the first overloaded
-`date.__sub__` in `datetime.pyi` (106:16), before resolving imports or checking signatures.
-The datetime caller is still unsupported.
+operators on those instances remain unsupported. Separate isolated probes
+use five date factories and the three `date.__sub__` variants. With the
+unmodified mypy 1.20.2 stdlib root, parsing passes those declarations
+but stops at overloaded `timedelta.__floordiv__` in `datetime.pyi` (228:21),
+before resolving imports or checking signatures. The datetime caller is
+still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

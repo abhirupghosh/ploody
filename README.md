@@ -258,10 +258,10 @@ an object; it doesn't verify the real overloads or exception suppression.
 Both tools check both roots together with `--check-untyped-defs`. Only the
 stub's `dumps` keyword changes from `indent` to `indent_width` and back.
 
-Both report 0/3/0 errors. On rename, native prints invalid 22:9 before
-style 280:9 and 293:9; mypy 1.20.2 prints style first. The probe prints
-both streams and checks whole file blocks including definition notes,
-not identical cross-file order. This says nothing about checking the
+Both report 0/3/0 errors. With invalid then style as roots, both print
+style 280:9 and 293:9 before invalid 22:9 on rename. Reversing the roots
+reverses those file blocks. The probe checks exact stdout bytes, including
+each definition note, in both orders. This says nothing about checking the
 real writer or the rest of the project.
 
 ## Changing the checker
@@ -561,6 +561,14 @@ initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
+
+For the acyclic graph the checker resolves, diagnostics follow mypy 1.20.2’s
+cold, single-process order: leaves first, then each layer whose dependencies
+are complete. Ties use reverse breadth-first discovery (explicit files first,
+then imports in source order). Two callers of the same dependency therefore
+print last caller first if they are in the same layer. Each file retains its
+own diagnostic order and attached notes. This does not model extra dependencies
+from mypy’s full stub graph, incremental caches or parallel workers.
 
 For a src layout, pass repeatable directories **before** the input files:
 

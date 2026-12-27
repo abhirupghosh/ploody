@@ -885,6 +885,60 @@ def run(probe) -> None:
         )
         self.project(files)
 
+    def test_shared_caller_reports_keep_definition_notes(self):
+        files = {
+            "api.py": "def send(*, width: int = 0) -> None: pass\n",
+            "red.py": "from api import send\nsend(old=1)\n",
+            "blue.py": "from api import send\nsend(old=1)\nsend(old=2)\n",
+        }
+
+        def block(path, row):
+            return (
+                f'{path}:{row}:1: error: Unexpected keyword argument "old" for "send"  [call-arg]\n'
+                f'{path}:{row}:1: note: "send" defined in "api"\n'
+            )
+
+        red = block("red.py", 2)
+        blue = block("blue.py", 2) + block("blue.py", 3)
+        self.project(files, blue + red, "red.py", "blue.py", oracle=True)
+        self.project(files, red + blue, "blue.py", "red.py", oracle=True)
+        files["blue.py"] += "int(1)\n"
+        self.project(files, "", "red.py", "blue.py", unsupported=True)
+
+    def test_dependency_layers_and_breadth_first_discovery(self):
+        imports = {
+            "top": "import red, blue\n",
+            "long": "import red\n",
+            "red": "import base\n",
+            "blue": "import base\n",
+            "base": "",
+            "free": "",
+        }
+        files = {f"{name}.py": prefix + "x: str = 1\n" for name, prefix in imports.items()}
+        for roots, order in (
+            ("top free", "base free blue red top"),
+            ("top blue", "base red blue top"),
+            ("blue top", "base red blue top"),
+            ("long blue free", "base free red blue long"),
+            ("blue long base", "base red blue long"),
+        ):
+            with self.subTest(roots=roots):
+                expected = "".join(
+                    f"{name}.py:{2 if imports[name] else 1}:10: error: Incompatible types "
+                    'in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+                    for name in order.split()
+                )
+                self.project(files, expected, *(f"{name}.py" for name in roots.split()), oracle=True)
+
+    def test_first_discovered_importer_keeps_help_when_printed_last(self):
+        self.project(
+            {"main.py": "import a, b", "a.py": "import unknown_a", "b.py": "import unknown_b"},
+            'b.py:1:1: error: Cannot find implementation or library stub for module named "unknown_b"  [import-not-found]\n'
+            'a.py:1:1: error: Cannot find implementation or library stub for module named "unknown_a"  [import-not-found]\n'
+            "a.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            oracle=True,
+        )
+
     def test_explicit_roots_and_diamond_checked_once(self):
         files = {
             "main.py": "import a, b",

@@ -1,9 +1,13 @@
 namespace checker
 
+struct Report {
+    diagnostics: Diagnostics, imports: Vec<u64>, layer: u64 = 0
+}
+
 struct Project {
     roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
-    reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
+    reports: Vec<Report>, indices: Map<str, u64>,
     has_errors: bool = false, output: str = ""
 }
 
@@ -38,7 +42,7 @@ fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported }
     dotted(prefix, l.qualified(first)?)
 }
 
-fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { Unsupported } {
+fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs { std.sys.Fs } fails { Unsupported } {
     let parts = name.split(".")
     let parent = ""
     // Only the top-level module chooses a search root. Do not merge packages.
@@ -74,7 +78,7 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
         if id != name && !package_file { return false }
         if id == name || !p.active.contains(id) {
             let package_name = if package_file { id.clone() } else { parent.clone() }
-            p.ensure(id, package_name, path)?
+            loaded.push(p.ensure(id, package_name, path)?)
         }
         parent = id.clone()
     }
@@ -123,7 +127,7 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
     }
 }
 
-fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
+fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator") {
         for root in p.roots { require(locate(root, "collections")?.is_empty())? }
@@ -140,7 +144,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
     }
     if edge.member == "*" {
-        require(!m.stub && p.load(target)?)?
+        require(!m.stub && p.load(target, mut loaded)?)?
         let exports = p.done.get(target) ?? { fail Unsupported {} }
         require(exports.explicit && !exports.names.contains("__getattr__"))?
         m.link(exports)?
@@ -163,8 +167,8 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     if !edge.member.is_empty() && p.active.contains(target) {
         // A package initializer can import a sibling before it finishes.
         target = dotted(target, edge.member)
-        require(p.load(target)?)?
-    } else if !p.load(target)? {
+        require(p.load(target, mut loaded)?)?
+    } else if !p.load(target, mut loaded)? {
         if target == "typing_extensions" && edge.member == "reveal_type" {
             m.bind_name(edge.alias, "@reveal")?
             return
@@ -203,7 +207,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             return
         }
         let child = dotted(target, edge.member)
-        if !p.load(child)? {
+        if !p.load(child, mut loaded)? {
             missing_member(exports, edge.member)?
             d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
             m.bind_name(edge.alias, "*")?
@@ -214,7 +218,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
 }
 
-fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
+fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 needs { std.sys.Fs } fails { Unsupported } {
     let previous = p.done.get(id) ?? {
         try { p.visit(id, package_name, path)? } catch {
             e => {
@@ -222,18 +226,17 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs {
                 fail Unsupported { reason: e.reason.clone(), path: path.clone(), row: e.row, col: e.col }
             }
         }
-        return
+        return p.reports.len() - 1
     }
     if std.path.normalize(previous.path) != std.path.normalize(path) {
         fail Unsupported { reason: "conflicting module paths", path: path.clone() }
     }
+    p.indices.get(id) ?? { fail Unsupported {} }
 }
 
 fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
     if p.active.len() >= 64 { fail Unsupported { reason: "import depth limit" } }
     if !p.active.insert(id.clone()) { fail Unsupported { reason: "cyclic import" } }
-    p.discovered = p.discovered + 1
-    let order = p.discovered
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read source" } }
     let m = new_module()
     m.stub = path.ends_with(".pyi")
@@ -268,34 +271,68 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
     }
-    // mypy checks independent dependencies in reverse discovery order.
+    // Preserve resolution and first-failure order. Record each import group
+    // backwards so reversing the full list restores source order.
+    let children = Vec.new<u64>()
     edges.reverse()
     for edge in edges {
         // A dotted import also binds its top-level package in Python.
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
         let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
         require(binding != "@final" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
-        try { p.resolve(edge, mut m, mut diagnostics)? } catch {
+        let loaded = Vec.new<u64>()
+        try { p.resolve(edge, mut m, mut diagnostics, mut loaded)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
+        loaded.reverse()
+        for child in loaded { children.push(child) }
     }
+    children.reverse()
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
         e => fail e.context("unsupported class or function signature")
-    }
-    // The first discovered importer owns the help note, not the first dependency printed.
-    if c.diagnostics.missing && (p.note_order == 0 || order < p.note_order) {
-        p.note_order = order
-        p.note_index = p.reports.len()
     }
     if c.diagnostics.has_errors { p.has_errors = true }
     if !id.is_empty() {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
         p.done.insert(id.clone(), move exports)
     }
-    p.reports.push(move c.diagnostics)
+    // Completion is postorder: all direct dependencies already have layers.
+    let layer: u64 = 0
+    for child in children {
+        if p.reports[child].layer >= layer { layer = p.reports[child].layer + 1 }
+    }
+    p.indices.insert(id.clone(), p.reports.len())
+    p.reports.push(Report { diagnostics: move c.diagnostics, imports: move children, layer })
     let _ = p.active.remove(id)
+}
+
+// mypy 1.20.2 load_graph discovers roots first, then imports breadth-first.
+// sorted_components emits each ready layer in reverse discovery order.
+// Cycles have already failed during resolution.
+priv fn Project.publish(mut p: Project, mut queue: Vec<u64>) {
+    let seen = Set.new<u64>()
+    let layers = Vec.new<Vec<u64>>()
+    let help = true
+    let cursor: u64 = 0
+    while cursor < queue.len() {
+        let index = queue[cursor]
+        cursor = cursor + 1
+        if !seen.insert(index) { continue }
+        if help && p.reports[index].diagnostics.missing {
+            p.reports[index].diagnostics.show_help = true
+            help = false
+        }
+        let layer = p.reports[index].layer
+        while layers.len() <= layer { layers.push(Vec.new<u64>()) }
+        layers[layer].push(index)
+        for child in p.reports[index].imports { queue.push(child) }
+    }
+    for layer in mut layers {
+        layer.reverse()
+        for index in layer { p.output.push(p.reports[index].diagnostics.render()) }
+    }
 }
 
 struct Entry { root: str, package_name: str, id: str }
@@ -341,12 +378,12 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         }
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let queue = Vec.new<u64>()
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
-        p.ensure(id, entries[i].package_name, paths[i])?
+        queue.push(p.ensure(id, entries[i].package_name, paths[i])?)
     }
-    if p.note_order != 0 { p.reports[p.note_index].show_help = true }
-    for report in p.reports { p.output.push(report.render()) }
+    p.publish(mut queue)
     p
 }

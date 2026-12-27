@@ -13,7 +13,7 @@ fn comparison_method(name: str) -> bool {
 }
 
 struct Param {
-    name: str, typ: str, comment_row: u64 = 0,
+    name: str, typ: str, type_col: u64 = 0, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
 // A declaration keeps its defining module across aliases. A signature
@@ -22,7 +22,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 
 struct Variant { params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
-    variables: Vec<str> = [],
+    variables: Vec<str> = [], result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
@@ -30,7 +30,12 @@ struct Signature {
 struct DictItem { name: str, typ: str, required: bool }
 struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 
+// Arguments on a base edge are expressed in the child's parameters.
+struct ClassSpec { params: Vec<str> = [], arguments: Vec<str> = [] }
+
 struct Module {
+    variance: Map<str, str> = Map.new<str, str>(),
+    classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     uses_tuple: bool = false,
     nullable_exit: bool = false,
@@ -144,7 +149,82 @@ fn Signature.callback_type(sig: Signature) -> str {
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
+
+fn class_head(t: str) -> str {
+    if !t.contains("[") { return t.clone() }
+    t.split("[")[0].clone()
+}
+
+fn applied(head: str, args: Vec<str>) -> str {
+    if args.is_empty() { return head.clone() }
+    "${head}[${std.text.join(args, ", ")}]"
+}
+
+fn Module.parameters(m: Module, head: str) -> Vec<str> {
+    let spec = m.classes.get(head) ?? { return [] }
+    spec.params.clone()
+}
+
+fn Module.class_argument(m: Module, t: str) -> bool {
+    m.bases.contains(t) && !m.typed_dicts.contains(t) && m.parameters(t).is_empty()
+}
+
+// A projection composes the substitutions along a single path. No
+// specialization is stored on the shared declaration.
+fn Module.specialize(m: Module, receiver: str, owner: str, typ: str) -> str {
+    if !type_variable(typ) { return typ.clone() }
+    let instance = m.project_base(receiver, owner)
+    if !instance.contains("[") { return "" }
+    substitute(typ, m.parameters(owner), tuple_fields(instance, owner.len() + 1))
+}
+
+priv fn substitute(typ: str, params: Vec<str>, args: Vec<str>) -> str {
+    if !type_variable(typ) { return typ.clone() }
+    for i in 0..params.len() {
+        if params[i] == typ && i < args.len() { return args[i].clone() }
+    }
+    ""
+}
+
+fn Module.specialize_signature(m: Module, receiver: str, owner: str, mut sig: Signature) -> bool {
+    let params = m.parameters(owner)
+    if params.is_empty() { return true }
+    let instance = m.project_base(receiver, owner)
+    if !instance.contains("[") { return false }
+    let args = tuple_fields(instance, owner.len() + 1)
+    for p in mut sig.params {
+        p.typ = substitute(p.typ, params, args)
+        if p.typ.is_empty() { return false }
+    }
+    sig.result = substitute(sig.result, params, args)
+    !sig.result.is_empty()
+}
+
+priv fn Module.project_base(m: Module, receiver: str, owner: str) -> str {
+    let head = class_head(receiver)
+    let instance = receiver.clone()
+    while head != owner {
+        let base = m.bases.get(head) ?? { return "" }
+        let spec = m.classes.get(head) ?? ClassSpec {}
+        let args = spec.arguments.clone()
+        if !spec.params.is_empty() {
+            if !instance.contains("[") { return "" }
+            let actual = tuple_fields(instance, head.len() + 1)
+            if actual.len() != spec.params.len() { return "" }
+            for arg in mut args {
+                arg = substitute(arg, spec.params, actual)
+                if arg.is_empty() { return "" }
+            }
+        }
+        head = base.clone()
+        instance = applied(head, args)
+    }
+    instance
+}
+
 fn Module.known(m: Module, t: str) -> bool {
+    if !m.parameters(t).is_empty() { return false }
+    if t.contains("[") && !m.parameters(class_head(t)).is_empty() { return true }
     if t.starts_with("Callable[") {
         let sig = callback(t)
         for p in sig.params { if !m.known(p.typ) { return false } }
@@ -265,7 +345,23 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
     }
     if actual == expected { return true }
+    let owner = class_head(expected)
+    let params = m.parameters(owner)
+    if !params.is_empty() {
+        let instance = m.project_base(actual, owner)
+        if !instance.contains("[") || !expected.contains("[") { return false }
+        let got = tuple_fields(instance, owner.len() + 1)
+        let want = tuple_fields(expected, owner.len() + 1)
+        if got.len() != params.len() || want.len() != params.len() { return false }
+        for i in 0..params.len() {
+            let direction = m.variance.get(params[i]) ?? ""
+            if direction != "contravariant" && !m.subtype(got[i], want[i]) { return false }
+            if direction != "covariant" && !m.subtype(want[i], got[i]) { return false }
+        }
+        return true
+    }
     let t = actual.clone()
+    if !m.parameters(class_head(actual)).is_empty() { t = class_head(actual) }
     if actual.starts_with("Literal[") {
         if actual == "Literal[True]" || actual == "Literal[False]" { t = "bool" }
         else if actual.byte(8) == 39 || actual.byte(8) == 34 { t = "str" }
@@ -296,6 +392,20 @@ fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
+    if name.starts_with("!") {
+        let root = class_head(name)
+        let spelling = root[1..root.len()].clone()
+        if m.private_members.contains(spelling) { return "" }
+        let head = m.resolve_name(spelling)
+        let args = tuple_fields(name, root.len() + 1)
+        if args.len() != m.parameters(head).len() { return "" }
+        for arg in mut args {
+            if m.private_members.contains(arg) { return "" }
+            arg = m.resolve_name(arg)
+            if !m.class_argument(arg) { return "" }
+        }
+        return applied(head, args)
+    }
     if name.starts_with("Callable[") {
         let sig = callback(name)
         for p in mut sig.params {
@@ -314,6 +424,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if item == "Any" && m.dynamic { return name.clone() }
         if m.private_members.contains(item) { return "" }
         let resolved = m.aliases.get(item) ?? item.clone()
+        if !m.parameters(resolved).is_empty() { return "" }
         if resolved != "None" && !m.bases.contains(resolved) { return "" }
         return "tuple[$resolved, ...]"
     }
@@ -328,7 +439,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
             let arm = m.resolve_name(part)
-            if type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+            if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
                 (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
                 m.private_members.contains(part) || arms.contains(arm) { return "" }
             arms.push(arm.clone())

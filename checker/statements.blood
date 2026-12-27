@@ -111,18 +111,22 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
 
 priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
-    let owner = receiver.clone()
+    let owner = class_head(receiver)
     while !c.module.attributes.contains("$owner@$member") {
         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+    let generic = type_variable(expected)
+    if generic {
+        expected = c.module.specialize(receiver, owner, expected)
+        require(!expected.is_empty())?
+    }
     if c.module.class_vars.contains("$owner@$member") {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
-    } else {
-        require(c.module.properties.contains("$owner@$member"))?
+    } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    }
+    } else { require(generic)? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
@@ -138,6 +142,8 @@ priv fn scoped_type(m: Module, module_name: str, scope: str, name: str) -> str f
     let key = m.resolve_name(name)
     if !type_variable(key) { return key }
     require(!m.private_members.contains(name))?
+    let owner = scope.split("@")[0].clone()
+    if m.parameters(owner).contains(key) { return key }
     return "%$module_name.$scope:$name"
 }
 
@@ -230,7 +236,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         if declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if type_variable(declared) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            require(binding.current.is_empty() && sig.variables.contains(declared))?
+            let owner = c.scope.split("@")[0].clone()
+            require(binding.current.is_empty() && (sig.variables.contains(declared) || c.module.parameters(owner).contains(declared)))?
         } else if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -600,6 +607,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         let parts = key.split("@")
         if parts[1].starts_with("__") && !comparison_method(parts[1]) { continue }
         let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if m.classes.contains(parts[0]) { require(!type_variable(m.resolve_name(parts[1])))? }
         if comparison_method(parts[1]) {
             if parts[1] == "__hash__" {
                 require(sig.params.len() == 1 && sig.result == "int")?
@@ -631,12 +639,15 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                 while !base.is_empty() {
                     require(!m.attributes.contains("$base@$name"))?
                     if m.functions.lookup("$base@$name") is .Some(parent) {
-                        compatible_override(m, sig, parent)?
+                        let inherited = parent.clone()
+                        let receiver = applied(owner, m.parameters(owner))
+                        require(m.specialize_signature(receiver, base, mut inherited))?
+                        compatible_override(m, sig, inherited)?
                         break
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                require(!base.is_empty() || !sig.variants.is_empty() || sig.class_method || abstract_owners.contains(owner) || comparison_method(name))?
+                require(!base.is_empty() || !sig.variants.is_empty() || sig.class_method || abstract_owners.contains(owner) || m.classes.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }
@@ -957,9 +968,56 @@ priv fn clear_imports(mut c: Context, mut active: Vec<str>) {
     active = []
 }
 
+// Resolve in declaration order, after imports but before any signatures.
+// A parameterized base binds free variables by first occurrence unless
+// an explicit Generic list supplies the order.
+priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, mut d: Diagnostics) fails { Unsupported } {
+    for stmt in body {
+        let l = stmt.line
+        if l.tokens[0].value != "class" || !stmt.conflicting_bases.is_empty() { continue }
+        let owner = l.tokens[1].value.clone()
+        let base = m.bases.get(owner) ?? { fail Unsupported {} }
+        let parent = m.parameters(base)
+        let spec = m.classes.get(owner) ?? ClassSpec {}
+        require(parent.len() == spec.arguments.len())?
+        if !m.classes.contains(owner) { continue }
+        require(!parent.is_empty() || base == "object")?
+        require(!" tuple list dict Mapping Callable Literal Generator IO ".contains(" $owner "))?
+        let explicit = !spec.params.is_empty()
+        let params = Vec.new<str>()
+        for name in spec.params {
+            let key = m.resolve_name(name)
+            require(type_variable(key) && !m.private_members.contains(name) && !params.contains(key))?
+            params.push(key.clone())
+        }
+        for i in 0..spec.arguments.len() {
+            let name = spec.arguments[i].clone()
+            let arg = m.resolve_name(name)
+            require(!m.private_members.contains(name))?
+            if type_variable(arg) {
+                if !params.contains(arg) {
+                    require(!explicit)?
+                    params.push(arg.clone())
+                }
+                let direction = m.variance.get(arg) ?? ""
+                if !direction.is_empty() && direction != (m.variance.get(parent[i]) ?? "") {
+                    require(!d.ignored(l.row, "type-var"))?
+                    let label = d.display(arg)
+                    d.error(l.row, l.tokens[0].col, "Variance of TypeVar \"$label\" incompatible with variance in parent type", "type-var")
+                }
+            } else { require(m.class_argument(arg))? }
+            spec.arguments[i] = arg.clone()
+        }
+        for key in params { let _ = bound.insert(key.clone()) }
+        spec.params = params
+        m.classes.insert(owner.clone(), move spec)
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
+        require(!m.private_members.contains(base))?
         let key = m.aliases.get(base) ?? { fail Unsupported {} }
         require(m.bases.contains(key) && !m.typed_dicts.contains(key))?
         m.bases.insert(name.clone(), key.clone())
@@ -973,10 +1031,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
     let bound_variables = Set.new<str>()
+    bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        let class_owner = scope.split("@")[0].clone()
+        let class_params = m.parameters(class_owner)
+        if !class_params.is_empty() {
+            require(!sig.class_method && !sig.allocator && sig.variants.is_empty() && !sig.params.is_empty())?
+            sig.params[0].typ = applied(class_owner, class_params)
+        }
         // Check overrides against the declaring class, but bind Self at call time.
         let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
         require(!sig.allocator || self_result)?
@@ -999,6 +1064,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let _ = unchecked.insert(scope.clone())
             }
         }
+        let result_key = m.resolve_name(sig.result)
         sig.result = scoped_type(m, diagnostics.module_name, scope, sig.result)?
         if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
@@ -1022,7 +1088,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
             let p = sig.params[i].clone()
             if type_variable(p.typ) {
-                require(!scope.contains("@") && !m.bases.contains(scope) && !p.has_default)?
+                require(!p.has_default)?
+                let direction = m.variance.get(m.resolve_name(annotation)) ?? ""
+                if direction == "covariant" && !m.bases.contains(scope) {
+                    require(!diagnostics.ignored(sig.row, "misc"))?
+                    diagnostics.error(sig.row, p.type_col, "Cannot use a covariant type variable as a parameter", "misc")
+                }
+                if !class_params.contains(p.typ) {
+                    require(!scope.contains("@") && !m.bases.contains(scope))?
+                }
                 if !sig.variables.contains(p.typ) {
                     let key = m.resolve_name(annotation)
                     require(declarations_seen.insert(key.clone()))?
@@ -1039,7 +1113,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!typing_binding(m, p.name))?
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
         }
-        if type_variable(sig.result) { require(sig.variables.contains(sig.result))? }
+        if type_variable(sig.result) {
+            require(class_params.contains(sig.result) || sig.variables.contains(sig.result))?
+            if (m.variance.get(result_key) ?? "") == "contravariant" {
+                require(!diagnostics.ignored(sig.row, "misc"))?
+                diagnostics.error(sig.row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
+            }
+        }
         if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"))? }
         m.functions.insert(scope.clone(), move sig)
     }
@@ -1112,10 +1192,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }
         let parts = key.split("@")
+        if c.module.classes.contains(parts[0]) { require(!type_variable(c.module.resolve_name(parts[1])))? }
         let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
         require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
         typ = c.module.resolve_name(typ)
-        require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))?
+        if type_variable(typ) {
+            require(c.module.parameters(parts[0]).contains(typ) && !c.module.class_vars.contains(key))?
+            let direction = c.module.variance.get(typ) ?? ""
+            require(direction.is_empty() || (direction == "covariant" && c.module.properties.contains(key)))?
+        } else { require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))? }
         validate_container(c, typ, parts[0])?
         let base = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
         while base != "object" {
@@ -1510,6 +1595,10 @@ fn is_call(l: Line) -> bool {
     let i = l.pos + 1
     loop {
         if i >= l.tokens.len() { return false }
+        if l.tokens[i].value == "[" {
+            while i < l.tokens.len() && l.tokens[i].value != "]" { i = i + 1 }
+            return i + 1 < l.tokens.len() && l.tokens[i + 1].value == "("
+        }
         if l.tokens[i].value != "." { return l.tokens[i].value == "(" }
         i = i + 2
     }

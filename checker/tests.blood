@@ -11,6 +11,25 @@ test "a repeated tuple accepts exactly the compatible fixed fields, not vice ver
     assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
 }
 
+test "variance follows the declaring base after swapping parameters" {
+    let m = new_module()
+    m.bases.insert("Pair", "object")
+    m.bases.insert("Swap", "Pair")
+    m.classes.insert("Pair", ClassSpec { params: ["%K", "%V"] })
+    m.classes.insert("Swap", ClassSpec { params: ["%X", "%Y"], arguments: ["%Y", "%X"] })
+    m.variance.insert("%K", "covariant")
+    m.variance.insert("%V", "contravariant")
+    let types = ["bool", "int", "object"]
+    for i in 0..types.len() {
+        for j in 0..types.len() {
+            let got = applied("Swap", [types[i].clone(), types[j].clone()])
+            assert m.specialize(got, "Pair", "%K") == types[j]
+            assert m.specialize(got, "Pair", "%V") == types[i]
+            assert m.subtype(got, "Pair[int, int]") == (j <= 1 && i >= 1)
+        }
+    }
+}
+
 test "generic solutions belong to calls, not declarations" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
     let values = ["True", "1", "2.5", "'s'"]

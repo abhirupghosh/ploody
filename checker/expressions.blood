@@ -76,6 +76,15 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         return "${record[0..record.len() - 1]}, fallback=$base]"
     }
     if type_variable(t) { return c.diagnostics.display(t) }
+    let head = class_head(t)
+    if t.contains("[") && !c.module.parameters(head).is_empty() {
+        let args = tuple_fields(t, head.len() + 1)
+        for arg in mut args {
+            arg = c.revealed(Value { typ: arg.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        }
+        let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
+        return applied(root, args)
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "IO[str]" || t == "IO[bytes]" {
         if c.diagnostics.cli { return "typing.$t" }
@@ -389,7 +398,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         require(!named)?
         return "*"
     }
-    let names = target.split(":")
+    let names = class_head(target).split(":")
     let name = names[names.len() - 1].clone()
     let bound_method = target.contains("@") && !target.starts_with("@")
     let op = ""
@@ -398,7 +407,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         op = ordering_operator(parts[1])
         name = "${parts[1]}\" of \"${parts[0]}"
     }
-    let constructor = c.module.bases.contains(target)
+    let constructor = c.module.bases.contains(class_head(target))
     if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
         !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
         if target == "print" && !constructor { return "None" }
@@ -416,9 +425,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
     }
     let key = target.clone()
+    let infer_class = constructor && !c.module.parameters(target).is_empty()
     if constructor {
+        key = class_head(target)
         if c.module.tuple_bases.contains(target) { require(args.is_empty())? }
-        if c.module.obligations.lookup(target) is .Some(missing) {
+        if c.module.obligations.lookup(key) is .Some(missing) {
             let attrs = abstract_attributes(missing)
             c.diagnostics.range_error(row, col, end_row, "Cannot instantiate abstract class \"$name\" with abstract $attrs", "abstract")
         }
@@ -428,7 +439,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
     }
     let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
-    require(!bound_method || !named || sig.class_method || !sig.variants.is_empty())?
+    let owner = key.split("@")[0].clone()
+    let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
+    if specialized {
+        let instance = if infer_class { applied(target, c.module.parameters(target)) }
+            else if constructor { target.clone() } else { receiver.clone() }
+        require(c.module.specialize_signature(instance, owner, mut sig))?
+    }
+    require(!bound_method || !named || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         return overloaded_call(mut c, sig.variants, name, args, offset, row, col, end_row)?
@@ -465,7 +483,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             continue
         }
         let expected = sig.params[index].typ.clone()
-        if type_variable(expected) {
+        if (!specialized || infer_class) && type_variable(expected) {
             let prior = solutions.get(expected) ?? ""
             solutions.insert(expected.clone(), infer_bound(c.module, prior, args[i].value.typ)?)
             continue
@@ -515,8 +533,17 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\" for \"$name\"", target, i == 0)
     }
+    if infer_class {
+        let types = Vec.new<str>()
+        for variable in c.module.parameters(target) {
+            let inferred = solutions.get(variable) ?? { fail Unsupported {} }
+            require(c.module.class_argument(inferred))?
+            types.push(inferred.clone())
+        }
+        return applied(target, types)
+    }
     if sig.returns_self { return receiver.clone() }
-    if type_variable(sig.result) {
+    if !specialized && type_variable(sig.result) {
         return solutions.get(sig.result) ?? { fail Unsupported {} }
     }
     if constructor { target.clone() } else { sig.result.clone() }
@@ -857,6 +884,14 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
     }
     let expected = ""
+    if c.module.classes.len() != 0 && identifier(atom) {
+        let probe = l.clone()
+        let root = probe.name()?
+        let callee = probe.qualified(root)?
+        if probe.peek() == "(" && !c.module.parameters(c.module.resolve_name(callee)).is_empty() {
+            expected = parameter_type(c.module, target, position, keyword)?
+        }
+    }
     if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) ||
         (c.module.functions.contains(c.module.resolve_name(atom)) && l.pos + 1 < l.tokens.len() &&
         (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")")) {
@@ -1033,6 +1068,15 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        // A direct constructor can receive its parameters from the annotation.
+        if expected.contains("[") && !c.module.parameters(class_head(expected)).is_empty() && identifier(l.peek()) {
+            let probe = l.clone()
+            let root = probe.name()?
+            let name = probe.qualified(root)?
+            if probe.peek() == "(" && c.module.resolve_name(name) == class_head(expected) {
+                return atom_value(mut l, mut c, depth, diagnose, expected)?
+            }
+        }
         if expected.starts_with("Callable[") && identifier(l.peek()) {
             let atom = l.peek()
             let target = c.module.resolve_name(atom)
@@ -1088,7 +1132,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
-        require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
+        require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.bases.contains(atom) && !c.module.functions.contains(atom))?
         require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
         c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
         return "<error>"
@@ -1118,13 +1162,15 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
 }
 
 priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
-    let owner = receiver.clone()
+    let owner = class_head(receiver)
     loop {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
             require(!via_class || c.module.class_vars.contains("$owner@$member"))?
-            return typ
+            let result = c.module.specialize(receiver, owner, typ)
+            require(!result.is_empty())?
+            return result
         }
         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
@@ -1593,7 +1639,7 @@ priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dyn
 }
 
 priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
-    let owner = receiver.clone()
+    let owner = class_head(receiver)
     while !owner.is_empty() {
         if m.functions.contains("$owner@$member") { return "$owner@$member" }
         owner = m.bases.get(owner) ?? { fail Unsupported {} }
@@ -1623,7 +1669,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     value
 }
 
-priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str = "") -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
         let text = string_value(mut l, mut c)?
@@ -1674,7 +1720,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(receiver) && (!parts[1].starts_with("__") || comparison_method(parts[1])) {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1])) {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }
@@ -1708,6 +1754,18 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+        }
+        if !context.is_empty() {
+            require(class_head(context) == target && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+            target = context.clone()
+        } else if !c.module.parameters(target).is_empty() && l.peek() == "[" {
+            let args = l.class_arguments()?
+            for arg in args {
+                let root = arg.split(".")[0].clone()
+                require(!c.assignments.contains("${c.scope}:$root") && !c.vars.contains("${c.scope}:$root"))?
+            }
+            target = c.module.resolve_name(applied("!$name", args))
+            require(!target.is_empty() && l.peek() == "(")?
         }
         if name != atom && target == name && l.peek() == "(" {
             let parts = name.split(".")

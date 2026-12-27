@@ -637,16 +637,32 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. Bounds, constraints, generic classes,
+distinct variables infer independently. Bounds, constraints,
 nested annotations such as `list[T]`, and joins requiring structural protocols
 are outside this subset. Replacement typing interfaces remain unsupported.
+
+For generic classes, `class Box(Generic[T])` binds up to eight distinct
+module-level TypeVars. Arguments are concrete nominal types, including
+primitives. Use `Box[int](1)`, or let a direct constructor infer from its
+parameters or a matching annotation. A single parameterized base can fix,
+forward or reorder arguments; `class Flip(Pair[Y, X], Generic[X, Y])`
+specifies the order explicitly. The checker substitutes bare class parameters
+in constructors, fields and ordinary instance methods, including inherited
+members and override checks, across Python and stub dependencies.
+
+Parameters are invariant by default. `covariant=True` permits widening and
+`contravariant=True` permits narrowing. The checker diagnoses conflicting
+base variance, covariant inputs (except constructors) and contravariant
+returns. Mutable fields containing a variant parameter, unbound or duplicate
+parameters, nested applications, raw generic annotations and unresolved
+constructor arguments are unsupported rather than erased to `Any`.
+Incompatible overrides also stop the check rather than guessing diagnostics.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,
 one statement per logical line, simple literals, and no unusual binding or shadowing.
 It does not model general flow-sensitive narrowing, all redefinitions, the full
-typing runtime or typeshed. There is no support for generic classes,
-most methods, plugins, caches or arbitrary Python.
+typing runtime or typeshed. There is no support for most methods, plugins, caches or arbitrary Python.
 
 ### Import roots
 
@@ -725,7 +741,7 @@ In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
-The checker also recognizes imports of `Generic`, `NamedTuple`,
+The checker also recognizes imports of `NamedTuple`,
 `NoReturn` and `SupportsIndex`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
@@ -740,9 +756,10 @@ Stub getters can also expose function and descriptor metadata such as
 hooks, inherited `object` fields and unknown double-underscore names are
 unsupported. The isolated `MethodType.__self__` test copies one getter,
 not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
-now rejects the covariant `_KT_co` declaration (68:28) before reaching
-`FunctionType`. Earlier builds reached `__code__` (76:13) without validating
-the TypeVar declarations. The nullable getter is tested separately.
+now parses the covariant `_KT_co` and `_VT_co` declarations (previously
+blocked at 68:28), then stops at `FunctionType.__code__` (76:13).
+This is still an unsupported dependency, not a successful check of
+`types`. The nullable getter is tested separately.
 
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the

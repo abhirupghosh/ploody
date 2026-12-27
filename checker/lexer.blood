@@ -532,6 +532,19 @@ priv fn union_arm(mut arms: Vec<str>, typ: str) fails { Unsupported } {
     }
 }
 
+fn Line.class_arguments(mut l: Line) -> Vec<str> fails { Unsupported } {
+    require(l.accept("["))?
+    let args = Vec.new<str>()
+    loop {
+        require(args.len() < 8)?
+        let first = l.name()?
+        args.push(l.qualified(first)?)
+        if l.accept("]") { break }
+        require(l.accept(","))?
+    }
+    args
+}
+
 fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 32)?
     let arms = Vec.new<str>()
@@ -591,7 +604,8 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
         require(arms.len() >= 2)?
         return std.text.join(arms, " | ")
     }
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" {
+    let indexed = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "["
+    if !indexed || !" tuple Generator IO dict list Mapping ".contains(" $kind ") {
         if kind == "dict" || kind == "list" || kind == "tuple" {
             let spelling = l.name()?
             if kind == "dict" { return "dict[Any, Any]" }
@@ -600,7 +614,13 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
             if spelling != kind { return if kind == "list" { "@typing.List" } else { "@typing.Tuple" } }
             return kind
         }
-        return l.type_name()?
+        let literal = quoted(l.peek())
+        let name = l.type_name()?
+        if l.peek() != "[" { return name }
+        // Mark an unresolved nominal application until aliases are linked.
+        require(!literal)?
+        let args = l.class_arguments()?
+        return "!${name}[${std.text.join(args, ", ")}]"
     }
     let _ = l.name()?
     if kind == "tuple" { return l.tuple_type()? }

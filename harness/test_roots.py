@@ -435,6 +435,128 @@ main.py:7:17: note: Revealed type is "collections.Counter[str]"
         self.write("interfaces/typing.pyi", "class Any: ...")
         self.check(prefix, unsupported=True)
 
+    def test_frozen_set_callers(self):
+        self.write("interfaces/kind.pyi", """from typing import FrozenSet as FrozenSet, Set as Set
+""")
+        self.write("interfaces/api.pyi", """from kind import FrozenSet as Keys
+from typing import AbstractSet
+def flags() -> Keys[bool]: ...
+def numbers() -> frozenset[int]: ...
+def read(x: Keys[int]) -> None: ...
+def view(x: AbstractSet[int]) -> None: ...
+def write(x: set[int]) -> None: ...
+def narrow(x: Keys[bool]) -> None: ...
+""")
+        self.check("""from api import read, view, flags, numbers
+from typing import FrozenSet as Frozen, AbstractSet
+from kind import Set as Mutable
+import kind
+import typing as t
+def widen(x: Frozen[bool], y: Mutable[bool]) -> frozenset[float]:
+    read(x)
+    view(x)
+    view(y)
+    return x
+def freeze(x: set[int]) -> kind.FrozenSet[int]:
+    return t.FrozenSet(x)
+def size(x: frozenset[int]) -> int:
+    return len(x)
+a: Frozen[int] = flags()
+b: AbstractSet[float] = numbers()
+read(frozenset([True]))
+read(kind.FrozenSet([1]))
+""")
+        self.check("""from api import flags, numbers, read, view, write, narrow
+from kind import FrozenSet as Keys
+import typing as t
+def check(x: Keys[str], y: set[bool], z: t.AbstractSet[int]) -> frozenset[bool]:
+    reveal_type(flags())
+    reveal_type(numbers())
+    for flag in flags():
+        reveal_type(flag)
+    narrow(numbers())
+    read(x)
+    read(y)
+    read(z)
+    write(numbers())
+    write(y)
+    bad: t.FrozenSet[str] = flags()
+    return numbers()
+reveal_type(frozenset([1,2]))
+reveal_type(Keys(["word"]))
+""", """main.py:5:17: note: Revealed type is "frozenset[bool]"
+main.py:6:17: note: Revealed type is "frozenset[int]"
+main.py:8:21: note: Revealed type is "bool"
+main.py:9:12: error: Argument 1 to "narrow" has incompatible type "frozenset[int]"; expected "frozenset[bool]"  [arg-type]
+main.py:10:10: error: Argument 1 to "read" has incompatible type "frozenset[str]"; expected "frozenset[int]"  [arg-type]
+main.py:11:10: error: Argument 1 to "read" has incompatible type "set[bool]"; expected "frozenset[int]"  [arg-type]
+main.py:12:10: error: Argument 1 to "read" has incompatible type "AbstractSet[int]"; expected "frozenset[int]"  [arg-type]
+main.py:13:11: error: Argument 1 to "write" has incompatible type "frozenset[int]"; expected "set[int]"  [arg-type]
+main.py:14:11: error: Argument 1 to "write" has incompatible type "set[bool]"; expected "set[int]"  [arg-type]
+main.py:15:29: error: Incompatible types in assignment (expression has type "frozenset[bool]", variable has type "frozenset[str]")  [assignment]
+main.py:16:12: error: Incompatible return value type (got "frozenset[int]", expected "frozenset[bool]")  [return-value]
+main.py:17:13: note: Revealed type is "frozenset[int]"
+main.py:18:13: note: Revealed type is "frozenset[str]"
+""")
+        self.check("""from api import read, view
+from typing import FrozenSet
+def check(xs: list[str], ys: set[bool]) -> FrozenSet[int]:
+    read(frozenset(xs))
+    view(frozenset(["foo"]))
+    read(frozenset(["foo"]))
+    a: FrozenSet[int] = frozenset(["foo"])
+    b: frozenset[int] = frozenset()
+    read(frozenset())
+    return FrozenSet(["bar"])
+""", """main.py:4:20: error: Argument 1 to "frozenset" has incompatible type "list[str]"; expected "Iterable[int]"  [arg-type]
+main.py:5:21: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+main.py:6:21: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+main.py:7:36: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+main.py:10:23: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+""")
+        self.check("""from typing import FrozenSet, Set
+def change(a: FrozenSet[int], b: Set[int]) -> None:
+    b.add(True)
+    b.add("s")
+    a.add(1)
+""", """main.py:4:11: error: Argument 1 to "add" of "set" has incompatible type "str"; expected "int"  [arg-type]
+main.py:5:5: error: "frozenset[int]" has no attribute "add"  [attr-defined]
+""")
+        self.check("from api import Keys\n",
+                   'main.py:1:1: error: Module "api" does not explicitly export attribute "Keys"  [attr-defined]\n')
+
+    def test_frozen_set_boundaries(self):
+        prefix = "from typing import FrozenSet as F\nreveal_type(1)\n"
+        for body, code in (
+            ("x: F[int, str]", "type-arg"),
+            ("x: F[Missing]", "name-defined"),
+            ("class F: pass", "no-redef"),
+            ("def f(F: int) -> None:\n    x: F[int]", "valid-type"),
+            ("def f(frozenset: int) -> None:\n    x: frozenset[int]", "valid-type"),
+            ("def f(int: str) -> None:\n    x: F[int]", "valid-type"),
+            ("class C:\n    F: int\n    x: F[int]", "valid-type"),
+            ("F(1)", "call-overload"),
+            ("def f(x: F[int]) -> None: x.remove(1)", "attr-defined"),
+        ):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", unsupported=True, oracle_code=code)
+        for body in ("x: F", "x: F[list[int]]", "x: F[int] = F({1})",
+                     "def f(x: F[int]) -> None: x | x", "F[int]()"):
+            with self.subTest(body=body):
+                self.check(prefix + body + "\n", 'main.py:2:13: note: Revealed type is "Literal[1]?"\n',
+                           unsupported=True, oracle_clean=True)
+        self.write("interfaces/kind.pyi", "from typing import FrozenSet as FrozenSet\n")
+        self.check("from kind import FrozenSet as F\nclass F: pass\n", unsupported=True)
+        self.check("import typing as t\nt = 1\nx: t.FrozenSet[int]\n", unsupported=True)
+        for path in ("src/typing.py", "interfaces/typing.pyi", "site/builtins.pyi"):
+            with self.subTest(path=path):
+                self.write(path, "class FrozenSet: ...\nclass frozenset: ...\n")
+                self.check("from kind import FrozenSet as F\nx: F[int]\n", unsupported=True)
+                if "builtins" in path:
+                    self.check("x: frozenset[int]\n", unsupported=True)
+                    self.check("reveal_type(frozenset([1]))\n", unsupported=True)
+                (self.cwd / path).unlink()
+
     def test_forward_ref_values(self):
         self.write("interfaces/names.pyi", "from typing import ForwardRef as ForwardRef\n")
         self.write("interfaces/facade.pyi", "from names import ForwardRef as ForwardRef\n")
@@ -4837,7 +4959,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:48:15: unsupported typing import\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:54:10: unsupported typing import\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

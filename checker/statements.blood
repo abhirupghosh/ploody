@@ -148,6 +148,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
     }
     let element = scalar_iterable_item(typ)
     if !element.is_empty() {
+        if head == "set" || head == "frozenset" { annotation_binding(c, head, owner, row)? }
         annotation_binding(c, element, owner, row)?
         return
     }

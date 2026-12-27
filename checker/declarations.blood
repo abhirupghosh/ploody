@@ -583,6 +583,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let variant_body = false
     let lines = logical_lines(src, mut d)?
     for l in move lines {
+        if !m.uses_sets {
+            for i in 1..l.tokens.len() {
+                let head = l.tokens[i - 1].value
+                if (head == "set" || head == "frozenset") && (l.tokens[i].value == "[" || l.tokens[i].value == "(") {
+                    m.uses_sets = true
+                }
+            }
+        }
         if !m.uses_list {
             for i in 1..l.tokens.len() {
                 if l.tokens[i].value != "[" { continue }

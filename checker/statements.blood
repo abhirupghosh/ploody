@@ -1,7 +1,9 @@
 namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
-    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
+    let binding = m.aliases.get(name) ?? ""
+    binding == "@typing" || binding.starts_with("@typing.") ||
+        (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
 priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupported } {
@@ -163,7 +165,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             final_name = name.clone()
             require(!conditional && !parens && name != "_" && !c.module.stub && l.accept("["))?
         }
-        declared = l.annotation_type()?
+        declared = l.annotation_type(c.module.aliases)?
         if !final_name.is_empty() { require(l.accept("]") && l.peek() == "=")? }
         if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
         if declared == "IO[str]" { require_builtin(c, "str")? }

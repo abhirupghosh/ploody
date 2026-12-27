@@ -310,8 +310,7 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
 // These builtins share BaseException's variadic positional constructor.
 priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     let name = l.peek()
-    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
-    if exceptions.contains(" $name ") {
+    if builtin_exception(name) {
         require_builtin(c, name)?
         require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
         let _ = l.take()?

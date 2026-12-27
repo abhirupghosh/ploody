@@ -1313,7 +1313,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 
 struct RootUnit {
     fixed: Map<str, str> = Map.new<str, str>(), shadows: Set<str> = Set.new<str>(),
-    platform_dependent: bool = false, cyclic_forward: bool = false,
+    after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
     decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
     source: str = "", selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
@@ -1337,7 +1337,11 @@ priv fn RootUnit.select_declarations(unit: RootUnit, move lines: Vec<Line>, targ
             require(!decorator && !d.ignores.contains(l.row))?
             body = false
             let head = l.take()?
-            if head != "else" { let _ = target_condition(mut l, target)? }
+            if head != "else" {
+                try { let _ = target_condition(mut l, target)? } catch {
+                    e => fail e.context("unsupported target guard at row ${l.row}")
+                }
+            }
             require(l.accept(":") && l.peek().is_empty())?
             continue
         }
@@ -1757,6 +1761,9 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
         equality.insert("__eq__", "object ) -> bool : ...")
         b.methods(b.expect("object", "class object :")?, mut equality)?
         let _ = b.expect("int", "class int :")?
+        let typing = foundation(units.get("typing") ?? { fail Unsupported {} })?
+        let _ = typing.expect("Generic", "Generic = 0")?
+        let _ = typing.expect("TypeVar", "TypeVar = 0")?
         if unit.shadows.contains("property") {
             let init = Map.new<str, str>()
             init.insert("__init__", "fget : Callable [ ... , Any ] ) -> None : ...")
@@ -1802,6 +1809,11 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
     let item = sequence.tokens[5].value
     require(matches_line(sequence, "class Sequence ( Reversible [ $item ] , Collection [ $item ] ) :"))?
     typing.variable(item, "TypeVar", " , covariant = True")?
+    let _ = typing.expect("Protocol", "Protocol : _SpecialForm")?
+    typing.identity("runtime_checkable", "TypeVar", " , bound = type [ object ]")?
+    for name in ["Iterable", "Container"] {
+        let _ = typing.expect(name, "class $name ( Protocol [ $item ] ) :", "runtime_checkable")?
+    }
     let _ = typing.expect("Reversible", "class Reversible ( Iterable [ $item ] , Protocol [ $item ] ) :", "runtime_checkable")?
     let _ = typing.expect("Collection", "class Collection ( Iterable [ $item ] , Container [ $item ] , Protocol [ $item ] ) :", "runtime_checkable")?
     let _ = b.expect("object", "class object :", "disjoint_base")?
@@ -1816,6 +1828,100 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
     let init = Map.new<str, str>()
     init.insert("__init__", "fget : Callable [ [ Any ] , Any ] | None = None , fset : Callable [ [ Any , Any ] , None ] | None = None , fdel : Callable [ [ Any ] , None ] | None = None , doc : str | None = None , ) -> None : ...")
     b.methods(b.expect("property", "class property :", "disjoint_base")?, mut init)?
+}
+
+// A mixin preceding tuple in the MRO must contribute no comparisons.
+// Inspect the whole body (including inactive suites), not just selected
+// methods. Only metadata and construction can depend on version selection.
+priv fn mixin_shape(peer: RootUnit) -> str fails { Unsupported } {
+    require(peer.shadows.is_empty())?
+    for name in ["Generic", "TypeVar", "Any", "Final", "Iterable"] {
+        require((peer.fixed.get(name) ?? "") == "typing:$name")?
+    }
+    let f = foundation(peer)?
+    let i = f.declaration("structseq")?
+    let head = f.lines[i]
+    require(head.tokens.len() > 5 && i + 4 < f.lines.len())?
+    let slot = head.tokens[5].value
+    require(identifier(slot) && matches_line(head, "class structseq ( Generic [ $slot ] ) :"))?
+    f.variable(slot, "TypeVar", " , covariant = True")?
+    let indent = f.lines[i + 1].indent
+    require(indent > 0)?
+    let fields: Vec<str> = ["n_fields", "n_unnamed_fields", "n_sequence_fields"]
+    for j in 0..fields.len() {
+        let field = f.lines[i + j + 1]
+        require(field.indent == indent && matches_line(field, "${fields[j]} : Final [ int ]"))?
+    }
+    let ctor = f.lines[i + 4]
+    require(ctor.indent == indent && ctor.tokens.len() >= 3)?
+    let result = ctor.tokens[ctor.tokens.len() - 3].value.clone()
+    require(matches_line(ctor, "def __new__ ( cls , sequence : Iterable [ $slot ] , dict : dict [ str , Any ] = ... ) -> $result : ..."))?
+    let end = i + 5
+    if end < f.lines.len() && f.lines[end].indent != 0 {
+        require(f.lines[end].indent == indent && matches_line(f.lines[end], "if sys . version_info >= ( 3 , 13 ) :"))?
+        require(end + 1 < f.lines.len() && f.lines[end + 1].indent > indent)?
+        require(matches_line(f.lines[end + 1], "def __replace__ ( self , ** kwargs : Any ) -> $result : ..."))?
+        end = end + 2
+    }
+    require(end == f.lines.len() || f.lines[end].indent == 0)?
+    for j in (i + 1)..end { require(!f.ignored.contains(f.lines[j].row))? }
+    result
+}
+
+priv fn RootUnit.product(unit: RootUnit, name: str) -> bool {
+    for row in unit.products.keys_view() {
+        if (unit.products.get(row) ?? "") == name { return true }
+    }
+    false
+}
+
+priv fn Foundation.special_base(typing: Foundation) fails { Unsupported } {
+    typing.identity("final", "TypeVar", "")?
+    let _ = typing.expect("_Final", "class _Final :")?
+    let _ = typing.expect("_SpecialForm", "class _SpecialForm ( _Final ) :", "final")?
+}
+
+priv fn version_mixin(system: RootUnit, units: Map<str, RootUnit>) -> str fails { Unsupported } {
+    let provider = units.get("typing") ?? { fail Unsupported {} }
+    let peer = units.get("_typeshed") ?? { fail Unsupported {} }
+    let builtins = units.get("builtins") ?? { fail Unsupported {} }
+    require(builtins.shadows.contains("property") && system.shadows.is_empty() && provider.shadows.is_empty())?
+    require((system.fixed.get("structseq") ?? "") == "_typeshed:structseq")?
+    for name in ["Any", "Literal", "Final", "final", "type_check_only"] {
+        require((system.fixed.get(name) ?? "") == "typing:$name")?
+    }
+    let typing = foundation(provider)?
+    typing.special_base()?
+    typing.identity("type_check_only", "TypeVar", " , bound = Callable [ ... , Any ] | type")?
+    for name in ["Literal", "Final", "Callable"] {
+        let _ = typing.expect(name, "$name : _SpecialForm")?
+    }
+    if matches_line(typing.lines[typing.declaration("Generic")?], "Generic = 0") {
+        let _ = typing.expect("Any", "Any = object ( )")?
+    } else {
+        let _ = typing.expect("Generic", "Generic : type [ _Generic ]")?
+        let base = typing.expect("_Generic", "class _Generic :", "type_check_only")?
+        // An inherited comparison would also precede tuple, even if its
+        // declaration is hidden under an inactive guard.
+        let absent = Map.new<str, str>()
+        for op in ["__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__"] {
+            absent.insert(op.clone(), "")
+        }
+        typing.methods(base, mut absent)?
+    }
+    mixin_shape(peer)?
+}
+
+priv fn version_metadata(system: RootUnit, units: Map<str, RootUnit>, result: str) fails { Unsupported } {
+    let provider = units.get("typing") ?? { fail Unsupported {} }
+    let peer = units.get("_typeshed") ?? { fail Unsupported {} }
+    // Neither the constructor return annotation nor the explicit alias
+    // marker supplies a base, decorator or comparison operator.
+    require((peer.after_version.get(result) ?? "") == "typing:Self")?
+    require((system.after_version.get("TypeAlias") ?? "") == "typing:TypeAlias")?
+    for name in ["Literal", "Final", "Callable", "TypeAlias", "Self"] {
+        require(provider.product(name))?
+    }
 }
 
 // The builtins root requires each primitive and container below. Imported
@@ -1962,10 +2068,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
     let version = false
     let has_platform = false
     let provider = units.get("typing") ?? { fail Unsupported {} }
-    let product = false
-    for row in provider.products.keys_view() {
-        if (provider.products.get(row) ?? "") == "LiteralString" { product = true }
-    }
+    let constructor = ""
     let literal_import = false
     let literal_platform = false
     for l in lines {
@@ -1988,26 +2091,8 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
                     _ => fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
                 }
                 descriptors = true
-            }
-            if !pair {
-                // The later root contracts prove tuple's generic base, scalar
-                // types and operators. Don't let the record select its own proof.
-                for id in ["typing", "_typeshed"] {
-                    if !descriptors && id == "_typeshed" { continue }
-                    let peer = units.get(id) ?? { fail Unsupported {} }
-                    if !peer.guards.is_empty() {
-                        fail Unsupported { reason: "guarded $id cannot establish sys.version_info" }
-                    }
-                }
-                for id in units.keys_view() {
-                    let peer = units.get(id) ?? { fail Unsupported {} }
-                    if peer.guards.is_empty() { continue }
-                    require(!peer.exports.contains("Generic") && !peer.exports.contains("TypeVar"))?
-                    if descriptors {
-                        for symbol in ["structseq", "Any", "Self", "Final", "Literal", "Callable", "TypeAlias", "final", "type_check_only"] {
-                            require(!peer.exports.contains(symbol))?
-                        }
-                    }
+                try { constructor = version_mixin(unit, units)? } catch {
+                    _ => fail Unsupported { reason: "unproven version mixin dependencies" }
                 }
             }
             version = true
@@ -2016,7 +2101,17 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         let _ = facts.insert(l.row)
     }
     require(version)?
-    if literal_platform { require(product && !provider.platform_dependent)? }
+    if descriptors {
+        try { version_metadata(unit, units, constructor)? } catch {
+            _ => fail Unsupported { reason: "unproven version metadata" }
+        }
+    }
+    let product = provider.product("LiteralString")
+    if literal_platform {
+        let typing = foundation(provider)?
+        typing.special_base()?
+        require(product && (unit.after_version.get("LiteralString") ?? "") == "typing:LiteralString")?
+    }
     let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?

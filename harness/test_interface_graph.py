@@ -208,8 +208,8 @@ def unrelated() -> Unknown: ...
                 self.assertIn(expected, err)
                 self.assertIn("builtins:tuple -> builtins:tuple", err)
 
-        # Independent operators do not establish the guarded typing provider.
-        next_failure = "guarded typing cannot establish sys.version_info"
+        # The next guard is a platform inequality, not a version comparison.
+        next_failure = "unsupported target guard at row 17"
         probe(stdlib, next_failure)
         root = shutil.copytree(stdlib, self.cwd / "copy")
         operators = root / "builtins.pyi"
@@ -217,6 +217,28 @@ def unrelated() -> Unknown: ...
         operators.write_text(source.replace("_T_co", "_Renamed").replace("value: tuple[", "item: tuple["))
         probe(root, next_failure)
         operators.write_text(source)
+        for module, old, new, stage in (
+            ("typing", "class _Generic:", "class _Generic:\n    def __lt__(self, other: object) -> int: ...",
+             "mixin dependencies"),
+            ("typing", "Generic: type[_Generic]", "Generic: type[object]", "mixin dependencies"),
+            ("typing", "def type_check_only(func_or_cls: _FT) -> _FT",
+             "def type_check_only(func_or_cls: _FT) -> Any", "mixin dependencies"),
+            ("_typeshed/__init__", "class structseq(Generic[_T_co]):",
+             "class structseq(Generic[_T_co]):\n    def __ge__(self, other: object) -> bool: ...", "mixin dependencies"),
+            ("_typeshed/__init__", "    n_unnamed_fields: Final[int]",
+             "    n_unnamed_fields: Final[str]", "mixin dependencies"),
+            ("_typeshed/__init__", "Self as _Self", "Any as _Self", "metadata"),
+            ("typing", "    Self: _SpecialForm", '    if sys.platform == "linux":\n        Self: _SpecialForm', "metadata"),
+        ):
+            with self.subTest(module=module, mutation=old):
+                path = root / f"{module}.pyi"
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1))
+                try:
+                    probe(root, f"unproven version {stage}")
+                finally:
+                    path.write_text(original)
         for module, old, new in (
             ("builtins", "class bool(int):", "class bool(str):"),
             ("builtins", "class tuple(Sequence[_T_co]):", "class tuple(Sequence[int]):"),
@@ -286,7 +308,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
+            self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -299,7 +321,7 @@ def unrelated() -> Unknown: ...
         self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
         # Changing just the release getter breaks the local shape again,
-        # before the guarded typing check.
+        # before checking the mixin dependencies.
         system.write_text(original.replace("def releaselevel(self) -> _ReleaseLevel:",
                                            "def releaselevel(self) -> str:"))
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
@@ -391,7 +413,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
+        self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -403,7 +425,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn("[supplied roots: guarded typing cannot establish sys.version_info]", err)
+                self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

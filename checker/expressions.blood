@@ -105,6 +105,13 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return applied(class_head(t), fields)
     }
+    if t.contains(" | ") && !t.contains("[") {
+        let names = Vec.new<str>()
+        for arm in t.split(" | ") {
+            names.push(c.revealed(Value { typ: arm.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
+        }
+        return std.text.join(names, " | ")
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
@@ -1421,6 +1428,69 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
     Value { typ: typ.clone(), row, col, end_row }
 }
 
+priv fn dict_get(mut l: Line, mut c: Context, typ: str, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let keys = Vec.new<str>()
+    if quoted(l.peek()) {
+        keys.push(literal_key(mut l)?)
+    } else {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call)?
+        for arm in index.typ.split(" | ") {
+            require(arm.starts_with("Literal['") && arm.ends_with("']"))?
+            let key = decode_literals(arm[9..arm.len() - 2].clone())
+            require(!key.contains("\\"))?
+            keys.push(key)
+        }
+    }
+    // Parse the default even for required or unknown keys: it is evaluated.
+    let fallback = Value { typ: "None", row, col, end_row: row }
+    if l.accept(",") && l.peek() != ")" {
+        fallback = expression(mut l, mut c, depth + 1)?
+        require(!fallback.void_call && fallback.alternatives.is_empty())?
+        require(fallback.typ == "None" || c.module.class_argument(fallback.typ))?
+        let _ = l.accept(",")
+    }
+    require(l.accept(")"))?
+    let end_row = l.tokens[l.pos - 1].row
+    let arms = Vec.new<Alternative>()
+    let include_default = false
+    for key in keys {
+        let found = false
+        for field in shape.items {
+            if field.name != key { continue }
+            found = true
+            include_default = include_default || !field.required
+            for arm in field.typ.split(" | ") {
+                require(arm == "None" || c.module.bases.contains(arm))?
+                // Mypy orders an identical default last, even in a key union.
+                if arm == fallback.typ && fallback.literal.is_empty() && field.typ == arm {
+                    include_default = true
+                    continue
+                }
+                arms.push(Alternative { typ: arm.clone() })
+            }
+        }
+        // A TypedDict is open: a structural subtype can supply other fields.
+        if !found { return Value { typ: "object", row, col, end_row } }
+    }
+    if include_default { collect_arms(fallback, mut arms) }
+    require(arms.len() <= 64)?
+    let distinct = Vec.new<Alternative>()
+    for arm in arms {
+        let covered = false
+        for other in arms {
+            if other.typ != arm.typ && other.literal.is_empty() && c.module.subtype(arm.typ, other.typ, true) {
+                require(!c.module.subtype(other.typ, arm.typ, true))?
+                covered = true
+                break
+            }
+        }
+        if !covered { distinct.push(arm.clone()) }
+    }
+    combined_result(distinct, row, col, end_row)
+}
+
 priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement: bool) -> str fails { Unsupported } {
     let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
     let col = l.column()?
@@ -2105,12 +2175,18 @@ priv fn conditional_result(yes: Value, no: Value, row: u64, col: u64) -> Value f
     let arms = Vec.new<Alternative>()
     collect_arms(yes, mut arms)
     collect_arms(no, mut arms)
-    let plain = Set.new<str>()
     for arm in arms {
         require(" bool int float str bytes object None ".contains(" ${arm.typ} "))?
+    }
+    combined_result(arms, row, col, no.end_row)
+}
+
+priv fn combined_result(arms: Vec<Alternative>, row: u64, col: u64, end_row: u64) -> Value {
+    let plain = Set.new<str>()
+    for arm in arms {
         if arm.literal.is_empty() { let _ = plain.insert(arm.typ.clone()) }
     }
-    let result = Value { typ: "object", row, col, end_row: no.end_row }
+    let result = Value { typ: "object", row, col, end_row }
     if plain.contains("object") { return result }
     // Eliminate subsumed literals before widening. Keep int and float distinct:
     // numeric assignment promotion is not a runtime subtype relationship.
@@ -2545,7 +2621,13 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let typ = mapping_index(mut l, mut c, value.typ, depth)?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
-    while c.module.typed_dicts.contains(value.typ) && l.accept("[") {
+    while c.module.typed_dicts.contains(value.typ) {
+        if l.accept(".") {
+            require(l.accept("get") && l.accept("("))?
+            value = dict_get(mut l, mut c, value.typ, depth, value.row, value.col)?
+            continue
+        }
+        if !l.accept("[") { break }
         let typ = dict_index(mut l, mut c, value.typ, depth, false)?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
@@ -2602,6 +2684,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         literal = atom.clone()
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
+        // Keep record operations in the postfix parser, including chained reads.
+        if l.peek() == "." {
+            let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
+            if c.module.typed_dicts.contains(binding.current) {
+                let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+                return Value { typ: receiver, row, col, end_row: row }
+            }
+        }
         let name = l.qualified(atom)?
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
@@ -2769,7 +2859,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if target.starts_with("Callable[") {
                 callback_call = true
                 typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
-            } else if l.accept(".") {
+            } else if name == "type" && l.accept(".") {
                 typ = call_member(c, name, args, l.name()?)?
             } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
                 require(!builtin_name(atom) && !c.assignments.contains(":$atom") && !c.assignments.contains("${c.scope}:$atom"))?

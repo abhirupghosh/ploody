@@ -623,8 +623,23 @@ main.py:5:13: note: Revealed type is "int"
 main.py:6:11: error: Value of "id" has incompatible type "str"; expected "int"  [typeddict-item]
 """)
 
+    def test_typed_dict_get(self):
+        self.typed_project("""from models import Entry
+def read(x: Entry) -> int:
+    reveal_type(x.get("id", None))
+    reveal_type(x.get("opt"))
+    reveal_type(x.get("opt", "missing"))
+    reveal_type(x.get("absent", 0))
+    return x.get("opt")
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "int | None"
+main.py:5:17: note: Revealed type is "int | Literal['missing']?"
+main.py:6:17: note: Revealed type is "object"
+main.py:7:12: error: Incompatible return value type (got "int | None", expected "int")  [return-value]
+""")
+
     def test_typed_dict_unsupported(self):
-        for tail in ["y = x.get('id')", "y = {**x}", "del x['opt']"]:
+        for tail in ["key: str = 'id'\ny = x.get(key)", "y = {**x}", "del x['opt']"]:
             with self.subTest(tail=tail):
                 self.typed_project("""from models import Entry
 x: Entry = {}

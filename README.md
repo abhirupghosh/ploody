@@ -799,8 +799,9 @@ checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
 parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 `decimal.pyi:87:16` in `Decimal.__add__`. Binary addition advances it to
 `88:19` in `Decimal.__divmod__`. Division and remainder methods with fixed
-tuple results reached `Decimal.__pow__` at `99:16`. Power methods now reach
-`Decimal.__rsub__` at `105:17`, still before signature checking.
+tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
+`Decimal.__rsub__` at `105:17`. Subtraction now reaches `Decimal.__float__`
+at `110:18`, still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -941,12 +942,16 @@ unmodeled `abs` operands return unsupported rather than guessing a result.
 The unary decimal test uses only these three signatures, not the full
 stdlib dependency graph.
 
-Stub `__add__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`,
+Stub `__add__`, `__sub__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`,
 `__divmod__` and their reflected counterparts accept one required positional
-operand after the receiver. Infix `+`, `*`, `/`, `//`, `%` and unshadowed
+operand after the receiver. Infix `+`, `-`, `*`, `/`, `//`, `%` and unshadowed
 two-positional-argument `divmod` check nominal instances against each other
 or `int`, `bool`, `float` and `str` when a stub candidate exists. Builtin-only
 division and remainder and string formatting with `%` remain unsupported.
+Addition and subtraction associate left at the same precedence, below
+multiplication. Subtraction preserves operand order: `x - -2` and `-2 - x`
+can select different methods and return different types. Builtin subtraction
+returns an integer for boolean or integer operands, and a float if either operand is a float.
 Equal types skip reflection. A strict subtype on the
 right gets priority if the methods have different defining classes;
 otherwise the left method gets the first attempt. A rejected candidate

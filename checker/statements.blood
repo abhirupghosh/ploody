@@ -699,13 +699,13 @@ priv fn validate_protocols(m: Module) fails { Unsupported } {
     }
 }
 
-// A reflected power may win over a wider forward signature. Do not
+// A reflected method may win over a wider forward signature. Do not
 // silently accept incompatible results where both signatures apply.
-priv fn check_power_overlap(m: Module, owner: str, reverse: Signature) fails { Unsupported } {
+priv fn check_reflected_overlap(m: Module, owner: str, reverse: Signature, member: str) fails { Unsupported } {
     for arm in reverse.params[1].typ.split(" | ") {
         let order = m.bases.get(arm) ?? Vec.new<str>()
         for base in order {
-            if m.functions.lookup("$base@__pow__") is .Some(forward) {
+            if m.functions.lookup("$base@$member") is .Some(forward) {
                 require(forward.params.len() >= 2)?
                 if m.subtype(owner, forward.params[1].typ) {
                     require(m.subtype(reverse.result, forward.result))?
@@ -739,7 +739,10 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
             let other = sig.params[1].clone()
             require(!sig.variadic() && !other.keyword_only && !other.has_default && !m.is_dynamic(other.typ))?
             require(!other.typ.contains("Literal[") && sig.result != "None" && !m.is_dynamic(sig.result))?
-            if parts[1] == "__rpow__" { check_power_overlap(m, parts[0], sig)? }
+            if parts[1] == "__rpow__" || parts[1] == "__rsub__" {
+                let forward = if op == "-" { "__sub__" } else { "__pow__" }
+                check_reflected_overlap(m, parts[0], sig, forward)?
+            }
         }
         if comparison_method(parts[1]) {
             if parts[1] == "__hash__" {

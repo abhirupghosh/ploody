@@ -577,7 +577,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:105:17: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:110:18: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -1282,7 +1282,7 @@ def f(p: Price) -> Price: return p + 1
         for method in ("__add__(self) -> int", "__radd__(self, n: int = 1) -> int",
                        "__mul__(self, *, n: int) -> int", "__rmul__(self, n: int) -> None",
                        "__add__(self, n: Missing) -> int", "__add__(self, n: Any) -> int",
-                       "__mul__(self, n: int) -> Any", "__sub__(self, n: int) -> int"):
+                       "__mul__(self, n: int) -> Any", "__matmul__(self, n: int) -> int"):
             with self.subTest(method=method):
                 self.write("interfaces/ops.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
                 self.check("from ops import X\n" + prefix, unsupported=True)
@@ -1708,6 +1708,195 @@ class Y(X):
             with self.subTest(expr=expr):
                 self.check(prefix + f"def f(x: X, n: int | str) -> None:\n    reveal_type({expr})\n",
                            unsupported=True)
+
+    def test_subtraction_dispatch(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class Base:
+    def __sub__(self, other: int, /) -> Self: ...
+    def __rsub__(self, other: int, /) -> str: ...
+class Child(Base): ...
+class Left:
+    def __sub__(self, other: Left) -> object: ...
+    def __rsub__(self, other: Left) -> int: ...
+class Right(Left):
+    def __rsub__(self, other: Left) -> bool: ...
+class Other:
+    def __rsub__(self, other: Left) -> float: ...
+""")
+        self.check("""from ops import Child, Left, Right, Other
+def f(x: Child, a: Left, b: Right, c: Other) -> None:
+    reveal_type(x - 1)
+    reveal_type(1 - x)
+    reveal_type(x.__sub__(-1))
+    reveal_type(x.__rsub__(+1))
+    reveal_type(a - b)
+    reveal_type(b - a)
+    reveal_type(b - b)
+    reveal_type(a - c)
+    wrong: Child = 1 - x
+    x.__sub__("s")
+    x.__rsub__("s")
+    x.__sub__()
+    x.__rsub__(1, 2)
+    reveal_type(x - "s")
+    reveal_type("s" - x)
+    reveal_type(x - x)
+    reveal_type(x - 1.5)
+    reveal_type(1.5 - x)
+""", """main.py:3:17: note: Revealed type is "ops.Child"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "ops.Child"
+main.py:6:17: note: Revealed type is "str"
+main.py:7:17: note: Revealed type is "bool"
+main.py:8:17: note: Revealed type is "object"
+main.py:9:17: note: Revealed type is "object"
+main.py:10:17: note: Revealed type is "float"
+main.py:11:20: error: Incompatible types in assignment (expression has type "str", variable has type "Child")  [assignment]
+main.py:12:15: error: Unsupported operand types for - ("Child" and "str")  [operator]
+main.py:13:16: error: Unsupported operand types for - ("str" and "Child")  [operator]
+main.py:14:5: error: Too few arguments for "__sub__" of "Base"  [call-arg]
+main.py:15:5: error: Too many arguments for "__rsub__" of "Base"  [call-arg]
+main.py:16:17: note: Revealed type is "ops.Child"
+main.py:16:21: error: Unsupported operand types for - ("Child" and "str")  [operator]
+main.py:17:17: error: Unsupported operand types for - ("str" and "Child")  [operator]
+main.py:17:17: note: Revealed type is "str"
+main.py:18:17: note: Revealed type is "ops.Child"
+main.py:18:21: error: Unsupported operand types for - ("Child" and "Child")  [operator]
+main.py:19:17: note: Revealed type is "Any"
+main.py:19:21: error: Unsupported operand types for - ("Child" and "float")  [operator]
+main.py:20:17: note: Revealed type is "Any"
+main.py:20:23: error: Unsupported operand types for - ("float" and "Child")  [operator]
+""")
+
+    def test_subtraction_precedence(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class X:
+    def __neg__(self) -> Self: ...
+    def __sub__(self, other: int) -> Self: ...
+    def __rsub__(self, other: int) -> float: ...
+    def __add__(self, other: int) -> str: ...
+    def __pow__(self, other: int) -> int: ...
+""")
+        self.check("""from ops import X
+def f(x: X) -> None:
+    reveal_type(-1)
+    reveal_type(-1-x)
+    reveal_type(x--2)
+    reveal_type(-x - +2)
+    reveal_type(1 - -x)
+    reveal_type(x - 1 - 2 + 3)
+    reveal_type(x - 1 * 2)
+    reveal_type(1 - x ** 2)
+    reveal_type(x - (1 - 2))
+    reveal_type(1 + 2 - x)
+    reveal_type(2 * 3 - x)
+    reveal_type(-2-1)
+    reveal_type(1.5 - 2)
+    reveal_type(True - False)
+    reveal_type(1--2)
+""", """main.py:3:17: note: Revealed type is "Literal[-1]?"
+main.py:4:17: note: Revealed type is "float"
+main.py:5:17: note: Revealed type is "ops.X"
+main.py:6:17: note: Revealed type is "ops.X"
+main.py:7:17: note: Revealed type is "float"
+main.py:8:17: note: Revealed type is "str"
+main.py:9:17: note: Revealed type is "ops.X"
+main.py:10:17: note: Revealed type is "int"
+main.py:11:17: note: Revealed type is "ops.X"
+main.py:12:17: note: Revealed type is "float"
+main.py:13:17: note: Revealed type is "float"
+main.py:14:17: note: Revealed type is "int"
+main.py:15:17: note: Revealed type is "float"
+main.py:16:17: note: Revealed type is "int"
+main.py:17:17: note: Revealed type is "int"
+""")
+
+    def test_subtraction_strings(self):
+        self.check("""reveal_type("s" - 1)
+reveal_type(1 - "s")
+reveal_type("s" - "s")
+reveal_type(1.5 - "s")
+""", """main.py:1:13: error: Unsupported operand types for - ("str" and "int")  [operator]
+main.py:1:13: note: Revealed type is "int"
+main.py:2:13: note: Revealed type is "int"
+main.py:2:17: error: Unsupported operand types for - ("int" and "str")  [operator]
+main.py:3:13: error: Unsupported left operand type for - ("str")  [operator]
+main.py:3:13: note: Revealed type is "Any"
+main.py:4:13: note: Revealed type is "float"
+main.py:4:19: error: Unsupported operand types for - ("float" and "str")  [operator]
+""")
+
+    def test_subtraction_owners(self):
+        self.write("interfaces/points.pyi", """class Delta: ...
+class Point:
+    def __sub__(self, p: Point) -> Delta: ...
+""")
+        self.write("interfaces/dates.pyi", """from points import Point
+class Day(Point): ...
+class Delta: ...
+""")
+        self.check("""from points import Delta, Point
+from dates import Day
+def f(a: Point, b: Day) -> Delta:
+    reveal_type(b - a)
+    reveal_type(a - b)
+    return b - b
+""", """main.py:4:17: note: Revealed type is "points.Delta"
+main.py:5:17: note: Revealed type is "points.Delta"
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_subtraction_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias = next(line for line in lines if line.startswith("_Decimal:"))
+        methods = [line for line in lines if line.startswith(("    def __sub__(", "    def __rsub__("))]
+        self.assertEqual(len(methods), 2)
+        self.write("interfaces/shape.pyi", "\n".join([
+            "from typing import TypeAlias", alias, "class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Decimal, Price
+def f(p: Price, d: Decimal) -> None:
+    reveal_type(p - d - 2)
+    reveal_type(-2 - p)
+    reveal_type(p.__sub__(-1))
+    reveal_type(p.__rsub__(d))
+    bad: Price = d - p
+    p.__sub__("s")
+    p.__rsub__(1.5)
+    reveal_type(1.5 - p)
+""", """main.py:3:17: note: Revealed type is "shape.Decimal"
+main.py:4:17: note: Revealed type is "shape.Decimal"
+main.py:5:17: note: Revealed type is "shape.Decimal"
+main.py:6:17: note: Revealed type is "shape.Decimal"
+main.py:7:18: error: Incompatible types in assignment (expression has type "Decimal", variable has type "Price")  [assignment]
+main.py:8:15: error: Unsupported operand types for - ("Price" and "str")  [operator]
+main.py:9:16: error: Unsupported operand types for - ("float" and "Price")  [operator]
+main.py:10:17: note: Revealed type is "Any"
+main.py:10:23: error: Unsupported operand types for - ("float" and "Price")  [operator]
+""")
+
+    def test_subtraction_boundaries(self):
+        prefix = 'from ops import X\nbad: int = "x"\nreveal_type(1)\n'
+        for method in ("__sub__(self) -> int", "__rsub__(self, n: int = 1) -> int",
+                       "__sub__(self, n: int, m: int) -> int",
+                       "__rsub__(self, *, n: int) -> X", "__sub__(self, *n: int) -> X",
+                       "__sub__(self, n: Any) -> int", "__rsub__(self, n: int) -> Any",
+                       "__sub__(self, n: int) -> None"):
+            with self.subTest(method=method):
+                self.write("interfaces/ops.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/ops.pyi", "class X:\n    def __sub__(self, n: int) -> X: ...\n")
+        for expr in ("x - n", "n - x", "x - [1]", "x.__sub__(n=1)", "1 - x",
+                     "x -", "x -= 1"):
+            with self.subTest(expr=expr):
+                self.check(prefix + f"def f(x: X, n: int | str) -> None:\n    reveal_type(x - 1)\n    {expr}\n",
+                           unsupported=True)
+        self.write("interfaces/ops.pyi", """class X:
+    def __sub__(self, n: X) -> int: ...
+class Y(X):
+    def __rsub__(self, n: X) -> str: ...
+""")
+        self.check("from ops import X\n", unsupported=True, oracle_code="misc")
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

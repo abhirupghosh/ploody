@@ -1542,6 +1542,7 @@ priv fn power_inference_error(mut c: Context, bad_exp: bool, bad_mod: bool, row:
 
 priv fn binary_stem(op: str) -> str fails { Unsupported } {
     if op == "+" { return "add" }
+    if op == "-" { return "sub" }
     if op == "*" { return "mul" }
     if op == "**" { return "pow" }
     if op == "/" { return "truediv" }
@@ -1629,13 +1630,26 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
 priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let left = product(mut l, mut c, depth, revealing)?
-    while l.accept("+") {
+    loop {
+        let op = l.peek()
+        if op != "+" && op != "-" { break }
+        l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
         let typ = if !orderable(left.typ) || !orderable(right.typ) {
-            binary_result(mut c, left, right, "+")?
+            binary_result(mut c, left, right, op)?
+        } else if op == "-" && left.typ == "str" && right.typ == "str" {
+            c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for - (\"str\")", "operator")
+            "<error>"
+        } else if left.typ == "str" && right.typ == "str" {
+            "str"
         } else {
-            require((left.typ == "str") == (right.typ == "str"))?
-            if left.typ == "str" { "str" } else { numeric_result(left.typ, right.typ) }
+            if left.typ == "str" || right.typ == "str" {
+                require(op == "-")?
+                let at = if left.typ == "str" { left } else { right }
+                let msg = "Unsupported operand types for - (\"${left.typ}\" and \"${right.typ}\")"
+                c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            }
+            numeric_result(left.typ, right.typ)
         }
         left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
     }

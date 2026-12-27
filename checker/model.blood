@@ -10,6 +10,7 @@ fn ordering_operator(name: str) -> str {
 
 fn binary_operator(name: str) -> str {
     if name == "__add__" || name == "__radd__" { return "+" }
+    if name == "__sub__" || name == "__rsub__" { return "-" }
     if name == "__truediv__" || name == "__rtruediv__" { return "/" }
     if name == "__floordiv__" || name == "__rfloordiv__" { return "//" }
     if name == "__mod__" || name == "__rmod__" { return "%" }

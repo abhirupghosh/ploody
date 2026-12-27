@@ -1489,7 +1489,36 @@ priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { U
     require(l.accept("]"))?
 }
 
-priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupported } {
+// Resolve the annotation before selection. Only an earlier unconditional
+// class may contribute slots; no methods can replace tuple comparisons.
+priv fn version_record(lines: Vec<Line>, binding: Line, selected: Set<u64>, mut facts: Set<u64>) -> bool {
+    if binding.tokens.len() != 3 { return false }
+    let name = binding.tokens[2].value.clone()
+    if !private_name(name) || !matches_line(binding, "version_info : $name") { return false }
+    let fields = ["major", "minor", "micro", "releaselevel", "serial"]
+    let slots: Vec<str> = ["int", "int", "int", "str", "int"]
+    let base = std.text.join(slots, " , ")
+    for i in 0..lines.len() {
+        let head = lines[i]
+        if head.row >= binding.row { return false }
+        if head.indent != 0 || !selected.contains(head.row) ||
+            !matches_line(head, "class $name ( tuple [ $base ] ) :") { continue }
+        let end = i + 1 + fields.len()
+        if end >= lines.len() || lines[end].indent != 0 || lines[end].row > binding.row { return false }
+        let indent = lines[i + 1].indent
+        if indent == 0 { return false }
+        let _ = facts.insert(head.row)
+        for j in 0..fields.len() {
+            let field = lines[i + 1 + j]
+            if field.indent != indent || !matches_line(field, "${fields[j]} : ${slots[j]}") { return false }
+            let _ = facts.insert(field.row)
+        }
+        return true
+    }
+    false
+}
+
+priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -1505,8 +1534,19 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
             }
             has_platform = true
         } else if l.peek() == "version_info" {
-            if version || !matches_line(l, "version_info : tuple [ int , int ]") {
+            let pair = matches_line(l, "version_info : tuple [ int , int ]")
+            if version || (!pair && !version_record(lines, l, unit.selected, mut facts)) {
                 fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
+            }
+            if !pair {
+                // The later root contracts prove tuple's generic base, scalar
+                // types and operators. Don't let the record select its own proof.
+                for id in units.keys_view() {
+                    let peer = units.get(id) ?? { fail Unsupported {} }
+                    if id == "builtins" || id == "typing" || peer.exports.contains("Generic") || peer.exports.contains("TypeVar") {
+                        require(peer.guards.is_empty())?
+                    }
+                }
             }
             version = true
         } else { continue }
@@ -1519,8 +1559,8 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
     require(d.ignores.is_empty())?
     let imported = Set.new<str>()
     for l in move selected {
-        require(l.indent == 0)?
         if facts.contains(l.row) { continue }
+        require(l.indent == 0)?
         if unit.imports.lookup(l.row) is .Some(bindings) {
             for identity in bindings {
                 if identity == "module:sys" { continue }
@@ -1544,7 +1584,7 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
     let proved = Target { equality_only: true }
     if units.lookup("sys") is .Some(system) {
-        try { proved = guard_target(system, target)? } catch {
+        try { proved = guard_target(system, target, units)? } catch {
             e => fail e.context("unsupported sys declaration contract")
         }
     }

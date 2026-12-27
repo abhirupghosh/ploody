@@ -802,6 +802,6 @@ fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
     if op == ">" { return !older && !equal }
     if op == ">=" { return !older }
     if op == "==" { return equal }
-    require(op == "!=")?
+    require(!target.equality_only && op == "!=")?
     !equal
 }

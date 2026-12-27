@@ -1394,9 +1394,23 @@ nor an inactive arm can supply them. The provider can itself import
 without initializers, using checked scalar builtins, lists, dictionaries,
 pairs, or explicit imports resolving to verified `typing` declarations
 (`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`). These
-fields do not authorize new consumer operations. The bundled mypy 1.20.2
-provider fails the initial fact check at `platform: LiteralString` (row 48);
-its `version_info: _version_info` is also not a checked pair.
+fields do not authorize new consumer operations.
+
+In addition to `version_info: tuple[int, int]`, a reduced provider can
+annotate `version_info` with an earlier unconditional private class. Its
+only base must be `tuple[int, int, int, str, int]`, with exactly the
+uninitialized fields `major`, `minor`, `micro`, `releaselevel`, `serial`
+in slot order and with matching types. The supplied builtins and typing
+contracts must prove the scalar types, generic tuple and comparisons;
+for this form neither root nor a forwarder exporting Generic or TypeVar
+may use target guards. Shared version guards decline `!=` because the
+reduced contracts lack `__ne__`. This proves guard selection only, not
+field access or construction.
+
+The bundled mypy 1.20.2 provider still fails at `platform: LiteralString`
+(row 48). Even with that annotation reduced to `str` on a copy, row 343
+refers to a decorated structseq with another base, a release-level alias,
+guarded match metadata and properties, not the reduced record above.
 
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions

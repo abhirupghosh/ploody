@@ -521,7 +521,7 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
         require(l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == ".")?
         // Keep the qualified head intact for late resolution, like a re-export.
         let member = l.tokens[l.pos + 2].value
-        if " AbstractSet AnyStr ChainMap Counter DefaultDict OrderedDict ".contains(" $member ") { return name }
+        if " AbstractSet Container AnyStr ChainMap Counter DefaultDict OrderedDict ".contains(" $member ") { return name }
         l.pos = l.pos + 2
         binding = "@typing.${l.peek()}"
     }
@@ -534,11 +534,15 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
     name
 }
 
-// Both spellings use flat arms with an optional final None. Parameterized
-// containers cannot be union members in the current type model.
+// Only a leading dictionary may pair with an unresolved generic application.
+// Resolution checks the Container identity and matching key type.
 priv fn union_arm(mut arms: Vec<str>, typ: str) fails { Unsupported } {
     for member in typ.split(" | ") {
-        if member.starts_with("tuple[") && member.ends_with(", ...]") {
+        if member.starts_with("dict[") {
+            require(arms.is_empty())?
+        } else if !arms.is_empty() && arms[0].starts_with("dict[") {
+            require((arms.len() == 1 && member.starts_with("!")) || (arms.len() == 2 && member == "None"))?
+        } else if member.starts_with("tuple[") && member.ends_with(", ...]") {
             require(arms.is_empty())?
         } else {
             require(!member.contains("[") || member.starts_with("Literal["))?
@@ -637,6 +641,12 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
         if l.peek() != "[" { return name }
         // Mark an unresolved nominal application until aliases are linked.
         require(!literal)?
+        if l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == "type" && l.tokens[l.pos + 2].value == "[" {
+            l.pos = l.pos + 1
+            let item = l.annotation_type(aliases, depth + 1)?
+            require(item.starts_with("!type[") && !item.contains(" | ") && l.accept("]"))?
+            return "!$name[$item]"
+        }
         let args = l.class_arguments()?
         return "!${name}[${std.text.join(args, ", ")}]"
     }
@@ -683,7 +693,9 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
         args.push(value)
     } else if kind == "list" && depth == 0 && identifier(l.peek()) {
         // Nominal elements are checked against the completed class table.
-        args.push(l.name()?)
+        if item == "type" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            args.push(l.annotation_type(aliases, depth + 1)?)
+        } else { args.push(l.name()?) }
     } else if kind != "list" && l.accept("Any") { args.push("Any") }
     else { args.push(scalar_parameter(mut l)?) }
     require(l.accept("]"))?

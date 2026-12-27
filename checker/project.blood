@@ -156,11 +156,20 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let _ = m.hidden.insert(edge.alias.clone())
         return
     }
-    if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator") {
+    if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator" || edge.member == "Container") {
         for root in p.roots { require(locate(root, "collections")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
-        require(edge.alias == edge.member && !m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
+        require(!m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias))?
+        if edge.member == "Container" {
+            p.require_intrinsic("builtins")?
+            p.require_intrinsic("collections.abc")?
+            require(!edge.alias.starts_with("__") && !" dict list type tuple Any ".contains(" ${edge.alias} "))?
+            m.aliases.insert(edge.alias.clone(), "@typing.Container")
+            if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
+            return
+        }
+        require(edge.alias == edge.member)?
         m.aliases.insert(edge.alias.clone(), "@${edge.member}")
         return
     }
@@ -454,7 +463,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc { p.require_intrinsic("abc")? }
     if m.uses_builtin_conversion || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
-        m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
+        m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
         m.supplied_mapping = p.validate_mapping(m.typing_names)?

@@ -329,6 +329,20 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         return
     }
     let actual = v.typ.clone()
+    if expected.contains("typing:Container[") {
+        require(!actual.contains(" | "))?
+        if actual == "str" || actual == "bytes" {
+            let param = if actual == "str" { "str" } else { "SupportsIndex | Buffer" }
+            let row = v.row
+            let col = v.col
+            for note in ["Following member(s) of \"$actual\" have conflicts:", "    Expected:",
+                "        def __contains__(self, object, /) -> bool", "    Got:",
+                "        def __contains__(self, $param, /) -> bool"] {
+                c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+            }
+        }
+        return
+    }
     if !container_type(actual) || !container_type(expected) { return }
     if actual.starts_with("Mapping[") || expected.starts_with("Mapping[") { return }
     let got = container_args(actual)
@@ -943,7 +957,8 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
                 c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
             }
         } else {
-            let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
+            let item = if value.starts_with("type[") { mapping_key(mut l, mut c, depth + 1, value, ",")? }
+                else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })? }
             if infer { value = literal_join(c.module, value, item.typ)? }
             else if value != "Any" && !c.module.subtype(item.typ, value) {
                 let got = c.diagnostics.contrast(item.typ, value)
@@ -1255,10 +1270,79 @@ priv fn literal_context(m: Module, expected: str) -> str {
     std.text.join(kept, " | ")
 }
 
+// Container[T] observes dictionary keys, not values. Even when the dict
+// arm fails, the membership arm may accept a different inferred value type.
+priv fn membership_literal(mut l: Line, mut c: Context, depth: u64, view: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let row = l.tokens[l.pos].row
+    let col = l.column()?
+    let item = membership_item(view)
+    let open = l.take()?
+    let close = if open == "{" { "}" } else if open == "[" { "]" } else { ")" }
+    let keys = Vec.new<Value>()
+    let values = Vec.new<Value>()
+    let fields = Vec.new<str>()
+    let joined = ""
+    while !l.accept(close) {
+        let key = mapping_key(mut l, mut c, depth + 1, item, ",")?
+        require(!key.void_call && !key.typ.contains(" | ") && !c.module.is_dynamic(key.typ))?
+        if open == "{" && l.accept(":") {
+            require(keys.len() == values.len())?
+            let value = expression(mut l, mut c, depth + 1)?
+            require(!value.void_call && (c.module.class_argument(value.typ) || value.typ == "None"))?
+            joined = literal_join(c.module, joined, value.typ)?
+            values.push(move value)
+        } else { require(values.is_empty())? }
+        fields.push(key.typ.clone())
+        keys.push(move key)
+        if l.accept(close) { break }
+        require(l.accept(","))?
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    if open == "(" {
+        let typ = if fields.is_empty() { "tuple[()]" } else { applied("tuple", fields) }
+        return Value { typ, row, col, end_row }
+    }
+    let want = c.diagnostics.display(item)
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if c.module.subtype(key.typ, item) { continue }
+        let got = c.diagnostics.display(key.typ)
+        require(got != want)?
+        if !values.is_empty() {
+            let actual = c.diagnostics.display(values[i].typ)
+            let inferred = c.diagnostics.display(joined)
+            let msg = "Dict entry $i has incompatible type \"$got\": \"$actual\"; expected \"$want\": \"$inferred\""
+            c.diagnostics.range_error(key.row, key.col, values[i].end_row, msg, "dict-item")
+        } else if open == "[" {
+            c.diagnostics.range_error(key.row, key.col, key.end_row, "List item $i has incompatible type \"$got\"; expected \"$want\"", "list-item")
+        } else {
+            let n = i + 1
+            c.diagnostics.range_error(key.row, key.col, key.end_row, "Argument $n to <set> has incompatible type \"$got\"; expected \"$want\"", "arg-type")
+        }
+    }
+    Value { typ: view.clone(), row, col, end_row }
+}
+
 priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool, position: u64, keyword: str, context: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    if c.module.bases.contains(target) && c.module.parameters(target).is_empty() {
+        let owner = constructor_key(c.module, target)?
+        if c.module.functions.lookup(owner) is .Some(sig) {
+            let param = sig.argument_type(position + 1, keyword, 1)
+            if param.contains("typing:Container[") {
+                let view = if param.contains(" | ") { param.split(" | ")[1].clone() } else { param.clone() }
+                let member = membership_item(view)
+                require(!member.is_empty())?
+                if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) {
+                    return membership_literal(mut l, mut c, depth, view)?
+                }
+                return mapping_key(mut l, mut c, depth, member, ",")?
+            }
+        }
+    }
     if l.peek() == "[" && ((target == "@copy.deepcopy" && position == 1) ||
         (target.ends_with("@__deepcopy__") && position == 0)) {
         return container_literal(mut l, mut c, depth + 1, "object")?
@@ -1591,7 +1675,7 @@ priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, clos
         let _ = l.take()?
         let name = l.qualified(first)?
         let cls = c.module.resolve_name(name)
-        if l.peek() == close && c.module.class_argument(cls) {
+        if (l.peek() == close || (close == "," && " : ] ) } ".contains(" ${l.peek()} "))) && c.module.class_argument(cls) {
             require(!c.module.private_members.contains(name) && !c.module.excluded.contains(name))?
             require(!c.module.protocols.contains(cls) && !c.module.obligations.contains(cls))?
             return Value { typ: "type[$cls]", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }

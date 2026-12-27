@@ -134,6 +134,12 @@ fn special_map(t: str) -> bool {
         t.starts_with("typing:defaultdict[") || t.starts_with("typing:OrderedDict["))
 }
 
+fn membership_item(t: str) -> str {
+    let prefix = "typing:Container["
+    if !t.starts_with(prefix) || !t.ends_with("]") || t.contains(" | ") { return "" }
+    t[prefix.len()..t.len() - 1].clone()
+}
+
 fn abstract_set_item(t: str) -> str {
     let prefix = "typing:AbstractSet["
     if !t.starts_with(prefix) || !t.ends_with("]") { return "" }
@@ -142,7 +148,7 @@ fn abstract_set_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter DefaultDict OrderedDict TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -172,7 +178,7 @@ fn sequence_union(t: str) -> bool {
 }
 
 fn container_type(t: str) -> bool {
-    (t.starts_with("list[") && !t.contains(" | ")) || t.starts_with("dict[") || t.starts_with("Mapping[")
+    !t.contains(" | ") && (t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping["))
 }
 
 fn container_args(t: str) -> Vec<str> {
@@ -336,11 +342,12 @@ fn Module.known(m: Module, t: str) -> bool {
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
+            if t.starts_with("dict[") && (arm.starts_with("dict[") || !membership_item(arm).is_empty()) { continue }
             if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
         return true
     }
-    if special_map(t) || !abstract_set_item(t).is_empty() { return true }
+    if special_map(t) || !abstract_set_item(t).is_empty() || !membership_item(t).is_empty() { return true }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
@@ -458,6 +465,16 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     if m.typed_dicts.contains(actual) && expected.starts_with("Mapping[") {
         return m.subtype("Mapping[str, object]", expected, overload)
     }
+    let member = membership_item(expected)
+    if !member.is_empty() {
+        let item = membership_item(actual)
+        if container_type(actual) { item = container_args(actual)[0].clone() }
+        if actual.starts_with("tuple[") {
+            for field in tuple_fields(actual) { if field != "Any" && !m.subtype(field, member) { return false } }
+            return true
+        }
+        return !item.is_empty() && (item == "Any" || m.subtype(item, member))
+    }
     if actual.starts_with("type[") || expected.starts_with("type[") {
         return actual.starts_with("type[") && expected.starts_with("type[") &&
             m.subtype(actual[5..actual.len() - 1].clone(), expected[5..expected.len() - 1].clone(), overload)
@@ -574,6 +591,12 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if !m.class_argument(cls) || m.protocols.contains(cls) || m.tuple_bases.contains(cls) { return "" }
             return "type[$cls]"
         }
+        if head == "@typing.Container" || (parts.len() == 2 && parts[1] == "Container" && (m.aliases.get(parts[0]) ?? "") == "@typing") {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let item = m.resolve_name(args[0])
+            if !item.starts_with("type[") || !m.known(item) { return "" }
+            return "typing:Container[$item]"
+        }
         let mapping = special_map_head(head)
         if !mapping.is_empty() {
             let arity: u64 = if head == "@typing.Counter" { 1 } else { 2 }
@@ -619,7 +642,32 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if resolved != "None" && !m.bases.contains(resolved) { return "" }
         return "tuple[$resolved, ...]"
     }
-    if name.starts_with("dict[") && !name.contains(" | ") && name != "dict[Any, Any]" {
+    if name.starts_with("list[") && !name.contains(" | ") {
+        let item = container_args(name)[0].clone()
+        if m.aliases.lookup(item) is .Some(cls) {
+            if m.class_argument(cls) {
+                if m.private_members.contains(item) { return "" }
+                return "list[$cls]"
+            }
+        }
+        if item.starts_with("!type[") || (m.aliases.get(item) ?? "").starts_with("type[") {
+            if m.private_members.contains(item) { return "" }
+            let resolved = m.resolve_name(item)
+            if !resolved.starts_with("type[") || !m.known(resolved) { return "" }
+            return "list[$resolved]"
+        }
+    }
+    if name.starts_with("dict[") && name.contains(" | ") {
+        let arms = name.split(" | ")
+        if arms.len() != 2 && !(arms.len() == 3 && arms[2] == "None") { return "" }
+        let mapping = m.resolve_name(arms[0])
+        let view = m.resolve_name(arms[1])
+        let item = membership_item(view)
+        if item.is_empty() || !mapping.starts_with("dict[") || container_args(mapping)[0] != item { return "" }
+        let suffix = if arms.len() == 3 { " | None" } else { "" }
+        return "$mapping | $view$suffix"
+    }
+    if name.starts_with("dict[") && name != "dict[Any, Any]" {
         let args = container_args(name)
         if args.len() != 2 { return "" }
         let key = args[0].clone()

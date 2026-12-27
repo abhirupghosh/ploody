@@ -916,7 +916,7 @@ main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match var
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:200:38: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:203:58: expected identifier"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -3796,6 +3796,187 @@ main.py:4:17: note: Revealed type is "bool"
 main.py:7:27: error: Incompatible types in assignment (expression has type "int", target has type "bool")  [assignment]
 main.py:8:15: error: Invalid index type "DecimalException" for "dict[type[DecimalException], bool]"; expected type "type[DecimalException]"  [index]
 main.py:9:15: error: Invalid index type "type[int]" for "dict[type[DecimalException], bool]"; expected type "type[DecimalException]"  [index]
+""")
+
+    def test_membership_atomic(self):
+        prefix = 'from api import Box\nbad: int = "bad"\nreveal_type(1)\n'
+        signature = "dict[K, bool] | Container[K] | None"
+        header = """from collections.abc import Container
+from typing import TypeAlias
+K: TypeAlias = type[Item]
+class Item: ...
+class Other: ...
+"""
+        for hint in ("dict[K, bool] | Container[Missing]", "dict[K, bool] | Container[type[Other]]",
+                     "dict[K, bool] | Container[Item]", "dict[K, bool] | Container",
+                     "dict[K, bool] | Missing[K]", "dict[K, bool] | Container[K, K]",
+                     "dict[K, bool] | Container[K] | int", "dict[K, bool] | list[K]"):
+            with self.subTest(hint=hint):
+                self.write("interfaces/api.pyi", header + f"""class Box:
+    def __init__(self, entries: {hint}) -> None: ...
+""")
+                self.check(prefix, unsupported=True)
+        declaration = f"""class Box:
+    def __init__(self, entries: {signature} = None) -> None: ...
+"""
+        for changed in (header.replace("from collections.abc import Container", "class Container: ..."),
+                        header.replace("type[Item]", "type[Unknown]"), header + "class type: ...\n"):
+            self.write("interfaces/api.pyi", changed + declaration)
+            self.check(prefix, unsupported=True)
+        self.write("interfaces/api.pyi", header + declaration)
+        for call in ("Box(*args)", "Box({**data})", "Box([x for x in items])", "Box(**kwargs)"):
+            self.check(prefix + call + "\n", unsupported=True)
+        self.check(prefix + "def f(Box: int) -> None:\n    Box(None)\n",
+                   unsupported=True, oracle_code="operator")
+        self.write("interfaces/collections/__init__.pyi", "")
+        self.write("interfaces/collections/abc.pyi", "class Container: ...\n")
+        self.check(prefix + "Box(None)\n", unsupported=True)
+
+    def test_membership_constructor(self):
+        self.write("interfaces/api.pyi", """from collections.abc import Container
+from typing import TypeAlias
+Key: TypeAlias = type[Event]
+class Event: ...
+class Alarm(Event): ...
+class Other: ...
+class Base:
+    def __init__(self, flags: dict[Key, bool] | Container[Key] | None = None) -> None: ...
+class Child(Base): ...
+""")
+        self.check("""from api import Event, Alarm, Other, Child
+from typing import Container
+def f(key: type[Event], obj: Event, bad: type[Other], data: dict[type[Event], str],
+      wrong: dict[type[Other], bool], xs: list[type[Alarm]], ys: list[Event],
+      view: Container[type[Event]], not_view: Container[type[Other]], blob: bytes) -> None:
+    reveal_type(Child())
+    Child(None)
+    Child(flags=None)
+    Child({Event: True})
+    Child({Alarm: 1})
+    Child({key: "not a bool"})
+    Child([Event, Alarm, key])
+    Child({Alarm, Event})
+    Child((Event, Alarm))
+    Child([])
+    Child({})
+    Child(data)
+    Child(xs)
+    Child(view)
+    Child(wrong)
+    Child(ys)
+    Child(not_view)
+    Child(obj)
+    Child(Event)
+    Child(flags=bad)
+    Child(flags=1)
+    Child("s")
+    Child([Other, obj])
+    Child({obj: False})
+    Child({Other: 1})
+    Child({Event, Other})
+    Child((obj,))
+    Child(flags={1: True})
+    Child({Event: False, Other: 1})
+    Child(blob)
+    Child(())
+    Child([Event()])
+    items: list[type[Event]] = [Event, Alarm]
+    Child(items)
+""", """main.py:6:17: note: Revealed type is "api.Child"
+main.py:20:11: error: Argument 1 to "Child" has incompatible type "dict[type[Other], bool]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:21:11: error: Argument 1 to "Child" has incompatible type "list[Event]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:22:11: error: Argument 1 to "Child" has incompatible type "Container[type[Other]]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:23:11: error: Argument 1 to "Child" has incompatible type "Event"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:24:11: error: Argument 1 to "Child" has incompatible type "type[Event]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:25:17: error: Argument "flags" to "Child" has incompatible type "type[Other]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:26:17: error: Argument "flags" to "Child" has incompatible type "int"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:27:11: error: Argument 1 to "Child" has incompatible type "str"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:27:11: note: Following member(s) of "str" have conflicts:
+main.py:27:11: note:     Expected:
+main.py:27:11: note:         def __contains__(self, object, /) -> bool
+main.py:27:11: note:     Got:
+main.py:27:11: note:         def __contains__(self, str, /) -> bool
+main.py:28:12: error: List item 0 has incompatible type "type[Other]"; expected "type[Event]"  [list-item]
+main.py:28:19: error: List item 1 has incompatible type "Event"; expected "type[Event]"  [list-item]
+main.py:29:12: error: Dict entry 0 has incompatible type "Event": "bool"; expected "type[Event]": "bool"  [dict-item]
+main.py:30:12: error: Dict entry 0 has incompatible type "type[Other]": "int"; expected "type[Event]": "int"  [dict-item]
+main.py:31:19: error: Argument 2 to <set> has incompatible type "type[Other]"; expected "type[Event]"  [arg-type]
+main.py:32:11: error: Argument 1 to "Child" has incompatible type "tuple[Event]"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:33:18: error: Dict entry 0 has incompatible type "int": "bool"; expected "type[Event]": "bool"  [dict-item]
+main.py:34:26: error: Dict entry 1 has incompatible type "type[Other]": "int"; expected "type[Event]": "int"  [dict-item]
+main.py:35:11: error: Argument 1 to "Child" has incompatible type "bytes"; expected "dict[type[Event], bool] | Container[type[Event]] | None"  [arg-type]
+main.py:35:11: note: Following member(s) of "bytes" have conflicts:
+main.py:35:11: note:     Expected:
+main.py:35:11: note:         def __contains__(self, object, /) -> bool
+main.py:35:11: note:     Got:
+main.py:35:11: note:         def __contains__(self, SupportsIndex | Buffer, /) -> bool
+main.py:37:12: error: List item 0 has incompatible type "Event"; expected "type[Event]"  [list-item]
+""")
+
+    def test_membership_defaults(self):
+        self.write("interfaces/api.pyi", """from typing import Container as View
+class Tag: ...
+class Box:
+    def __init__(self, labels: dict[type[Tag], int] | View[type[Tag]], *,
+                 extra: dict[type[Tag], str] | View[type[Tag]] | None = None) -> None: ...
+""")
+        self.check("""from api import Box, Tag
+def f(x: Tag) -> None:
+    Box()
+    Box(None)
+    Box([Tag], extra=None)
+    Box(labels={Tag: 3}, extra=[x])
+    Box([], extra=Tag)
+def other(Tag: int) -> None:
+    Box([Tag])
+""", """main.py:3:5: error: Missing positional argument "labels" in call to "Box"  [call-arg]
+main.py:4:9: error: Argument 1 to "Box" has incompatible type "None"; expected "dict[type[Tag], int] | Container[type[Tag]]"  [arg-type]
+main.py:6:33: error: List item 0 has incompatible type "Tag"; expected "type[Tag]"  [list-item]
+main.py:7:19: error: Argument "extra" to "Box" has incompatible type "type[Tag]"; expected "dict[type[Tag], str] | Container[type[Tag]] | None"  [arg-type]
+main.py:9:10: error: List item 0 has incompatible type "int"; expected "type[Tag]"  [list-item]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_membership_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias, = (line for line in lines if line.startswith("_TrapType:"))
+        start = lines.index("    def __init__(", lines.index("class Context:"))
+        stop = lines.index("    ) -> None: ...", start)
+        constructor = "\n".join(lines[start:stop + 1])
+        self.write("interfaces/shape.pyi", f"""from collections.abc import Container
+from typing_extensions import TypeAlias
+{alias}
+class DecimalException: ...
+class Overflow(DecimalException): ...
+class Context:
+{constructor}
+""")
+        self.check("""from shape import Context, Overflow
+def f(x: Overflow) -> None:
+    reveal_type(Context())
+    Context(flags={Overflow: True}, traps=None)
+    Context(flags=[Overflow], traps={Overflow: 1})
+    Context(traps=[x])
+    Context(flags=Overflow)
+    Context(flags={x: False}, traps=1)
+""", """main.py:3:17: note: Revealed type is "shape.Context"
+main.py:6:20: error: List item 0 has incompatible type "Overflow"; expected "type[DecimalException]"  [list-item]
+main.py:7:19: error: Argument "flags" to "Context" has incompatible type "type[Overflow]"; expected "dict[type[DecimalException], bool] | Container[type[DecimalException]] | None"  [arg-type]
+main.py:8:20: error: Dict entry 0 has incompatible type "Overflow": "bool"; expected "type[DecimalException]": "bool"  [dict-item]
+main.py:8:37: error: Argument "traps" to "Context" has incompatible type "int"; expected "dict[type[DecimalException], bool] | Container[type[DecimalException]] | None"  [arg-type]
+""")
+
+    def test_membership_invalid_defaults(self):
+        self.check("""from typing import Container
+class Item: pass
+class Box:
+    def __init__(self, x: dict[type[Item], int] | Container[type[Item]] = None,
+                 y: dict[type[Item], bool] | Container[type[Item]] | None = 0) -> None: pass
+""", """main.py:4:75: error: Incompatible default for parameter "x" (default has type "None", parameter has type "dict[type[Item], int] | Container[type[Item]]")  [assignment]
+main.py:4:75: note: PEP 484 prohibits implicit Optional. Accordingly, mypy has changed its default to no_implicit_optional=True
+main.py:4:75: note: Use https://github.com/hauntsaninja/no_implicit_optional to automatically upgrade your codebase
+main.py:5:77: error: Incompatible default for parameter "y" (default has type "int", parameter has type "dict[type[Item], bool] | Container[type[Item]] | None")  [assignment]
 """)
 
     def test_stub_unary_numeric(self):

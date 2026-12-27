@@ -181,13 +181,20 @@ priv fn invariant_match(a: str, b: str) -> bool {
     invariant_match(left[left.len() - 1], right[right.len() - 1])
 }
 
-fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
+fn literal_fallback(t: str) -> str {
+    if !t.starts_with("Literal[") { return t.clone() }
+    if t == "Literal[True]" || t == "Literal[False]" { return "bool" }
+    if t.byte(8) == 39 || t.byte(8) == 34 { return "str" }
+    "int"
+}
+
+fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
     // Distribute before inspecting generic prefixes, even for list-first unions.
     if actual.contains(" | ") {
         for arm in actual.split(" | ") {
-            if !m.subtype(arm, expected) { return false }
+            if !m.subtype(arm, expected, overload) { return false }
         }
         return true
     }
@@ -195,7 +202,7 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         let arms = expected.split(" | ")
         if actual == "bool" && arms.contains("Literal[True]") && arms.contains("Literal[False]") { return true }
         for arm in arms {
-            if m.subtype(actual, arm) { return true }
+            if m.subtype(actual, arm, overload) { return true }
         }
         return false
     }
@@ -203,13 +210,13 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if !actual.starts_with("Callable[") { return false }
         let got = callback(actual)
         let want = callback(expected)
-        if !m.subtype(got.result, want.result) { return false }
+        if !m.subtype(got.result, want.result, overload) { return false }
         if got.ellipsis || want.ellipsis { return true }
         if got.params.len() < want.params.len() { return false }
         for i in 0..got.params.len() {
             if i >= want.params.len() {
                 if !got.params[i].has_default { return false }
-            } else if !m.subtype(want.params[i].typ, got.params[i].typ) { return false }
+            } else if !m.subtype(want.params[i].typ, got.params[i].typ, overload) { return false }
         }
         return true
     }
@@ -229,17 +236,17 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         return true
     }
     if m.typed_dicts.contains(actual) && expected.starts_with("Mapping[") {
-        return m.subtype("Mapping[str, object]", expected)
+        return m.subtype("Mapping[str, object]", expected, overload)
     }
     if expected.starts_with("tuple[") {
-        if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }
+        if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected, overload) }
         if !actual.starts_with("tuple[") { return false }
         if expected == "tuple[Any, ...]" || actual == "tuple[Any, ...]" { return true }
         let got = tuple_fields(actual)
         if repeated_tuple(expected) {
             let item = repeated_item(expected)
             for field in got {
-                if field != "Any" && !m.subtype(field, item) { return false }
+                if field != "Any" && !m.subtype(field, item, overload) { return false }
             }
             return true
         }
@@ -247,14 +254,18 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         let want = tuple_fields(expected)
         if got.len() != want.len() { return false }
         for i in 0..got.len() {
-            if got[i] != "Any" && want[i] != "Any" && !m.subtype(got[i], want[i]) { return false }
+            if got[i] != "Any" && want[i] != "Any" && !m.subtype(got[i], want[i], overload) { return false }
         }
         return true
     }
     if generator_type(expected) {
-        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected))
+        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
     }
-    if expected.starts_with("list[") { return invariant_match(actual, expected) }
+    // Overload safety compares possible results, not mutable assignments.
+    if expected.starts_with("list[") {
+        if invariant_match(actual, expected) { return true }
+        return overload && actual.starts_with("list[") && m.subtype(container_args(actual)[0], container_args(expected)[0], overload)
+    }
     // Keys are invariant. Only the read-only view permits value covariance.
     // Any inside an exported signature belongs to the defining module.
     if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
@@ -262,19 +273,14 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
         let got = container_args(actual)
         let want = container_args(expected)
-        if !invariant_match(got[0], want[0]) { return false }
-        return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
+        if !invariant_match(got[0], want[0]) && !(overload && m.subtype(got[0], want[0], overload)) { return false }
+        return invariant_match(got[1], want[1]) || ((readonly || overload) && m.subtype(got[1], want[1], overload))
     }
     if actual == expected { return true }
-    let t = actual.clone()
-    if actual.starts_with("Literal[") {
-        if actual == "Literal[True]" || actual == "Literal[False]" { t = "bool" }
-        else if actual.byte(8) == 39 || actual.byte(8) == 34 { t = "str" }
-        else { t = "int" }
-    }
+    let t = literal_fallback(actual)
     if t == expected { return true }
     for base in m.bases.get(t) ?? Vec.new<str>() {
-        if base == expected || (base == "int" && expected == "float") { return true }
+        if base == expected || (!overload && base == "int" && expected == "float") { return true }
     }
     false
 }

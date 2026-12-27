@@ -37,6 +37,19 @@ class Overloads(unittest.TestCase):
             if os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_imported_overloads_cannot_expose_implementation_as_callback(self):
+        caller = """from typing import Callable as Fn
+from api import f as pick
+def use(cb: Fn[[float], object]) -> object: return cb(1.2)
+reveal_type(pick(1))
+use(pick)
+"""
+        for path, text in (("api.py", GROUP + IMPL), ("api.pyi", GROUP)):
+            with self.subTest(path=path):
+                self.compare(caller, """main.py:4:13: note: Revealed type is "int"
+main.py:5:5: error: Argument 1 to "use" has incompatible type overloaded function; expected "Callable[[float], object]"  [arg-type]
+""", files={path: text}, unsupported=True)
+
     def test_source(self):
         self.compare(GROUP + """def f(x: int | str) -> int | str:
     return x

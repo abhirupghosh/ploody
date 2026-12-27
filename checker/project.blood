@@ -130,7 +130,7 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "TypeAlias" || edge.member == "disjoint_base") {
-        p.require_intrinsic(target, true)?
+        p.require_intrinsic(target)?
         require(!edge.reexport && !m.public_names.contains(edge.alias))?
         require(!" list dict IO Any ".contains(" ${edge.alias} "))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias) && !edge.alias.starts_with("__"))?
@@ -248,14 +248,30 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 
     p.indices.get(id) ?? { fail Unsupported {} }
 }
 
-priv fn Project.require_intrinsic(p: Project, name: str, check_stubs: bool) needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
     for root in p.roots {
         let path = locate(root, name)?
         if !path.is_empty() { fail Unsupported { reason: "interface shadows intrinsic $name", path } }
     }
-    if check_stubs && !p.cli {
+    if !p.cli {
         let path = locate(p.stub_root, name)?
         if !path.is_empty() { fail Unsupported { reason: "interface shadows intrinsic $name", path } }
+    }
+}
+
+priv fn Project.validate_typing(p: Project, names: Set<str>) needs { std.sys.Fs } fails { Unsupported } {
+    if p.cli { return p.require_intrinsic("typing")? }
+    let path = for root in p.roots {
+        let candidate = locate(root, "typing")?
+        if !candidate.is_empty() { break candidate.clone() }
+    } else { locate(p.stub_root, "typing")? }
+    if path.is_empty() { return }
+    if !path.ends_with(".pyi") {
+        fail Unsupported { reason: "interface shadows intrinsic typing", path }
+    }
+    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
+    try { validate_interface(src, names)? } catch {
+        _ => fail Unsupported { reason: "unproven typing interface", path }
     }
 }
 
@@ -322,9 +338,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     children.reverse()
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
-    if m.uses_abc { p.require_intrinsic("abc", true)? }
-    if m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple { p.require_intrinsic("builtins", true)? }
-    if m.guarded_imports || m.dynamic { p.require_intrinsic("typing", m.guarded_imports)? }
+    if m.uses_abc { p.require_intrinsic("abc")? }
+    if m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple { p.require_intrinsic("builtins")? }
+    if !m.typing_names.is_empty() { p.validate_typing(m.typing_names)? }
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {

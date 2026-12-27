@@ -620,7 +620,7 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
 priv fn check_methods(mut m: Module) fails { Unsupported } {
     let members = Map.new<str, Vec<str>>()
     for key in m.functions.keys_view() {
-        if !key.contains("@") { continue }
+        if !key.contains("@") || key.contains("@#") { continue }
         let parts = key.split("@")
         let sig = m.functions.get(key) ?? { fail Unsupported {} }
         if comparison_method(parts[1]) {

@@ -20,6 +20,10 @@ fn binary_operator(name: str) -> str {
     ""
 }
 
+fn copy_method(name: str) -> bool {
+    name == "__copy__" || name == "__deepcopy__"
+}
+
 fn numeric_method(name: str) -> bool {
     name == "__round__" || !conversion_result(name).is_empty() || numeric_unary_method(name) || !binary_operator(name).is_empty()
 }

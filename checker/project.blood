@@ -207,6 +207,16 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind_name(edge.alias, "@reveal")?
             return
         }
+        if target == "copy" && (edge.member.is_empty() || edge.member == "copy" || edge.member == "deepcopy") {
+            p.require_intrinsic(target)?
+            if edge.member.is_empty() {
+                m.bind_name(edge.alias, "@copy")?
+                for member in ["copy", "deepcopy"] {
+                    m.bind_name("${edge.alias}.$member", "@copy.$member")?
+                }
+            } else { m.bind_name(edge.alias, "@copy.${edge.member}")? }
+            return
+        }
         if target == "math" && (edge.member.is_empty() || " floor ceil trunc ".contains(" ${edge.member} ")) {
             p.require_intrinsic(target)?
             if edge.member.is_empty() {

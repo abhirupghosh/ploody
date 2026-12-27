@@ -900,7 +900,9 @@ Copy protocols reached `Decimal.__format__` at `175:19`. Formatting reached
 the `Context.traps` declaration at `190:26`. Class-object dictionary keys
 reached the `flags` union in `Context.__init__` at `200:38`. Membership
 unions reached the variadic tuple in `Context.__reduce__` at `203:58`.
-Nested variadic fields reach the `Context.__hash__` declaration at `209:13`,
+Nested variadic fields reached the `Context.__hash__` declaration at `209:13`.
+Disabled hash declarations let the declaration pass finish; import parsing
+then stops at the parenthesized `from _decimal import` at `3:22`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
@@ -1134,7 +1136,18 @@ Stub classes can also declare `__hash__(self) -> int` and boolean
 one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
-operators on those instances remain unsupported. Separate isolated probes
+operators on those instances remain unsupported.
+
+A stub can instead disable hashing with `__hash__: ClassVar[None]` or
+`__hash__ = None`. The assignment conflicts with `object.__hash__` unless
+suppressed (for example, with `# type: ignore[assignment]`). Instance reads
+then yield `None`, also through inheritance. Calling that value is a
+`misc` error, whereas the builtin `hash(x)` still returns `int` statically:
+mypy accepts an object there even if hashing it would raise at runtime.
+Implicit disabling by defining `__eq__` and field/method overrides remain
+outside this model.
+
+Separate isolated probes
 use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these

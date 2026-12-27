@@ -101,6 +101,20 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
         let rest = std.text.join(others, " | ")
         return "Literal[$items] | $rest"
     }
+    if typ.starts_with("Callable[") {
+        // Strip internal module qualifiers independently for each nested type.
+        let shown = ""
+        let start: u64 = 0
+        for i in 0..typ.len() {
+            let ch = typ.byte(i)
+            if ch == 58 { start = i + 1 }
+            else if ch == 91 || ch == 93 || ch == 32 || ch == 44 {
+                shown.push(typ[start..i + 1])
+                start = i + 1
+            }
+        }
+        return shown.replace("=", "").replace("*", "Any")
+    }
     if typ.contains(":") && typ.contains(" | ") {
         let names = Vec.new<str>()
         for arm in typ.split(" | ") { names.push(d.display(arm)) }

@@ -201,6 +201,16 @@ be a checked call. Flat tuple and list targets work, including arity
 diagnostics. Apart from named lists of tuples, other unpacking sources, starred, repeated and nested
 targets, and binding the whole pair to a single name are unsupported.
 
+Use `from typing import Callable` or `import typing` with
+`typing.Callable`. Fixed positional signatures, including `Callable[[], R]`,
+check argument types contravariantly and results covariantly. A named
+function passed, returned or assigned at declaration can have extra
+defaulted positional parameters. Anonymous callback calls reject keywords;
+`Callable[..., R]` checks argument expressions but not their number or types.
+Callbacks can take and return callbacks. Lambdas, ParamSpec, overloaded or
+keyword-only function values, and narrowing by reassignment to a named
+function are unsupported.
+
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield` or
 `yield from`. Both work in supported loops and `if`/`else` arms, including

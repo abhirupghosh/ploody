@@ -2,7 +2,7 @@ namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
     let binding = m.aliases.get(name) ?? ""
-    binding == "@typing.Literal" || binding == "@typing" || (m.dynamic && name == "Any") ||
+    binding == "@typing.Callable" || binding == "@typing.Literal" || binding == "@typing" || (m.dynamic && name == "Any") ||
         ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
@@ -26,6 +26,22 @@ priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupporte
 }
 
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
+    if typ.starts_with("Callable[") {
+        let sig = callback(typ)
+        let types: Vec<str> = [sig.result.clone()]
+        for p in sig.params { types.push(p.typ.clone()) }
+        for item in types {
+            if !item.contains("[") && !item.contains(":") {
+                require_builtin(c, item)?
+                require(!c.module.excluded.contains(item) && (item == "object" || !c.module.functions.contains(item)))?
+                if !owner.is_empty() {
+                    require(!c.module.attributes.contains("$owner@$item") && !c.module.functions.contains("$owner@$item"))?
+                }
+            }
+            validate_container(c, item, owner)?
+        }
+        return
+    }
     if sequence_union(typ) {
         for kind in ["tuple", "list"] {
             require_builtin(c, kind)?
@@ -169,7 +185,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     if !declared.is_empty() {
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         scan_annotation(declared, mut comment, mut c.diagnostics)?
-        declared = comment_type(mut comment, mut c.diagnostics)?
+        declared = if (c.module.aliases.get(comment.peek()) ?? "") == "@typing.Callable" {
+            comment.annotation_type(c.module.aliases)?
+        } else { comment_type(mut comment, mut c.diagnostics)? }
         require(comment.peek().is_empty())?
     }
     let final_name = ""
@@ -196,7 +214,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = c.module.resolve_name(declared) }
-        if sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
+        if declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -208,7 +226,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             return
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
-        require(!v.void_call)?
+        if v.void_call {
+            require(v.callback_call)?
+            c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
+        }
         if !binding.final_name.is_empty() && declared.is_empty() {
             c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final name \"${binding.final_name}\"", "misc")
         }
@@ -240,6 +261,11 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
                     binding.current = binding.declared.clone()
                 } else {
                     require(!c.module.is_dynamic(v.typ))?
+                    // Reassignment to a concrete function narrows to its named
+                    // parameters, not the anonymous Callable used at declaration.
+                    if v.typ.starts_with("Callable[") && !v.name.is_empty() {
+                        require(!c.module.functions.contains(c.module.resolve_name(v.name)))?
+                    }
                     binding.current = assigned_type(binding.declared, v.typ)
                 }
             }
@@ -1177,6 +1203,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             } else {
                 let v = expression(mut l, mut c, 0, sig.result)?
                 require(!v.void_call || !sig.result.contains(" | "))?
+                if v.callback_call && v.void_call && sig.result != "None" && !c.module.is_dynamic(sig.result) {
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
+                }
                 let compatible = c.module.subtype(v.typ, sig.result)
                 if !compatible && sig.result == "None" {
                     c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "No return value expected", "return-value")

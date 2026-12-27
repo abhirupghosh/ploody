@@ -92,7 +92,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (name == "Callable" || name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -373,7 +373,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     for l in move lines {
         if !m.guarded_imports {
             for i in 2..l.tokens.len() {
-                if l.tokens[i - 2].value == "." && l.tokens[i - 1].value == "Literal" && l.tokens[i].value == "[" {
+                if l.tokens[i - 2].value == "." && (l.tokens[i - 1].value == "Literal" || l.tokens[i - 1].value == "Callable") && l.tokens[i].value == "[" {
                     m.guarded_imports = true
                 }
             }
@@ -813,7 +813,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     for alias in m.aliases.keys_view() {
         require(!m.public_names.contains(alias))?
         let binding = m.aliases.get(alias) ?? ""
-        if binding == "@typing.Literal" || binding == "@typing" {
+        if binding == "@typing.Callable" || binding == "@typing.Literal" || binding == "@typing" {
             for owner in m.bases.keys_view() {
                 require(!m.attributes.contains("$owner@$alias") && !m.functions.contains("$owner@$alias"))?
             }

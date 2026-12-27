@@ -523,7 +523,31 @@ priv fn Line.union_annotation(mut l: Line, aliases: Map<str, str>) -> str fails 
 
 fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 32)?
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" || (aliases.get(l.peek()) ?? "") == "@typing.Literal" {
+    let binding = aliases.get(l.peek()) ?? ""
+    let qualified = binding == "@typing" && l.pos + 3 < l.tokens.len() &&
+        l.tokens[l.pos + 1].value == "." && l.tokens[l.pos + 2].value == "Callable" && l.tokens[l.pos + 3].value == "["
+    if qualified || binding == "@typing.Callable" {
+        let _ = l.name()?
+        if qualified { l.pos = l.pos + 2 }
+        require(l.accept("["))?
+        let args = "..."
+        if !l.accept("...") {
+            require(l.accept("["))?
+            let items = Vec.new<str>()
+            while !l.accept("]") {
+                items.push(l.annotation_type(aliases, depth + 1)?)
+                if l.accept("]") { break }
+                require(l.accept(","))?
+            }
+            args = "[${std.text.join(items, ", ")}]"
+        }
+        require(l.accept(","))?
+        let result = l.annotation_type(aliases, depth + 1)?
+        require(l.accept("]") && !args.contains(" | ") && !result.contains(" | "))?
+        require(!args.contains("Literal[") && !result.contains("Literal["))?
+        return "Callable[$args, $result]"
+    }
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" || binding == "@typing.Literal" {
         if l.accept("dict") { return "dict[Any, Any]" }
         return l.union_annotation(aliases)?
     }

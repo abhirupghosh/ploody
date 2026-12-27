@@ -14,6 +14,7 @@ fn binary_operator(name: str) -> str {
     if name == "__floordiv__" || name == "__rfloordiv__" { return "//" }
     if name == "__mod__" || name == "__rmod__" { return "%" }
     if name == "__divmod__" || name == "__rdivmod__" { return "divmod" }
+    if name == "__pow__" || name == "__rpow__" { return "**" }
     if name == "__mul__" || name == "__rmul__" { return "*" }
     ""
 }

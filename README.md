@@ -793,7 +793,8 @@ checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
 parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 `decimal.pyi:87:16` in `Decimal.__add__`. Binary addition advances it to
 `88:19` in `Decimal.__divmod__`. Division and remainder methods with fixed
-tuple results reach `Decimal.__pow__` at `99:16`, still before signature checking.
+tuple results reached `Decimal.__pow__` at `99:16`. Power methods now reach
+`Decimal.__rsub__` at `105:17`, still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -947,6 +948,19 @@ does not emit an error if the other matches. Positional explicit calls
 check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
+
+Stub `__pow__` and `__rpow__` take one required positional operand and
+optionally a second positional operand with a default. Explicit calls check
+both operands. Infix `**` uses the binary dispatch rules above, associates
+right and binds tighter than a sign on its left: `-x ** -2` means
+`-(x ** (-2))`. Unshadowed positional `pow(x, y)` and `pow(x, y, mod)`
+instead follow the builtin's forward-method overloads. Omitted and `None`
+moduli use the two-operand form. A numeric base with a nominal exponent
+that defines `__pow__` can yield `Any`, not the result of `__rpow__`.
+Builtin-only powers, keyword calls to builtin `pow`, a non-None modulus
+without a declared slot, and failures requiring numeric overload listings
+are unsupported. The decimal test checks an isolated signature, not the
+full stub or the unchanged Tomli-W writer.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

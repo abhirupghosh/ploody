@@ -513,7 +513,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:99:16: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:105:17: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -1428,6 +1428,222 @@ def f(x: Amount) -> tuple[U, U]:
 def divmod(x: X, n: int) -> int: return n
 def f(x: X) -> int: return divmod(x, 1)
 """)
+
+    def test_power_dispatch(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class Base:
+    def __pow__(self, n: int, mod: int | None = None, /) -> Self: ...
+    def __rpow__(self, n: int, mod: int = ..., /) -> str: ...
+class Child(Base): ...
+class Left:
+    def __pow__(self, other: Left) -> int: ...
+class Right(Left):
+    def __rpow__(self, other: Left) -> bool: ...
+class Other:
+    def __rpow__(self, other: Left) -> bool: ...
+""")
+        self.check("""from ops import Base, Child, Left, Right, Other
+def f(x: Child, a: Left, b: Right, c: Other) -> None:
+    reveal_type(x ** 2)
+    reveal_type(2 ** x)
+    reveal_type(pow(x, 2))
+    reveal_type(pow(x, 2, 3))
+    reveal_type(pow(x, 2, None))
+    reveal_type(x.__pow__(2, 3))
+    reveal_type(x.__rpow__(1))
+    reveal_type(x.__rpow__(1, 2))
+    reveal_type(a ** b)
+    reveal_type(b ** b)
+    reveal_type(a ** c)
+    reveal_type(pow(a, b))
+    reveal_type(pow(a, b, None))
+    bad: int = x ** 2
+    x.__pow__()
+    x.__pow__(1, 2, 3)
+    x.__rpow__("s", 1.5)
+    x.__pow__(1, "s")
+    reveal_type(x ** "s")
+    reveal_type(x ** 1.5)
+    reveal_type(x ** x)
+    reveal_type("s" ** x)
+    reveal_type(pow(x, "s", "bad"))
+    reveal_type(pow(x, 1.5))
+    reveal_type(pow(2, x))
+""", """main.py:3:17: note: Revealed type is "ops.Child"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "ops.Child"
+main.py:6:17: note: Revealed type is "ops.Child"
+main.py:7:17: note: Revealed type is "ops.Child"
+main.py:8:17: note: Revealed type is "ops.Child"
+main.py:9:17: note: Revealed type is "str"
+main.py:10:17: note: Revealed type is "str"
+main.py:11:17: note: Revealed type is "bool"
+main.py:12:17: note: Revealed type is "int"
+main.py:13:17: note: Revealed type is "bool"
+main.py:14:17: note: Revealed type is "int"
+main.py:15:17: note: Revealed type is "int"
+main.py:16:16: error: Incompatible types in assignment (expression has type "Child", variable has type "int")  [assignment]
+main.py:17:5: error: Too few arguments for "__pow__" of "Base"  [call-arg]
+main.py:18:5: error: Too many arguments for "__pow__" of "Base"  [call-arg]
+main.py:19:16: error: Unsupported operand types for ** ("str" and "Child")  [operator]
+main.py:19:21: error: Unsupported operand types for ** ("float" and "Child")  [operator]
+main.py:20:18: error: Unsupported operand types for ** ("Child" and "str")  [operator]
+main.py:21:17: note: Revealed type is "ops.Child"
+main.py:21:22: error: Unsupported operand types for ** ("Child" and "str")  [operator]
+main.py:22:17: note: Revealed type is "Any"
+main.py:22:22: error: Unsupported operand types for ** ("Child" and "float")  [operator]
+main.py:23:17: note: Revealed type is "ops.Child"
+main.py:23:22: error: Unsupported operand types for ** ("Child" and "Child")  [operator]
+main.py:24:17: error: Unsupported operand types for ** ("str" and "Child")  [operator]
+main.py:24:17: note: Revealed type is "str"
+main.py:25:17: error: Cannot infer value of type parameter "_E_contra" of "pow"  [misc]
+main.py:25:17: error: Cannot infer value of type parameter "_M_contra" of "pow"  [misc]
+main.py:25:17: note: Revealed type is "Any"
+main.py:26:17: note: Revealed type is "Any"
+main.py:27:17: note: Revealed type is "Any"
+""")
+
+    def test_power_reflected_only(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class X:
+    def __rpow__(self, value: int) -> Self: ...
+class Y(X): ...
+""")
+        self.check("""from ops import Y
+def f(y: Y) -> None:
+    reveal_type(1 ** y)
+    reveal_type(pow(1, y))
+""", """main.py:3:17: note: Revealed type is "ops.Y"
+main.py:4:17: error: Cannot infer value of type parameter "_E_contra" of "pow"  [misc]
+main.py:4:17: note: Revealed type is "Any"
+""")
+        self.check("""from ops import Y
+def f(y: Y) -> None:
+    reveal_type(1 ** y)
+    1.5 ** y
+""", unsupported=True, oracle_code="operator")
+
+    def test_power_precedence(self):
+        self.write("interfaces/ops.pyi", """class Number:
+    def __pow__(self, n: int) -> int: ...
+""")
+        self.check("""from ops import Number
+def f(x: Number) -> None:
+    reveal_type(x ** x ** 2)
+    reveal_type(-x ** 2)
+    reveal_type(+x ** -2)
+    reveal_type(3 * x ** 2 + 0.5)
+    reveal_type(x ** 2 * 0.5)
+    reveal_type(x ** (2 * 3))
+    reveal_type(x ** +2)
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "float"
+main.py:7:17: note: Revealed type is "float"
+main.py:8:17: note: Revealed type is "int"
+main.py:9:17: note: Revealed type is "int"
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_power_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias = next(line for line in lines if line.startswith("_Decimal:"))
+        method = next(line for line in lines if line.startswith("    def __pow__("))
+        self.write("interfaces/shape.pyi", "\n".join([
+            "from typing import TypeAlias", alias, "class Decimal:", method, "class Price(Decimal): ..."]))
+        self.check("""from shape import Decimal, Price
+def f(p: Price, d: Decimal) -> None:
+    reveal_type(p ** d ** 2)
+    reveal_type(pow(p, d))
+    reveal_type(pow(p, 2, p))
+    reveal_type(p.__pow__(d, None))
+    bad: Price = pow(p, 2)
+    p.__pow__("s", 1.5)
+    pow(p, "s")
+    pow(p, d, "s")
+""", """main.py:3:17: note: Revealed type is "shape.Decimal"
+main.py:4:17: note: Revealed type is "shape.Decimal"
+main.py:5:17: note: Revealed type is "shape.Decimal"
+main.py:6:17: note: Revealed type is "shape.Decimal"
+main.py:7:18: error: Incompatible types in assignment (expression has type "Decimal", variable has type "Price")  [assignment]
+main.py:8:15: error: Unsupported operand types for ** ("Price" and "str")  [operator]
+main.py:8:20: error: Unsupported operand types for ** ("Price" and "float")  [operator]
+main.py:9:5: error: Cannot infer value of type parameter "_E_contra" of "pow"  [misc]
+main.py:10:5: error: Cannot infer value of type parameter "_M_contra" of "pow"  [misc]
+""")
+
+    def test_power_imported_owners(self):
+        self.write("interfaces/units.pyi", """class Unit:
+    def __pow__(self, n: int, mod: Unit | None = None) -> Unit: ...
+""")
+        self.write("interfaces/values.pyi", """from units import Unit as U
+class Unit(U): ...
+""")
+        self.check("""from values import Unit
+from units import Unit as Base
+def f(x: Unit, y: Base) -> None:
+    reveal_type(x ** 2)
+    reveal_type(x.__pow__(1, y))
+    reveal_type(pow(x, 1, x))
+""", """main.py:4:17: note: Revealed type is "units.Unit"
+main.py:5:17: note: Revealed type is "units.Unit"
+main.py:6:17: note: Revealed type is "units.Unit"
+""")
+
+    def test_power_shadowing(self):
+        self.write("interfaces/ops.pyi", """class X:
+    def __pow__(self, n: int) -> X: ...
+def power(x: X, n: int) -> str: ...
+""")
+        self.check("""from ops import X, power as pow
+def f(x: X) -> str: return pow(x, 2)
+""")
+        self.check("""from ops import X
+def pow(x: X, n: int) -> int: return n
+def f(x: X) -> int: return pow(x, 1)
+""")
+        self.check("""from ops import X
+def f(x: X, pow: int) -> None:
+    reveal_type(x ** 2)
+    pow(x, 2)
+""", unsupported=True, oracle_code="operator")
+
+    def test_power_declaration_errors(self):
+        self.write("interfaces/ops.pyi", """class X:
+    def __pow__(self, n: int, mod: str = 1) -> str: ...
+""")
+        self.check("from ops import X\n",
+                   'interfaces/ops.pyi:2:42: error: Incompatible default for parameter "mod" '
+                   '(default has type "int", parameter has type "str")  [assignment]\n')
+        self.write("interfaces/ops.pyi", """class X:
+    def __pow__(self, other: X) -> int: ...
+class Y(X):
+    def __rpow__(self, other: X) -> str: ...
+""")
+        self.check("from ops import X\n", unsupported=True, oracle_code="misc")
+
+    def test_power_boundaries(self):
+        prefix = 'from ops import X\nbad: int = "x"\nreveal_type(1)\n'
+        for method in ("__pow__(self) -> int", "__rpow__(self, n: int = 1) -> int",
+                       "__pow__(self, n: int, mod: int) -> int",
+                       "__pow__(self, n: int, *, mod: int = 1) -> int",
+                       "__rpow__(self, n: int, mod: Any = ...) -> X",
+                       "__pow__(self, n: int, *mods: int) -> X",
+                       "__pow__(self, n: Any) -> int", "__pow__(self, n: int) -> Any",
+                       "__pow__(self, n: int) -> None",
+                       "__pow__(self, n: int, mod: int = 1, extra: int = 2) -> X"):
+            with self.subTest(method=method):
+                self.write("interfaces/ops.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/ops.pyi", "class X:\n    def __pow__(self, n: int) -> X: ...\n")
+        for expr in ("x * * 2", "x ** n", "2 ** 3", "x ** 2 ** 3", "x ** [1]",
+                     "pow(x)", "pow(x, 1, 2, 3)", "pow(x, 1, 2)", "pow(x, n)",
+                     "pow(x, exp=1)", "pow(2, 3)", "x.__pow__(n=1)", "x ** " * 70 + "1"):
+            with self.subTest(expr=expr):
+                self.check(prefix + f"def f(x: X, n: int | str) -> None:\n    reveal_type({expr})\n",
+                           unsupported=True)
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

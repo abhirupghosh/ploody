@@ -1446,6 +1446,37 @@ do not authorize new consumer operations or skip any supplied root.
 Unproved imports, aliases and other record layouts
 still prevent accepting the complete typeshed provider.
 
+For external target annotations the local spelling must resolve to a
+checked provider. Renamed imports bind only the local name; constructor
+arity and special forms follow the solved identity. Ordinary data bindings
+may use double underscores, but module lookup hooks and implicit module
+attributes cannot establish ordinary fields. Reduced roots can supply frame, module, traceback and
+stream classes, finder protocols, generic path and async generator types,
+and explicit aliases for paths, exception tuples and profiling or tracing
+callbacks. A recursive callback result is not a forwarding proof: its
+callable form, frame argument and other dependencies still need independent
+declarations. A module import back to the target is not itself evidence
+of a circular annotation. After checking the selected contracts, the
+checker proves individual bindings: each explicit import needs its source
+slot, a class needs its bases, and a checked alias needs all its inputs
+(including `types.UnionType` for union-valued aliases). Only rules with
+all inputs proved can add a binding. If progress stops with any outstanding
+rule, or any selected declaration is unsupported, the entire project
+refuses. Guard prerequisites and the forwarded `LiteralString` bootstrap
+restriction below still apply. This does not enable calls through these
+callbacks or use of the external classes in clients.
+
+In supplied-root forwarding stubs, a star can copy a nonempty, static
+namespace of same-name public bindings. This includes transitive stub
+re-exports, literal lists or tuples in `__all__`, and a matching
+`__all__ as __all__` beside a sole star. Explicit lists must match the
+forwarded set. Augmented assignments inform the index but do not prove
+a sequence operator. Every slot, even if unused, must resolve to the
+same qualified identity on both sides
+and pass the provider contracts. Overlapping stars, cycles through the
+forwarder, dynamic lists and unproved declarations refuse. This does not
+expand client star imports or authorize the full typeshed library.
+
 Selected target-provider stubs may also declare consecutive groups of
 2–8 single-line ellipsis signatures with a directly imported, verified
 `typing.overload`. Each takes one required positional-only argument.

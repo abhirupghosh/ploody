@@ -742,6 +742,317 @@ else:
             self.write(self.lib / "typing_extensions.pyi", invalid)
             self.check(None, platform="linux")
 
+    def annotation_library(self):
+        # Start with an acyclic target, then add return edges independently.
+        typing = self.special_library().replace("import sys\n", "").replace("else:\n    Never: Invalid\n", "")
+        typing = re.sub(r"(?m)^( *)if sys.version_info.*:\n((?:\1    [^\n]*\n)+)",
+                        lambda match: re.sub(r"(?m)^    ", "", match[2]), typing)
+        typing += '''class TextIO: ...
+Send = TypeVar("Send", contravariant=True)
+class AsyncGenerator(Generic[Value, Send]): ...
+'''
+        self.write(self.lib / "typing.pyi", typing)
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"] + "class BaseException: ...\n")
+        self.write(self.lib / "types.pyi", "class FrameType: ...\nclass ModuleType: ...\nclass TracebackType: ...\nclass UnionType: ...\n")
+        self.write(self.lib / "_io.pyi", "class TextIOWrapper: ...\n")
+        self.write(self.lib / "io.pyi", "from _io import TextIOWrapper as TextIOWrapper\n")
+        self.write(self.lib / "os.pyi", '''from typing import Generic, TypeVar
+T = TypeVar("T", covariant=True)
+class PathLike(Generic[T]): ...
+''')
+        for path, source in (("_collections_abc.pyi", "typing"), ("collections/abc.pyi", "_collections_abc")):
+            self.write(self.lib / path, f"""from {source} import Mapping as Mapping, Sequence as Sequence
+from {source} import AsyncGenerator as AsyncGenerator, Callable as Callable
+""")
+        (self.cwd / self.lib / "_typeshed.pyi").unlink()
+        self.write(self.lib / "_typeshed/__init__.pyi", LIBRARY["_typeshed.pyi"] + '''from typing import Any, TypeAlias, Callable
+from types import FrameType, TracebackType
+from os import PathLike
+MaybeNone: TypeAlias = Any
+StrOrBytesPath: TypeAlias = str | bytes | PathLike[str] | PathLike[bytes]
+ExcInfo: TypeAlias = tuple[type[BaseException], BaseException, TracebackType]
+OptExcInfo: TypeAlias = ExcInfo | tuple[None, None, None]
+ProfileFunction: TypeAlias = Callable[[FrameType, str, Any], object]
+TraceFunction: TypeAlias = Callable[[FrameType, str, Any], TraceFunction | None]
+''')
+        self.write(self.lib / "_typeshed/importlib.pyi", '''from typing import Protocol
+class MetaPathFinderProtocol(Protocol): ...
+class PathEntryFinderProtocol(Protocol): ...
+''')
+        with (self.cwd / self.lib / "VERSIONS").open("a") as versions:
+            versions.write("_io: 3.0-\nio: 3.0-\nos: 3.0-\n")
+        self.write("main.py", CLIENTS["main.py"])
+        self.write("other.py", CLIENTS["other.py"])
+        self.write(self.lib / "sys.pyi", '''import sys
+from _typeshed import MaybeNone, OptExcInfo, ProfileFunction, StrOrBytesPath, TraceFunction
+from _typeshed.importlib import MetaPathFinderProtocol, PathEntryFinderProtocol
+from builtins import object as _object
+from collections.abc import AsyncGenerator, Callable, Sequence
+from io import TextIOWrapper
+from types import FrameType, ModuleType, TracebackType
+from typing import Any, Final, NoReturn, Protocol, TextIO, TypeVar
+version_info: tuple[int, int]
+platform: str
+last_traceback: TracebackType | None
+meta_path: list[MetaPathFinderProtocol]
+modules: dict[str, ModuleType]
+path_hooks: list[Callable[[str], PathEntryFinderProtocol]]
+path_importer_cache: dict[str, PathEntryFinderProtocol | None]
+stdin: TextIO | MaybeNone
+__stdin__: Final[TextIOWrapper | None]
+displayhook: Callable[[object], Any]
+item: _object
+events: AsyncGenerator[Any, Any]
+def _current_frames() -> dict[int, FrameType]: ...
+def exc_info() -> OptExcInfo: ...
+def getprofile() -> ProfileFunction | None: ...
+def setprofile(function: ProfileFunction | None, /) -> None: ...
+def gettrace() -> TraceFunction | None: ...
+def settrace(function: TraceFunction | None, /) -> None: ...
+if sys.platform == "linux":
+    def activate_stack_trampoline(backend: str, /) -> None: ...
+else:
+    def activate_stack_trampoline(backend: str, /) -> NoReturn: ...
+''')
+
+    def test_external_annotations(self):
+        self.annotation_library()
+        for platform in ("linux", "win32"):
+            for reverse in (False, True):
+                self.check(platform=platform, reverse=reverse)
+
+    def wildcard_library(self):
+        self.annotation_library()
+        source = self.cwd / self.lib / "_collections_abc.pyi"
+        with source.open("a") as stub:
+            stub.write('__all__ = ["Mapping", "Sequence", "Callable", "AsyncGenerator"]\n')
+        self.write(self.lib / "collections/abc.pyi", """from _collections_abc import *
+from _collections_abc import __all__ as __all__
+""")
+
+    def test_wildcard_annotations(self):
+        self.wildcard_library()
+        for platform in ("linux", "win32"):
+            for reverse in (False, True):
+                self.check(platform=platform, reverse=reverse)
+
+        source = self.cwd / self.lib / "_collections_abc.pyi"
+        source.write_text(source.read_text().replace("Sequence as Sequence", "Sequence"))
+        self.check(platform="linux")
+
+        # An unrelated chain uses implicit stub exports and a tuple.
+        self.write(self.lib / "streams.pyi", "from _io import TextIOWrapper as TextIOWrapper\n")
+        self.write(self.lib / "bridge.pyi", 'from streams import *\n__all__ = ("TextIOWrapper",)\n')
+        self.write(self.lib / "relay.pyi", "from bridge import *\n")
+        system = self.cwd / self.lib / "sys.pyi"
+        system.write_text(system.read_text().replace("from io import", "from relay import"))
+        with (self.cwd / self.lib / "VERSIONS").open("a") as versions:
+            versions.write("bridge: 3.0-\nstreams: 3.0-\nrelay: 3.0-\n")
+        self.check(platform="linux")
+
+    def test_wildcard_refusal(self):
+        self.wildcard_library()
+        self.write(self.lib / "other_api.pyi", "from typing import Sequence as Sequence\n")
+        self.write(self.lib / "cycle.pyi", "from collections.abc import *\n")
+        self.write(self.lib / "fake.pyi", "class Sequence: ...\n")
+        facade = "collections/abc"
+        source = "_collections_abc"
+        star = "from _collections_abc import *"
+        metadata = "from _collections_abc import __all__ as __all__"
+        self.check_annotation_mutations([
+            *(("sys", "__stdin__", name) for name in (
+                "__getattr__", "__getattribute__", "__name__", "__annotations__",
+                "__builtins__", "__package__", "__doc__", "__file__",
+            )),
+            ("sys", "Callable, Sequence", "Callable as __name__, Sequence"),
+            ("sys", "Callable, Sequence", "Callable as Callback, Sequence"),
+            ("types", "class UnionType: ...", ""),
+            ("typing", "class TextIO: ...", "import sys\nclass TextIO: ..."),
+            (source, "from typing import AsyncGenerator", "from collections.abc import AsyncGenerator"),
+            (source, '"Sequence"', 'b"Sequence"'),
+            (source, '"Sequence", "Callable"', '"Sequence"]\n__all__ += ["Callable"'),
+            (source, ', "Callable"', ''),
+            (source, '"Callable"', '"Absent"'),
+            (source, '"Callable"', '"Sequence"'),
+            (source, '"Callable"', '"_Callable"'),
+            (source, '"Callable"', 'export_name()'),
+            (source, '__all__ =', '__all__ = []\n__all__ ='),
+            (source, '__all__ =', '__all__ = []\n__all__.append("Bogus")\n__all__ +='),
+            (source, '__all__ =', '__all__ = ("Mapping",)\n__all__ +='),
+            (source, 'Sequence as Sequence', 'Sequence as Hidden'),
+            (source, ', Sequence as Sequence', '\nfrom fake import Sequence as Sequence'),
+            (source, '__all__ =', 'def __getattr__(name: str) -> Any: ...\n__all__ ='),
+            (source, '__all__ =', 'from typing import Missing as Missing\n__all__ ='),
+            (facade, star, "from absent import *"),
+            (facade, star, "from cycle import *"),
+            (facade, metadata, "from other_api import *"),
+            (facade, metadata, "from typing import Sequence as Sequence"),
+            (facade, metadata, "from typing import Sequence"),
+            (facade, metadata, star),
+            (facade, metadata, 'from other_api import __all__ as __all__'),
+            (facade, metadata, 'from _collections_abc import __all__ as names'),
+            (facade, metadata, 'unused: Missing'),
+            ("typing", "Generic[Value, Send]", "Generic[Send, Value]"),
+        ])
+
+    def test_external_annotation_bindings(self):
+        self.annotation_library()
+        self.annotation_bindings()
+
+    def test_wildcard_bindings(self):
+        self.wildcard_library()
+        self.annotation_bindings()
+
+    def test_cyclic_annotation_bindings(self):
+        self.cyclic_annotations()
+        self.annotation_bindings()
+
+    def annotation_bindings(self):
+        path = self.cwd / self.lib / "sys.pyi"
+        source = path.read_text()
+        renamed = source.replace("_object", "RootObject").replace(
+            "from io import TextIOWrapper", "from types import FrameType as TextIOWrapper"
+        ).replace("__stdin__", "__backup__")
+        for name, alias in (("Final", "Frozen"), ("Callable", "Callback"),
+                            ("AsyncGenerator", "Stream"), ("MaybeNone", "Nullable"),
+                            ("TraceFunction", "Trace"), ("ModuleType", "Module")):
+            renamed = re.sub(rf"\b{name}\b", alias, renamed)
+            renamed = re.sub(rf"^(from .* import .*?)\b{alias}\b", rf"\g<1>{name} as {alias}",
+                             renamed, flags=re.MULTILINE)
+        for platform in ("linux", "win32"):
+            for reverse in (False, True):
+                for valid in (renamed, source.replace("__stdin__: Final[TextIOWrapper | None]",
+                                                      "__stream__: TextIOWrapper | None")):
+                    path.write_text(valid)
+                    self.check(platform=platform, reverse=reverse)
+                for invalid in (renamed.replace("__backup__", "__getattr__"),
+                                renamed.replace("Stream[Any, Any]", "Stream[Any]"),
+                                renamed.replace("str, Module]", "str, ModuleType]")):
+                    path.write_text(invalid)
+                    self.check(None, platform=platform, reverse=reverse)
+
+    def cyclic_annotations(self):
+        self.annotation_library()
+        root = self.cwd / self.lib
+        for module in ("typing", "types", "builtins", "_typeshed/__init__", "_typeshed/importlib",
+                       "os", "io", "_io", "collections/abc", "_collections_abc"):
+            path = root / f"{module}.pyi"
+            path.write_text("import sys\n" + path.read_text())
+        return root
+
+    def test_cyclic_annotations(self):
+        root = self.cyclic_annotations()
+        system = root / "sys.pyi"
+        imports, body = system.read_text().split("version_info:", 1)
+        for rows in (imports.splitlines(), list(reversed(imports.splitlines()))):
+            system.write_text("\n".join(rows) + "\nversion_info:" + body)
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(platform=platform, reverse=reverse)
+
+    def test_independent_return_edges(self):
+        self.annotation_library()
+        for module, old, new in [
+            ("types", "class UnionType: ...", "class UnionType: ...\nimport sys"),
+            ("collections/abc", "Callable as Callable", "Callable as Callable\nimport sys"),
+        ]:
+            path = self.cwd / self.lib / f"{module}.pyi"
+            source = path.read_text()
+            path.write_text(source.replace(old, new))
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(platform=platform, reverse=reverse)
+            path.write_text(source)
+
+    def test_selected_annotation_inputs(self):
+        root = self.cyclic_annotations()
+        path = root / "types.pyi"
+        source = path.read_text()
+        for selected in ("linux", "win32"):
+            guard = f'sys.platform == "{selected}"'
+            path.write_text(source.replace("class FrameType: ...",
+                                           f"if {guard}:\n    class FrameType: ...\nelse:\n    unused: Missing"))
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check("" if platform == selected else None, platform=platform, reverse=reverse)
+
+    def test_external_annotation_refusal(self):
+        self.annotation_library()
+        self.annotation_mutations()
+
+    def test_cyclic_annotation_refusal(self):
+        self.cyclic_annotations()
+        self.annotation_mutations()
+
+    def annotation_mutations(self):
+        changes = [
+            ("types", "class FrameType: ...", "FrameType = 0"),
+            ("types", "class ModuleType: ...", "class ModuleType: pass\nunused: Missing"),
+            ("types", "class UnionType: ...", "import sys"),
+            ("types", "class UnionType: ...", ""),
+            ("types", "class FrameType: ...", "from sys import FrameType as FrameType"),
+            ("types", "class TracebackType: ...", ""),
+            ("_typeshed/__init__", "MaybeNone: TypeAlias = Any", "MaybeNone: TypeAlias = MaybeNone"),
+            ("_typeshed/__init__", "from os import PathLike", "from missing import PathLike"),
+            ("_collections_abc", "from typing import AsyncGenerator", "from collections.abc import AsyncGenerator"),
+            ("types", "class TracebackType: ...", "class TracebackType: ...  # type: ignore[misc]"),
+            ("io", " as TextIOWrapper", ""),
+            ("_io", "class TextIOWrapper: ...", "class TextIOWrapper:\n    hidden: Missing"),
+            ("os", "covariant=True", "covariant=False"),
+            ("_typeshed/importlib", "(Protocol)", "(object)"),
+            ("_typeshed/__init__", "MaybeNone: TypeAlias = Any", "MaybeNone: TypeAlias = int"),
+            ("_typeshed/__init__", "PathLike[bytes]", "PathLike[str]"),
+            ("_typeshed/__init__", "ExcInfo | tuple", "OptExcInfo | tuple"),
+            ("_typeshed/__init__", "FrameType, str, Any", "Missing, str, Any"),
+            ("_typeshed/__init__", "TraceFunction | None", "ProfileFunction | None"),
+            ("_typeshed/__init__", "TraceFunction: TypeAlias = Callable[[FrameType, str, Any], TraceFunction | None]",
+             "TraceFunction: TypeAlias = TraceFunction"),
+            ("builtins", "class BaseException: ...", ""),
+            ("typing", "class TextIO: ...", "TextIO = 0"),
+            ("typing", "Generic[Value, Send]", "Generic[Send, Value]"),
+            ("_collections_abc", "Sequence as Sequence", "Sequence"),
+            ("collections/abc", "Callable as Callable", "Callable"),
+            ("collections/abc", "Callable as Callable", "Callable as Callable\nfrom absent import Unused"),
+            ("sys", "from types import", "from counterfeit import"),
+            ("sys", "object as _object", "object as _other"),
+            ("sys", "from io import TextIOWrapper", "from types import FrameType as Stream"),
+            ("sys", "from types import FrameType,", "from types import FrameType as ModuleType,"),
+            ("sys", "__stdin__", "__getattr__"),
+            ("sys", "__stdin__", "__getattribute__"),
+            ("sys", "__stdin__", "__annotations__"),
+            ("sys", "__stdin__", "__builtins__"),
+            ("sys", "item: _object", "__getattr__: _object"),
+            ("sys", "object as _object", "object as __name__"),
+            ("sys", "list[Callable[[str]", "list[Callable[[Unknown]"),
+            ("sys", "events: AsyncGenerator[Any, Any]", "events: AsyncGenerator[Any]"),
+            ("sys", "FrameType]: ...", "Final[FrameType]]: ..."),
+            ("sys", "import sys", "import sys\nfrom absent import Unused"),
+        ]
+        self.write(self.lib / "counterfeit.pyi", (self.cwd / self.lib / "types.pyi").read_text())
+        self.check_annotation_mutations(changes)
+
+    def check_annotation_mutations(self, changes):
+        self.write("prior.py", 'bad: int = "wrong"\nreveal_type(bad)\n')
+        for platform in ("linux", "win32"):
+            for order in (("main.py", "other.py"), ("other.py", "main.py")):
+                args = (ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                        "--platform", platform, "prior.py", *order)
+                original = self.run_tool(*args)
+                self.assertEqual(original[0], 1)
+                self.assertIn("error:", original[1])
+                self.assertIn("note:", original[1])
+                for module, old, new in changes:
+                    with self.subTest(platform=platform, order=order, module=module, change=new):
+                        path = self.cwd / self.lib / f"{module}.pyi"
+                        source = path.read_text()
+                        self.assertIn(old, source)
+                        try:
+                            path.write_text(source.replace(old, new))
+                            self.assertEqual(self.run_tool(*args), (3, "", "UNSUPPORTED\n"))
+                        finally:
+                            path.write_text(source)
+                        self.assertEqual(self.run_tool(*args), original)
+
     def overload_system(self):
         provider = self.special_library().replace("overload = 0\n", "").replace(
             "Key = TypeVar", '''_F = TypeVar("_F", bound=Callable[..., Any])

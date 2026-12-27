@@ -18,6 +18,7 @@ struct Project {
     decorators: Set<str> = Set.new<str>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
+    public_names: Map<str, Set<str>> = Map.new<str, Set<str>>(),
     identities: Map<str, str> = Map.new<str, str>(),
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
     opening: Map<str, str> = Map.new<str, str>(),
@@ -131,7 +132,11 @@ priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64,
         }
         p.interfaces.insert(name.clone(), move idx)
     }
-    if previous != p.interfaces.len() { p.identities = resolve_interfaces(p.interfaces)? }
+    if previous != p.interfaces.len() {
+        let names = Map.new<str, Set<str>>()
+        p.identities = resolve_interfaces(p.interfaces, mut names)?
+        p.public_names = move names
+    }
 }
 
 // Expand a supplied star only through a closed, nonempty list of grounded
@@ -482,6 +487,29 @@ priv fn Project.available_origin(p: Project, id: str, name: str, version: bool, 
     ""
 }
 
+// A star contributes obligations, not proof. Check the selected source
+// namespace against both sides of the solved edge, including unused names.
+priv fn Project.forward_star(p: Project, id: str, edge: Import, bound: Set<str>, mut unit: RootUnit) fails { Unsupported } {
+    let names = p.public_names.get(edge.target) ?? { fail Unsupported {} }
+    let peer = p.interfaces.get(edge.target) ?? { fail Unsupported {} }
+    let bindings = Map.new<str, str>()
+    unit.wildcard = true
+    if names.is_empty() || peer.locals.contains("__getattr__") || p.reaches(edge.target, id) {
+        unit.invalid_forward = true
+    }
+    for name in names.items_view() {
+        let identity = p.identities.get("${edge.target}:$name") ?? ""
+        if bound.contains(name) || name.starts_with("_") || identity.starts_with("module:") ||
+            !identity.ends_with(":$name") ||
+            (p.identities.get("$id:$name") ?? "") != identity || !unit.exports.insert(name.clone()) {
+            unit.invalid_forward = true
+        }
+        unit.sources.insert(name.clone(), "${edge.target}:$name")
+        bindings.insert(name.clone(), move identity)
+    }
+    unit.imports.insert(edge.row, move bindings)
+}
+
 // A supplied standard library is one dependency tree, not a union of
 // whichever files happen to win the ordinary import search.
 priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsupported } {
@@ -572,7 +600,31 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             unit.products = products.clone()
             unit.decorators = decorators.clone()
         }
+        let bound = idx.locals.clone()
         for edge in idx.edges {
+            if edge.member != "*" { let _ = bound.insert(edge.alias.clone()) }
+        }
+        for edge in idx.edges {
+            if edge.member == "*" {
+                p.forward_star(id, edge, bound, mut unit)?
+                continue
+            }
+            if edge.member == "__all__" && edge.reexport {
+                // Metadata must describe exactly the namespace copied by the star.
+                let peer = p.interfaces.get(edge.target) ?? { fail Unsupported {} }
+                let paired = false
+                for link in idx.edges {
+                    if link.target == edge.target && link.member == "*" { paired = true }
+                }
+                if !paired || !peer.explicit || idx.edges.len() != 2 ||
+                    (p.identities.get("$id:__all__") ?? "") != "${edge.target}:__all__" {
+                    unit.invalid_forward = true
+                }
+                unit.wildcard = true
+                unit.sources.insert("__all__", "${edge.target}:__all__")
+                unit.imports.insert(edge.row, Map.new<str, str>())
+                continue
+            }
             let identity = p.identities.get("$id:${edge.alias}") ?? ""
             if !identity.is_empty() && !edge.member.is_empty() && idx.version_rows.contains(edge.row) {
                 if idx.unconditional.contains(edge.row) && p.available_origin(id, edge.alias, false) == identity {
@@ -582,27 +634,39 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                     unit.after_version.insert(edge.alias.clone(), identity.clone())
                 }
             }
-            let bindings = unit.imports.get(edge.row) ?? Vec.new<str>()
-            // The structural checker accepts only unrenamed, grounded slots.
-            // A nonlocal source slot must itself be an explicit re-export.
+            let bindings = unit.imports.get(edge.row) ?? Map.new<str, str>()
+            // The structural checker normally requires unrenamed, grounded slots.
+            // The graph computes the selected public namespace to a fixed
+            // point. A listed but missing slot still has no solved identity.
             let visible = false
             if p.interfaces.lookup(edge.target) is .Some(peer) {
                 visible = peer.locals.contains(edge.member) || edge.member.is_empty()
-                if !visible {
-                    for link in peer.edges {
-                        if link.reexport && link.alias == edge.member { visible = true }
-                    }
+                if p.public_names.lookup(edge.target) is .Some(names) {
+                    if names.contains(edge.member) { visible = true }
                 }
             }
-            if !visible || (edge.member.is_empty() && edge.alias != edge.target) ||
-                (!edge.member.is_empty() && (edge.alias != edge.member || !identity.ends_with(":${edge.member}"))) {
+            // Preserve the solved origin. The alias declaration is an
+            // additional obligation even when its value normalizes to Any.
+            if id == "sys" && visible && edge.target == "_typeshed" && edge.member == "MaybeNone" &&
+                identity == "typing:Any" {
+                identity = "_typeshed:MaybeNone"
+            } else if !visible || (edge.member.is_empty() && edge.alias != edge.target) ||
+                (!edge.member.is_empty() && ((id != "sys" && edge.alias != edge.member) ||
+                    !identity.ends_with(":${edge.member}"))) {
                 identity = ""
             }
-            if edge.reexport { let _ = unit.exports.insert(edge.alias.clone()) }
-            if id == "sys" && identity == "typing:LiteralString" && edge.target != "typing" {
-                unit.cyclic_forward = p.reaches(edge.target, id)
+            if !edge.member.is_empty() {
+                unit.sources.insert(edge.alias.clone(), "${edge.target}:${edge.member}")
             }
-            bindings.push(move identity)
+            // A forwarded LiteralString has a separate bootstrap constraint:
+            // mypy can see an incomplete facade even with a solved origin.
+            if id == "sys" && identity == "typing:LiteralString" && edge.target != "typing" {
+                unit.cyclic_forward = unit.cyclic_forward || p.reaches(edge.target, id)
+            }
+            if edge.reexport || idx.listed.contains(edge.alias) {
+                let _ = unit.exports.insert(edge.alias.clone())
+            }
+            bindings.insert(edge.alias.clone(), move identity)
             unit.imports.insert(edge.row, move bindings)
         }
         units.insert(id.clone(), move unit)

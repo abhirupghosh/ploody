@@ -202,8 +202,7 @@ struct Forward { slot: str, target: str }
 
 // Grow namespaces first (including transitive stars), then solve identity
 // equations. A cycle of forwarding slots without a declaration has no seed.
-fn resolve_interfaces(nodes: Map<str, InterfaceIndex>) -> Map<str, str> fails { Unsupported } {
-    let names = Map.new<str, Set<str>>()
+fn resolve_interfaces(nodes: Map<str, InterfaceIndex>, mut names: Map<str, Set<str>>) -> Map<str, str> fails { Unsupported } {
     let ids = Map.new<str, str>()
     let links = Vec.new<Forward>()
     let stars = Vec.new<Forward>()

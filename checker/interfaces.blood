@@ -476,6 +476,7 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
 // both sides of that projection, not just the special-form assignment.
 // @0 and @1 denote class slots in binding order; @F is a fresh method slot.
 struct StubContract {
+    prerequisites: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     module_name: str, symbols: Set<str> = Set.new<str>(),
     variance: Map<str, str> = Map.new<str, str>(),
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
@@ -516,11 +517,57 @@ priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupport
     if grouped { require(l.accept(")"))? }
 }
 
+// These are annotation contracts, not callable implementations. Only a
+// nullable result of an already grounded Callable can refer to itself.
+priv fn StubContract.annotation_alias(mut m: StubContract, name: str, mut l: Line) fails { Unsupported } {
+    require(m.symbols.contains("TypeAlias") && !m.variance.contains("TypeAlias"))?
+    require(l.accept(":") && l.accept("TypeAlias") && l.accept("="))?
+    let deps = ""
+    if name == "MaybeNone" {
+        deps = "Any"
+        require(l.accept("Any"))?
+    } else if name == "StrOrBytesPath" {
+        deps = "PathLike"
+        require(m.contract_type(mut l, false)? == "str" && l.accept("|") && l.accept("bytes") &&
+            l.accept("|") && m.contract_type(mut l, false)? == "PathLike[str]" &&
+            l.accept("|") && m.contract_type(mut l, false)? == "PathLike[bytes]")?
+    } else if name == "ExcInfo" {
+        deps = "TracebackType"
+        require(m.contract_type(mut l, false)? == "tuple[type[BaseException],BaseException,TracebackType]")?
+    } else if name == "OptExcInfo" {
+        deps = "ExcInfo"
+        require(l.accept("ExcInfo") && l.accept("|") && m.contract_type(mut l, false)? == "tuple[None,None,None]")?
+    } else {
+        deps = "Callable FrameType Any"
+        require(l.accept("Callable") && l.accept("[") && l.accept("[") && l.accept("FrameType") &&
+            l.accept(",") && l.accept("str") && l.accept(",") && l.accept("Any") && l.accept("]") && l.accept(","))?
+        if name == "ProfileFunction" { require(l.accept("object"))? }
+        else { require(name == "TraceFunction" && l.accept(name) && l.accept("|") && l.accept("None"))? }
+        require(l.accept("]"))?
+    }
+    let inputs: Vec<str> = ["_typeshed:TypeAlias"]
+    for dep in deps.split(" ") {
+        require(m.symbols.contains(dep) && !m.variance.contains(dep))?
+        inputs.push("_typeshed:$dep")
+    }
+    if name == "ExcInfo" { inputs.push("builtins:BaseException") }
+    // Union-valued aliases also need the runtime type of the alias expression.
+    if name == "OptExcInfo" || name == "StrOrBytesPath" { inputs.push("types:UnionType") }
+    m.prerequisites.insert(name.clone(), move inputs)
+    require(m.symbols.insert(name.clone()))?
+}
+
 priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupported } {
     let name = l.name()?
+    if m.shared && annotation_module(m.module_name) { require(m.module_name == "os")? }
     if m.shared && m.module_name == "_typeshed" && name == "AnnotationForm" {
         require(m.symbols.contains("Any") && m.symbols.contains("TypeAlias") && m.symbols.insert(name))?
+        m.prerequisites.insert("AnnotationForm", ["_typeshed:TypeAlias", "_typeshed:Any"])
         require(l.accept(":") && l.accept("TypeAlias") && l.accept("=") && l.accept("Any"))?
+        return
+    }
+    if m.shared && m.module_name == "_typeshed" && l.peek() == ":" {
+        m.annotation_alias(name, mut l)?
         return
     }
     require(m.symbols.insert(name.clone()) && l.accept("="))?
@@ -536,7 +583,7 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupp
                 require(m.module_name == "abc" && l.accept("=") && l.accept("Type") && l.accept("[") && l.accept("Any") && l.accept("]"))?
                 variance = "metatype"
             } else {
-                if m.generics && l.accept("contravariant") {
+                if (m.generics || (m.shared && m.module_name == "typing")) && l.accept("contravariant") {
                     variance = "contravariant"
                 } else {
                     require(l.accept("covariant"))?
@@ -604,7 +651,12 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
     let expected = ""
     let variance = ""
     if m.module_name == "typing" {
-        if m.generics && owner == "Generator" {
+        if m.shared && owner == "TextIO" {
+            expected = ""
+        } else if m.shared && owner == "AsyncGenerator" {
+            expected = "Generic[@0,@1]"
+            variance = "+-"
+        } else if m.generics && owner == "Generator" {
             expected = "Iterator[@0],Generic[@0,@1,@2]"
             variance = "+-+"
             m.signatures.insert("__iter__", "self->Generator[@0,@1,@2]")
@@ -658,6 +710,16 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             m.signatures.insert("update", "self:@F,__m:@F->None")
             m.signatures.insert("__delitem__", "self,k:NoReturn->None")
         } else { require(owner == "_SpecialForm")? }
+    } else if m.shared && annotation_module(m.module_name) {
+        if m.module_name == "os" {
+            require(owner == "PathLike")?
+            expected = "Generic[@0]"
+            variance = "+"
+        } else {
+            require(external_annotation("${m.module_name}:$owner") ||
+                (m.module_name == "types" && owner == "UnionType"))?
+            if m.module_name == "_typeshed.importlib" { expected = "Protocol" }
+        }
     } else if m.module_name == "abc" {
         if owner == "ABCMeta" {
             expected = "type"
@@ -766,13 +828,17 @@ priv fn StubContract.header(mut m: StubContract, mut l: Line) fails { Unsupporte
     m.owner = l.name()?
     require(m.symbols.insert(m.owner.clone()))?
     let bases = Vec.new<str>()
+    let inputs = Vec.new<str>()
     if l.accept("(") {
         loop {
             if l.accept("metaclass") {
                 require(l.accept("=") && l.accept("ABCMeta") && m.symbols.contains("ABCMeta"))?
                 bases.push("metaclass=ABCMeta")
+                inputs.push("${m.module_name}:ABCMeta")
             } else {
-                require(m.symbols.contains(l.peek()) || (m.module_name == "abc" && l.peek() == "type"))?
+                let builtin = m.module_name == "abc" && l.peek() == "type"
+                require(m.symbols.contains(l.peek()) || builtin)?
+                inputs.push(if builtin { "builtins:type" } else { "${m.module_name}:${l.peek()}" })
                 bases.push(m.contract_type(mut l, true)?)
             }
             if !l.accept(",") { break }
@@ -781,6 +847,7 @@ priv fn StubContract.header(mut m: StubContract, mut l: Line) fails { Unsupporte
     }
     require(l.accept(":"))?
     m.class_contract(std.text.join(bases, ","))?
+    if m.shared && !inputs.is_empty() { m.prerequisites.insert(m.owner.clone(), move inputs) }
     if m.signatures.len() == 0 {
         empty_suite(mut l)?
         m.owner = ""
@@ -1316,12 +1383,14 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    wildcard: bool = false, invalid_forward: bool = false,
     fixed: Map<str, str> = Map.new<str, str>(), shadows: Set<str> = Set.new<str>(),
     after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
+    sources: Map<str, str> = Map.new<str, str>(),
     decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
     source: str = "", selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
-    imports: Map<u64, Vec<str>> = Map.new<u64, Vec<str>>(), exports: Set<str> = Set.new<str>()
+    imports: Map<u64, Map<str, str>> = Map.new<u64, Map<str, str>>(), exports: Set<str> = Set.new<str>()
 }
 
 priv fn RootUnit.declarations(unit: RootUnit, target: Target, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
@@ -1372,8 +1441,15 @@ priv fn RootUnit.select_declarations(unit: RootUnit, move lines: Vec<Line>, targ
 // Cycles may use a slot before its provider has been checked. Reserve
 // only the name; discharge the canonical dependency after all contracts.
 priv fn StubContract.shared_import(mut m: StubContract, identity: str) fails { Unsupported } {
-    require(identity == "module:sys" || identity == "abc:ABCMeta" ||
-        identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:"))?
+    if annotation_module(m.module_name) {
+        require(identity == "module:sys" || m.module_name == "io" && identity == "_io:TextIOWrapper" ||
+            m.module_name == "_typeshed.importlib" && identity == "typing:Protocol" ||
+            m.module_name == "os" && (identity == "typing:TypeVar" || identity == "typing:Generic"))?
+    } else {
+        require(identity == "module:sys" || identity == "abc:ABCMeta" ||
+            identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:") ||
+            m.module_name == "_typeshed" && " types:FrameType types:TracebackType os:PathLike ".contains(" $identity "))?
+    }
     require(m.symbols.insert(identity.split(":")[1].clone()))?
 }
 
@@ -1385,12 +1461,18 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
     m.validate(move lines, mut d, required, RootUnit {}, CastContract {})?
 }
 
-priv fn root_contract(units: Map<str, RootUnit>, target: Target, id: str, required: str, cast: CastContract = CastContract {}, inequality: Map<str, str> = Map.new<str, str>()) -> Set<str> fails { Unsupported } {
+priv fn root_contract(mut rules: Map<str, Vec<str>>, units: Map<str, RootUnit>, target: Target, id: str, required: str, cast: CastContract = CastContract {}, inequality: Map<str, str> = Map.new<str, str>()) -> Set<str> fails { Unsupported } {
     let unit = units.get(id) ?? { fail Unsupported { reason: "missing supplied $id" } }
     let d = new_diagnostics("", "", false)
     let lines = unit.declarations(target, mut d)?
     let m = StubContract { module_name: id.clone(), shared: true, inequality: inequality.clone() }
-    m.validate(move lines, mut d, required, unit, cast)?
+    let symbols = m.validate(move lines, mut d, required, unit, cast)?
+    for name in symbols.items_view() {
+        if unit.sources.contains(name) || name == "sys" { continue }
+        let inputs = m.prerequisites.get(name) ?? Vec.new<str>()
+        rules.insert("$id:$name", move inputs)
+    }
+    symbols
 }
 
 priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d: Diagnostics, required: str, unit: RootUnit, cast: CastContract) -> Set<str> fails { Unsupported } {
@@ -1405,6 +1487,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
             if unit.products.lookup(l.row) is .Some(name) {
                 require(l.indent == 0 && !decorated && m.signatures.is_empty() && m.symbols.contains("_SpecialForm"))?
                 require(m.symbols.insert(name.clone()))?
+                m.prerequisites.insert(name.clone(), ["typing:_SpecialForm"])
                 m.owner = ""
                 continue
             }
@@ -1448,7 +1531,10 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
             indent = 0
             if m.shared && (l.peek() == "from" || l.peek() == "import") {
                 let bindings = unit.imports.get(l.row) ?? { fail Unsupported {} }
-                for identity in bindings { m.shared_import(identity)? }
+                for local in bindings.keys_view() {
+                    let identity = bindings.get(local) ?? { fail Unsupported {} }
+                    m.shared_import(identity)?
+                }
                 continue
             }
             if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
@@ -1470,6 +1556,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     }
     require(!decorated && m.signatures.len() == 0 && d.ignores.len() == 0)?
     for name in required.split(" ") {
+        if name.is_empty() { continue }
         require(m.symbols.contains(name) && !m.variance.contains(name))?
     }
     for name in m.variance.keys_view() {
@@ -1613,13 +1700,34 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
 
 // No ordinary declarations can hide in a forwarding peer. All paths must
 // terminate in a proved symbol, even when the import is unused.
-priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, target: Target) fails { Unsupported } {
+priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, target: Target, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
     let facade = id != "sys" && !providers.contains(id)
+    require(!unit.invalid_forward && (facade || !unit.wildcard))?
     if facade {
         let d = new_diagnostics("", "", false)
         let lines = unit.declarations(target, mut d)?
-        for l in lines {
-            require(l.indent == 0 && unit.imports.contains(l.row))?
+        for l in move lines {
+            require(l.indent == 0)?
+            if l.accept("__all__") {
+                // The index parsed the literal. An extension would also
+                // require proof of the supplied sequence operator.
+                require(l.accept("=") && (l.peek() == "[" || l.peek() == "("))?
+                let listed = Set.new<str>()
+                let comma = false
+                for token in l.tokens {
+                    if token.value == "," { comma = true }
+                    if quoted(token.value) {
+                        require(unit.exports.contains(token.decoded) && listed.insert(token.decoded.clone()))?
+                    }
+                }
+                require(l.peek() != "(" || comma)?
+                require(!listed.is_empty() && listed.len() == unit.exports.len())?
+                let members = Vec.new<str>()
+                for name in listed.items_view() { members.push("$id:$name") }
+                rules.insert("$id:__all__", move members)
+                continue
+            }
+            require(unit.imports.contains(l.row))?
             // A filter on a forwarder cannot discharge its edge below.
             if d.ignores.remove(l.row) is .Some(filter) { declaration_filter(filter)? }
         }
@@ -1628,7 +1736,8 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
     }
     for row in unit.imports.keys_view() {
         let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
-        for identity in bindings {
+        for local in bindings.keys_view() {
+            let identity = bindings.get(local) ?? { fail Unsupported {} }
             if identity == "module:sys" { continue }
             let parts = identity.split(":")
             require(parts.len() == 2 && parts[0] != id && !parts[1].starts_with("_"))?
@@ -1637,7 +1746,7 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
             if facade {
                 require(unit.exports.contains(parts[1]))?
                 if id == "collections.abc" {
-                    require(parts[0] == "typing" && " Mapping Sequence Iterator Iterable ".contains(" ${parts[1]} "))?
+                    require(parts[0] == "typing" && " Mapping Sequence Iterator Iterable Callable AsyncGenerator ".contains(" ${parts[1]} "))?
                 }
             }
         }
@@ -1961,24 +2070,56 @@ priv fn version_metadata(system: RootUnit, units: Map<str, RootUnit>, result: st
     }
 }
 
-// The builtins root requires each primitive and container below. Imported
-// constructors must also resolve to the right provider, not just a spelling.
-priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { Unsupported } {
-    require(depth < 5)?
-    provider_atom(mut l, imported, depth)?
-    if l.accept("|") { require(l.accept("None"))? }
+priv fn annotation_module(id: str) -> bool {
+    id == "types" || id == "io" || id == "_io" || id == "_typeshed.importlib" || id == "os"
 }
 
-priv fn provider_atom(mut l: Line, imported: Set<str>, depth: u64) fails { Unsupported } {
+priv fn external_annotation(identity: str) -> bool {
+    " types:FrameType types:ModuleType types:TracebackType io:TextIOWrapper _io:TextIOWrapper typing:TextIO ".contains(" $identity ") ||
+    " _typeshed.importlib:MetaPathFinderProtocol _typeshed.importlib:PathEntryFinderProtocol ".contains(" $identity ") ||
+    " _typeshed:MaybeNone _typeshed:OptExcInfo _typeshed:StrOrBytesPath _typeshed:TraceFunction _typeshed:ProfileFunction ".contains(" $identity ")
+}
+
+// The builtins root requires each primitive and container below. Imported
+// constructors must also resolve to the right provider, not just a spelling.
+priv fn provider_type(mut l: Line, imported: Map<str, str>, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 5)?
+    provider_atom(mut l, imported, depth)?
+    if l.accept("|") && !l.accept("None") {
+        require((imported.get(l.name()?) ?? "") == "_typeshed:MaybeNone")?
+    }
+}
+
+priv fn provider_atom(mut l: Line, imported: Map<str, str>, depth: u64) fails { Unsupported } {
     let name = l.name()?
     if " object int str bool bytes float complex ".contains(" $name ") { return }
+    let identity = imported.get(name) ?? ""
     if name != "list" && name != "dict" && name != "tuple" {
-        require(imported.contains(name))?
-        if name == "Any" || name == "LiteralString" || private_name(name) { return }
+        require(!identity.is_empty())?
+        if identity == "typing:Any" || identity == "typing:LiteralString" || identity == "typing:NoReturn" ||
+            identity == "builtins:object" || identity.starts_with("sys:") || external_annotation(identity) { return }
+        require(identity != "typing:Final")?
+        if identity == "typing:Callable" {
+            require(l.accept("[") && l.accept("["))?
+            let count: u64 = 0
+            if !l.accept("]") {
+                loop {
+                    require(count < 8)?
+                    provider_type(mut l, imported, depth + 1)?
+                    count = count + 1
+                    if l.accept("]") { break }
+                    require(l.accept(","))?
+                }
+            }
+            require(l.accept(","))?
+            if !l.accept("None") { provider_type(mut l, imported, depth + 1)? }
+            require(l.accept("]"))?
+            return
+        }
     }
     require(l.accept("["))?
     provider_type(mut l, imported, depth + 1)?
-    if name == "Mapping" || name == "dict" || name == "tuple" {
+    if identity == "typing:Mapping" || name == "dict" || name == "tuple" || identity == "typing:AsyncGenerator" {
         require(l.accept(","))?
         provider_type(mut l, imported, depth + 1)?
     }
@@ -1987,7 +2128,7 @@ priv fn provider_atom(mut l: Line, imported: Set<str>, depth: u64) fails { Unsup
 
 // Plain ellipsis stubs only. The graph permits repeated function headers
 // for overloads, so uniqueness must also be proved here.
-priv fn provider_function(mut l: Line, imported: Set<str>) fails { Unsupported } {
+priv fn provider_function(mut l: Line, imported: Map<str, str>) fails { Unsupported } {
     require(l.accept("("))?
     let params = Set.new<str>()
     let defaults = false
@@ -2093,6 +2234,15 @@ priv fn version_record(lines: Vec<Line>, binding: Line, selected: Set<u64>, mut 
     false
 }
 
+// Structural metadata uses fixed spellings. Renaming an annotation
+// must not make its original name available to a record or decorator.
+priv fn record_imports(bindings: Map<str, str>, mut deps: Set<str>) fails { Unsupported } {
+    for local in bindings.keys_view() {
+        let identity = bindings.get(local) ?? { fail Unsupported {} }
+        if identity.ends_with(":$local") { let _ = deps.insert(identity) }
+    }
+}
+
 priv fn string_slots(mut l: Line, names: Vec<str>, close: str, trailing: bool = false) fails { Unsupported } {
     for i in 0..names.len() {
         require(i == 0 || l.accept(","))?
@@ -2131,7 +2281,7 @@ priv fn struct_version(lines: Vec<Line>, binding: Line, unit: RootUnit, mut fact
         require(l.row < binding.row)?
         if l.indent != 0 || !unit.selected.contains(l.row) { continue }
         if unit.imports.lookup(l.row) is .Some(bindings) {
-            for identity in bindings { let _ = deps.insert(identity.clone()) }
+            record_imports(bindings, mut deps)?
             continue
         }
         if l.peek() == mixin || l.peek() == level {
@@ -2204,13 +2354,13 @@ priv fn provider_overloads(lines: Vec<Line>, unit: RootUnit, typing: RootUnit, m
         let marker = lines[i]
         if !unit.selected.contains(marker.row) { continue }
         if unit.imports.lookup(marker.row) is .Some(bindings) {
-            if bindings.contains("typing:overload") {
+            if (bindings.get("overload") ?? "") == "typing:overload" {
                 require(typing.decorators.names.contains("overload") && marker.tokens.len() > 2 &&
                     marker.tokens[1].value == "typing" && marker.tokens[2].value == "import" &&
                     (unit.after_version.get("overload") ?? "") == "typing:overload")?
                 decorator = true
             }
-            if bindings.contains("typing:LiteralString") {
+            if (bindings.get("LiteralString") ?? "") == "typing:LiteralString" {
                 // Provisional like the platform fact: the ordinary import
                 // pass must still reject cyclic forwarding before publication.
                 literal = typing.product("LiteralString") &&
@@ -2226,7 +2376,7 @@ priv fn provider_overloads(lines: Vec<Line>, unit: RootUnit, typing: RootUnit, m
         if name != current {
             require(current.is_empty() || variants.len() >= 2)?
             require(!name.starts_with("__") && groups.insert(name.clone()))?
-            require(!" sys version_info platform object int str bool bytes float complex list dict tuple property ".contains(" $name "))?
+            provider_binding(name)?
             current = name.clone()
             variants = Vec.new<ProviderVariant>()
             indent = marker.indent
@@ -2263,6 +2413,14 @@ priv fn provider_overloads(lines: Vec<Line>, unit: RootUnit, typing: RootUnit, m
     groups
 }
 
+// Runtime module hooks and implicit metadata are not ordinary fields.
+// Reject them for every annotation shape, including imported aliases.
+priv fn provider_binding(name: str) fails { Unsupported } {
+    require(!" sys version_info platform object int str bool bytes float complex list dict tuple property ".contains(" $name "))?
+    require(!" __debug__ __getattr__ __getattribute__ __all__ ".contains(" $name "))?
+    require(!" __name__ __doc__ __package__ __spec__ __file__ __builtins__ __annotations__ __path__ ".contains(" $name "))?
+}
+
 priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
@@ -2278,7 +2436,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
     for l in lines {
         if l.indent != 0 || !unit.selected.contains(l.row) { continue }
         if unit.imports.lookup(l.row) is .Some(bindings) {
-            if bindings.contains("typing:LiteralString") { literal_import = true }
+            if (bindings.get("LiteralString") ?? "") == "typing:LiteralString" { literal_import = true }
             continue
         }
         if l.peek() == "platform" {
@@ -2320,7 +2478,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
     let functions = provider_overloads(lines, unit, provider, mut d, mut facts)?
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
-    let imported = Set.new<str>()
+    let imported = Map.new<str, str>()
     if descriptors {
         // The graph already checked unique bindings. Allow forward field
         // annotations only for fully checked records, not arbitrary classes.
@@ -2328,13 +2486,15 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         for i in 0..selected.len() {
             let marker = selected[i]
             if unit.imports.lookup(marker.row) is .Some(bindings) {
-                for identity in bindings { let _ = deps.insert(identity.clone()) }
+                record_imports(bindings, mut deps)?
             }
             if marker.indent == 0 && !facts.contains(marker.row) && matches_line(marker, "@ final") {
                 for identity in ["module:sys", "_typeshed:structseq", "typing:Any", "typing:Final", "typing:final", "typing:type_check_only"] {
                     require(deps.contains(identity))?
                 }
-                require(imported.insert(provider_record(selected, i, mut facts)?))?
+                let record = provider_record(selected, i, mut facts)?
+                require(!imported.contains(record))?
+                imported.insert(record.clone(), "sys:$record")
             }
         }
     }
@@ -2342,33 +2502,79 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         if facts.contains(l.row) { continue }
         require(l.indent == 0)?
         if unit.imports.lookup(l.row) is .Some(bindings) {
-            for identity in bindings {
+            for local in bindings.keys_view() {
+                let identity = bindings.get(local) ?? { fail Unsupported {} }
                 if identity == "module:sys" { continue }
+                provider_binding(local)?
                 if descriptors && (identity == "_typeshed:structseq" || identity == "typing:Literal" ||
-                    identity == "typing:TypeAlias" || identity == "typing:Final" || identity == "typing:final" ||
+                    identity == "typing:TypeAlias" || identity == "typing:final" ||
                     identity == "typing:type_check_only") { continue }
-                require(identity.starts_with("typing:"))?
-                let name = identity.split(":")[1].clone()
-                if name == "overload" { continue }
-                require((" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") ||
-                    (name == "LiteralString" && product && !unit.cyclic_forward)) && imported.insert(name))?
+                if identity == "typing:overload" || identity == "typing:Protocol" || identity == "typing:TypeVar" { continue }
+                require(identity == "builtins:object" || external_annotation(identity) || identity.starts_with("typing:"))?
+                if identity == "typing:LiteralString" { require(!unit.cyclic_forward)? }
+                if identity.starts_with("typing:") {
+                    let name = identity.split(":")[1].clone()
+                    require(" Any Mapping Sequence Iterable Iterator Optional AsyncGenerator TextIO ".contains(" $name ") ||
+                        (" Final Callable NoReturn ".contains(" $name ") && provider.product(name)) ||
+                        (name == "LiteralString" && product))?
+                }
+                require(!imported.contains(local))?
+                imported.insert(local.clone(), move identity)
             }
             continue
         }
         let function = l.accept("def")
         let name = l.name()?
-        require(!" sys version_info platform object int str bool bytes float complex list dict tuple ".contains(" $name "))?
-        require((!descriptors || name != "property") && !name.starts_with("__"))?
+        provider_binding(name)?
         if function {
-            require(functions.insert(name))?
+            require(!name.starts_with("__") && functions.insert(name))?
             provider_function(mut l, imported)?
             continue
         }
         require(l.accept(":"))?
-        provider_type(mut l, imported)?
+        if (imported.get(l.peek()) ?? "") == "typing:Final" {
+            let _ = l.name()?
+            require(l.accept("["))?
+            provider_type(mut l, imported)?
+            require(l.accept("]"))?
+        } else { provider_type(mut l, imported)? }
         require(l.peek().is_empty())?
     }
     proved
+}
+
+// Each rule is conjunctive. Only a checked declaration without outstanding
+// prerequisites seeds the closure. In particular a reserved import is never
+// a seed, even if the identity solver has already collapsed its entire path.
+priv fn ground_bindings(rules: Map<str, Vec<str>>) fails { Unsupported } {
+    let proved = Set.new<str>()
+    while proved.len() < rules.len() {
+        let before = proved.len()
+        for slot in rules.keys_view() {
+            if proved.contains(slot) { continue }
+            let inputs = rules.get(slot) ?? { fail Unsupported {} }
+            let ready = true
+            for input in inputs {
+                if !proved.contains(input) { ready = false }
+            }
+            if ready { let _ = proved.insert(slot.clone()) }
+        }
+        if proved.len() == before { fail Unsupported { reason: "ungrounded provider binding" } }
+    }
+}
+
+test "binding closure needs every input, not a seeded neighbour in the same component" {
+    let rules = Map.new<str, Vec<str>>()
+    rules.insert("left:Alias", ["right:Form", "right:Type"])
+    rules.insert("right:Form", ["left:Form"])
+    rules.insert("left:Form", [])
+    let missing = try ground_bindings(rules)
+    assert missing.is_err()
+    rules.insert("right:Type", ["left:Alias"])
+    let circular = try ground_bindings(rules)
+    assert circular.is_err()
+    rules.insert("right:Type", [])
+    ground_bindings(rules)?
 }
 
 // Canonical identities are solved before this pass. Validate every provider
@@ -2385,15 +2591,24 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
             e => fail e.context("unsupported sys declaration contract")
         }
     }
-    let typing = root_contract(units, proved, "typing",
+    let rules = Map.new<str, Vec<str>>()
+    let typing = root_contract(mut rules, units, proved, "typing",
         "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping",
         cast)?
-    let abc = root_contract(units, proved, "abc", "Type Any TypeVar ABCMeta ABC")?
-    let protocols = root_contract(units, proved, "_typeshed", "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    let builtins = root_contract(units, proved, "builtins",
+    let abc = root_contract(mut rules, units, proved, "abc", "Type Any TypeVar ABCMeta ABC")?
+    let protocols = root_contract(mut rules, units, proved, "_typeshed", "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    let builtins = root_contract(mut rules, units, proved, "builtins",
         "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis", CastContract {}, inequality)?
     require(!descriptors || (builtins.contains("property") && protocols.contains("structseq")))?
     let providers = Map.new<str, Set<str>>()
+    for id in units.keys_view() {
+        if annotation_module(id) {
+            providers.insert(id.clone(), root_contract(mut rules, units, proved, id, "")?)
+        }
+    }
+    if protocols.contains("TraceFunction") || protocols.contains("ProfileFunction") {
+        require((units.get("typing") ?? { fail Unsupported {} }).product("Callable"))?
+    }
     providers.insert("typing", typing.clone())
     providers.insert("abc", move abc)
     let annotation_form = protocols.contains("AnnotationForm")
@@ -2415,11 +2630,16 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     for id in units.keys_view() {
         let _ = forms.insert("module:$id")
         let unit = units.get(id) ?? { fail Unsupported {} }
-        unit.verify(id, providers, proved)?
+        unit.verify(id, providers, proved, mut rules)?
+        for name in unit.sources.keys_view() {
+            let source = unit.sources.get(name) ?? { fail Unsupported {} }
+            rules.insert("$id:$name", [source])
+        }
         if !providers.contains(id) && id != "sys" && unit.exports.contains("LiteralString") {
             let _ = forms.insert("$id:LiteralString")
         }
     }
+    ground_bindings(rules)?
     if units.contains("collections.abc") { let _ = forms.insert("collections.abc:Mapping") }
     let provider = units.get("typing") ?? { fail Unsupported {} }
     for row in provider.products.keys_view() {

@@ -1675,6 +1675,11 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                 }
                 continue
             }
+            if m.shared && m.module_name == "typing" && matches_line(l, "class Any : ...") {
+                // Like Any = object(), this declares a marker, not a class owner.
+                require(m.symbols.insert("Any"))?
+                continue
+            }
             if m.shared && l.accept("__all__") {
                 // The index checked literal syntax. Only list extension has
                 // a checked operator contract, and only on selected rows.

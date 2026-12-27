@@ -980,7 +980,7 @@ annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
 and direct callback alias parameters. Both targets then stop at
-`typing.pyi:146:1` (`class Any`), before grounding the shared component.
+`typing.pyi:148:1` (`class _Final`), before grounding the shared component.
 Neither root validates. Recording dependencies at rows 8 and 10 does not
 prove `ReadableBuffer`, the real `re` provider or any annotation uses.
 Reduced same-name class re-exports require a stable origin and checked
@@ -997,6 +997,8 @@ and proved Iterator imports. Both indexing and declaration validation parse
 compound target guards with the same precedence, proving even operands
 that would short-circuit. Reduced checks do not establish full `os` support.
 
+The exact empty class declaration in supplied `typing` can establish the
+`Any` marker, not a runtime class or a marker from any other module.
 Selected static `__all__` lists require grounded list and string classes
 and a checked binding for every distinct entry. List extension also
 requires the checked list addition method; in-place overrides are refused.

@@ -303,6 +303,56 @@ class SharedRoots(unittest.TestCase):
                 self.check(platform="linux")
             path.write_text(original)
 
+    def test_class_declared_any(self):
+        path = self.lib / "typing.pyi"
+        provider = LIBRARY["typing.pyi"].replace("Any = object()", "class Any: ...")
+        relay = "from typing import Any as Any\n"
+        self.write("relay.pyi", relay)
+        self.write("ordinary.pyi", "class Any: ...\n")
+        use = "x: Any = 1\nreveal_type(x)\ny: str = x\n"
+        note = 'main.py:3:13: note: Revealed type is "Any"\n'
+        for target in ("linux", "win32"):
+            for source in (LIBRARY["typing.pyi"], provider):
+                self.write(path, source)
+                for module in ("typing", "relay"):
+                    prefix = f"from {module} import Any\n"
+                    self.write("main.py", prefix + use)
+                    self.check(note, platform=target)
+                    for body in ("Any()", "class Child(Any): pass", "reveal_type(Any)",
+                                 "class Any: pass", "def f(Any: int) -> None:\n    x: Any"):
+                        with self.subTest(target=target, module=module, body=body):
+                            self.write("main.py", prefix + body + "\n")
+                            self.check(None, platform=target)
+            self.write("main.py", "from ordinary import Any\n" + use)
+            self.check(None, platform=target)
+            self.write("main.py", "from relay import Any\n" + use)
+            self.write("relay.pyi", "from typing import Any\n")
+            self.check('main.py:1:1: error: Module "relay" does not explicitly export attribute '
+                       '"Any"  [attr-defined]\n' + note, platform=target)
+            for broken in ("from ordinary import Any as Any\n",
+                           relay + "def unused(x: Missing) -> Any: ...\n"):
+                self.write("relay.pyi", broken)
+                self.check(None, platform=target)
+            self.write("relay.pyi", relay)
+            self.write(self.lib / "leaf.pyi", "class Any: ...\n")
+            versions = self.cwd / self.lib / "VERSIONS"
+            if target == "linux":
+                versions.write_text(versions.read_text() + "leaf: 3.0-\n")
+            for marker in ("from leaf import Any as Any", "@unknown\nclass Any: ...",
+                           "class Any: ...\nfrom leaf import Any as Any", "", "class Any(object): ...", "class Any:\n    attr: int",
+                           "class Any: ...\nAny = object()", "Any = 0"):
+                with self.subTest(target=target, marker=marker):
+                    self.write(path, provider.replace("class Any: ...", marker))
+                    self.check(None, platform=target)
+            self.write(path, provider)
+            abc = self.lib / "abc.pyi"
+            (self.cwd / abc).unlink()
+            self.check(None, platform=target)
+            self.write(abc, LIBRARY["abc.pyi"].replace("Type[Any]", "int"))
+            self.check(None, platform=target)
+            self.write(abc, LIBRARY["abc.pyi"])
+            self.check(note, platform=target, reverse=True)
+
     def special_library(self):
         source = LIBRARY["typing.pyi"]
         for name in ("Type", "Protocol", "Tuple", "Union", "Optional", "Final"):

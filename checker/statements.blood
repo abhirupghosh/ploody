@@ -655,7 +655,7 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
         let p = parent.params[i].clone()
         let q = child.params[i].clone()
         require(p.positional_only || (!q.positional_only && p.name == q.name))?
-        require(p.keyword_only == q.keyword_only && (!p.has_default || q.has_default))?
+        require(p.variadic == q.variadic && p.keyword_only == q.keyword_only && (!p.has_default || q.has_default))?
         require(m.subtype(p.typ, q.typ))?
     }
 }
@@ -735,7 +735,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require(m.classes.contains(owner) || sig.class_method || overridden.contains(name) || !sig.variants.is_empty())?
+                    require(m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
@@ -1308,7 +1308,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             check_default(m, p, mut diagnostics)?
             require(!typing_binding(m, p.name))?
-            vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone(), class_receiver: sig.class_method && i == 0 })
+            if p.variadic && !m.stub { require(!p.typ.contains(" | ") && !type_variable(p.typ))? }
+            let local = p.local_type()
+            vars.insert("$scope:${p.name}", Binding { declared: local.clone(), current: local, class_receiver: sig.class_method && i == 0 })
         }
         if type_variable(sig.result) {
             require(class_params.contains(sig.result) || sig.variables.contains(sig.result))?

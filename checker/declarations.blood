@@ -280,9 +280,22 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 require(l.accept(","))?
                 if l.accept(")") { break }
             }
+            let variadic = false
             if l.accept("*") {
-                require(!keyword_only && l.accept(","))?
-                keyword_only = true
+                if l.accept("*") {
+                    let first = l.tokens[l.pos - 2].clone()
+                    require(first.row == l.tokens[l.pos - 1].row && first.end_col == l.tokens[l.pos - 1].col)?
+                    keyword_only = true
+                    variadic = true
+                } else {
+                    require(!keyword_only)?
+                    if l.accept(",") { keyword_only = true }
+                    else { variadic = true }
+                }
+            }
+            if variadic {
+                require(!variant && !continuing && l.annotation.is_empty())?
+                require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
@@ -299,8 +312,17 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 comment_row = token.row
             }
             let has_default = l.accept("=")
-            let param = Param { name: arg, typ, type_col: token.col, comment_row, keyword_only, has_default }
-            if has_default {
+            let param = Param { name: arg, typ, type_col: token.col, comment_row, keyword_only, has_default, variadic }
+            if variadic {
+                require(!has_default && comment_row == 0)?
+                if keyword_only {
+                    params.push(move param)
+                    let _ = l.accept(",")
+                    require(l.accept(")"))?
+                    break
+                }
+                keyword_only = true
+            } else if has_default {
                 default_value(mut l, mut param, m.stub || variant)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
@@ -978,7 +1000,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     // Only infer from a single typed parameter; check its binding again in the body.
                     require(l.pos + 1 == l.tokens.len() && l.peek() != sig.params[0].name)?
                     for param in sig.params {
-                        if param.name == l.peek() { m.attributes.insert(key.clone(), param.typ.clone()) }
+                        if param.name == l.peek() { m.attributes.insert(key.clone(), param.local_type()) }
                     }
                     require(m.attributes.contains(key))?
                 }

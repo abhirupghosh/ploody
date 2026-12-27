@@ -202,7 +202,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             let e = p.done.get(parent) ?? { fail Unsupported {} }
             if e.names.contains("__getattr__") {
                 let sig = e.functions.get("$parent:__getattr__") ?? { fail Unsupported {} }
-                require(sig.result == "*" && sig.params.len() == 1 && sig.params[0].typ == "str")?
+                require(sig.result == "*" && sig.params.len() == 1 && !sig.variadic() && sig.params[0].typ == "str")?
                 m.bind_name(edge.alias, "*")?
                 return
             }

@@ -4,7 +4,10 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
-struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0, abstract_method: bool = false }
+struct Signature {
+    params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
+    abstract_method: bool = false, allocator: bool = false
+}
 struct Module {
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,

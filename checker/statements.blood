@@ -662,6 +662,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        // __new__ shares the constructor slot with __init__. Only a bound
+        // Self promises the called class, including inherited constructors.
+        if sig.allocator {
+            require((m.aliases.get(sig.result) ?? "") == "@typing.Self")?
+            require(!m.attributes.contains("$scope@${sig.result}") && !m.functions.contains("$scope@${sig.result}"))?
+            sig.result = scope.clone()
+        }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
         if sig.result == "*" {

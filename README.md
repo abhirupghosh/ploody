@@ -618,6 +618,15 @@ general method support. The tests use isolated getters from `datetime` and
 `_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
 the complete `datetime` stub is still unsupported.
 
+A stub can declare a single `def __new__(cls, ...) -> Self: ...` with
+typed arguments after the implicit class parameter. Direct imports of
+`Self` from `typing` or `typing_extensions` must be unshadowed. Calls
+use the constructor signature and return the called class, including
+subclasses. A second constructor in the same class, other return types,
+and source implementations are unsupported. With the complete mypy 1.20.2
+stdlib root, declaration parsing now stops at `timezone.__hash__`, before
+resolving imports or checking the `__new__` annotation.
+
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with
 a literal pair of nonnegative integers. Like pinned mypy it compares the

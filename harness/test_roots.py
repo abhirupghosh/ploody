@@ -348,6 +348,61 @@ class Device:
         self.write("interfaces/abc.pyi", "abstractmethod: int\n")
         self.check(caller, unsupported=True)
 
+    def test_stub_allocator(self):
+        stub = """from typing_extensions import Self
+class Ticket:
+    def __new__(cls, code: Code, label: str = ...) -> Self: ...
+class Code: ...
+"""
+        for module in ("typing", "typing_extensions"):
+            with self.subTest(module=module):
+                self.write("interfaces/tickets.pyi", stub.replace("typing_extensions", module))
+                self.check("""from tickets import Ticket, Code
+class Priority(Ticket): pass
+reveal_type(Ticket(Code()))
+reveal_type(Priority(code=Code(), label="hot"))
+Ticket(1)
+Ticket(Code(), label=1)
+Ticket()
+""", 'main.py:3:13: note: Revealed type is "tickets.Ticket"\n'
+     'main.py:4:13: note: Revealed type is "main.Priority"\n'
+     'main.py:5:8: error: Argument 1 to "Ticket" has incompatible type "int"; expected "Code"  [arg-type]\n'
+     'main.py:6:22: error: Argument "label" to "Ticket" has incompatible type "int"; expected "str"  [arg-type]\n'
+     'main.py:7:1: error: Missing positional argument "code" in call to "Ticket"  [call-arg]\n')
+        caller = "from tickets import Ticket\nTicket(1)"
+        for invalid in (
+            stub.replace("-> Self", "-> Code"),
+            stub.replace("from typing_extensions import Self", "class Self: ..."),
+            stub.replace("code: Code", "code"),
+            stub.replace("cls, ", ""),
+            stub.replace("Self: ...", "Self: pass"),
+            stub.replace("class Code:", "    def __init__(self) -> None: ...\nclass Code:"),
+        ):
+            with self.subTest(invalid=invalid):
+                self.write("interfaces/tickets.pyi", invalid)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/tickets.pyi", stub)
+        self.write("interfaces/typing_extensions.pyi", "class Self: ...")
+        self.check(caller, unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_datetime_dependency_boundary(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.args.extend(["--dependency-root", stdlib])
+        self.check("""from datetime import date, datetime, time
+def matches(value: object) -> bool:
+    if isinstance(value, date):
+        if isinstance(value, datetime):
+            return True
+    return isinstance(value, time)
+""", unsupported=True, oracle_clean=True)
+        result = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                 *self.args, "main.py"], cwd=self.cwd, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:36:17: unsupported function signature\n"))
+
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed_abstract_interface(self):
         import mypy

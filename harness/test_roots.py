@@ -1006,7 +1006,7 @@ main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match var
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:209:13: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:3:22: expected identifier"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -4341,6 +4341,142 @@ def compare(k: Child, other: Key) -> bool:
 """
         self.check(source, 'main.py:9:21: error: Unsupported operand types for < ("Child" and "int")  [operator]\n')
         self.check("bad: int = 'x'\n" + source.replace("k.__lt__(other)", "k < other"), unsupported=True)
+
+    def test_disabled_hash_boundaries(self):
+        caller = 'from keys import Key\nreveal_type(1)\ndef f(x: Key) -> None:\n    x.__hash__()\n'
+        header = "from typing import ClassVar\nclass Key:\n    "
+        for member, code in (
+            ("def __hash__(self) -> str: ...", "override"),
+            ("def __hash__(self, other: int) -> int: ...", "override"),
+            ("def __hash__(self) -> None: ...", "override"),
+            ("__hash__: ClassVar[int]", "assignment"),
+            ("__hash__: ClassVar[None] = 1", "assignment"),
+            ("__hash__: ClassVar[Missing]", "name-defined"),
+        ):
+            with self.subTest(member=member):
+                self.write("interfaces/keys.pyi", header + member + "\n")
+                self.check(caller, unsupported=True, oracle_code=code)
+        disabled = "__hash__: ClassVar[None]  # type: ignore[assignment]\n"
+        for member in ("__hash__ = unknown", "__hash__: ClassVar[None] = ...",
+                       "__other__: ClassVar[None]", disabled + "    def __hash__(self) -> int: ...",
+                       disabled + "class Child(Key):\n    def __hash__(self) -> int: ...",
+                       "ClassVar: int\n    " + disabled, disabled + "    field: Missing"):
+            with self.subTest(member=member):
+                self.write("interfaces/keys.pyi", header + member + "\n")
+                self.check(caller, unsupported=True)
+        self.write("interfaces/keys.pyi", header + disabled)
+        for call in ("hash()", "hash(x, x)", "hash(obj=x)", "x.__hash__(*args)"):
+            self.check(caller + "    " + call, unsupported=True)
+        self.check(caller + "def g(hash: int, x: Key) -> int: return hash(x)\n",
+                   unsupported=True, oracle_code="operator")
+        self.write("interfaces/builtins.pyi", "class object: ...\n")
+        self.check(caller, unsupported=True)
+
+    def test_disabled_hash_inherited(self):
+        self.write("interfaces/base.pyi", """from typing import ClassVar as Shared
+class Disabled:
+    __hash__: Shared[None]  # type: ignore[assignment]
+""")
+        self.write("interfaces/keys.pyi", """from base import Disabled
+class Child(Disabled): ...
+""")
+        self.check("""from base import Disabled
+from keys import Child
+class Local(Child): pass
+def f(x: Disabled, c: Child, y: Local) -> None:
+    reveal_type(x.__hash__)
+    reveal_type(Child.__hash__)
+    reveal_type(y.__hash__)
+    reveal_type(hash(c))
+    reveal_type(hash(y))
+    reveal_type(x.__hash__())
+    c.__hash__(1)
+    y.__hash__()
+    Child.__hash__(c)
+    wrong: int = c.__hash__
+    c.__hash__ = None
+    y.__hash__ = 1
+    func = c.__hash__
+    func()
+    c.__hash__()  # type: ignore[misc]
+    wrong_hash: str = hash(x)
+    table: dict[Disabled, int] = {c: 1}
+    reveal_type(table[x])
+""", """main.py:5:17: note: Revealed type is "None"
+main.py:6:17: note: Revealed type is "None"
+main.py:7:17: note: Revealed type is "None"
+main.py:8:17: note: Revealed type is "int"
+main.py:9:17: note: Revealed type is "int"
+main.py:10:17: error: "None" not callable  [misc]
+main.py:10:17: note: Revealed type is "Any"
+main.py:11:5: error: "None" not callable  [misc]
+main.py:12:5: error: "None" not callable  [misc]
+main.py:13:5: error: "None" not callable  [misc]
+main.py:14:18: error: Incompatible types in assignment (expression has type "None", variable has type "int")  [assignment]
+main.py:15:5: error: Cannot assign to class variable "__hash__" via instance  [misc]
+main.py:16:5: error: Cannot assign to class variable "__hash__" via instance  [misc]
+main.py:16:18: error: Incompatible types in assignment (expression has type "int", variable has type "None")  [assignment]
+main.py:18:5: error: "None" not callable  [misc]
+main.py:20:23: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:22:17: note: Revealed type is "int"
+""")
+
+    def test_disabled_hash_assignment(self):
+        self.write("interfaces/keys.pyi", """from typing import ClassVar
+class First:
+    __hash__: ClassVar[None]
+class Second:
+    __hash__: ClassVar[None] = None
+class Third:
+    __hash__ = None
+class Fourth:
+    __hash__: None = None  # type: ignore[assignment]
+""")
+        self.check("""from keys import First, Second, Third, Fourth
+def f(x: First, y: Second, a: Third, b: Fourth) -> None:
+    x.__hash__()
+    y.__hash__()
+    reveal_type(a.__hash__)
+    a.__hash__ = None
+    b.__hash__ = 1
+    b.__hash__()
+    reveal_type(hash(a))
+""", """interfaces/keys.pyi:3:5: error: Incompatible types in assignment (expression has type "None", base class "object" defined the type as "Callable[[], int]")  [assignment]
+interfaces/keys.pyi:5:32: error: Incompatible types in assignment (expression has type "None", base class "object" defined the type as "Callable[[], int]")  [assignment]
+interfaces/keys.pyi:7:16: error: Incompatible types in assignment (expression has type "None", base class "object" defined the type as "Callable[[], int]")  [assignment]
+main.py:3:5: error: "None" not callable  [misc]
+main.py:4:5: error: "None" not callable  [misc]
+main.py:5:17: note: Revealed type is "None"
+main.py:7:18: error: Incompatible types in assignment (expression has type "int", variable has type "None")  [assignment]
+main.py:8:5: error: "None" not callable  [misc]
+main.py:9:17: note: Revealed type is "int"
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_disabled_hash_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        field = next(line for line in lines[lines.index("class Context:"):] if line.startswith("    __hash__:"))
+        self.write("interfaces/shape.pyi", f"""from typing import ClassVar
+class Context:
+{field}
+class Local(Context): ...
+""")
+        self.check("""from shape import Context, Local
+def f(c: Context, obj: Local) -> None:
+    reveal_type(c.__hash__)
+    reveal_type(Local.__hash__)
+    reveal_type(hash(c))
+    c.__hash__()
+    obj.__hash__()
+    Local.__hash__(obj)
+""", """main.py:3:17: note: Revealed type is "None"
+main.py:4:17: note: Revealed type is "None"
+main.py:5:17: note: Revealed type is "int"
+main.py:6:5: error: "None" not callable  [misc]
+main.py:7:5: error: "None" not callable  [misc]
+main.py:8:5: error: "None" not callable  [misc]
+""")
 
     def test_stub_comparisons(self):
         self.write("interfaces/keys.pyi", """class Key:

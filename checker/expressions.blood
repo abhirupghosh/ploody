@@ -660,6 +660,12 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                     return numeric_conversion(mut c, target, args[0].value, row, col, end_row)?
                 }
             }
+            if target == "hash" && !constructor {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target) && attribute_type(c, arg, "__hash__")? == "None")?
+                // The builtin takes object, not Hashable. Runtime failure is not a type error.
+                return "int"
+            }
             if target == "len" && !constructor && known_length(c.module, arg) { return "int" }
         }
     }
@@ -2501,6 +2507,13 @@ priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dyn
     args
 }
 
+priv fn none_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    let _ = call_arguments(mut l, mut c, depth, "")?
+    let end_row = l.tokens[l.pos - 1].row
+    c.diagnostics.range_error(row, col, end_row, "\"None\" not callable", "misc")
+    Value { typ: "<error>", row, col, end_row }
+}
+
 priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
     let order = m.bases.get(class_head(receiver)) ?? { fail Unsupported {} }
     for owner in order {
@@ -2826,6 +2839,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
+                    if parts[1] == "__hash__" && attribute_type(c, receiver, parts[1])? == "None" {
+                        return none_call(mut l, mut c, depth, row, col)?
+                    }
                 }
                 if parts[1] == "encode" {
                     require(l.accept(")"))?
@@ -2888,6 +2904,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if c.module.bases.contains(receiver) {
                 require(!c.module.private_members.contains(prefix) && l.accept("("))?
                 let method = method_target(c.module, receiver, member)?
+                if member == "__hash__" && method.is_empty() && attribute_type(c, receiver, member, true)? == "None" {
+                    return none_call(mut l, mut c, depth, row, col)?
+                }
                 let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
                 require(sig.class_method)?
                 return method_call(mut l, mut c, depth, receiver, method, row, col)?
@@ -2920,6 +2939,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 c.partials.contains("${c.scope}:$atom")) {
                 require(name == atom)?
                 target = c.variable(atom, name, target, row, col, false)?
+                if target == "None" { return none_call(mut l, mut c, depth, row, col)? }
                 if target.starts_with("dict[") && !target.contains(" | ") && l.accept(")") {
                     let end_row = l.tokens[l.pos - 1].row
                     let display = c.diagnostics.display(target)

@@ -423,7 +423,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let conversion = if truth { "bool" } else { conversion_result(name) }
     if method && !conversion.is_empty() {
         require(m.stub && decorator.is_empty() && params.len() == 1 && result == conversion)?
-        m.uses_builtin_conversion = true
+        m.uses_builtin_protocol = true
     }
     if instance || allocator {
         require(result != "*")?
@@ -1079,7 +1079,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                require(!member.starts_with("__") && !m.attributes.contains(key) && l.annotation.is_empty() && l.accept(":"))?
+                require(!m.attributes.contains(key) && l.annotation.is_empty())?
+                let disabled = member == "__hash__" && m.stub
+                require(!member.starts_with("__") || disabled)?
+                let annotated = l.accept(":")
+                require(annotated || (disabled && l.peek() == "="))?
                 let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
                 if shared {
                     let form = l.take()?
@@ -1087,8 +1091,19 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(l.accept("["))?
                     let _ = m.class_vars.insert(key.clone())
                 }
-                let typ = l.annotation_type(m.aliases)?
-                require((!shared || l.accept("]")) && l.peek().is_empty())?
+                let typ = if annotated { l.annotation_type(m.aliases)? } else { "None" }
+                require(!shared || l.accept("]"))?
+                if disabled {
+                    require(typ == "None" && !m.protocols.contains(context.owner))?
+                    let col = l.tokens[0].col
+                    if l.accept("=") {
+                        col = l.column()?
+                        require(l.accept("None"))?
+                    }
+                    m.uses_builtin_protocol = true
+                    d.error(row, col, "Incompatible types in assignment (expression has type \"None\", base class \"object\" defined the type as \"Callable[[], int]\")", "assignment")
+                }
+                require(l.peek().is_empty())?
                 m.class_binding_rows.insert(key.clone(), row)
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&

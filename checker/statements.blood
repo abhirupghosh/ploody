@@ -197,7 +197,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict["))? }
+    } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {

@@ -1458,7 +1458,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             for name in stmt.targets { let _ = assignments.insert("${stmt.scope}:$name") }
         } else if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
             let _ = assignments.insert("${stmt.scope}:${tokens[tokens.len() - 2].value}")
-        } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == ":") {
+        } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == "+=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
@@ -1526,7 +1526,6 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     validate_protocols(c.module)?
     let iterations = Vec.new<Iteration>()
-    let partial = Set.new<str>()
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
@@ -1643,7 +1642,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if !stmt.guard && l.peek() == "try" {
-            require(partial.len() == 0)?
+            for key in c.partial_lists.keys_view() {
+                require(!key.starts_with("${c.scope}:"))?
+            }
             let _ = may_fall_through.insert(c.scope.clone())
             attempt = TryFlow { protected: true, normal: Map.new<str, Binding>() }
             continue
@@ -1779,15 +1780,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
-        } else if !stmt.conditional && !c.scope.is_empty() && l.tokens.len() == 4 &&
+        } else if !stmt.conditional && l.tokens.len() == 4 &&
             l.tokens[1].value == "=" && l.tokens[2].value == "[" && l.tokens[3].value == "]" &&
             l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
-            // No binding until a first append. Reads before inference and
-            // lists still unresolved at scope end must not get an Any pass.
             let name = l.name()?
-            require(!c.module.stub && name != "_" && !typing_binding(c.module, name) && !c.module.aliases.contains(name))?
-            require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(partial.insert("${c.scope}:$name"))?
+            let key = "${c.scope}:$name"
+            require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
+            require(!c.scope.is_empty() || !name.starts_with("__"))?
+            require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
+            require(!c.partial_lists.contains(key) && !attempt.protected && !attempt.handler)?
+            let msg = "Need type annotation for \"$name\" (hint: \"$name: list[<type>] = ...\")"
+            c.partial_lists.insert(key, Diagnostic { row: l.row, col: l.tokens[0].col, msg, code: "var-annotated" })
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && l.tokens[l.tokens.len() - 1].value == "]" {
             require(l.annotation.is_empty())?
@@ -1800,10 +1803,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let read = expression(mut l, mut c, 0)?
                 require(read.typ == "str")?
             }
+        } else if l.tokens.len() >= 3 && l.tokens[1].value == "+=" {
+            require(l.annotation.is_empty() && list_mutation(mut l, mut c)?)?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {
-                if !list_mutation(mut l, mut c, mut partial)? {
+                if !list_mutation(mut l, mut c)? {
                     let _ = expression(mut l, mut c, 0)?
                 }
             } catch {
@@ -1843,7 +1848,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     clear_imports(mut c, mut active)
-    require(partial.len() == 0 && needs_yield.len() == 0)?
+    require(needs_yield.len() == 0)?
+    for key in c.partial_lists.keys() { finish_list(mut c, key, "")? }
     if required.len() != 0 {
         for scope in scopes {
             if required.contains(scope) {
@@ -1886,36 +1892,55 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
-priv fn list_mutation(mut l: Line, mut c: Context, mut partial: Set<str>) -> bool fails { Unsupported } {
-    if l.tokens.len() < 5 || l.tokens[1].value != "." { return false }
-    let extend = l.tokens[2].value == "extend"
+priv fn finish_list(mut c: Context, key: str, item: str) fails { Unsupported } {
+    let origin = c.partial_lists.remove(key) ?? { fail Unsupported {} }
+    require(!c.vars.contains(key))?
+    if c.partial_reads.remove(key) || item.is_empty() {
+        c.diagnostics.error(origin.row, origin.col, origin.msg, origin.code)
+    }
+    let element = if item.is_empty() { "Any" } else { item.clone() }
+    c.vars.insert(key.clone(), Binding { declared: "list[$element]", current: "list[$element]" })
+}
+
+priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
+    let inplace = l.tokens[1].value == "+="
+    if !inplace && (l.tokens.len() < 5 || l.tokens[1].value != ".") { return false }
+    let extend = inplace || l.tokens[2].value == "extend"
     if !extend && l.tokens[2].value != "append" { return false }
     let name = l.tokens[0].value.clone()
     let key = "${c.scope}:$name"
-    let infer = partial.contains(key)
+    let infer = c.partial_lists.contains(key)
     let expected = ""
     if infer { require(!c.vars.contains(key))? }
     else {
         let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
         if !binding.current.starts_with("list[") || sequence_union(binding.current) { return false }
-        require(!binding.optional && !binding.discard)?
+        require(!binding.optional && !binding.discard && (!inplace || binding.final_name.is_empty()))?
         require(c.vars.contains(key) || !c.assignments.contains(key))?
         expected = container_args(binding.current)[0].clone()
     }
-    l.pos = 3
-    require(l.accept("(") && l.pos < l.tokens.len())?
+    l.pos = if inplace { 2 } else { 3 }
+    if !inplace { require(l.accept("(") && l.pos < l.tokens.len())? }
     let row = l.tokens[l.pos].row
     let col = l.column()?
-    let item = if extend { extension_item(mut l, mut c, expected)? }
-        else { list_element(mut l, mut c, expected)? }
+    let item = if extend { extension_item(mut l, mut c, expected, inplace)? }
+        else if infer && l.accept("[") {
+            require(l.accept("]"))?
+            ""
+        } else { list_element(mut l, mut c, expected)? }
     let end = l.tokens[l.pos - 1].end_row
-    if !extend { let _ = l.accept(",") }
-    require(l.accept(")"))?
+    if !inplace {
+        let _ = l.accept(",")
+        require(l.accept(")"))?
+    }
     if infer {
+        if item.is_empty() || (!inplace && item == "None") {
+            let _ = c.partial_reads.insert(key)
+            return true
+        }
         require((item.starts_with("tuple[") && !item.contains("Mapping[")) ||
-            (item == "Any" && c.module.dynamic) || " bool int float str object ".contains(" $item "))?
-        let _ = partial.remove(key)
-        c.vars.insert(key, Binding { declared: "list[$item]", current: "list[$item]" })
+            (item == "Any" && c.module.dynamic) || " bool int float str bytes object None ".contains(" $item "))?
+        finish_list(mut c, key, item)?
     } else if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
         if extend {
             let msg = "Generator has incompatible item type \"$item\"; expected \"$expected\""

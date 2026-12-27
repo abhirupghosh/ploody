@@ -81,6 +81,23 @@ test "generator expressions shadow only while checking the item" {
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
 }
 
+test "partial lists keep independent bindings and report the original declaration" {
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "data = []\ndef f() -> None:\n    data = []\n    data.extend(['a'])\nclass C:\n    def f(self) -> None:\n        data = []\ndata += [1]\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partial_lists.len() == 0
+    for key in [":data", "f:data", "C@f:data"] {
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        let expected = if key == ":data" { "list[int]" } else if key == "f:data" { "list[str]" } else { "list[Any]" }
+        assert binding.declared == expected && binding.current == expected
+    }
+    assert c.diagnostics.entries.len() == 1
+    let error = c.diagnostics.entries[0]
+    assert error.row == 7 && error.col == 9 && error.code == "var-annotated"
+}
+
 test "loop append fixes the partial element type without requiring a trip" {
     let src = "def f(items: list[int]) -> list[int]:\n    out = []\n    for item in items:\n        out.append(item)\n    out.append('bad')\n"
     let bad = "m.py:5:16: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
@@ -342,7 +359,7 @@ test "bare return requires a value even for object but not dynamic Any" {
 }
 
 test "invalid reveals and unsupported trailing syntax do not leak notes" {
-    for src in ["reveal_type()", "reveal_type(1, 2)", "reveal_type(1)\nx = []", "reveal_type = 2\nreveal_type(1)", "def f() -> None: pass\nx = f()"] {
+    for src in ["reveal_type()", "reveal_type(1, 2)", "reveal_type(1)\nx = []\nx.append(*x)", "reveal_type = 2\nreveal_type(1)", "def f() -> None: pass\nx = f()"] {
         let attempt = try check_source(src, "main.py", true, false)
         assert attempt.is_err()
     }

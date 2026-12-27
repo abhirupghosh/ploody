@@ -598,6 +598,8 @@ fn Module.resolve_name(m: Module, name: str) -> str {
 
 struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false }
 struct Context {
+    partial_lists: Map<str, Diagnostic> = Map.new<str, Diagnostic>(),
+    partial_reads: Set<str> = Set.new<str>(),
     truth_guards: Vec<str> = [],
     module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
     assignments: Set<str>, scope: str = "", warn: bool

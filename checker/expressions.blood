@@ -1060,11 +1060,34 @@ priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorCl
     body
 }
 
-fn extension_item(mut l: Line, mut c: Context, expected: str) -> str fails { Unsupported } {
+// Empty means the mutation checks but supplies no partial-type evidence.
+fn extension_item(mut l: Line, mut c: Context, expected: str, inplace: bool) -> str fails { Unsupported } {
     let clause = generator_clause(l)
-    require(clause.index < l.tokens.len())?
-    let body = scoped_item(mut l, mut c, 0, clause, expected, true)?
-    body.typ.clone()
+    if clause.index < l.tokens.len() {
+        require(!inplace)?
+        let body = scoped_item(mut l, mut c, 0, clause, expected, true)?
+        if expected.is_empty() { return "" }
+        return body.typ.clone()
+    }
+    if l.peek() == "[" {
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "]" {
+            l.pos = l.pos + 2
+            return expected.clone()
+        }
+        let context = if expected.is_empty() { "" } else { "list[$expected]" }
+        let source = container_literal(mut l, mut c, 0, context)?
+        return container_args(source.typ)[0].clone()
+    }
+    let source = expression(mut l, mut c, 0)?
+    require(!source.void_call && source.typ.starts_with("list[") && !sequence_union(source.typ))?
+    let item = container_args(source.typ)[0].clone()
+    if expected.is_empty() { return item }
+    if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
+        require(!inplace && !item.contains(":") && !expected.contains(":"))?
+        let msg = "Argument 1 to \"extend\" of \"list\" has incompatible type \"${source.typ}\"; expected \"Iterable[$expected]\""
+        c.diagnostics.range_error(source.row, source.col, source.end_row, msg, "arg-type")
+    }
+    expected.clone()
 }
 
 priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str) -> Value fails { Unsupported } {
@@ -1419,6 +1442,13 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     // mypy can narrow the module sentinel to Literal[True] after the guard.
     if name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
         require(!c.scope.is_empty() && c.vars.contains(key))?
+    }
+    // A read exposes list[Any] but doesn't fix the element type. A generator
+    // target may temporarily hide the partial binding in this scope.
+    if !c.vars.contains(key) && c.partial_lists.contains(key) {
+        require(atom == name && target == name)?
+        let _ = c.partial_reads.insert(key)
+        return "list[Any]"
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {

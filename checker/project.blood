@@ -713,9 +713,17 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             if id == "sys" && visible && edge.target == "_typeshed" && edge.member == "MaybeNone" &&
                 identity == "typing:Any" {
                 identity = "_typeshed:MaybeNone"
+            } else if id != "sys" && visible && !edge.member.is_empty() &&
+                (edge.alias != edge.member || !identity.ends_with(":${edge.member}")) {
+                // A solved origin does not make a renamed dependency usable.
+                // Keep the immediate slot below, even when it normalizes to Any.
+                if edge.target == id || edge.member.starts_with("_") || identity.starts_with("module:") ||
+                    identity.split(":").len() != 2 {
+                    identity = ""
+                }
+                let _ = unit.renamed.insert(edge.alias.clone())
             } else if !visible || (edge.member.is_empty() && edge.alias != edge.target) ||
-                (!edge.member.is_empty() && ((id != "sys" && edge.alias != edge.member) ||
-                    !identity.ends_with(":${edge.member}"))) {
+                (!edge.member.is_empty() && !identity.ends_with(":${edge.member}")) {
                 identity = ""
             }
             if !edge.member.is_empty() {

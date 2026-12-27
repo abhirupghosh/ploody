@@ -584,7 +584,8 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupp
                 require(m.module_name == "abc" && l.accept("=") && l.accept("Type") && l.accept("[") && l.accept("Any") && l.accept("]"))?
                 variance = "metatype"
             } else {
-                if (m.generics || (m.shared && m.module_name == "typing")) && l.accept("contravariant") {
+                let directional = m.shared && (m.module_name == "typing" || m.module_name == "_typeshed")
+                if (m.generics || directional) && l.accept("contravariant") {
                     variance = "contravariant"
                 } else {
                     require(l.accept("covariant"))?
@@ -746,6 +747,24 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
                 m.signatures.insert(field.clone(), "Final[int]")
             }
             m.signatures.insert("__new__", "cls,sequence:Iterable[@0],dict:dict[str,Any]=...->Self")
+        } else if m.shared && owner == "IdentityFunction" {
+            expected = "Protocol"
+            m.signatures.insert("__call__", "self,x:@F,/->@F")
+        } else if m.shared && owner == "SupportsGetItem" {
+            expected = "Protocol[@0,@1]"
+            variance = "-+"
+            m.signatures.insert("__getitem__", "self,key:@0,/->@1")
+        } else if m.shared && (owner == "Viewable" || owner == "SupportsGetItemViewable") {
+            require(m.symbols.contains("Iterator") && !m.variance.contains("Iterator"))?
+            expected = "Protocol[@0]"
+            variance = "+"
+            m.signatures.insert("__len__", "self->int")
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+            if owner == "SupportsGetItemViewable" {
+                expected = "Protocol[@0,@1]"
+                variance = "=+"
+                m.signatures.insert("__getitem__", "self,key:@0,/->@1")
+            }
         } else {
             require(owner == "SupportsKeysAndGetItem")?
             expected = "Protocol[@0,@1]"
@@ -922,7 +941,9 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
     empty_suite(mut l)?
     let actual = "${std.text.join(args, ",")}->$result"
     let variants = expected.split(";")
-    require(actual == variants[0])?
+    let positional_key = m.shared && m.module_name == "_typeshed" && m.owner == "SupportsKeysAndGetItem" &&
+        name == "__getitem__" && actual == "self,key:@0,/->@1"
+    require(actual == variants[0] || positional_key)?
     if m.owner == "Mapping" && name == "get" && result == "@1" {
         // The verified second overload uses the covariant slot as a
         // parameter. mypy reports misc at the name, not the def or type.
@@ -1396,6 +1417,7 @@ struct RootUnit {
     after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
     inline_strings: bool = false,
     blocked_forward: Set<str> = Set.new<str>(),
+    renamed: Set<str> = Set.new<str>(),
     sources: Map<str, str> = Map.new<str, str>(),
     decorators: DecoratorContracts = DecoratorContracts {},
     products: Map<u64, str> = Map.new<u64, str>(),
@@ -1494,7 +1516,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
         else { PrivateClasses {} }
     // Track dependency-only names before reading even the first declaration:
     // a later import can shadow an earlier annotation. Never publish a slot.
-    let opaque = Set.new<str>()
+    let opaque = unit.renamed.clone()
     for row in unit.imports.keys_view() {
         let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
         for local in bindings.keys_view() {
@@ -1569,7 +1591,9 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                     } else {
                         require(identifier(local) && !unit.exports.contains(local))?
                         provider_binding(local)?
-                        require(!identity.is_empty() && identity.ends_with(":$local") && unit.sources.contains(local))?
+                        require(local != "type")?
+                        require(!identity.is_empty() && unit.sources.contains(local))?
+                        require(unit.renamed.contains(local) || identity.ends_with(":$local"))?
                     }
                 }
                 continue
@@ -1809,6 +1833,7 @@ priv fn RootUnit.verify(unit: RootUnit, marker: MarkerProof, id: str, providers:
         require(!unit.cyclic_forward)?
     }
     if facade {
+        require(unit.renamed.is_empty())?
         let d = new_diagnostics("", "", false)
         let lines = unit.declarations(target, mut d)?
         for l in move lines {

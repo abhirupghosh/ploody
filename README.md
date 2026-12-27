@@ -980,14 +980,16 @@ annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
 and direct callback alias parameters. Both targets then stop at
-`typing.pyi:8:1` (imports from `_typeshed`), before grounding the shared
-component. On copies with just one member at row 8, `ReadableBuffer`
-alone reproduces that refusal; each other member reaches row 10. This
-does not prove the other imports or their uses. Neither root validates. The class getter permits no module
+`typing.pyi:10:1` (explicit re-exports from `re`), before grounding the
+shared component. Recording the row 8 dependencies is not validation
+of `ReadableBuffer`, the other imports or their later annotation uses. Neither root validates. The class getter permits no module
 hook, dynamic client attribute access or constructor.
-A selected provider may have unused, unrenamed imports without acquiring
-annotation symbols. The complete module or immediate forwarding chain must
-still validate and ground. Both indexing and declaration validation parse
+A selected provider may have unused imports without acquiring annotation
+symbols. Renamed members remain opaque even when the canonical origin is
+otherwise usable. The complete module or immediate forwarding chain must
+still validate and ground. Reduced `_typeshed` roots check identity,
+indexing and view Protocols with explicit TypeVar variance, method slots
+and proved Iterator imports. Both indexing and declaration validation parse
 compound target guards with the same precedence, proving even operands
 that would short-circuit. Reduced checks do not establish full `os` support.
 

@@ -1007,7 +1007,7 @@ else:
             ("types", "import types"),
             ("types", "import collections.abc"),
             ("types", "from abc import ABC as ABC"),
-            ("types", "from abc import ABC as Other"),
+            ("types", "from abc import ABC as FrameType"),
             ("types", "late: Missing"),
             ("abc", "from builtins import type"),  # earlier ABCMeta base
         ):
@@ -1054,12 +1054,50 @@ else:
                 self.write("main.py", CLIENTS["main.py"])
                 check("")
 
+    def test_opaque_member_aliases(self):
+        self.annotation_library()
+        protocols = self.cwd / self.lib / "_typeshed/__init__.pyi"
+        types = self.cwd / self.lib / "types.pyi"
+        original = protocols.read_text() + "AnnotationForm: TypeAlias = Any\n"
+        # Even a usable typing origin reached through a facade stays opaque.
+        renamed = "from collections.abc import Sequence as AbstractSet\n"
+        protocols.write_text(renamed + original)
+        body = types.read_text()
+        imports = "from _typeshed import AnnotationForm, MaybeNone, SupportsKeysAndGetItem\n"
+        types.write_text(imports + body)
+
+        def both(expected=""):
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(expected, platform=platform, reverse=reverse)
+
+        both()
+        for name in ("int", "str", "object", "sys", "type", "Iterable"):
+            with self.subTest(shadow=name):
+                protocols.write_text(original + f"from typing import Sequence as {name}\n")
+                both(None)
+        for source in (
+            renamed + original + "from typing import Iterator as AbstractSet\n",
+            renamed + original + "class Extra(AbstractSet): ...\n",
+            original.replace("import Any, TypeAlias", "import Any as Alias, TypeAlias"),
+        ):
+            with self.subTest(line=source.splitlines()[-1]):
+                protocols.write_text(source)
+                both(None)
+        protocols.write_text(renamed + original)
+        for extra in ("from _typeshed import AbstractSet", "from abc import ABC as ABC",
+                      "from _typeshed import AnnotationForm as AnnotationForm"):
+            types.write_text(extra + "\n" + body)
+            both(None)
+        types.write_text(imports + body)
+        both()
+
     def test_unused_provider_forwarding_still_needs_a_declaration(self):
         self.annotation_library()
         versions = self.cwd / self.lib / "VERSIONS"
         versions.write_text(versions.read_text() + "relay: 3.0-\nbridge: 3.0-\n")
         types = self.cwd / self.lib / "types.pyi"
-        types.write_text("from relay import ABC\n" + types.read_text())
+        types.write_text("from relay import ABC, ABC as Other\n" + types.read_text())
         self.write(self.lib / "relay.pyi", "from bridge import ABC as ABC\n")
         valid = "from abc import ABC as ABC\n"
         for source in (valid, "from relay import ABC as ABC\n", '__all__ = ["ABC"]\n',
@@ -1069,6 +1107,91 @@ else:
                 for platform in ("linux", "win32"):
                     for reverse in (False, True):
                         self.check("" if source == valid else None, platform=platform, reverse=reverse)
+
+    def test_typing_protocol_imports(self):
+        typing = self.lib / "typing.pyi"
+        provider = self.lib / "_typeshed.pyi"
+        source = LIBRARY["_typeshed.pyi"].replace("__key: K)", "key: K, /)") + '''from typing import Iterator
+T = TypeVar("T")
+C = TypeVar("C", contravariant=True)
+class IdentityFunction(Protocol):
+    def __call__(self, x: T, /) -> T: ...
+class SupportsGetItem(Protocol[C, V]):
+    def __getitem__(self, key: C, /) -> V: ...
+class Viewable(Protocol[V]):
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[V]: ...
+class SupportsGetItemViewable(Protocol[K, V]):
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[K]: ...
+    def __getitem__(self, key: K, /) -> V: ...
+'''
+        direct = ("from _typeshed import IdentityFunction, SupportsGetItem, SupportsGetItemViewable, "
+                  "SupportsKeysAndGetItem, Viewable\n" + LIBRARY["typing.pyi"])
+
+        def both(expected=""):
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(expected, platform=platform, reverse=reverse)
+
+        self.write(typing, direct)
+        self.write(provider, source)
+        both()
+        for old, new in (
+            ("-> T:", "-> K:"),
+            ("contravariant=True", "covariant=True"),
+            (', contravariant=True', ''),
+            ('T = TypeVar("T")', 'T = TypeVar("T", covariant=True)'),
+            ('T = TypeVar("T")', 'T = TypeVar("T", contravariant=True)'),
+            ('from typing import Iterator', 'from abc import ABC as Iterator'),
+            ('from typing import Iterator', 'from typing import Iterable as Iterator'),
+            ("Iterator[K]", "Iterator[V]"),
+            ("from typing import Iterator", 'Iterator = TypeVar("Iterator")'),
+            ("key: K, /", "key: K"),
+            ("-> int:", "-> Missing:"),
+            ("key: C", "key: V"),
+            ("def __iter__(self) -> Iterator[V]: ...", ""),
+            ("-> T: ...", "-> T: ...\n    def extra(self) -> Missing: ..."),
+        ):
+            with self.subTest(old=old):
+                self.write(provider, source.replace(old, new, 1))
+                both(None)
+        self.write(provider, source)
+        for extra in ("from abc import ABC as Viewable", 'Viewable = TypeVar("Viewable")',
+                      "from _typeshed import Missing"):
+            self.write(typing, direct + extra + "\n")
+            both(None)
+        self.write(typing, direct)
+        self.write(self.lib / "abc.pyi", LIBRARY["abc.pyi"] + "late: Missing\n")
+        both(None)
+        self.write(self.lib / "abc.pyi", LIBRARY["abc.pyi"])
+        both()
+
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "relay: 3.0-\nbridge: 3.0-\n")
+        forwarded = source.replace("from typing import Iterator", "from relay import Iterator")
+        self.write(provider, forwarded)
+        self.write(typing, "from _typeshed import Viewable as Snapshot\n" + direct)
+        self.write(self.lib / "relay.pyi", "from bridge import Iterator as Iterator\n")
+        iterator = "from typing import Iterator as Iterator\n"
+        for bridge in (iterator, "from typing import Iterable as Iterator\n",
+                       "from typing import Iterator\n", "from relay import Iterator as Iterator\n",
+                       '__all__ = ["Iterator"]\n', iterator):
+            self.write(self.lib / "bridge.pyi", bridge)
+            both("" if bridge == iterator else None)
+        self.write(provider, source)
+        self.write(typing, "from _typeshed import Viewable as Snapshot\n" + direct + "class X(Snapshot): ...\n")
+        both(None)
+        self.write(typing, direct.replace("from _typeshed import IdentityFunction, ",
+                                          "from relay import IdentityFunction\nfrom _typeshed import "))
+        self.write(self.lib / "relay.pyi", "from bridge import IdentityFunction as IdentityFunction\n")
+        valid = "from _typeshed import IdentityFunction as IdentityFunction\n"
+        for bridge in (valid, "from relay import IdentityFunction as IdentityFunction\n",
+                       '__all__ = ["IdentityFunction"]\n', "from _typeshed import IdentityFunction\n",
+                       "from abc import ABC as IdentityFunction\n", valid):
+            with self.subTest(bridge=bridge):
+                self.write(self.lib / "bridge.pyi", bridge)
+                both("" if bridge == valid else None)
 
     def test_external_annotations(self):
         self.annotation_library()

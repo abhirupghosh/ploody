@@ -1993,6 +1993,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm, method_only)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
+            // A checked branch can fall through until an exhaustive exit or
+            // later unconditional exit discharges the function's return obligation.
+            let _ = may_fall_through.insert(c.scope.clone())
             let flow = if stmt.elif_arm { flows.pop() ?? { fail Unsupported {} } }
                 else { GuardFlow { scope: c.scope.clone(), indent: l.indent } }
             let continuing = flow.paths.len() != 0

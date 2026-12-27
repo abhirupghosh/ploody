@@ -589,6 +589,9 @@ an operator error. Checked functions can use such a comparison in an
 indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
+If a checked branch can reach the end of a function that requires a
+value, the checker reports a missing return at the definition. This
+includes an unmatched guard without a final `else`.
 Scalar `!=` also works as a
 non-narrowing comparison. Nested `if` suites start with their enclosing
 arm's refinements. An inner return or raise ends only that path; an

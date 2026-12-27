@@ -142,6 +142,14 @@ test "conditional refinements end before the next argument" {
     assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"
 }
 
+test "an unmatched method guard leaves a return obligation" {
+    let src = "class Probe:\n    def ready(self) -> bool: return True\ndef f(x: Probe) -> int:\n    if x.ready():\n        return 1\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:1: error: Missing return statement  [return]\n"
+    assert render_source("$src    else:\n        raise ValueError\n", "m.py", true, false)?.is_empty()
+    let late = try render_source("$src    else:\n        int(1)\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "method guards check inherited signatures and every returning arm" {
     let src = "class Base:\n    def ready(self, n: int) -> bool: return True\nclass Child(Base): pass\n"
     src.push("def choose(x: Child) -> str:\n    if x.ready(1):\n        return 'yes'\n")

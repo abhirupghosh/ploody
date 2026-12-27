@@ -207,7 +207,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
                               "--dependency-root", stdlib, "main.py"], cwd=self.cwd,
                              capture_output=True, text=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout, run.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:76:13: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:68:28: unsupported declaration\n"))
 
     def test_repeated_tuples(self):
         self.write("interfaces/api.pyi", """from typing import Any

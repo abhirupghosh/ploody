@@ -713,7 +713,7 @@ annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
 The checker also recognizes imports of `Generic`, `NamedTuple`,
-`NoReturn`, `SupportsIndex`, `TypeVar` and `overload`,
+`NoReturn`, `SupportsIndex` and `overload`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
@@ -727,8 +727,9 @@ Stub getters can also expose function and descriptor metadata such as
 hooks, inherited `object` fields and unknown double-underscore names are
 unsupported. The isolated `MethodType.__self__` test copies one getter,
 not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
-parses the nullable repeated tuple in `FunctionType.__closure__` but
-stops at the next declaration, `__code__` (76:13).
+now rejects the covariant `_KT_co` declaration (68:28) before reaching
+`FunctionType`. Earlier builds reached `__code__` (76:13) without validating
+the TypeVar declarations. The nullable getter is tested separately.
 
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the

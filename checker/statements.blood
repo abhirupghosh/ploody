@@ -162,8 +162,8 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         require(!c.module.bases.contains(kind))?
         annotation_binding(c, kind, owner, row)?
     }
-    // Only bare dict produces an implicit Any key; no typing import is needed.
-    if typ == "dict[Any, Any]" { return }
+    // Only bare forms produce an implicit Any key; no Any import is needed.
+    if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" { return }
     for arg in container_args(typ) {
         if arg.starts_with("type[") || arg.starts_with("tuple[") || container_type(arg) {
             validate_annotation(c, arg, owner, row)?
@@ -241,6 +241,15 @@ priv fn assigned_type(declared: str, actual: str) -> str {
             let record = std.text.join(fields, ", ")
             return "tuple[$record]"
         }
+    }
+    if container_type(declared) && container_type(actual) && declared[0..4] == actual[0..4] && actual.contains("Mapping[") && actual.contains("Any") {
+        let want = container_args(declared)
+        let got = container_args(actual)
+        for i in 0..got.len() {
+            if got[i] == "Any" { got[i] = want[i].clone() }
+            else { got[i] = assigned_type(want[i], got[i]) }
+        }
+        return applied(class_head(actual), got)
     }
     if (actual == "list[Any]" || actual.contains("dict[Any, Any]")) && container_type(declared) && declared[0..4] == actual[0..4] {
         return declared.clone()
@@ -1115,7 +1124,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
     let paths = Map.new<str, Paths>()
     if l.peek() == "isinstance" {
         let test_result = instance_guard(mut atom, c, elif_arm)?
-        require(atom.peek().is_empty())?
+        require(atom.peek().is_empty() && (depth == 0 || !test_result.no.is_empty()))?
         paths.insert(test_result.key, Paths { entry: test_result.entry, yes: test_result.yes, no: test_result.no })
     } else {
         let value = expression(mut atom, mut c, depth)?
@@ -1874,7 +1883,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.ordered && !stmt.guard && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
-            fail l.problem(Unsupported {}, "unsupported ordering suite statement")
+            // A read-only subscript cannot rebind a guarded variable.
+            let binding = c.vars.get("${c.scope}:${l.peek()}") ?? Binding { declared: "", current: "" }
+            if l.tokens.len() < 4 || l.tokens[1].value != "[" || !binding.current.starts_with("Mapping[") {
+                fail l.problem(Unsupported {}, "unsupported ordering suite statement")
+            }
         }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
@@ -2079,7 +2092,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.annotation.is_empty())?
             let name = l.peek()
             let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? Binding { declared: "", current: "" }
-            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) || binding.current.starts_with("dict[") {
+            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) || binding.current.starts_with("dict[") || binding.current.starts_with("Mapping[") {
                 require(l.accept(name) && l.accept("["))?
                 dict_statement(mut l, mut c, name, name)?
             } else {

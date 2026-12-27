@@ -409,6 +409,11 @@ test "container diagnostics and verbose reveals in fixture mode" {
     assert output == "main:1: error: List item 1 has incompatible type \"str\"; expected \"float\"\nmain:2: error: Dict entry 0 has incompatible type \"bool\": \"int\"; expected \"str\": \"int\"\nmain:3: note: Revealed type is \"builtins.list[builtins.float]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.int]\"\n"
 }
 
+test "bare mapping guard keeps the view read-only and checks its loop body" {
+    let src = "from typing import Mapping\ndef visit(x: object) -> None:\n    if isinstance(x, Mapping):\n        for k in x:\n            reveal_type(x[k])\n            x[k] = 1\n"
+    assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"Any\"\nmain:6: error: Unsupported target for indexed assignment (\"Mapping[Any, Any]\")\n"
+}
+
 test "mapping signatures preserve value variance and verbose reveals" {
     let src = "from typing import Mapping, Any\ndef view(data: Mapping[str, float]) -> Mapping[str, Any]:\n    return data\ncounts: dict[str, int] = {}\nreveal_type(view(counts))\n"
     assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"

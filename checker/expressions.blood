@@ -1090,7 +1090,7 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -
     let shape = tuple_shape(c.module, typ)
     if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
     if generator_type(typ) { return generator_item(typ) }
-    if typ == "dict[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
+    if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
     if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" { return "str" }
     if typ == "bytes" { return "int" }
@@ -1741,11 +1741,13 @@ priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, clos
     expression(mut l, mut c, depth)?
 }
 
-priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str fails { Unsupported } {
+priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement: bool = false) -> str fails { Unsupported } {
     require(!typ.contains(" | "))?
     let args = container_args(typ)
     let key = mapping_key(mut l, mut c, depth + 1, args[0], "]")?
     require(!key.void_call && l.accept("]"))?
+    // A write needs __setitem__, not a call to __getitem__.
+    if statement && typ.starts_with("Mapping[") && l.peek() == "=" { return "" }
     if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
         let got = c.diagnostics.display(key.typ)
         let expected = c.diagnostics.display(args[0])
@@ -1768,14 +1770,17 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         field
     } else { c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)? }
     require(!c.module.private_members.contains(name))?
-    if special_map(typ) || typ.starts_with("dict[") {
+    if special_map(typ) || typ.starts_with("dict[") || typ.starts_with("Mapping[") {
         require(typ != "dict[Any, Any]")?
-        let item = mapping_index(mut l, mut c, typ, 0)?
+        let item = mapping_index(mut l, mut c, typ, 0, true)?
         if l.peek().is_empty() { return }
         require(l.accept("="))?
         let value = expression(mut l, mut c, 0, item)?
         require(!value.void_call)?
-        if !c.module.subtype(value.typ, item) {
+        if typ.starts_with("Mapping[") {
+            let owner = c.diagnostics.display(typ)
+            c.diagnostics.range_error(l.row, l.tokens[0].col, value.end_row, "Unsupported target for indexed assignment (\"$owner\")", "index")
+        } else if !c.module.subtype(value.typ, item) {
             let got = c.diagnostics.contrast(value.typ, item)
             let want = c.diagnostics.contrast(item, value.typ)
             c.type_error(value, item, "Incompatible types in assignment (expression has type \"$got\", target has type \"$want\")", "assignment")?
@@ -2233,19 +2238,23 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let tuple = l.accept("(")
     let target = l.name()?
     require_builtin(c, "isinstance")?
-    require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance"))?
+    require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance") && !c.vars.contains(":isinstance"))?
     if !tuple && target == "Mapping" {
         require(l.accept(")"))?
-        require(!negate && !c.vars.contains("${c.scope}:$target") &&
+        require(!negate && !c.vars.contains("${c.scope}:$target") && !c.assignments.contains("${c.scope}:$target") &&
                 (c.module.aliases.get(target) ?? "") == "@Mapping")?
         let key = "${c.scope}:$name"
         let binding = c.vars.get(key) ?? { fail Unsupported {} }
-        require(c.module.is_dynamic(binding.current) && !binding.discard && !binding.optional)?
+        require(!binding.discard && !binding.optional)?
+        if binding.current.starts_with("Mapping[") || binding.current.starts_with("dict[") {
+            require(!binding.current.contains(" | "))?
+            return InstanceTest { key, entry: binding.current.clone(), yes: binding.current.clone() }
+        }
+        require(c.module.is_dynamic(binding.current) || binding.current == "object")?
         return InstanceTest {
             key, entry: binding.current.clone(), yes: "Mapping[Any, Any]", no: binding.current.clone()
         }
     }
-    require(!c.vars.contains(":isinstance"))?
     let targets = Vec.new<str>()
     let seen = Set.new<str>()
     loop {
@@ -2377,6 +2386,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     let flag = ""
     if l.peek() == "isinstance" || (l.peek() == "not" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "isinstance") {
         guard = instance_guard(mut l, c)?
+        require(!guard.no.is_empty())?
     } else {
         let _ = l.accept("not")
         let condition = comparison(mut l, mut c, depth + 1, false)?
@@ -2561,6 +2571,8 @@ priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dyn
             // Like reveal_type, type can diagnose an undefined operand without a parameter type.
             let v = if name == "type" && target == name && !c.module.functions.contains(name) {
                 parse_value(mut l, mut c, depth + 1, true)?
+            } else if target.is_empty() && (l.peek() == "{" || l.peek() == "[") {
+                container_literal(mut l, mut c, depth + 1, "Any")?
             } else { argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword, context)? }
             require(!v.void_call)?
             args.push(Argument { keyword, value: v })
@@ -2828,6 +2840,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     }
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    // A predicate used as a value checks classinfo but exports no refinements.
+    if l.peek() == "isinstance" && l.pos + 4 < l.tokens.len() && l.tokens[l.pos + 4].value == "Mapping" {
+        require(!c.module.supplied_mapping && !c.module.supplied_generic)?
+        let _ = instance_guard(mut l, c)?
+        return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
+    }
     let atom = l.take()?
     if atom == "(" {
         let inner = if context.is_empty() { parse_value(mut l, mut c, depth + 1, revealing)? }
@@ -2898,6 +2916,13 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
             if l.accept("(") {
+                if receiver.starts_with("Mapping[") && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
+                    let _ = call_arguments(mut l, mut c, depth, "")?
+                    let end_row = l.tokens[l.pos - 1].row
+                    let owner = c.diagnostics.display(receiver)
+                    c.diagnostics.range_error(row, col, end_row, "\"$owner\" has no attribute \"${parts[1]}\"", "attr-defined")
+                    return Value { typ: "<error>", row, col, end_row }
+                }
                 if parts[1] == "add" && (receiver.starts_with("set[") || receiver.starts_with("frozenset[")) {
                     let arg = expression(mut l, mut c, depth + 1)?
                     let _ = l.accept(",")
@@ -3083,9 +3108,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
         return tuple_index(mut l, mut c, depth, typ, row, col)?
     }
-    if typ.starts_with("dict[") && l.accept("[") {
+    if (typ.starts_with("dict[") || typ.starts_with("Mapping[")) && l.accept("[") {
         let item = mapping_index(mut l, mut c, typ, depth)?
-        return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }
+        let dynamic = item == "*"
+        return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: dynamic }
     }
     if sequence_union(typ) && l.accept("[") {
         let index = expression(mut l, mut c, depth + 1)?

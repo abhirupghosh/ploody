@@ -222,8 +222,12 @@ Import `Mapping` directly from `collections.abc` or `typing` for a read-only
 view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:
 values are covariant, keys invariant. Both `dict` and `Mapping` also accept
 `Any` imported from `typing` as the value type. In `Mapping[str, Any]` the key
-still has to be a string. Passing, returning and taking the length of a mapping
-are supported; mapping methods and subscripting are not.
+still has to be a string. Bare `Mapping` means `Mapping[Any, Any]` without
+importing `Any`. Direct `isinstance(x, Mapping)` guards narrow an object or
+dynamic value to this read-only view, preserving known mapping and dictionary
+arguments. Key iteration, unpacked `items()`, length and indexed reads are
+checked. Indexed writes and calls to dictionary mutators such as `clear()`
+are errors on a mapping; other mapping methods remain unsupported.
 
 ```python
 def scores(items: list[int], *, labels: dict[str, int]) -> dict[str, int]:
@@ -255,7 +259,7 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than string, bare dictionary and
+comprehensions, literal unpacking, indexing other than string, dictionary, mapping and
 sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.

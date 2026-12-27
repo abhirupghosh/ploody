@@ -5379,22 +5379,48 @@ main.py:11:5: error: Too many arguments for "utcnow" of "Stamp"  [call-arg]
 """)
 
     def test_supplied_deprecated_contract(self):
-        import mypy
-        import shutil
-        typeshed = Path(mypy.__file__).parent / "typeshed"
-        ext = (typeshed / "stdlib/typing_extensions.pyi").read_text().splitlines()
-        clock = (typeshed / "stdlib/datetime.pyi").read_text().splitlines()
-        # Keep both version guards and the complete decorator class. This is
-        # a closed dependency slice, not proof for the rest of typeshed.
-        contract = "\n".join([
-            "import sys", "from typing import TypeVar as _TypeVar", ext[203],
-            ext[320], "    from typing import (", ext[322], ext[328], "    )",
-            ext[470], *ext[482:484], *ext[494:500], "",
-        ])
-        self.write("interfaces/clock.pyi", "\n".join([
-            "from typing_extensions import Self, deprecated", "class Stamp:",
-            *clock[283:286], "class Precise(Stamp): ...",
-        ]))
+        contract = """import sys
+from typing import TypeVar as _TypeVar
+_T = _TypeVar("_T")
+if sys.version_info >= (3, 11):
+    from typing import (
+        LiteralString as LiteralString,
+        Self as Self,
+    )
+if sys.version_info >= (3, 13):
+    from warnings import deprecated as deprecated
+else:
+    class deprecated:
+        message: LiteralString
+        category: type[Warning] | None
+        stacklevel: int
+        def __init__(self, message: LiteralString, /, *, category: type[Warning] | None = ..., stacklevel: int = 1) -> None: ...
+        def __call__(self, arg: _T, /) -> _T: ...
+"""
+        clock_stub = """from typing_extensions import Self, deprecated
+class Stamp:
+    @classmethod
+    @deprecated("Use timezone-aware objects to represent datetimes in UTC; e.g. by calling .fromtimestamp(datetime.timezone.utc)")
+    def utcfromtimestamp(cls, t: float, /) -> Self: ...
+class Precise(Stamp): ..."""
+        if COMPARE:
+            import mypy
+            import shutil
+            typeshed = Path(mypy.__file__).parent / "typeshed"
+            ext = (typeshed / "stdlib/typing_extensions.pyi").read_text().splitlines()
+            clock = (typeshed / "stdlib/datetime.pyi").read_text().splitlines()
+            # Keep both version guards and the complete decorator class. This is
+            # a closed dependency slice, not proof for the rest of typeshed.
+            self.assertEqual(contract, "\n".join([
+                "import sys", "from typing import TypeVar as _TypeVar", ext[203],
+                ext[320], "    from typing import (", ext[322], ext[328], "    )",
+                ext[470], *ext[482:484], *ext[494:500], "",
+            ]))
+            self.assertEqual(clock_stub, "\n".join([
+                "from typing_extensions import Self, deprecated", "class Stamp:",
+                *clock[283:286], "class Precise(Stamp): ...",
+            ]))
+        self.write("interfaces/clock.pyi", clock_stub)
         path = "site/typing_extensions.pyi"
         clean = "from clock import Precise\nresult: Precise = Precise.utcfromtimestamp(1)\n"
         caller = 'from clock import Precise\nreveal_type(Precise.utcfromtimestamp(1))\nPrecise.utcfromtimestamp("bad")\n'

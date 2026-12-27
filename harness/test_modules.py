@@ -221,6 +221,86 @@ def parse() -> None:
       'main.py:13:17: note: Revealed type is "str"\n'
       'main.py:14:17: note: Revealed type is "float"\n', oracle=True)
 
+    def test_try_continuations(self):
+        self.project({"main.py": """def key(part: str) -> str:
+    try:
+        value = part
+    except TypeError:
+        raise TypeError("invalid key") from None
+    reveal_type(value)
+    return value
+def either(n: int) -> int:
+    try:
+        value = n
+    except LookupError:
+        value = 0
+    reveal_type(value)
+    return value
+def fallback(n: int) -> int:
+    try:
+        return n
+    except IndexError:
+        result = 0
+    return result
+def both(n: int) -> int:
+    try:
+        return n
+    except RuntimeError:
+        raise
+"""}, 'main.py:6:17: note: Revealed type is "str"\n'
+      'main.py:13:17: note: Revealed type is "int"\n', oracle=True)
+
+    def test_try_errors(self):
+        self.project({"main.py": """def take(n: int) -> int: return n
+def check(n: int, s: str) -> int:
+    try:
+        take(s)
+    except TypeError:
+        n = s
+        take(s)
+    return s
+def bad(s: str) -> int:
+    try:
+        return s
+    except int:
+        return s
+def missing() -> int:
+    try:
+        return 1
+    except Exception:
+        pass
+"""}, """main.py:4:14: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:7:14: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:11:16: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:12: error: Exception type must be derived from BaseException (or be a tuple of exception classes)  [misc]
+main.py:13:16: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:14:1: error: Missing return statement  [return]
+""", oracle=True)
+
+    def test_try_unsupported_discards_reports(self):
+        prefix = "bad: int = 'bad'\ndef run(n: int) -> None:\n    try:\n        "
+        for case in (
+            "pass\n    except Missing:\n        pass",
+            "pass\n    except TypeError as err:\n        pass",
+            "pass\n    except (TypeError, ValueError):\n        pass",
+            "pass\n    except:\n        pass",
+            "pass\n    except TypeError:\n        pass\n    finally:\n        pass",
+            "pass\n    except TypeError:\n        pass\n    except Exception:\n        pass",
+            "pass\n    except TypeError:\n        pass\n    TypeError = 1",
+            "unknown()\n    except TypeError:\n        return",
+            "pass\n    except TypeError:\n        unknown()",
+            "pass\n    except TypeError:\n        raise TypeError() from n",
+            "return\n    except TypeError:\n        return\n    print(n)",
+            "x = n\n    except TypeError:\n        print(x)\n        return",
+            "x = n\n    except TypeError:\n        x = 'text'",
+            "pass\n    except TypeError:\n        x = n",
+            "pass\n    except TypeError:",
+        ):
+            with self.subTest(case=case):
+                self.project({"main.py": prefix + case}, unsupported=True)
+
     def test_cli_failures_discard_all_reports(self):
         prefix = """import sys
 def run(probe) -> None:

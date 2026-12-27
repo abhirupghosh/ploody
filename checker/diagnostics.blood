@@ -6,10 +6,20 @@ struct Diagnostics {
     ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
     entries: Vec<Diagnostic>, has_errors: bool = false
 }
-fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic) {
+fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic, once_per_line: bool = false) {
     // Nested expressions finish first. Keep source order and break ties by emission.
     let i = d.entries.len()
-    d.entries.push(move item)
+    if once_per_line {
+        for j in 0..i {
+            if d.entries[j].row == item.row && d.entries[j].msg == item.msg {
+                if d.entries[j].col <= item.col { return }
+                i = j
+                break
+            }
+        }
+    }
+    if i == d.entries.len() { d.entries.push(move item) }
+    else { d.entries[i] = move item }
     loop {
         if i == 0 || d.entries[i - 1].row < d.entries[i].row { break }
         if d.entries[i - 1].row == d.entries[i].row && d.entries[i - 1].col <= d.entries[i].col { break }
@@ -24,14 +34,14 @@ fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
 fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
     d.range_error(row, col, row, msg, code)
 }
-fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str) {
+fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool = false) {
     if code != "syntax" {
         for i in row..end_row + 1 {
             if d.ignored(i, code) { return }
         }
     }
     d.has_errors = true
-    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() })
+    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() }, once_per_line)
     if code != "syntax" && d.ignores.contains(row) {
         // Several bad items on one line share one uncovered-code note.
         let note = "Error code \"$code\" not covered by \"type: ignore\" comment"

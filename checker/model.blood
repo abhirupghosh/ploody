@@ -101,7 +101,7 @@ struct Module {
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
-    private_typing: Set<str> = Set.new<str>(),
+    verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
     resolved: bool = false, stub: bool = false, typing_facade: bool = false, typing_names: Set<str>, dynamic: bool = false,
     local_guard_row: u64 = 0, target_guard: bool = false
 }
@@ -160,7 +160,7 @@ fn scalar_iterable_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " cast Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -787,6 +787,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     let parts = name.split(".")
     if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
         let key = typing_key(parts[1], m.stub)
+        if key == "@typing.cast" && m.verified_cast { return key }
         if key == "@typing.Type" && m.typing_names.contains("Type") { return key }
         if key == "@typing.ForwardRef" {
             return if m.typing_names.contains("ForwardRef") { "typing:ForwardRef" } else { "" }

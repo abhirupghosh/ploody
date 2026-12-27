@@ -3228,6 +3228,28 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return method_call(mut l, mut c, depth, receiver, method, row, col)?
             }
         }
+        if c.module.resolve_name(name) == "@typing.cast" {
+            require(c.module.verified_cast && c.module.supplied_mapping && l.accept("("))?
+            let spelling = l.type_name()?
+            let root = spelling.split(".")[0].clone()
+            for key in [atom.clone(), root] {
+                for slot in [":$key", "${c.scope}:$key"] {
+                    require(!c.vars.contains(slot) && !c.assignments.contains(slot))?
+                }
+            }
+            require(!c.module.private_members.contains(spelling) && !c.module.excluded.contains(atom))?
+            typ = c.module.resolve_name(spelling)
+            require((c.module.bases.contains(typ) || (typ == "Any" && c.module.dynamic) || typ == "None") && l.accept(","))?
+            if c.module.private_members.lookup(name) is .Some(owner) {
+                let parts = name.split(".")
+                c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+            }
+            // A cast changes the result, not the context for checking the operand.
+            let operand = expression(mut l, mut c, depth + 1, "", true)?
+            let _ = l.accept(",")
+            require(!operand.void_call && l.accept(")"))?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||

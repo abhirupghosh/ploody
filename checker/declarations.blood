@@ -64,6 +64,7 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
             continue
         }
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
+        if from && name == "cast" { require(m.verified_cast)? }
         let nominal = from && m.private_typing.contains(name)
         let key = if nominal { "typing:$name" } else if from { typing_key(name, m.stub) } else { "@typing" }
         require(!key.is_empty())?
@@ -1196,7 +1197,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     for alias in m.aliases.keys_view() {
         let binding = m.aliases.get(alias) ?? ""
         if m.public_names.contains(alias) {
-            require(binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1]))?
+            require(binding == "@typing.cast" || (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
             let _ = m.hidden.remove(alias)
         }
         if binding == "@typing" {

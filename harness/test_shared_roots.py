@@ -204,6 +204,107 @@ class SharedRoots(unittest.TestCase):
                                    "--cache-dir=/dev/null", *clients)
             self.assertEqual(oracle, (status, expected, ""))
 
+    def cast_library(self):
+        source = LIBRARY["typing.pyi"].replace("overload = 0", '''Callable = 0
+_F = TypeVar("_F", bound=Callable[..., Any])
+def overload(func: _F) -> _F: ...''') + '''_T = TypeVar("_T")
+@overload
+def cast(typ: type[_T], val: Any) -> _T: ...
+@overload
+def cast(typ: str, val: Any) -> Any: ...
+@overload
+def cast(typ: object, val: Any) -> Any: ...
+'''
+        self.write(self.lib / "typing.pyi", source)
+        self.write(self.lib / "typing_extensions.pyi", "from typing import cast as cast\n")
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "proxy: 3.0-\n")
+        self.write("other.py", "")
+        return source
+
+    def test_cast_callers(self):
+        self.cast_library()
+        self.write(self.lib / "proxy.pyi", 'from typing import cast as convert\n__all__ = ["convert"]\n')
+        for statement, call in (("from typing import cast", "cast"),
+                                ("import typing as t", "t.cast"),
+                                ("from typing_extensions import cast as as_type", "as_type"),
+                                ("import typing_extensions as ext", "ext.cast"),
+                                ("from proxy import convert", "convert")):
+            with self.subTest(statement=statement):
+                self.write("main.py", f'''{statement}
+def read(x: int) -> str:
+    return "ok"
+reveal_type({call}(int, "wrong"))
+value: str = {call}("int", read("bad"))
+reveal_type({call}(str, {call}(int, 2)))
+def narrow(x: object) -> int:
+    return {call}(int, x)
+''')
+                self.check('main.py:4:13: note: Revealed type is "int"\n'
+                           'main.py:5:14: error: Incompatible types in assignment (expression has type '
+                           '"int", variable has type "str")  [assignment]\n'
+                           f'main.py:5:{27 + len(call)}: error: Argument 1 to "read" has incompatible '
+                           'type "str"; expected "int"  [arg-type]\n'
+                           'main.py:6:13: note: Revealed type is "str"\n')
+
+    def test_cast_binding_identity(self):
+        self.cast_library()
+        self.write("main.py", 'from proxy import cast\nreveal_type(cast("int", "wrong"))\n')
+        self.write(self.lib / "proxy.pyi", "from typing import cast\n")
+        self.check('main.py:1:1: error: Module "proxy" does not explicitly export attribute "cast"  [attr-defined]\n'
+                   'main.py:2:13: note: Revealed type is "int"\n')
+        self.write(self.lib / "proxy.pyi", "def cast(typ: str, val: int) -> bytes: ...\n")
+        self.check('main.py:2:13: note: Revealed type is "bytes"\n'
+                   'main.py:2:25: error: Argument 2 to "cast" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.write("main.py", 'from typing import cast\nreveal_type(cast(int, unknown))\n')
+        self.check('main.py:2:13: note: Revealed type is "int"\n'
+                   'main.py:2:23: error: Name "unknown" is not defined  [name-defined]\n')
+
+        self.write("main.py", """def cast(typ: str, val: int) -> str:
+    return typ
+reveal_type(cast("int", "wrong"))
+""")
+        self.check('main.py:3:13: note: Revealed type is "str"\n'
+                   'main.py:3:25: error: Argument 2 to "cast" has incompatible type "str"; expected "int"  [arg-type]\n')
+
+    def test_cast_atomic_refusal(self):
+        source = self.cast_library()
+        self.write("main.py", 'from typing_extensions import cast\nreveal_type(cast(int, "x"))\n')
+        expected = 'main.py:2:13: note: Revealed type is "int"\n'
+        self.check(expected)
+        self.write(self.lib / "proxy.pyi", "from typing_extensions import cast as cast\n")
+        self.write("main.py", 'from proxy import cast\nreveal_type(cast(int, "x"))\n')
+        self.check(expected)
+        for old, new in (
+            ('_T = TypeVar("_T")', '_T = TypeVar("_T", covariant=True)'),
+            ("bound=Callable[..., Any]", "bound=type"),
+            ("def overload(func: _F) -> _F: ...", "overload = 0"),
+            ("def overload(func: _F) -> _F", "def overload(func: _F) -> Any"),
+            ("Callable = 0", ""),
+            ("type[_T]", "type[Other]"),
+            ("val: Any) -> _T", "val: Any) -> Any"),
+            ("@overload\ndef cast(typ: str", "def cast(typ: str"),
+            ("typ: str, val: Any", "typ: str, val: int"),
+            ("typ: object, val: Any) -> Any", "typ: object, val: Any) -> str"),
+            ("@overload\ndef cast(typ: object, val: Any) -> Any: ...", ""),
+            ("def cast(typ: str, val: Any) -> Any: ...", "def cast(typ: str, val: Any) -> Any: ...  # type: ignore"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, source)
+                self.write(self.lib / "typing.pyi", source.replace(old, new, 1))
+                self.check(None)
+        self.write(self.lib / "typing.pyi", source + "@overload\ndef cast(typ: int, val: Any) -> Any: ...\n")
+        self.check(None)
+        self.write(self.lib / "typing.pyi", source.replace("_T", "_Result"))
+        self.check(expected)
+        self.write(self.lib / "typing_extensions.pyi", "from typing import cast as cast\nfrom absent import Missing\n")
+        self.check(None)
+        self.write(self.lib / "typing_extensions.pyi", "from typing import cast as cast\n")
+        self.check(expected)
+        for args in ("Missing, 1", "int", "int, 2, 3", "int, bad()"):
+            self.write("main.py", f"from typing import cast\nreveal_type(cast({args}))\n")
+            self.check(None)
+
     def private_library(self, name="_Alias"):
         src = LIBRARY["typing.pyi"] + """Callable = 0
 _FT = TypeVar("_FT", bound=Callable[..., Any] | type)

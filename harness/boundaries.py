@@ -16,7 +16,7 @@ API = {
     ),
     "lexer": (
         "Line Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
-        "Line.take Line.type_name comment_type digit dotted identifier string_repr logical_lines quoted scan_annotation"
+        "Line.take Line.type_name comment_type digit dotted version_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
         "typing_key Module.unshadowed_typing_name Param.local_type Signature.variadic "
@@ -29,7 +29,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "validate_interface validate_mapping_interface",
+    "interfaces": "deprecated_contract validate_interface validate_mapping_interface",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

@@ -936,7 +936,7 @@ normal dependency checking and reaches the same unsupported import as
 the datetime probe below, before checking `_decimal` exports or signatures.
 
 For an intrinsic stub import from `typing_extensions`, a supplied replacement
-must be a single dependency stub with explicit, same-name
+must be a single dependency stub. A forwarding stub uses explicit, same-name
 re-exports from unshadowed `typing` (for example,
 `from typing import Self as Self, TypeAlias as TypeAlias`). The checker
 verifies every export and requires the requested binding to match its
@@ -950,6 +950,14 @@ The checker targets Python 3.12. Only selected imports bind names, but
 every arm must have valid forwarding syntax. An unavailable or private
 requested export, an unresolved guard or an unrelated declaration makes
 the whole interface unsupported.
+
+A separate closed contract covers the Python 3.12 `deprecated` class.
+It checks the selected `LiteralString` import, three fields, constructor
+parameter kinds and defaults, and the positional-only identity call over
+one unbounded private `TypeVar`. Only the inactive `warnings.deprecated`
+re-export can accompany that class in the other arm. The datetime test
+uses a slice of the pinned declarations, not the entire module.
+
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower

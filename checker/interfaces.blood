@@ -824,3 +824,122 @@ fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str
         require(exports.contains(name) && " TypedDict Mapping Required NotRequired Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
     }
 }
+
+// A decorator preserves a method only if it returns the very same
+// unconstrained type variable it takes. Check its constructor and public
+// fields as well, including parameter kinds and defaults.
+priv fn deprecated_member(mut l: Line, variable: str) -> str fails { Unsupported } {
+    let method = l.accept("def")
+    let name = l.name()?
+    let category = "type [ Warning ] | None"
+    if method {
+        require(l.accept("(") && l.accept("self") && l.accept(","))?
+        if name == "__call__" {
+            let arg = l.name()?
+            require(arg != "self" && arg != "__debug__" && l.accept(":") && l.accept(variable))?
+            require(l.accept(",") && l.accept("/") && l.accept(")") && l.accept("->") && l.accept(variable))?
+        } else {
+            require(name == "__init__" && l.accept("message") && l.accept(":") && l.accept("LiteralString"))?
+            require(l.accept(",") && l.accept("/") && l.accept(",") && l.accept("*") && l.accept(","))?
+            require(l.accept("category") && l.accept(":"))?
+            for token in category.split(" ") { require(l.accept(token))? }
+            require(l.accept("=") && l.accept("...") && l.accept(",") && l.accept("stacklevel"))?
+            require(l.accept(":") && l.accept("int") && l.accept("=") && l.accept("1"))?
+            require(l.accept(")") && l.accept("->") && l.accept("None"))?
+        }
+        require(l.accept(":") && l.accept("..."))?
+    } else {
+        require(l.accept(":"))?
+        if name == "category" {
+            for token in category.split(" ") { require(l.accept(token))? }
+        } else if name == "message" { require(l.accept("LiteralString"))? }
+        else { require(name == "stacklevel" && l.accept("int"))? }
+    }
+    name
+}
+
+// Closed alternative to a pure forwarding stub. No other dependencies,
+// assignments or declarations may contribute bindings to this proof.
+fn deprecated_contract(src: str) -> Set<str> fails { Unsupported } {
+    require(src.len() <= 65536)?
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty() && lines.len() <= 256)?
+    let exports = Set.new<str>()
+    let members = Set.new<str>()
+    let factory = ""
+    let variable = ""
+    let system = false
+    let branch = false
+    let selected = false
+    let warnings_import = false
+    let suite: u64 = 0
+    let owner: u64 = 0
+    let body: u64 = 0
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        if exports.contains("deprecated") {
+            if body == 0 { body = l.indent }
+            require(body > owner && l.indent == body && members.insert(deprecated_member(mut l, variable)?))?
+        } else if l.indent == 0 && l.accept("else") {
+            require(branch && !selected && warnings_import && suite > 0 && l.accept(":"))?
+            selected = true
+            suite = 0
+        } else {
+            if l.indent == 0 {
+                require(!branch || (selected && suite > 0))?
+                branch = false
+            } else {
+                require(branch)?
+                if suite == 0 { suite = l.indent }
+                require(l.indent == suite)?
+            }
+            if !branch && l.accept("import") {
+                require(!system && l.accept("sys"))?
+                system = true
+            } else if !branch && l.accept("if") {
+                require(system)?
+                selected = version_condition(mut l)?
+                require(l.accept(":"))?
+                branch = true
+                suite = 0
+            } else if branch && !selected {
+                // Only the later Python warnings re-export may be inactive.
+                require(!warnings_import && l.accept("from") && l.accept("warnings") && l.accept("import"))?
+                warnings_import = true
+                require(l.accept("deprecated") && l.accept("as") && l.accept("deprecated"))?
+            } else if l.accept("from") {
+                require(l.accept("typing") && l.accept("import"))?
+                let grouped = l.accept("(")
+                loop {
+                    let name = l.name()?
+                    require(l.accept("as"))?
+                    let alias = l.name()?
+                    if name == "TypeVar" {
+                        require(factory.is_empty() && alias.starts_with("_") && !alias.starts_with("__"))?
+                        factory = alias.clone()
+                    } else {
+                        require(alias == name && " LiteralString Self TypeAlias ".contains(" $name ") && exports.insert(name.clone()))?
+                    }
+                    if !l.accept(",") || (grouped && l.peek() == ")") { break }
+                }
+                require(!grouped || l.accept(")"))?
+            } else if l.accept("class") {
+                require(branch && selected && !variable.is_empty() && exports.contains("LiteralString"))?
+                require(l.accept("deprecated") && l.accept(":") && exports.insert("deprecated"))?
+                owner = l.indent
+            } else {
+                require(!factory.is_empty() && variable.is_empty())?
+                variable = l.name()?
+                require(variable.starts_with("_") && !variable.starts_with("__") && variable != factory)?
+                require(l.accept("=") && l.accept(factory) && l.accept("("))?
+                require(quoted(l.peek()) && l.tokens[l.pos].decoded == variable)?
+                let _ = l.take()?
+                require(l.accept(")"))?
+            }
+        }
+        require(l.peek().is_empty())?
+    }
+    require(members.len() == 5)?
+    exports
+}

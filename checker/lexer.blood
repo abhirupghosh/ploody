@@ -745,3 +745,36 @@ fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupporte
     }
     typ
 }
+
+priv fn version_number(value: str) -> u64 fails { Unsupported } {
+    require(!value.is_empty() && value.len() <= 9 && (value.len() == 1 || !value.starts_with("0")))?
+    let n: u64 = 0
+    for i in 0..value.len() {
+        require(digit(value.byte(i)))?
+        n = n * 10 + (value.byte(i).to_u64() - 48)
+    }
+    n
+}
+
+// Match mypy's two-component Python target, not the host interpreter.
+fn version_condition(mut l: Line) -> bool fails { Unsupported } {
+    require(l.accept("sys") && l.accept(".") && l.accept("version_info"))?
+    let op = l.take()?
+    require(l.accept("("))?
+    let major = version_number(l.take()?)?
+    require(l.accept(","))?
+    let minor = version_number(l.take()?)?
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    let target_major: u64 = 3
+    let target_minor: u64 = 12
+    let equal = major == target_major && minor == target_minor
+    let older = target_major < major || (target_major == major && target_minor < minor)
+    if op == "<" { return older }
+    if op == "<=" { return older || equal }
+    if op == ">" { return !older && !equal }
+    if op == ">=" { return !older }
+    if op == "==" { return equal }
+    require(op == "!=")?
+    !equal
+}

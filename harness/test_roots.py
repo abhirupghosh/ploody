@@ -5378,6 +5378,80 @@ main.py:10:5: note: "utcfromtimestamp" defined in "clock"
 main.py:11:5: error: Too many arguments for "utcnow" of "Stamp"  [call-arg]
 """)
 
+    def test_supplied_deprecated_contract(self):
+        import mypy
+        import shutil
+        typeshed = Path(mypy.__file__).parent / "typeshed"
+        ext = (typeshed / "stdlib/typing_extensions.pyi").read_text().splitlines()
+        clock = (typeshed / "stdlib/datetime.pyi").read_text().splitlines()
+        # Keep both version guards and the complete decorator class. This is
+        # a closed dependency slice, not proof for the rest of typeshed.
+        contract = "\n".join([
+            "import sys", "from typing import TypeVar as _TypeVar", ext[203],
+            ext[320], "    from typing import (", ext[322], ext[328], "    )",
+            ext[470], *ext[482:484], *ext[494:500], "",
+        ])
+        self.write("interfaces/clock.pyi", "\n".join([
+            "from typing_extensions import Self, deprecated", "class Stamp:",
+            *clock[283:286], "class Precise(Stamp): ...",
+        ]))
+        path = "site/typing_extensions.pyi"
+        clean = "from clock import Precise\nresult: Precise = Precise.utcfromtimestamp(1)\n"
+        caller = 'from clock import Precise\nreveal_type(Precise.utcfromtimestamp(1))\nPrecise.utcfromtimestamp("bad")\n'
+        expected = """main.py:2:13: note: Revealed type is "clock.Precise"
+main.py:3:26: error: Argument 1 to "utcfromtimestamp" of "Stamp" has incompatible type "str"; expected "float"  [arg-type]
+"""
+        self.write(path, contract)
+        self.check(clean)
+        self.check(caller, expected)
+        if COMPARE:
+            overlay = self.cwd / "typeshed"
+            shutil.copytree(typeshed, overlay)
+            for source, stub, output in (
+                (clean, contract, ""),
+                (caller, contract, expected),
+                (caller, contract.replace("-> _T", "-> int"), """main.py:2:13: error: "int" not callable  [operator]
+main.py:2:13: note: Revealed type is "Any"
+main.py:3:1: error: "int" not callable  [operator]
+"""),
+                (caller, contract.replace("message: LiteralString,", "message: int,"),
+                 'interfaces/clock.pyi:4:17: error: Argument 1 to "deprecated" has incompatible type "str"; expected "int"  [arg-type]\n' + expected),
+            ):
+                (overlay / "stdlib/typing_extensions.pyi").write_text(stub)
+                self.write("main.py", source)
+                ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--custom-typeshed-dir",
+                                      overlay, "--no-incremental", "main.py"], cwd=self.cwd,
+                                     env=dict(os.environ, MYPYPATH="src:interfaces"),
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual((ref.returncode, ref.stdout, ref.stderr), (int(bool(output)), output, ""))
+        for before, after in (
+            ("-> _T", "-> int"), ("arg: _T", "arg: object"), ("arg: _T, /", "arg: _T"),
+            ("message: LiteralString,", "message: int,"), ("stacklevel: int = 1", "stacklevel: int = 2"),
+            ("category: type[Warning] | None\n", "category: type[Exception] | None\n"),
+            (" = ..., stacklevel", ", stacklevel"), ("-> None", "-> int"),
+            ('_TypeVar("_T")', '_TypeVar("_T", bound=int)'), ("_T =", "_Other ="),
+            ("TypeVar as _TypeVar", "Any as _TypeVar"), ("LiteralString as LiteralString", "Any as LiteralString"),
+            ("(3, 13)", "(3, 12)"), ("(3, 11)", "(3, 14)"), ("(3, 13)", "(3, limit)"),
+            ("import sys", "import other as sys"), ("from warnings", "from unknown"),
+            ("class deprecated:", "class deprecated(object):"), ("class deprecated:", "class altered:"),
+            ("        stacklevel: int\n", ""), ("        Self as Self,\n", ""),
+            ("arg: _T", "__debug__: _T"), ("_T =", "Warning = int\n_T ="),
+            ("_T =", "from typing import Self as Self\n_T ="),
+        ):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, contract)
+                self.write(path, contract.replace(before, after))
+                self.check(caller, unsupported=True)
+        for extra in ("class Extra: ...", "deprecated: int", "# type: ignore", "    def other() -> int: ..."):
+            self.write(path, contract + extra)
+            self.check(caller, unsupported=True)
+        self.write(path, contract.replace("_T", "_U"))
+        self.check(clean)
+        for shadow in ("site/typing.pyi", "src/sys.pyi", "interfaces/builtins.pyi"):
+            self.write(shadow, "x: int")
+            self.check(caller, unsupported=True)
+            (self.cwd / shadow).unlink()
+
     def test_deprecated_decorator_boundaries(self):
         marker = "from typing_extensions import deprecated as old\n"
         method = '    @old("message")\n    def read(self, n: int) -> str: ...\n'

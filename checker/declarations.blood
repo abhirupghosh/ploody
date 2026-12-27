@@ -378,6 +378,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     } else { require(!method || result == "*" || result == "None")? }
     let row = l.tokens[0].row
     let col = l.tokens[0].col
+    if method && !m.class_binding_rows.contains("$owner@$name") {
+        m.class_binding_rows.insert("$owner@$name", row)
+    }
     let variants = Vec.new<Variant>()
     if continuing {
         let previous = m.functions.get(key) ?? { fail Unsupported {} }
@@ -465,6 +468,7 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
     let typ = l.annotation_type(m.aliases)?
     require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
     m.attributes.insert(key.clone(), typ)
+    m.class_binding_rows.insert(key.clone(), l.row)
     let _ = m.properties.insert(key)
 }
 
@@ -993,6 +997,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
                 let typ = l.annotation_type(m.aliases)?
                 require((!shared || l.accept("]")) && l.peek().is_empty())?
+                m.class_binding_rows.insert(key.clone(), row)
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
                 l.tokens[1].value == "." && (l.tokens[3].value == ":" || l.tokens[3].value == "=") {

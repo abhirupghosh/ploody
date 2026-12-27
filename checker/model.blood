@@ -71,6 +71,8 @@ struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 struct ClassSpec { params: Vec<str> = [], arguments: Vec<str> = [] }
 
 struct Module {
+    // Class annotations see earlier class bindings, not instance writes in __init__.
+    class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     variance: Map<str, str> = Map.new<str, str>(),

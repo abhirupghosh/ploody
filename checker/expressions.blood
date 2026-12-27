@@ -902,8 +902,12 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
             if runtime_subclass(c.module, arm, item) {
                 covered = true
                 if !candidates.contains(arm) { candidates.push(arm.clone()) }
-            } else if runtime_subclass(c.module, item, arm) && !candidates.contains(item) {
-                candidates.push(item.clone())
+            } else if runtime_subclass(c.module, item, arm) {
+                if !candidates.contains(item) { candidates.push(item.clone()) }
+            } else if arm.contains(":") && item.contains(":") &&
+                (!c.module.disjoint_base(arm).is_empty() || !c.module.disjoint_base(item).is_empty()) {
+                // A shared layout or an unmarked mixin may require an intersection.
+                require(c.module.incompatible_bases(arm, item))?
             }
         }
         if !covered { no.push(arm.clone()) }

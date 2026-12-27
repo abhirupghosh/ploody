@@ -962,6 +962,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if l.peek() == "else" { continue }
         if l.peek() == "class" {
             let owner = l.tokens[1].value.clone()
+            if !stmt.conflicting_bases.is_empty() {
+                require(!c.diagnostics.ignored(l.row, "misc"))?
+                let bases = Vec.new<str>()
+                for name in stmt.conflicting_bases {
+                    let key = c.module.resolve_name(name)
+                    require(c.module.bases.contains(key) && !c.module.private_members.contains(name))?
+                    require(!c.module.final_classes.contains(key) && !c.module.obligations.contains(key))?
+                    bases.push(key.clone())
+                }
+                if !c.module.incompatible_bases(bases[0], bases[1]) {
+                    fail l.problem(Unsupported {}, "unsupported multiple inheritance")
+                }
+                c.diagnostics.error(l.row, l.tokens[0].col, "Class \"$owner\" has incompatible disjoint bases", "misc")
+                continue
+            }
             if c.module.stub && c.module.obligations.lookup(owner) is .Some(missing) {
                 let explicit = false
                 for name in missing {

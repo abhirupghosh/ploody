@@ -129,13 +129,17 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
-    if m.stub && target == "typing_extensions" && edge.member == "Self" {
-        for root in p.roots { require(locate(root, target)?.is_empty())? }
-        if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
-        require(!edge.reexport && !m.public_names.contains(edge.alias) && !m.aliases.contains(edge.alias))?
+    if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "disjoint_base") {
+        p.require_intrinsic(target, true)?
+        require(!edge.reexport && !m.public_names.contains(edge.alias))?
         require(!" list dict IO Any ".contains(" ${edge.alias} "))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias) && !edge.alias.starts_with("__"))?
-        m.aliases.insert(edge.alias.clone(), "@typing.Self")
+        if edge.member == "Self" {
+            require(!m.aliases.contains(edge.alias))?
+            m.aliases.insert(edge.alias.clone(), "@typing.Self")
+        } else {
+            require((m.aliases.get(edge.alias) ?? "") == "@typing.disjoint_base")?
+        }
         let _ = m.hidden.insert(edge.alias.clone())
         return
     }
@@ -302,7 +306,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
         if m.tuple_bases.len() != 0 { require(!edge.alias.starts_with("tuple."))? }
         let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
-        require(binding != "@final" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
+        if binding == "@typing.disjoint_base" {
+            require(edge.target == "typing_extensions" && edge.member == "disjoint_base")?
+        } else {
+            require(binding != "@final" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
+        }
         let loaded = Vec.new<u64>()
         try { p.resolve(edge, mut m, mut diagnostics, mut loaded)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)

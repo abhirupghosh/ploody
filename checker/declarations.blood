@@ -262,7 +262,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let continuing = key == group
     require(method || !m.bases.contains(key))?
     if variant || continuing {
-        require(!name.starts_with("__") && !abstract_method && !class_method && l.annotation.is_empty())?
+        require(!name.starts_with("__") || (m.stub && method && name == "__round__" && variant))?
+        require(!abstract_method && !class_method && l.annotation.is_empty())?
     }
     require(l.accept("("))?
     let params = Vec.new<Param>()

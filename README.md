@@ -826,8 +826,9 @@ parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
 `Decimal.__rsub__` at `105:17`. Subtraction reached `Decimal.__float__`
 at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
-at `118:20`. Complex conversion now reaches the first `Decimal.__round__`
-overload at `120:18`, still before signature checking.
+at `118:20`. Complex conversion reached the first `Decimal.__round__`
+overload at `120:18`. Rounding now reaches `Decimal.__reduce__` at `172:19`,
+still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -978,6 +979,18 @@ Simple imaginary literals (e.g. `2j`, `1.5J`), signs and numeric
 `+`, `-`, `*`, `/` and `**` with a complex operand yield `complex`.
 `abs` yields `float`. Keyword construction, ordering and remainder
 on complex numbers remain unsupported.
+
+Stub `__round__` accepts a receiver and at most one positional integer
+precision, optionally defaulted or nullable in a single signature.
+Two overloads may distinguish no precision from one required integer.
+Inherited `Self` follows the receiver; a named result stays fixed.
+Unshadowed `round` selects the no-precision shape for omitted or `None`
+digits. Otherwise it accepts an integer or an instance with `__index__`,
+unlike a direct method call. The intrinsic `math.floor`, `math.ceil`
+and `math.trunc` use the corresponding inherited receiver-only method.
+Only floor and ceil fall back to `__float__` or `__index__`. A supplied
+math module takes precedence. Unsupported precision unions, overlapping
+method shapes and failed trunc inference decline the whole check.
 
 Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
 an implicit receiver and an annotated, non-dynamic, non-None result.

@@ -962,6 +962,27 @@ main.py:9:20: error: Incompatible types in assignment (expression has type "Amou
 main.py:10:5: error: Too many arguments for "__neg__" of "Quantity"  [call-arg]
 """)
 
+    def test_unary_truth_diamond(self):
+        self.write("interfaces/quantity.pyi", """from typing import Self
+class Root:
+    def __bool__(self) -> bool: ...
+    def __abs__(self) -> object: ...
+    def __neg__(self) -> Self: ...
+class Left(Root): ...
+class Right(Root):
+    def __abs__(self) -> str: ...
+class Leaf(Left, Right): ...
+""")
+        self.check("""from quantity import Leaf
+def f(x: Leaf, sign: int = -1) -> None:
+    if x:
+        reveal_type(abs(-x))
+    else:
+        reveal_type(-x)
+""", """main.py:4:21: note: Revealed type is "str"
+main.py:6:21: note: Revealed type is "quantity.Leaf"
+""")
+
     def test_unary_numeric_override(self):
         self.write("interfaces/base.pyi", """class Base:
     def __abs__(self) -> object: ...

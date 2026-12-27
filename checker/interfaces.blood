@@ -167,12 +167,15 @@ priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
     empty_suite(mut l)?
 }
 
+priv fn contract_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
+    logical_lines(src, mut d, LineOptions { contract: true })?
+}
+
 // The entire supplied module must prove a direct dict specialization.
 // Type variables are private, distinct and invariant; no overrides or aliases.
 fn validate_ordered_dict(src: str) fails { Unsupported } {
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
+    let lines = contract_lines(src, mut d)?
     require(!d.has_errors && d.ignores.len() == 0 && lines.len() == 4)?
     let env = Interface {
         symbols: Set.new<str>(), markers: Set.new<str>(), variance: Map.new<str, str>(),
@@ -212,10 +215,9 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str) 
         return contract_module("builtins", builtins,
             "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)?
     }
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0)?
     let env = Interface {
         symbols: Set.new<str>(), markers: Set.new<str>(), variance: Map.new<str, str>(),
         classes: Map.new<str, Header>(), members: Map.new<str, str>()
@@ -405,10 +407,9 @@ priv fn BuiltinInterface.method(mut env: BuiltinInterface, owner: str, mut l: Li
 }
 
 priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fails { Unsupported } {
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0)?
     let env = BuiltinInterface { imports: Set.new<str>(), classes: Set.new<str>(), methods: Set.new<str>() }
     let owner = ""
     let indent: u64 = 0
@@ -999,7 +1000,7 @@ struct CastContract {
 
 fn cast_contract(src: str, selected: Set<u64>) -> CastContract fails { Unsupported } {
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
+    let lines = contract_lines(src, mut d)?
     let proof = CastContract {}
     let variables = Set.new<str>()
     let bounds = Map.new<str, u64>()
@@ -1068,7 +1069,7 @@ fn cast_contract(src: str, selected: Set<u64>) -> CastContract fails { Unsupport
 
 fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
+    let lines = contract_lines(src, mut d)?
     let candidates = private_classes(lines, selected)
     for row in candidates.rows.keys_view() { require(!d.ignores.contains(row))? }
     candidates.classes
@@ -1089,7 +1090,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
     }
     let rows = Map.new<u64, str>()
     let d = new_diagnostics("", "", false)
-    for l in logical_lines(src, mut d)? {
+    for l in contract_lines(src, mut d)? {
         if !selected.contains(l.row) || !matches_line(l, "${l.peek()} : _SpecialForm") { continue }
         let name = l.peek()
         require(special_name(name))?
@@ -1102,12 +1103,8 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false,
     cast: CastContract = CastContract {}, products: Map<u64, str> = Map.new<u64, str>(),
     selected: Set<u64> = Set.new<u64>()) -> Set<str> fails { Unsupported } {
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    if lines.len() > 256 {
-        fail Unsupported { reason: "$module_name contract exceeds 256 logical lines (${lines.len()})" }
-    }
+    let lines = contract_lines(src, mut d)?
     require(!d.has_errors && (!generics || d.ignores.len() == 0))?
     let m = StubContract { module_name: module_name.clone(), generics, shared }
     let private = if shared && module_name == "typing" { private_classes(lines, selected) }
@@ -1174,7 +1171,11 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
             m.owner = ""
             m.slots = Map.new<str, str>()
             indent = 0
-            if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
+            if l.peek() == "from" || l.peek() == "import" {
+                require(l.tokens.len() > 1)?
+                let source = l.tokens[1].value.clone()
+                m.imports(mut l) ?? { fail Unsupported { reason: "$module_name contract row ${l.row}: unsupported import $source" } }
+            }
             else if l.accept("class") { m.header(mut l)? }
             else if l.peek() == "def" { m.method(mut l, false, "")? }
             else { m.assignment(mut l)? }
@@ -1253,10 +1254,9 @@ priv fn deprecated_member(mut l: Line, variable: str) -> str fails { Unsupported
 // Closed alternative to a pure forwarding stub. No other dependencies,
 // assignments or declarations may contribute bindings to this proof.
 fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported } {
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && d.ignores.is_empty() && lines.len() <= 256)?
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
     let exports = Set.new<str>()
     let members = Set.new<str>()
     let factory = ""
@@ -1399,10 +1399,9 @@ priv fn collection_exports(lines: Vec<Line>, typing: Set<str>, target: Target) f
 }
 
 priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
-    require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
-    let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0)?
     for l in lines {
         require(l.annotation.is_empty())?
         for token in l.tokens { require(token.annotation.is_empty())? }

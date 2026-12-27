@@ -77,8 +77,15 @@ priv fn Project.stage(mut p: Project, edges: Vec<Import>, m: Module) needs { std
     p.index_supplied(mut queue, direct)?
 }
 
+priv fn contract_roots() -> Vec<str> {
+    ["typing", "builtins", "abc", "_typeshed", "sys", "collections", "collections.abc"]
+}
+
 priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64) needs { std.sys.Fs } fails { Unsupported } {
     let seen = Set.new<str>()
+    let contracts = contract_roots()
+    // A forwarding facade must not bypass an exhausted decorator contract.
+    contracts.push("typing_extensions")
     let previous = p.interfaces.len()
     let i: u64 = 0
     while i < queue.len() {
@@ -97,7 +104,7 @@ priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64)
         }
         let package_name = if path.ends_with("/__init__.pyi") { name.clone() } else { parent.clone() }
         let source = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-        let idx = try { index_interface(path, source, package_name, p.target)? } catch {
+        let idx = try { index_interface(path, source, package_name, p.target, contracts.contains(name))? } catch {
             e => fail Unsupported { reason: e.context("unsupported interface index").reason, path, row: e.row, col: e.col }
         }
         let packages = Map.new<str, bool>()
@@ -410,8 +417,8 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
     }
     if origin.is_empty() { return }
-    let initial = Vec.new<str>()
-    for name in ["typing", "builtins", "abc", "_typeshed", "sys", "collections", "collections.abc"] {
+    let initial = contract_roots()
+    for name in initial {
         let relative = name.replace(".", "/")
         let path = ""
         for root in p.roots {
@@ -427,7 +434,6 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             }
         }
         if path.is_empty() { fail Unsupported { reason: "missing supplied $name", path: origin.clone() } }
-        initial.push(name.clone())
     }
     // Semantic root checks must use the very same declarations as the graph.
     let queue = initial.clone()

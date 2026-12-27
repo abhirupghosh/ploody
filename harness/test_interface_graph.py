@@ -199,7 +199,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:64:19: unsupported typing import", err)
-            self.assertIn("[supplied roots: typing contract exceeds 256 logical lines (730)]", err)
+            self.assertIn("[supplied roots: typing contract row 4: unsupported import collections]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         def private(root, visibility="hidden"):

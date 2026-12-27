@@ -366,14 +366,21 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
     if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
-fn logical_lines(src: str, mut d: Diagnostics, headers: bool = false) -> Vec<Line> fails { Unsupported } {
+@derive(Copy)
+struct LineOptions { headers: bool = false, contract: bool = false }
+
+fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOptions {}) -> Vec<Line> fails { Unsupported } {
+    // Bound scanning even for a single giant statement, and stop before
+    // retaining a line beyond the declaration budget. Never return a prefix.
+    if options.contract { require(src.len() <= 262144)? }
     let lines = Vec.new<Line>()
     let row: u64 = 0
     let l = Line { row: 1, indent: 0, tokens: [] }
     for s in src.lines() {
         row = row + 1
-        if scan(s, row, mut l, mut d, headers)? { continue }
+        if scan(s, row, mut l, mut d, options.headers)? { continue }
         if !l.tokens.is_empty() {
+            if options.contract { require(lines.len() < 4096)? }
             lines.push(move l)
         } else if !l.annotation.is_empty() {
             require(!lines.is_empty())?

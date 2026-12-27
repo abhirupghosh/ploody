@@ -569,7 +569,9 @@ Unconstrained type variables, simple generic classes, covariant protocols
 and identity signatures can be checked within that stub but do not authorize
 class operations, decorators or factories in consumers. Unverified imports,
 rebinding, explicit exports, conditional definitions and larger
-interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
+interfaces return unsupported. Each contract, including each shared root,
+is limited to 256 KiB of UTF-8 source and 4,096 logical lines. Exceeding
+either limit refuses the contract rather than checking a prefix. This is
 not validation of the Python runtime or the complete builtins environment.
 For both forms of TypedDict, the fixture checker also resolves the closed
 `typing`, `abc`, `builtins` and `_typeshed` stub graph. It checks the
@@ -962,9 +964,8 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing:Mapping`. The queries `typing_extensions:_Alias` and
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
-to `typing:cast`. Shared-root validation already fails because the pinned
-typing interface has 730 logical lines, over the reduced contract limit
-of 256. The later `no_type_check` import at 64:19 is the reported
+to `typing:cast`. The pinned typing interface fits the size limits, but
+shared-root validation fails on `import collections` at row 4. The later `no_type_check` import at 64:19 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.

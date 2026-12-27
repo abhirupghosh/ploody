@@ -796,6 +796,29 @@ else:
                 self.write(self.lib / name, LIBRARY[name])
         self.check()
 
+    def test_large_contract(self):
+        # Keep a required binding last so checking just a prefix cannot pass.
+        base = LIBRARY["typing.pyi"].replace("Final = 0\n", "")
+        for lines in (257, 1024, 4096, 4097):
+            with self.subTest(lines=lines):
+                variables = "".join(f'T{i} = TypeVar("T{i}")\n'
+                                    for i in range(lines - len(base.splitlines()) - 2))
+                prefix = base + variables
+                self.write(self.lib / "typing.pyi", prefix + 'Last = TypeVar(\n    "Last")\nFinal = 0\n')
+                self.check(None if lines > 4096 else "")
+                if lines <= 4096:
+                    self.write(self.lib / "typing.pyi", prefix + 'Final = 0\nLast = TypeVar("Wrong")\n')
+                    self.check(None, reverse=True)
+
+    def test_contract_bytes(self):
+        base = LIBRARY["builtins.pyi"]
+        size = 256 * 1024
+        padded = base + "#é" + "x" * (size - len((base + "#é").encode()))
+        self.write(self.lib / "builtins.pyi", padded)
+        self.check()
+        self.write(self.lib / "builtins.pyi", padded + "x")
+        self.check(None)
+
     def test_component_refusal(self):
         for name, text in (
             ("right.pyi", CLIENTS["right.pyi"] + "def unused() -> Unknown: ...\n"),

@@ -336,8 +336,8 @@ priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fa
     }
 }
 
-// Resolve supplied stubs normally, then prove every public binding is an
-// explicit identity re-export. A decorator declaration is not such a proof.
+// Prove either a closed identity decorator contract or a forwarding
+// interface. Neither path may infer exports from the requested name.
 priv fn Project.verify_extension(mut p: Project, edge: Import, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     if !p.cli { return p.require_intrinsic(target)? }
@@ -351,7 +351,19 @@ priv fn Project.verify_extension(mut p: Project, edge: Import, mut loaded: Vec<u
         path = candidate.clone()
     }
     if path.is_empty() { return }
-    require(!p.opening.contains(target) && p.load(target, mut loaded)?)?
+    require(!p.opening.contains(target))?
+    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
+    let contract = try { deprecated_contract(src)? } catch {
+        Unsupported {} => Set.new<str>()
+    }
+    if !contract.is_empty() {
+        require(contract.contains(edge.member))?
+        p.require_intrinsic("typing")?
+        p.require_intrinsic("sys")?
+        p.require_intrinsic("builtins")?
+        return
+    }
+    require(p.load(target, mut loaded)?)?
     let e = p.done.get(target) ?? { fail Unsupported {} }
     try {
         require(e.typing_facade && e.names.contains(edge.member))?

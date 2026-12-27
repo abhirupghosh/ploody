@@ -106,6 +106,29 @@ from other import T as S
 def wrong(x: T, y: S) -> S: return x
 """, 'main.py:3:36: error: Incompatible return value type (got "T", expected "S")  [return-value]\n')
 
+    def test_generic_factory_tuple_and_literal_calls(self):
+        self.write("interfaces/api.pyi", """from typing import Literal, Self, TypeVar
+T = TypeVar("T")
+class Base:
+    @classmethod
+    def make(cls) -> Self: ...
+class Child(Base): ...
+def digits() -> tuple[int, ...]: ...
+def tag(x: T, label: Literal["ok"]) -> T: ...
+""")
+        caller = """from api import Child, digits, tag
+reveal_type(tag(Child.make(), "ok"))
+reveal_type(tag(digits(), "ok"))
+reveal_type(tag(1, "no"))
+"""
+        self.check(caller, """main.py:2:13: note: Revealed type is "api.Child"
+main.py:3:13: note: Revealed type is "tuple[int, ...]"
+main.py:4:13: note: Revealed type is "int"
+main.py:4:20: error: Argument 2 to "tag" has incompatible type "Literal['no']"; expected "Literal['ok']"  [arg-type]
+""")
+        self.write("interfaces/typing.pyi", "TypeVar: int\n")
+        self.check("bad: str = 1\n" + caller, unsupported=True)
+
     def test_generic_atomic(self):
         prefix = "from typing import TypeVar\n"
         for declaration in ("T = TypeVar('T', int, str)", "T = TypeVar('T', bound=int)"):

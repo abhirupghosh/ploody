@@ -24,6 +24,7 @@ API = {
         "new_module binary_operator conversion_result copy_method numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
         "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.protocol_member Module.subtype"
     ),
+    "graph": "Import imports InterfaceIndex index_interface resolve_interfaces",
     "stdlib": "stdlib_module",
     "bindings": (
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
@@ -44,13 +45,14 @@ ALLOWED = {
     "diagnostics": set(),
     "lexer": {"support", "diagnostics"},
     "model": {"diagnostics"},
+    "graph": {"support", "lexer", "diagnostics"},
     "stdlib": set(),
     "bindings": {"lexer", "model", "support"},
     "interfaces": {"support", "lexer", "diagnostics"},
     "declarations": SHARED,
     "expressions": SHARED,
     "statements": SHARED | {"expressions"},
-    "project": SHARED | {"interfaces", "stdlib", "bindings", "declarations", "statements"},
+    "project": SHARED | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
     "tests": SHARED | {"declarations", "statements"},
 }
@@ -73,7 +75,7 @@ def verify_policy(allowed):
                     raise ValueError(f"stdlib must remain a leaf: {route}")
                 if start in SHARED and target not in SHARED:
                     raise ValueError(f"shared code reaches a feature: {route}")
-                if start in {"interfaces", "bindings", "declarations", "expressions", "statements"}:
+                if start in {"graph", "interfaces", "bindings", "declarations", "expressions", "statements"}:
                     if target not in SHARED and (start, target) != ("statements", "expressions"):
                         raise ValueError(f"cross-feature dependency: {route}")
                 if target not in seen:

@@ -923,6 +923,38 @@ recursive aliases, cyclic bases, source cycles and diagnostics inside cyclic
 stubs decline the entire invocation. Only direct members are expanded across
 a cyclic module binding. Import depth and pending stub groups are bounded at 64.
 
+With `--dependency-root`, a separate native header pass follows supplied
+stub imports (including regular package parents) and supplied builtins
+before binding the caller's imports. It selects module-level Python 3.12 /
+Linux guards, collects declarations, and propagates explicit imports,
+simple aliases and star names to a fixed point across the reachable graph.
+It rejects competing dependency roots, ambiguous identities and ungrounded
+forwarding cycles. External references still need the ordinary resolver.
+The index is per invocation, not a persistent cache.
+
+Header identities are **not** checked exports. For instance, the header
+pass can follow a platform guard that semantic checking still declines.
+Supplied stubs can consume a star from a peer with a nonempty static
+`__all__` of local classes and no star imports of its own. The normal
+passes must check the whole component and agree with indexed nominal and
+function identities before any component member is published.
+
+On refusal, `--explain-interface module:member` adds a header lookup to
+the explanation on stderr. It never makes the input supported. To repeat
+the generated cycles and the unchanged [Tomli-W writer](https://github.com/hukkin/tomli-w/tree/a8f80172ba16fe694e37f6e07e6352ecee384c58)
+comparison with the pinned mypy wheel after harness setup:
+
+```sh
+VERIFY_MYPY=1 TOMLI_W_ROOT=/path/to/tomli-w harness/.venv/bin/python harness/test_interface_graph.py
+```
+
+The writer reaches 63 supplied headers, not mypy's semantic graph.
+`_decimal:Decimal` resolves to `decimal:Decimal`, `decimal:MAX_PREC` to
+`_decimal:MAX_PREC`, and `collections.abc:Mapping` through a star to
+`typing:Mapping`. Native checking still declines at the `typing._Alias`
+import in `typing_extensions`; mypy accepts the writer. No writer or
+project parity is claimed.
+
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_stub_cycles.py`
 for cold mypy 1.20.2 comparisons after harness setup. Offline tests also
 enumerate all 64 loop-free directed graphs on three modules and 27 single-base

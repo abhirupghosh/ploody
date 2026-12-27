@@ -1,0 +1,279 @@
+namespace checker
+
+fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported } {
+    let prefix = ""
+    if l.accept(".") {
+        let parts = package_name.split(".")
+        let n = parts.len()
+        require(!package_name.is_empty())?
+        loop {
+            if !l.accept(".") { break }
+            require(n > 1)?
+            n = n - 1
+        }
+        prefix = std.text.join(parts.slice(0, n), ".")
+        if l.peek() == "import" { return prefix }
+    }
+    let first = l.name()?
+    dotted(prefix, l.qualified(first)?)
+}
+
+struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool }
+
+fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
+    let from = l.accept("from")
+    let base = if from { l.import_path(package_name)? } else { "" }
+    require(l.accept("import"))?
+    if from && l.accept("*") {
+        require(l.peek().is_empty())?
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
+        return
+    }
+    let grouped = from && l.accept("(")
+    let start = edges.len()
+    loop {
+        let first = l.name()?
+        let name = if from { first.clone() } else { l.qualified(first)? }
+        let renamed = l.accept("as")
+        let alias = if renamed { l.name()? } else { name.clone() }
+        let reexport = renamed && alias == name
+        let target = if from { base.clone() } else { name.clone() }
+        let member = if from { name.clone() } else { "" }
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+    // Dependencies are visited backwards, but private names on the same
+    // from-import share a diagnostic position and must retain source order.
+    if from {
+        for i in 0..((edges.len() - start) / 2) { edges.swap(start + i, edges.len() - 1 - i) }
+    }
+}
+
+// Header identities only. Nothing here proves a type, body or decorator.
+struct InterfaceIndex {
+    path: str, source: str, edges: Vec<Import> = [],
+    classes: Set<str> = Set.new<str>(), functions: Set<str> = Set.new<str>(),
+    locals: Set<str> = Set.new<str>(), aliases: Map<str, str> = Map.new<str, str>(),
+    imported_sys: bool = false, explicit: bool = false, listed: Set<str> = Set.new<str>()
+}
+
+priv fn condition_atom(mut l: Line, depth: u64) -> bool fails { Unsupported } {
+    if l.accept("(") {
+        let result = interface_condition(mut l, depth + 1)?
+        require(l.accept(")"))?
+        return result
+    }
+    if l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 2].value == "platform" {
+        require(l.accept("sys") && l.accept(".") && l.accept("platform"))?
+        let op = l.take()?
+        require((op == "==" || op == "!=") && quoted(l.peek()))?
+        let linux = l.tokens[l.pos].decoded == "linux"
+        let _ = l.take()?
+        return linux == (op == "==")
+    }
+    version_condition(mut l)?
+}
+
+priv fn interface_condition(mut l: Line, depth: u64 = 0) -> bool fails { Unsupported } {
+    require(depth < 64)?
+    let result = false
+    loop {
+        let term = condition_atom(mut l, depth)?
+        while l.accept("and") {
+            let next = condition_atom(mut l, depth)?
+            term = term && next
+        }
+        result = result || term
+        if !l.accept("or") { break }
+    }
+    result
+}
+
+priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name: str) fails { Unsupported } {
+    if l.peek() == "from" || l.peek() == "import" {
+        let start = idx.edges.len()
+        imports(mut l, package_name, mut idx.edges)?
+        for i in start..idx.edges.len() {
+            let edge = idx.edges[i].clone()
+            if edge.target == "sys" && edge.member.is_empty() && edge.alias == "sys" { idx.imported_sys = true }
+        }
+        return
+    }
+    if quoted(l.peek()) || l.peek() == "@" || l.peek() == "..." || l.peek() == "pass" { return }
+    let _ = l.accept("async")
+    let cls = l.accept("class")
+    let function = !cls && l.accept("def")
+    let name = l.name()?
+    if name == "__all__" {
+        let extend = l.accept("+=")
+        if !extend && !l.accept("=") {
+            require(l.accept(":"))?
+            while !l.accept("=") { let _ = l.take()? }
+        }
+        require(extend == idx.explicit)?
+        idx.explicit = true
+        let close = if l.accept("[") { "]" } else {
+            require(l.accept("("))?
+            ")"
+        }
+        while !l.accept(close) {
+            require(quoted(l.peek()))?
+            let _ = idx.listed.insert(l.tokens[l.pos].decoded.clone())
+            let _ = l.take()?
+            if !l.accept(",") {
+                require(l.accept(close))?
+                break
+            }
+        }
+        require(l.peek().is_empty())?
+        if extend { return }
+    } else if cls {
+        let _ = idx.classes.insert(name.clone())
+    } else if function {
+        if !idx.functions.insert(name.clone()) { return }
+    } else {
+        require(l.peek() == ":" || l.peek() == "=")?
+        if l.tokens.len() == 5 && l.tokens[2].value == "TypeAlias" && l.tokens[3].value == "=" {
+            l.pos = 3
+        }
+        if l.accept("=") && l.pos + 1 == l.tokens.len() && identifier(l.peek()) {
+            idx.aliases.insert(name.clone(), l.peek())
+        }
+    }
+    require(idx.locals.insert(name.clone()))?
+}
+
+priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos: u64, package_name: str, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 64)?
+    let indent = lines[pos].indent
+    let matched = false
+    let chain = false
+    while pos < lines.len() && lines[pos].indent == indent {
+        let l = lines[pos].clone()
+        pos = pos + 1
+        if l.peek() == "if" || l.peek() == "elif" || l.peek() == "else" {
+            require(idx.imported_sys)?
+            let head = l.take()?
+            if head == "if" { matched = false } else { require(chain)? }
+            chain = head != "else"
+            let selected = !chain || interface_condition(mut l)?
+            require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
+            if selected && !matched { idx.suite(lines, mut pos, package_name, depth + 1)? }
+            matched = matched || selected
+        } else {
+            chain = false
+            try { idx.header(mut l, package_name)? } catch {
+                e => fail l.problem(e, "unsupported interface header")
+            }
+        }
+        while pos < lines.len() && lines[pos].indent > indent { pos = pos + 1 }
+    }
+}
+
+fn index_interface(path: str, source: str, package_name: str) -> InterfaceIndex fails { Unsupported } {
+    let idx = InterfaceIndex { path: path.clone(), source: source.clone() }
+    let diagnostics = new_diagnostics(path, package_name, true)
+    let lines = logical_lines(source, mut diagnostics, true)?
+    if !lines.is_empty() {
+        require(lines[0].indent == 0)?
+        let pos: u64 = 0
+        idx.suite(lines, mut pos, package_name)?
+        require(pos == lines.len())?
+    }
+    idx
+}
+
+struct Forward { slot: str, target: str }
+
+// Grow namespaces first (including transitive stars), then solve identity
+// equations. A cycle of forwarding slots without a declaration has no seed.
+fn resolve_interfaces(nodes: Map<str, InterfaceIndex>) -> Map<str, str> fails { Unsupported } {
+    let names = Map.new<str, Set<str>>()
+    let ids = Map.new<str, str>()
+    let links = Vec.new<Forward>()
+    let stars = Vec.new<Forward>()
+    let aliases = Vec.new<Forward>()
+    let declared = Set.new<str>()
+    for id in nodes.keys_view() {
+        let idx = nodes.get(id) ?? { fail Unsupported {} }
+        let public = Set.new<str>()
+        let bound = idx.locals.clone()
+        for edge in idx.edges {
+            if edge.member == "*" {
+                stars.push(Forward { slot: id.clone(), target: edge.target.clone() })
+                continue
+            }
+            require(bound.insert(edge.alias.clone()))?
+            if edge.reexport && !edge.alias.starts_with("_") { let _ = public.insert(edge.alias.clone()) }
+            let slot = "$id:${edge.alias}"
+            let target = edge.target.clone()
+            let child = dotted(target, edge.member)
+            if edge.member.is_empty() || nodes.contains(child) {
+                let module = if edge.member.is_empty() { target.clone() } else { child.clone() }
+                ids.insert(slot, "module:$module")
+            } else if !nodes.contains(target) {
+                ids.insert(slot, "external:$target:${edge.member}")
+            } else {
+                links.push(Forward { slot, target: "$target:${edge.member}" })
+            }
+        }
+        for name in idx.locals.items_view() {
+            if !name.starts_with("_") { let _ = public.insert(name.clone()) }
+            let slot = "$id:$name"
+            let alias = idx.aliases.get(name) ?? ""
+            if !alias.is_empty() {
+                aliases.push(Forward { slot, target: "$id:$alias" })
+            } else { ids.insert(slot.clone(), slot.clone()) }
+        }
+        for name in bound.items_view() { let _ = declared.insert("$id:$name") }
+        if idx.explicit { public = idx.listed.clone() }
+        names.insert(id.clone(), move public)
+    }
+    let expanded = Set.new<str>()
+    loop {
+        let start = expanded.len()
+        for star in stars {
+            let source = names.get(star.target) ?? { fail Unsupported {} }
+            let idx = nodes.get(star.slot) ?? { fail Unsupported {} }
+            let public = names.get(star.slot) ?? { fail Unsupported {} }
+            for name in source.items_view() {
+                let slot = "${star.slot}:$name"
+                let target = "${star.target}:$name"
+                if expanded.insert("$slot=$target") {
+                    let _ = declared.insert(slot.clone())
+                    links.push(Forward { slot, target })
+                    if !idx.explicit { let _ = public.insert(name.clone()) }
+                }
+            }
+            names.insert(star.slot.clone(), move public)
+        }
+        if expanded.len() == start { break }
+    }
+    for alias in aliases {
+        if declared.contains(alias.target) { links.push(alias.clone()) }
+        else {
+            let builtin = "builtins:${alias.target.split(":")[1]}"
+            if declared.contains(builtin) { links.push(Forward { slot: alias.slot.clone(), target: builtin }) }
+            else { ids.insert(alias.slot.clone(), alias.slot.clone()) }
+        }
+    }
+    while !links.is_empty() {
+        let pending = Vec.new<Forward>()
+        for link in links {
+            let value = ids.get(link.target) ?? {
+                pending.push(link.clone())
+                continue
+            }
+            if (ids.get(link.slot) ?? value.clone()) != value {
+                fail Unsupported { reason: "ambiguous interface identity ${link.slot}" }
+            }
+            ids.insert(link.slot.clone(), move value)
+        }
+        if pending.len() == links.len() {
+            fail Unsupported { reason: "unresolved interface identity ${pending[0].target}" }
+        }
+        links = move pending
+    }
+    ids
+}

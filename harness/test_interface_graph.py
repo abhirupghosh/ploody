@@ -1,0 +1,180 @@
+"""Supplied header resolution is independent of semantic support."""
+from importlib.metadata import version
+from itertools import permutations
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+CHECK = ROOT.parent / "check"
+COMPARE = os.environ.get("VERIFY_MYPY") == "1"
+WRITER = os.environ.get("TOMLI_W_ROOT")
+REFUSAL = (3, "", "UNSUPPORTED\n")
+
+
+class InterfaceGraph(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = Path(tmp.name)
+        self.lib = self.cwd / "interfaces"
+        self.lib.mkdir()
+        (self.cwd / "empty.ini").write_text("[mypy]\n")
+        (self.cwd / "early.py").write_text("wrong: str = 1\n")
+
+    def run_tool(self, *args, cwd=None, env=ENV):
+        run = subprocess.run(args, text=True, capture_output=True, timeout=30, cwd=cwd or self.cwd, env=env)
+        return run.returncode, run.stdout, run.stderr
+
+    def native(self, *paths, roots=("interfaces",), query=None):
+        options = [opt for root in roots for opt in ("--dependency-root", root)]
+        if query:
+            options.extend(["--explain-interface", query])
+        return self.run_tool(CHECK, "--cli", *options, *paths)
+
+    def ring(self, count):
+        # One explicit star; all remaining edges are nominal back references.
+        for i in range(count):
+            j = (i + 1) % count
+            member = "*" if not i else f"Node{j}"
+            (self.lib / f"part{i}.pyi").write_text(
+                f"import sys\nif sys.version_info >= (3, 13):\n    from missing import Future\n"
+                f"else:\n    from part{j} import {member}\n"
+                f'__all__ = ["Node{i}"]\nclass Node{i}:\n    peer: Node{j}\n'
+            )
+
+    def test_orders(self):
+        for count in (2, 3, 7):
+            self.ring(count)
+            for first, second in permutations((0, count - 1)):
+                with self.subTest(count=count, first=first):
+                    source = "".join(f"from part{i} import Node{i}\n" for i in (first, second))
+                    (self.cwd / "client.py").write_text(source + "x: Node0\nreveal_type(x.peer)\ny: Node0 = x.peer\n")
+                    expected = ('client.py:4:13: note: Revealed type is "part1.Node1"\n'
+                                'client.py:5:12: error: Incompatible types in assignment '
+                                '(expression has type "Node1", variable has type "Node0")  [assignment]\n')
+                    self.assertEqual(self.native("client.py"), (1, expected, "SUPPORTED\n"))
+                    if COMPARE:
+                        self.assertEqual(version("mypy"), "1.20.2")
+                        self.assertEqual(self.run_tool(MYPY, *FLAGS, "--no-incremental", "--cache-dir=/dev/null",
+                                                       "client.py", env=dict(ENV, MYPYPATH="interfaces")),
+                                         (1, expected, ""))
+
+    def test_mutate_restore(self):
+        self.ring(4)
+        (self.cwd / "client.py").write_text("from part0 import Node0\nx: Node0\n")
+        (self.cwd / "other.py").write_text("from part3 import Node3\ny: Node3\n")
+        peer = self.lib / "part1.pyi"
+        original = peer.read_text()
+        for change in (original.replace("Node2", "Gone", 1),
+                       original.replace("sys.version_info", "unknown"),
+                       original + "def unrelated() -> Missing: ...\n",
+                       original.replace("peer: Node2", "peer: Missing"),
+                       original.replace('["Node1"]', '["Absent"]'),
+                       original.replace("import Node2", "import *"),
+                       original + "class Node1: ...\n"):
+            peer.write_text(change)
+            for roots in permutations(("client.py", "other.py")):
+                self.assertEqual(self.native("early.py", *roots), REFUSAL, change)
+            peer.write_text(original)
+            self.assertEqual(self.native("client.py", "other.py"), (0, "", "SUPPORTED\n"))
+
+    def test_origins(self):
+        self.ring(3)
+        (self.cwd / "client.py").write_text("from part0 import Node0\n")
+        other = self.cwd / "other"
+        other.mkdir()
+        for folder in (other, self.cwd, self.lib / "part1"):
+            folder.mkdir(exist_ok=True)
+            shadow = folder / ("__init__.pyi" if folder.name == "part1" else "part1.pyi")
+            shutil.copyfile(self.lib / "part1.pyi", shadow)
+            for roots in permutations(("other", "interfaces")):
+                self.assertEqual(self.native("early.py", "client.py", roots=roots), REFUSAL)
+            shadow.unlink()
+
+    def test_alias_through_star(self):
+        self.ring(2)
+        api = self.lib / "part0.pyi"
+        api.write_text("from typing import TypeAlias\n" + api.read_text() +
+                       "Alias: TypeAlias = Next\nNext: TypeAlias = Node1\n")
+        (self.cwd / "client.py").write_text("from part0 import Alias\nx: Alias\nreveal_type(x)\n")
+        expected = 'client.py:3:13: note: Revealed type is "part1.Node1"\n'
+        self.assertEqual(self.native("client.py"), (0, expected, "SUPPORTED\n"))
+        if COMPARE:
+            self.assertEqual(self.run_tool(MYPY, *FLAGS, "--no-incremental", "--cache-dir=/dev/null",
+                                           "client.py", env=dict(ENV, MYPYPATH="interfaces")),
+                             (0, expected, ""))
+        api.write_text(api.read_text().replace("= Node1", "= Alias"))
+        self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
+        self.assertIn("unresolved interface identity", self.native("client.py", query="part0:Alias")[2])
+
+    def test_active_header_without_semantics(self):
+        self.ring(3)
+        (self.cwd / "client.py").write_text("from bridge import Selected\n")
+        bridge = self.lib / "bridge.pyi"
+        bridge.write_text("""import sys
+if sys.platform == "win32":
+    from absent import Selected as Selected
+elif sys.version_info >= (3, 12) and sys.platform == "linux":
+    from part2 import Node2 as Selected
+else:
+    class Selected: ...
+def unrelated() -> Unknown: ...
+""")
+        self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
+        self.assertIn("bridge:Selected -> part2:Node2", self.native("client.py", query="bridge:Selected")[2])
+        bridge.write_text(bridge.read_text().replace("3, 12", "3, 13"))
+        self.assertIn("bridge:Selected -> bridge:Selected", self.native("client.py", query="bridge:Selected")[2])
+
+    def test_chain(self):
+        (self.cwd / "client.py").write_text("from alpha import Leaf\nx: Leaf\nreveal_type(x)\n")
+        (self.lib / "alpha.pyi").write_text("from beta import Leaf as Leaf\nclass Anchor: ...\n")
+        (self.lib / "beta.pyi").write_text("from gamma import Leaf as Leaf\n")
+        peer = self.lib / "gamma.pyi"
+        peer.write_text("from alpha import Anchor\nclass Leaf:\n    parent: Anchor\n")
+        self.assertEqual(self.native("client.py"), (0, 'client.py:3:13: note: Revealed type is "gamma.Leaf"\n', "SUPPORTED\n"))
+        peer.write_text("from alpha import Leaf as Leaf\n")
+        self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
+        self.assertIn("unresolved interface identity", self.native("client.py", query="alpha:Leaf")[2])
+
+    @unittest.skipUnless(COMPARE and WRITER, "requires pinned Tomli-W checkout and mypy")
+    def test_writer(self):
+        import mypy
+        self.assertEqual(version("mypy"), "1.20.2")
+        typeshed = Path(mypy.__file__).parent / "typeshed"
+        stdlib = typeshed / "stdlib"
+        writer = "src/tomli_w/_writer.py"
+        self.assertEqual(self.run_tool(MYPY, "--python-version", "3.12", "--check-untyped-defs",
+                                       "--no-incremental", "--cache-dir=/dev/null", "--custom-typeshed-dir",
+                                       typeshed, "--no-warn-unused-configs", "--no-error-summary", writer, cwd=WRITER), (0, "", ""))
+
+        def probe(root, *options):
+            return self.run_tool(CHECK, "--cli", "--check-untyped-defs", "--source-root", "src",
+                                 "--dependency-root", root, *options, writer, cwd=WRITER)
+
+        self.assertEqual(probe(stdlib), REFUSAL)
+        for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
+                             ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
+                             ("typing_extensions:Buffer", "_collections_abc:Buffer"),
+                             ("typing_extensions:CapsuleType", "typing_extensions:CapsuleType"),
+                             ("typing_extensions:deprecated", "typing_extensions:deprecated")):
+            code, out, err = probe(stdlib, "--explain-interface", slot)
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("unsupported typing import", err)
+            self.assertIn(f"interfaces, {slot} -> {origin}]", err)
+        changed = shutil.copytree(stdlib, self.cwd / "copy")
+        peer = changed / "_decimal.pyi"
+        original = peer.read_text()
+        peer.write_text(original.replace("Decimal as Decimal", "Missing as Decimal"))
+        self.assertEqual(probe(changed), REFUSAL)
+        self.assertIn("unresolved interface identity", probe(changed, "--explain-interface", "_decimal:Decimal")[2])
+        peer.write_text(original)
+        self.assertIn("_decimal:Decimal -> decimal:Decimal", probe(changed, "--explain-interface", "_decimal:Decimal")[2])
+
+
+if __name__ == "__main__":
+    unittest.main()

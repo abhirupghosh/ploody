@@ -10,6 +10,8 @@ struct PendingStub {
 
 struct Project {
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
+    interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
+    identities: Map<str, str> = Map.new<str, str>(),
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
     opening: Map<str, str> = Map.new<str, str>(),
     pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
@@ -32,22 +34,99 @@ fn locate(root: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported 
     ""
 }
 
-fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported } {
-    let prefix = ""
-    if l.accept(".") {
-        let parts = package_name.split(".")
-        let n = parts.len()
-        require(!package_name.is_empty())?
-        loop {
-            if !l.accept(".") { break }
-            require(n > 1)?
-            n = n - 1
+priv fn Project.supplied(p: Project, name: str, peer: bool) -> str needs { std.sys.Fs } fails { Unsupported } {
+    let top = name.split(".")[0].clone()
+    let root = ""
+    let local = false
+    for candidate in p.roots {
+        if locate(candidate, top)?.is_empty() { continue }
+        if !p.dependencies.contains(candidate) {
+            if !peer { return "" }
+            local = true
+        } else {
+            if !root.is_empty() || local { fail Unsupported { reason: "ambiguous interface root $top" } }
+            root = candidate.clone()
         }
-        prefix = std.text.join(parts.slice(0, n), ".")
-        if l.peek() == "import" { return prefix }
     }
-    let first = l.name()?
-    dotted(prefix, l.qualified(first)?)
+    if root.is_empty() { return "" }
+    let path = locate(root, name)?
+    if !path.ends_with(".pyi") { return "" }
+    let prefix = std.path.join(root, name.replace(".", "/"))
+    if path.ends_with("/__init__.pyi") && exists("$prefix.pyi")? {
+        fail Unsupported { reason: "ambiguous interface origin $name" }
+    }
+    path
+}
+
+priv fn Project.stage(mut p: Project, edges: Vec<Import>, m: Module) needs { std.sys.Fs } fails { Unsupported } {
+    let queue = Vec.new<str>()
+    for edge in edges {
+        queue.push(edge.target.clone())
+        if !edge.member.is_empty() && edge.member != "*" && p.supplied(edge.target, false)?.ends_with("/__init__.pyi") {
+            queue.push(dotted(edge.target, edge.member))
+        }
+    }
+    if !m.typing_names.is_empty() { queue.push("typing") }
+    if m.uses_abc { queue.push("abc") }
+    let direct = queue.len()
+    queue.push("builtins")
+    p.index_supplied(mut queue, direct)?
+}
+
+priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64) needs { std.sys.Fs } fails { Unsupported } {
+    let seen = Set.new<str>()
+    let previous = p.interfaces.len()
+    let i: u64 = 0
+    while i < queue.len() {
+        let name = queue[i].clone()
+        let peer = i >= direct
+        i = i + 1
+        if p.interfaces.contains(name) || !seen.insert("$peer:$name") { continue }
+        let path = p.supplied(name, peer)?
+        if path.is_empty() { continue }
+        let parts = name.split(".")
+        require(parts.len() <= 64)?
+        let parent = std.text.join(parts.slice(0, parts.len() - 1), ".")
+        if !parent.is_empty() {
+            require(p.supplied(parent, true)?.ends_with("/__init__.pyi"))?
+            queue.push(parent.clone())
+        }
+        let package_name = if path.ends_with("/__init__.pyi") { name.clone() } else { parent.clone() }
+        let source = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
+        let idx = try { index_interface(path, source, package_name)? } catch {
+            e => fail Unsupported { reason: e.context("unsupported interface index").reason, path, row: e.row, col: e.col }
+        }
+        let packages = Map.new<str, bool>()
+        for edge in idx.edges {
+            queue.push(edge.target.clone())
+            let package = packages.get(edge.target) ?? p.supplied(edge.target, true)?.ends_with("/__init__.pyi")
+            packages.insert(edge.target.clone(), package)
+            if package && !edge.member.is_empty() && edge.member != "*" {
+                queue.push(dotted(edge.target, edge.member))
+            }
+        }
+        p.interfaces.insert(name.clone(), move idx)
+    }
+    if previous != p.interfaces.len() { p.identities = resolve_interfaces(p.interfaces)? }
+}
+
+// Expand a supplied star only through a closed, nonempty list of grounded
+// class identities. The normal binder still checks visibility and signatures.
+priv fn Project.expand_stars(p: Project, id: str, edges: Vec<Import>) -> Vec<Import> fails { Unsupported } {
+    let result = Vec.new<Import>()
+    for edge in edges {
+        if edge.member != "*" { result.push(edge.clone()); continue }
+        let peer = p.interfaces.get(edge.target) ?? { fail Unsupported {} }
+        require(peer.explicit && !peer.listed.is_empty() && !peer.locals.contains("__getattr__"))?
+        // Reciprocal stars can depend on mypy's discovery order.
+        for incoming in peer.edges { require(incoming.member != "*")? }
+        for name in peer.listed.items_view() {
+            let key = p.identities.get("$id:$name") ?? { fail Unsupported {} }
+            require(peer.classes.contains(name) && key == "${edge.target}:$name")?
+            result.push(Import { row: edge.row, col: edge.col, target: edge.target.clone(), member: name.clone(), alias: name.clone(), reexport: true })
+        }
+    }
+    result
 }
 
 fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs { std.sys.Fs } fails { Unsupported } {
@@ -91,38 +170,6 @@ fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs {
         parent = id.clone()
     }
     true
-}
-
-struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool }
-
-fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
-    let from = l.accept("from")
-    let base = if from { l.import_path(package_name)? } else { "" }
-    require(l.accept("import"))?
-    if from && l.accept("*") {
-        require(l.peek().is_empty())?
-        edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
-        return
-    }
-    let grouped = from && l.accept("(")
-    let start = edges.len()
-    loop {
-        let first = l.name()?
-        let name = if from { first.clone() } else { l.qualified(first)? }
-        let renamed = l.accept("as")
-        let alias = if renamed { l.name()? } else { name.clone() }
-        let reexport = renamed && alias == name
-        let target = if from { base.clone() } else { name.clone() }
-        let member = if from { name.clone() } else { "" }
-        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
-        if !l.accept(",") || (grouped && l.peek() == ")") { break }
-    }
-    require((!grouped || l.accept(")")) && l.peek().is_empty())?
-    // Dependencies are visited backwards, but private names on the same
-    // from-import share a diagnostic position and must retain source order.
-    if from {
-        for i in 0..((edges.len() - start) / 2) { edges.swap(start + i, edges.len() - 1 - i) }
-    }
 }
 
 priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
@@ -357,7 +404,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
     }
     if origin.is_empty() { return }
-    let sources = Map.new<str, str>()
+    let initial = Vec.new<str>()
     for name in ["typing", "builtins", "abc", "_typeshed", "sys", "collections", "collections.abc"] {
         let relative = name.replace(".", "/")
         let path = ""
@@ -374,7 +421,20 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             }
         }
         if path.is_empty() { fail Unsupported { reason: "missing supplied $name", path: origin.clone() } }
-        sources.insert(name.clone(), std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } })
+        initial.push(name.clone())
+    }
+    // Semantic root checks must use the very same declarations as the graph.
+    let queue = initial.clone()
+    try { p.index_supplied(mut queue, 0)? } catch {
+        e => {
+            p.interfaces = Map.new<str, InterfaceIndex>()
+            fail e
+        }
+    }
+    let sources = Map.new<str, str>()
+    for name in initial {
+        let idx = p.interfaces.get(name) ?? { fail Unsupported {} }
+        sources.insert(name.clone(), idx.source.clone())
     }
     p.shared = shared_interfaces(sources) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
 }
@@ -523,7 +583,10 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
 fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
     if p.active.len() >= 64 { fail Unsupported { reason: "import depth limit" } }
     if !p.active.insert(id.clone()) { fail Unsupported { reason: "cyclic import" } }
-    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read source" } }
+    let src = if p.interfaces.lookup(id) is .Some(idx) {
+        require(idx.path == path)?
+        idx.source.clone()
+    } else { std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read source" } } }
     let m = new_module()
     m.stub = path.ends_with(".pyi")
     m.resolved = true
@@ -558,6 +621,15 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
     }
+    if !p.dependencies.is_empty() && !p.interfaces.contains(id) {
+        try { p.stage(edges, m)? } catch {
+            e => {
+                p.identities = Map.new<str, str>()
+                fail e
+            }
+        }
+    }
+    if p.interfaces.contains(id) { edges = p.expand_stars(id, edges)? }
     // Preserve resolution and first-failure order. Record each import group
     // backwards so reversing the full list restores source order.
     let index = p.reports.len()
@@ -655,6 +727,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if c.diagnostics.has_errors { p.has_errors = true }
     if !id.is_empty() {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
+        p.verify_identities(exports)?
         p.done.insert(id.clone(), move exports)
     }
     p.reports[index].diagnostics = move c.diagnostics
@@ -662,6 +735,17 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     require((p.stack.pop() ?? "") == id)?
     let _ = p.opening.remove(id)
     let _ = p.low.remove(id)
+}
+
+priv fn Project.verify_identities(p: Project, exports: Exports) fails { Unsupported } {
+    if !p.interfaces.contains(exports.id) { return }
+    for name in exports.names.keys_view() {
+        if name.contains(".") { continue }
+        let key = exports.names.get(name) ?? { fail Unsupported {} }
+        if !exports.bases.contains(key) && !exports.functions.contains(key) { continue }
+        let identity = p.identities.get("${exports.id}:$name") ?? { fail Unsupported {} }
+        require(identity.starts_with("external:") || identity == key)?
+    }
 }
 
 priv fn Project.layer(p: Project, index: u64) -> u64 {
@@ -760,11 +844,16 @@ priv fn Project.component(mut p: Project, id: str) fails { Unsupported } {
     }
     // Never accept provisional results. Validate every active declaration
     // from scratch against the same complete component before returning.
+    let checked = Map.new<str, Exports>()
     for stub in group {
         let exports = p.check_stub(stub, table) ?? {
             fail Unsupported { reason: "invalid cyclic stub declaration", path: stub.path.clone() }
         }
-        p.done.insert(stub.id.clone(), move exports)
+        p.verify_identities(exports)?
+        checked.insert(stub.id.clone(), move exports)
+    }
+    for stub in group {
+        p.done.insert(stub.id.clone(), checked.remove(stub.id) ?? { fail Unsupported {} })
         let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
         p.reports[index].layer = layer
         let _ = p.opening.remove(stub.id)
@@ -819,7 +908,12 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>, query: str) -> Project needs { std.sys.Fs } fails { Unsupported } {
+    if !query.is_empty() {
+        let parts = query.split(":")
+        require(parts.len() == 2 && identifier(parts[1]))?
+        for part in parts[0].split(".") { require(identifier(part))? }
+    }
     let roots = Vec.new<str>()
     let entries = Vec.new<Entry>()
     for path in paths {
@@ -854,7 +948,13 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     let queue = Vec.new<u64>()
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
-        queue.push(p.ensure(id, entries[i].package_name, paths[i])?)
+        try { queue.push(p.ensure(id, entries[i].package_name, paths[i])?) } catch {
+            e => {
+                if query.is_empty() { fail e }
+                let identity = p.identities.get(query) ?? "unresolved"
+                fail Unsupported { reason: "${e.reason} [${p.interfaces.len()} interfaces, $query -> $identity]", path: e.path.clone(), row: e.row, col: e.col }
+            }
+        }
     }
     require(p.stack.is_empty() && p.pending.is_empty())?
     p.publish(mut queue)

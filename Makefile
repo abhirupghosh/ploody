@@ -41,6 +41,7 @@ test: build boundaries
 	$(PYTHON) harness/test_interfaces.py
 	$(PYTHON) harness/test_stub_cycles.py
 	$(PYTHON) harness/test_shared_roots.py
+	$(PYTHON) harness/test_interface_graph.py
 
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py

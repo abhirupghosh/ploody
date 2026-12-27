@@ -26,6 +26,15 @@ priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupporte
 }
 
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
+    for arm in typ.split(" | ") {
+        if arm == "complex" {
+            require_builtin(c, arm)?
+            require(!c.module.excluded.contains(arm) && !c.module.functions.contains(arm))?
+            if !owner.is_empty() {
+                require(!c.module.attributes.contains("$owner@$arm") && !c.module.functions.contains("$owner@$arm"))?
+            }
+        }
+    }
     if typ.starts_with("Callable[") {
         let sig = callback(typ)
         let types: Vec<str> = [sig.result.clone()]
@@ -250,7 +259,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
-        if chain_map(declared) || !abstract_set_item(declared).is_empty() || declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
+        if declared.contains("complex") || chain_map(declared) || !abstract_set_item(declared).is_empty() || declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if type_variable(declared) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             let owner = c.scope.split("@")[0].clone()

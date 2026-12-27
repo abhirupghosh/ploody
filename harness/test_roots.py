@@ -2368,6 +2368,10 @@ def f(x: X, complex: int) -> None:
     complex(x)
 """, unsupported=True, oracle_code="operator")
 
+        self.check("""def f(complex: int) -> None:
+    a: complex = 1j
+""", unsupported=True, oracle_code="valid-type")
+
     def test_complex_boundaries(self):
         prefix = 'from shapes import X\nbad: int = "s"\nreveal_type(1)\n'
         for method in ("__complex__(self)", "__complex__(self) -> float", "__complex__(self) -> Any",

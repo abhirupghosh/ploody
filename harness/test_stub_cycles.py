@@ -70,6 +70,46 @@ class StubCycles(unittest.TestCase):
             else:
                 self.assertEqual(oracle, (status, expected, ""))
 
+    def test_depth_and_pending_limits(self):
+        for chain in (True, False):
+            for count in (64, 65):
+                with self.subTest(chain=chain, count=count):
+                    for i in range(count):
+                        if chain:
+                            deps = [i + 1] if i + 1 < count else []
+                        else:
+                            deps = [0] if i else range(1, count)
+                        imports = "".join(f"import m{j}\n" for j in deps)
+                        self.write({f"m{i}.pyi": imports + "class X: ...\n"})
+                    self.check(["m0.pyi"], "" if count == 64 else None, compare=False)
+
+    def test_protocol_component(self):
+        self.write({"a.pyi": """from typing import Protocol
+from b import B
+class P(Protocol):
+    def read(self, n: int) -> int: ...
+def make() -> B: ...
+""", "main.py": """from a import make, P
+p: P = make()
+reveal_type(p.read(1))
+"""})
+        reveal = 'main.py:3:13: note: Revealed type is "int"\n'
+        mismatch = """main.py:2:8: error: Incompatible types in assignment (expression has type "B", variable has type "P")  [assignment]
+main.py:2:8: note: Following member(s) of "B" have conflicts:
+main.py:2:8: note:     Expected:
+main.py:2:8: note:         def read(self, n: int) -> int
+main.py:2:8: note:     Got:
+main.py:2:8: note:         def read(self, n: bool) -> int
+"""
+        for param, expected in (("n: object", reveal), ("n: bool", mismatch + reveal), ("*n: int", None)):
+            self.write({"b.pyi": f"""from a import P
+class B:
+    def read(self, {param}) -> int: ...
+def take(x: P) -> None: ...
+"""})
+            for roots in (["main.py"], ["b.pyi", "main.py"]):
+                self.check(roots, expected, compare=expected is not None)
+
     def test_root_orders_and_identity(self):
         self.write(PAIR | CALLERS)
         self.check(["main.py", "other.py"], OTHER + MAIN)

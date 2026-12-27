@@ -102,8 +102,43 @@ def render(badge: Badge) -> str:
 
 Constructor writes must be unconditional and use the first parameter as
 receiver. Missing or dynamic fields, redeclarations, inherited overrides,
-method calls and chains are unsupported. This does not check definite
+and chains are unsupported in these writes. This does not check definite
 initialization or implement `Final` inference.
+
+## Static protocol checks
+
+Plain source classes can declare typed instance methods. An imported
+`typing.Protocol` (including a renamed or qualified import) can require
+one to eight ordinary methods and writable annotated attributes:
+
+```python
+from typing import Protocol
+
+class Reader(Protocol):
+    label: str
+    def read(self, size: int) -> int: ...
+
+class Stream:
+    label: str
+    def read(self, size: object) -> bool: return True
+
+reader: Reader = Stream()
+```
+
+The defining module, not the spelling of an alias, identifies each class.
+Lookup follows the implementation's C3 order. Methods use fixed positional
+parameters (contravariant, ignoring positional names like mypy) and covariant
+results. Writable fields are invariant; properties, final attributes and
+class variables cannot supply them. The declared protocol still controls
+member reads, calls and writes through the annotated value.
+
+This is not runtime duck typing. Protocol construction, explicit subclasses,
+runtime guards and `@runtime_checkable` are unsupported, as are supplied
+typing interfaces for Protocol. Use inline ellipsis method bodies and
+concrete non-protocol types. Generic or recursive requirements, defaults,
+variadic or keyword-only parameters, overloaded methods and mixed field/method shapes
+on matching names can cause the entire check to decline, even for an
+otherwise unrelated class in the linked modules.
 
 ## Typed containers
 
@@ -934,9 +969,21 @@ caller. The checker handles positional-only (`/`) and keyword-only (`*`)
 parameters and stub ellipses. Scalar literal defaults are checked once against
 resolved annotations, including stub `TypeAlias` declarations for scalar,
 nominal and Literal unions. Omission does not widen an explicit argument's
-type. Recursive aliases and arbitrary generic alias arms are unsupported. Variadic
-parameters, unpacking and computed defaults are unsupported. Diagnostics
-suggest up to three similar keyword names, preferring compatible types.
+type. Recursive aliases, arbitrary generic alias arms and computed defaults
+are unsupported.
+
+Source and stub signatures can collect extra positional arguments with
+`*xs: int` and extra keywords with `**kw: str`. Each extra argument must
+match the item type; inside a checked body these names
+have types `tuple[int, ...]` and `dict[str, str]`. For example,
+`def send(x: int, /, *xs: int, flag: bool, **kw: str) -> None: pass`
+accepts `send(1, 2, flag=True, x="label")`: the keyword `x` goes to
+`kw`, and `flag` is still required. Caller unpacking (`send(*args)`,
+`send(**opts)`) remains unsupported even for literals. Variadic overloads,
+conversion to a fixed callback, and union or type-variable item annotations
+in source bodies also stop the check.
+
+Diagnostics suggest up to three similar keyword names, preferring compatible types.
 Spelling comparison is limited to identifiers under 200 bytes. As in mypy,
 parameters starting with two underscores but not ending in two underscores
 are positional-only even without a slash.

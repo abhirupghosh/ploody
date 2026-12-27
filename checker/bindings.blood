@@ -17,6 +17,9 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.protocols.keys_view() {
+        m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.classes.keys_view() {
         m.classes.insert(k.clone(), e.classes.get(k) ?? { fail Unsupported {} })
     }
@@ -26,6 +29,7 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     for k in e.typed_dicts.keys_view() {
         m.typed_dicts.insert(k.clone(), e.typed_dicts.get(k) ?? { fail Unsupported {} })
     }
+    for k in e.final_fields.items_view() { let _ = m.final_fields.insert(k.clone()) }
     for k in e.class_vars.items_view() { let _ = m.class_vars.insert(k.clone()) }
     for k in e.properties.items_view() { let _ = m.properties.insert(k.clone()) }
     for k in e.disjoint_classes.items_view() { let _ = m.disjoint_classes.insert(k.clone()) }
@@ -144,6 +148,9 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
     e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
+        if c.module.protocols.lookup(name) is .Some(requirements) {
+            e.protocols.insert(key.clone(), requirements.clone())
+        }
         if c.module.classes.lookup(name) is .Some(info) {
             let spec = info.clone()
             for arg in mut spec.arguments { arg = c.module.external(id, arg) }
@@ -167,6 +174,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.bases.insert(key.clone(), move order)
     }
     for name in c.module.attributes.keys_view() {
+        if c.module.final_fields.contains(name) { let _ = e.final_fields.insert(c.module.external(id, name)) }
         if c.module.class_vars.contains(name) { let _ = e.class_vars.insert(c.module.external(id, name)) }
         if c.module.properties.contains(name) { let _ = e.properties.insert(c.module.external(id, name)) }
         let typ = c.module.attributes.get(name) ?? { fail Unsupported {} }
@@ -205,6 +213,8 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    final_fields: Set<str> = Set.new<str>(),
+    protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),

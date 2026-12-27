@@ -29,7 +29,16 @@ fn comparison_method(name: str) -> bool {
 struct Param {
     default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
     name: str, typ: str, type_col: u64 = 0, comment_row: u64 = 0,
-    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
+    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false,
+    variadic: bool = false
+}
+
+// Signatures store the item type. Only the local binding collects items.
+fn Param.local_type(p: Param) -> str {
+    if !p.variadic { return p.typ.clone() }
+    let item = if p.typ == "*" { "Any" } else { p.typ.clone() }
+    if p.keyword_only { return "dict[str, $item]" }
+    "tuple[$item, ...]"
 }
 // A declaration keeps its defining module across aliases. A signature
 // binds these identities afresh; no solution lives on the module.
@@ -49,6 +58,8 @@ struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 struct ClassSpec { params: Vec<str> = [], arguments: Vec<str> = [] }
 
 struct Module {
+    final_fields: Set<str> = Set.new<str>(),
+    protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
@@ -149,6 +160,11 @@ fn callback(t: str) -> Signature {
         }
     }
     Signature { params, result: fields[1].clone(), ellipsis: args == "..." }
+}
+
+fn Signature.variadic(sig: Signature) -> bool {
+    for p in sig.params { if p.variadic { return true } }
+    false
 }
 
 fn Signature.callback_type(sig: Signature) -> str {
@@ -283,6 +299,30 @@ fn literal_fallback(t: str) -> str {
     "int"
 }
 
+// Requirements and matching members are validated as concrete before use.
+// Return the declaring key for a conflict, empty for absence, "=" for a match.
+fn Module.protocol_member(m: Module, actual: str, expected: str, name: str) -> str {
+    let want = "$expected@$name"
+    for owner in m.bases.get(class_head(actual)) ?? Vec.new<str>() {
+        let key = "$owner@$name"
+        if m.attributes.lookup(key) is .Some(field) {
+            if m.attributes.lookup(want) is .Some(t) && field == t &&
+                !m.properties.contains(key) && !m.final_fields.contains(key) && !m.class_vars.contains(key) { return "=" }
+            return key
+        }
+        if m.functions.lookup(key) is .Some(got) {
+            let sig = m.functions.get(want) ?? { return key }
+            if got.params.len() != sig.params.len() || !m.nominal(got.result, sig.result) { return key }
+            for i in 1..sig.params.len() {
+                // As in mypy, ordinary protocol methods ignore positional names.
+                if !m.nominal(sig.params[i].typ, got.params[i].typ) { return key }
+            }
+            return "="
+        }
+    }
+    ""
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
@@ -312,6 +352,14 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
             if i >= want.params.len() {
                 if !got.params[i].has_default { return false }
             } else if !m.subtype(want.params[i].typ, got.params[i].typ, overload) { return false }
+        }
+        return true
+    }
+    if m.protocols.lookup(expected) is .Some(names) {
+        if actual == expected { return true }
+        if names.is_empty() { return false }
+        for name in names {
+            if m.protocol_member(actual, expected, name) != "=" { return false }
         }
         return true
     }
@@ -387,6 +435,13 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         }
         return true
     }
+    m.nominal(actual, expected, overload)
+}
+
+// Do not re-enter structural comparison through a member while class
+// signatures are still being linked and recursive types not yet rejected.
+priv fn Module.nominal(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
+    if expected == "object" { return true }
     let t = literal_fallback(actual)
     if !m.parameters(class_head(actual)).is_empty() { t = class_head(actual) }
     if t == expected { return true }

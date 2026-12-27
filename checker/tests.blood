@@ -273,7 +273,7 @@ test "an invalid default is diagnosed once and does not widen the parameter" {
 }
 
 test "unsupported signature shapes do not become permissive calls" {
-    for params in ["*args", "**kwargs", "x: int = int()", "x: str = 1 + 2", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
+    for params in ["*args, *rest", "**kwargs, extra", "x: int = int()", "x: str = 1 + 2", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
         let attempt = try render_source("def f($params): pass", "main.py", true, false)
         assert attempt.is_err()
     }

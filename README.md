@@ -924,9 +924,18 @@ unions reached the variadic tuple in `Context.__reduce__` at `203:58`.
 Nested variadic fields reached the `Context.__hash__` declaration at `209:13`.
 Disabled hash declarations let the declaration pass finish; import parsing
 then reached the parenthesized `from _decimal import` at `3:22`.
-Grouped imports now parse. Resolution stops because the supplied
-`typing_extensions.pyi` shadows an intrinsic, before checking the
-`_decimal` exports or signatures.
+Grouped imports now parse. The supplied `typing_extensions.pyi` follows
+normal dependency checking and reaches the same unsupported import as
+the datetime probe below, before checking `_decimal` exports or signatures.
+
+For an intrinsic stub import from `typing_extensions`, a supplied replacement
+must be a single dependency stub consisting entirely of explicit, same-name
+re-exports from unshadowed `typing` (for example,
+`from typing import Self as Self, TypeAlias as TypeAlias`). The checker
+verifies every export and requires the requested binding to match its
+intrinsic identity. Local shadows, conflicting roots, suppressed or extra
+declarations, and hand-written decorator signatures are not proof. This
+does not validate the full typeshed implementation.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower

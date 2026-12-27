@@ -167,6 +167,7 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
         e.constraints.insert(key.clone(), move values)
     }
     e.typing_names = m.typing_names.clone()
+    e.typing_facade = m.typing_facade
     if m.dynamic { e.names.insert("Any", "@typing.Any") }
     for alias in m.aliases.keys_view() {
         if direct && alias.contains(".") { continue }
@@ -269,7 +270,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
-    supplied_generic: bool = false,
+    supplied_generic: bool = false, typing_facade: bool = false,
     typing_names: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

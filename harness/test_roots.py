@@ -9,6 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
+EXTENSION_FAILURE = "typing_extensions.pyi:57:10: unsupported typing import"
 
 
 class Roots(unittest.TestCase):
@@ -1329,6 +1330,77 @@ def f(k: Key) -> Item:
 main.py:4:10: error: Argument 1 to "make" has incompatible type "int"; expected "Key"  [arg-type]
 """)
 
+    def test_verified_typing_facade(self):
+        api = """from typing_extensions import Self as Result, TypeAlias as Alias
+class Ticket:
+    def __new__(cls, code: Code) -> Result: ...
+class Code: ...
+Data: Alias = Ticket | Code
+def save(value: Data) -> None: ...
+"""
+        source = """from api import Ticket, Code, save
+class Kid(Ticket): pass
+reveal_type(Kid(Code()))
+save(Code())
+save(1)
+Kid("bad")
+"""
+        expected = """main.py:3:13: note: Revealed type is "main.Kid"
+main.py:5:6: error: Argument 1 to "save" has incompatible type "int"; expected "Ticket | Code"  [arg-type]
+main.py:6:5: error: Argument 1 to "Kid" has incompatible type "str"; expected "Code"  [arg-type]
+"""
+        self.write("interfaces/api.pyi", api)
+        self.check(source, expected)
+        # A MYPYPATH replacement of a library module is a shadow, not a
+        # dependency. Compare the actual forwarding stub as a typeshed overlay.
+        facade = "from typing import (Self as Self, TypeAlias as TypeAlias,)\n"
+        self.write("site/typing_extensions.pyi", facade)
+        self.check("from api import Ticket, Code, save\nsave(Ticket(Code()))\n")
+        self.check(source, expected)
+        if COMPARE:
+            import shutil
+            import mypy
+            overlay = self.cwd / "typeshed"
+            shutil.copytree(Path(mypy.__file__).parent / "typeshed", overlay)
+            extension = overlay / "stdlib/typing_extensions.pyi"
+            for stub, extra in ((facade, ""), (facade.replace("Self as Self", "Self"),
+                    'interfaces/api.pyi:1:1: error: Module "typing_extensions" does not explicitly export attribute "Self"  [attr-defined]\n')):
+                extension.write_text(stub)
+                ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--custom-typeshed-dir",
+                                      overlay, "--no-incremental", "main.py"], cwd=self.cwd,
+                                     env=dict(os.environ, MYPYPATH="src:interfaces"),
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual((ref.returncode, ref.stdout, ref.stderr), (1, extra + expected, ""))
+
+    def test_unproven_typing_facades(self):
+        caller = 'bad: str = 1\nfrom api import Ticket\nreveal_type(Ticket(1))\n'
+        api = """from typing_extensions import Self
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+"""
+        self.write("interfaces/api.pyi", api)
+        path = "interfaces/typing_extensions.pyi"
+        valid = "from typing import Self as Self\n"
+        for stub in ("", "Self: int", "class Self: ...", "from typing import Self",
+                     "from typing import Any as Self", "from typing import TypeAlias as TypeAlias",
+                     "from typing_extensions import Self as Self", "from other import Self as Self",
+                     valid + "class Extra: ...", valid + "Self: str", valid + "from typing import Unknown",
+                     valid + "from typing import TypeAlias as Other", valid + "# type: ignore\n",
+                     valid + "from unknown import name", valid + valid):
+            with self.subTest(stub=stub):
+                self.write(path, stub)
+                self.check(caller, unsupported=True)
+        self.write(path, valid)
+        for name in ("src/typing_extensions.pyi", "site/typing_extensions.pyi",
+                     "interfaces/typing_extensions/__init__.pyi", "site/typing.pyi", "src/builtins.pyi"):
+            with self.subTest(name=name):
+                self.write(name, valid)
+                self.check(caller, unsupported=True)
+                (self.cwd / name).unlink()
+        for member in ("TypeAlias", "deprecated", "disjoint_base", "Missing"):
+            self.write("interfaces/api.pyi", api.replace("import Self", f"import Self, {member}"))
+            self.check(caller, unsupported=True)
+
     def test_grouped_reexports(self):
         self.write("interfaces/tools/_core.pyi", """class Key: ...
 def lookup(key: Key, limit: int) -> str: ...
@@ -1482,7 +1554,7 @@ main.py:5:13: note: Revealed type is "api.Ticket"
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/typing_extensions.pyi: interface shadows intrinsic typing_extensions"),
+            (["--dependency-root", stdlib], f"{stdlib}/{EXTENSION_FAILURE}"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -5044,7 +5116,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/typing_extensions.pyi:57:10: unsupported typing import\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/{EXTENSION_FAILURE}\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

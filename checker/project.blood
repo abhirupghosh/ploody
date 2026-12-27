@@ -453,7 +453,9 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         cast_contract(provider.source, provider.selected) ?? CastContract {}
     } else { CastContract {} }
     p.verified_cast = !cast.variable.is_empty()
-    p.shared = shared_interfaces(sources, p.private_typing, cast, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
+    try { p.shared = shared_interfaces(sources, p.private_typing, cast, mut p.target)? } catch {
+        e => fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
+    }
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -1030,6 +1032,9 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
                 let identity = p.identities.get(query) ?? "unresolved"
                 let visibility = p.private_visibility(query)
                 let detail = if visibility.is_empty() { "" } else { " [$visibility type-only class; local contract only]" }
+                if !p.root_failure.reason.is_empty() && p.root_failure.reason != e.reason {
+                    detail = "$detail [supplied roots: ${p.root_failure.reason}]"
+                }
                 fail Unsupported { reason: "${e.reason} [${p.interfaces.len()} interfaces, $query -> $identity]$detail", path: e.path.clone(), row: e.row, col: e.col }
             }
         }

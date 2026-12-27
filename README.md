@@ -962,7 +962,11 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing:Mapping`. The queries `typing_extensions:_Alias` and
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
-to `typing:cast`. Native checking declines `no_type_check` at 64:19;
+to `typing:cast`. Shared-root validation already fails because the pinned
+typing interface has 730 logical lines, over the reduced contract limit
+of 256. The later `no_type_check` import at 64:19 is the reported
+declaration location, not evidence that earlier imports passed validation.
+The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
 
 In the reduced shared library, `cast` needs an identity overload decorator
@@ -1343,7 +1347,8 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.no_type_check` import (64:19). The datetime caller is still unsupported.
+at the `typing.no_type_check` import (64:19). This explanatory location
+does not supersede the earlier shared-root failure. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

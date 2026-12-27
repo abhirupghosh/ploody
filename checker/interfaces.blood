@@ -1076,7 +1076,10 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
-    require(!d.has_errors && lines.len() <= 256 && (!generics || d.ignores.len() == 0))?
+    if lines.len() > 256 {
+        fail Unsupported { reason: "$module_name contract exceeds 256 logical lines (${lines.len()})" }
+    }
+    require(!d.has_errors && (!generics || d.ignores.len() == 0))?
     let m = StubContract { module_name: module_name.clone(), generics, shared }
     let private = if shared && module_name == "typing" { private_classes(lines, Set.new<u64>()) }
         else { PrivateClasses {} }

@@ -267,6 +267,23 @@ reveal_type(cast("int", "wrong"))
         self.check('main.py:3:13: note: Revealed type is "str"\n'
                    'main.py:3:25: error: Argument 2 to "cast" has incompatible type "str"; expected "int"  [arg-type]\n')
 
+    def test_cast_missing_peers(self):
+        source = self.cast_library()
+        private = self.private_declaration("_Mixer")
+        self.write("main.py", 'from proxy import cast\nreveal_type(cast(int, "x"))\n')
+        for mixed in (False, True):
+            self.write(self.lib / "typing.pyi", source + (private if mixed else ""))
+            proxy = "from typing import cast as cast\n"
+            if mixed:
+                proxy += "from typing import _Mixer as Tool\n"
+            self.write(self.lib / "proxy.pyi", proxy)
+            self.check('main.py:2:13: note: Revealed type is "int"\n')
+            for missing in ("import absent\n", "from absent import Missing as Tool2\n"):
+                for bad in (missing + proxy, proxy + missing):
+                    self.write(self.lib / "proxy.pyi", bad)
+                    for reverse in (False, True):
+                        self.check(None, reverse=reverse)
+
     def test_cast_atomic_refusal(self):
         source = self.cast_library()
         self.write("main.py", 'from typing_extensions import cast\nreveal_type(cast(int, "x"))\n')
@@ -305,14 +322,16 @@ reveal_type(cast("int", "wrong"))
             self.write("main.py", f"from typing import cast\nreveal_type(cast({args}))\n")
             self.check(None)
 
-    def private_library(self, name="_Alias"):
-        src = LIBRARY["typing.pyi"] + """Callable = 0
-_FT = TypeVar("_FT", bound=Callable[..., Any] | type)
+    def private_declaration(self, name):
+        return """_FT = TypeVar("_FT", bound=Callable[..., Any] | type)
 def type_check_only(func_or_cls: _FT) -> _FT: ...
 @type_check_only
 class _Alias:
     def __getitem__(self, typeargs: Any) -> Any: ...
 """.replace("_Alias", name)
+
+    def private_library(self, name="_Alias"):
+        src = LIBRARY["typing.pyi"] + "Callable = 0\n" + self.private_declaration(name)
         self.write(self.lib / "typing.pyi", src)
         versions = self.cwd / self.lib / "VERSIONS"
         versions.write_text(versions.read_text() + "proxy: 3.0-\n")

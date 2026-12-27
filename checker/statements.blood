@@ -1047,7 +1047,7 @@ priv fn guard_join(entry: str, a: str, b: str) -> str fails { Unsupported } {
     std.text.join(arms, " | ")
 }
 
-priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false) -> Map<str, Paths> fails { Unsupported } {
+priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false, method_only: bool = false) -> Map<str, Paths> fails { Unsupported } {
     let n = l.tokens.len()
     require(n > 0 && depth < 64)?
     let nesting: u64 = 0
@@ -1066,6 +1066,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         if token == "and" && split == n { split = i }
     }
     if split < n {
+        require(!method_only)?
         let conjunction = l.tokens[split].value == "and"
         let left = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(0, split) }
         let right = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(split + 1, n) }
@@ -1102,7 +1103,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         let end = if wrapped { n - 1 } else { n }
         require(end > 1)?
         let inner = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(1, end) }
-        let paths = guard(inner, mut c, depth + 1, compound || !wrapped)?
+        let paths = guard(inner, mut c, depth + 1, compound || !wrapped, false, method_only)?
         if !wrapped {
             for key in paths.keys() {
                 let p = paths.get(key) ?? { fail Unsupported {} }
@@ -1114,13 +1115,16 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
     let atom = l.clone()
     let paths = Map.new<str, Paths>()
     if l.peek() == "isinstance" {
+        require(!method_only)?
         let test_result = instance_guard(mut atom, c, elif_arm)?
         require(atom.peek().is_empty())?
         paths.insert(test_result.key, Paths { entry: test_result.entry, yes: test_result.yes, no: test_result.no })
     } else {
         let value = expression(mut atom, mut c, depth)?
         require(atom.peek().is_empty())?
-        if !value.predicate && !has_bool_method(c.module, value.typ)? {
+        require(!method_only || value.method_result)?
+        if !value.predicate && !proven_truth_test(c.module, value)? {
+            require(!value.method_result)?
             require(identifier(l.peek()))?
             if !compound && !elif_arm && l.peek() != "all" && !sequence_union(value.typ) {
                 let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
@@ -1957,7 +1961,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if stmt.guard && stmt.ordered {
             let in_while = !iterations.is_empty() && iterations[iterations.len() - 1].key.is_empty()
-            let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm)? } catch {
+            let method_only = stmt.elif_arm && iterations.is_empty() && !attempt.handler
+            let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm, method_only)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
             let flow = if stmt.elif_arm { flows.pop() ?? { fail Unsupported {} } }
@@ -2172,7 +2177,7 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
             (equality_scalar(right.typ) || c.module.is_dynamic(right.typ))))?
     } else {
         // Neither the call nor a concrete truth method refines the receiver.
-        require((predicate && left.typ == "bool") || has_bool_method(c.module, left.typ)?)?
+        require((predicate && left.typ == "bool") || proven_truth_test(c.module, left)?)?
     }
     for _ in 0..depth { require(l.accept(")"))? }
     if l.accept(",") {

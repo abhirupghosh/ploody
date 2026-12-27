@@ -589,7 +589,15 @@ Scalar `!=` also works as a
 non-narrowing comparison. Nested `if` suites start with their enclosing
 arm's refinements. An inner return or raise ends only that path; an
 exhaustive pair of exits also ends the enclosing arm. Assignments directly
-in arms outside loops and `elif` outside loops remain unsupported.
+in arms outside loops remain unsupported.
+
+Checked functions can test typed method calls in `if` and `elif` arms.
+The call uses the inherited signature and checks arguments before testing
+the result. Supported results include bool, int, float, str, bytes, list,
+dict, Mapping and instances with a validated `__bool__`. Neither arm
+narrows the receiver. Outside loops and exception handlers, `elif` requires
+a direct method call, optionally negated or parenthesized. Dynamic and
+void method results are unsupported as conditions.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.

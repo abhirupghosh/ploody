@@ -301,6 +301,82 @@ main.py:4:8: error: Only @runtime_checkable protocols can be used with instance 
                               "main.py": "from api import P\n" + use + "\n"},
                              "", "first.py", "main.py", unsupported=True)
 
+    def test_method_conditions(self):
+        files = {"lib.pyi": """class Flag:
+    def __bool__(self) -> bool: ...
+class Mark(Flag): ...
+class Base:
+    def ready(self, n: int) -> bool: ...
+    def done(self) -> bool: ...
+    def count(self) -> int: ...
+    def label(self) -> str: ...
+    def status(self) -> Mark: ...
+class Child(Base): ...
+""", "main.py": """from lib import Child
+def choose(x: Child) -> str:
+    if x.ready(1):
+        return x.label()
+    elif not x.done():
+        if x.status():
+            return "done"
+        elif x.count():
+            return "count"
+    elif x.label():
+        return "label"
+    return "other"
+def active(x: Child) -> bool:
+    if bool(x.count()) and x.ready(2):
+        return not x.done()
+    return False
+"""}
+        self.project(files, oracle=True)
+        files["main.py"] = """from lib import Child
+def choose(x: Child) -> str:
+    if x.ready("no"):
+        return 1
+    elif x.done(2):
+        return x.count()
+    elif x.ready():
+        reveal_type(x)
+        return x.ready(2)
+    else:
+        return x.status()
+"""
+        self.project(files, """main.py:3:16: error: Argument 1 to "ready" of "Base" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:16: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:5:10: error: Too many arguments for "done" of "Base"  [call-arg]
+main.py:6:16: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:7:10: error: Missing positional argument "n" in call to "ready" of "Base"  [call-arg]
+main.py:8:21: note: Revealed type is "lib.Child"
+main.py:9:16: error: Incompatible return value type (got "bool", expected "str")  [return-value]
+main.py:11:16: error: Incompatible return value type (got "Mark", expected "str")  [return-value]
+""", oracle=True)
+
+    def test_method_condition_refusal_discards_prior_errors(self):
+        api = """from typing import Any
+class Probe:
+    def ready(self) -> bool: ...
+    def unknown(self) -> Any: ...
+    def stop(self) -> None: ...
+    def opaque(self) -> object: ...
+"""
+        prefix = """from lib import Probe
+def run(x: Probe) -> None:
+    if x.ready(1):
+        reveal_type(x)
+"""
+        files = {"lib.pyi": api, "main.py": prefix}
+        self.project(files, """main.py:3:8: error: Too many arguments for "ready" of "Probe"  [call-arg]
+main.py:4:21: note: Revealed type is "lib.Probe"
+""", oracle=True)
+        for guard, body in (
+            ("x.unknown()", "pass"), ("x.stop()", "pass"), ("x.opaque()", "pass"),
+            ("x.missing()", "pass"), ("x.ready", "pass"), ("x.ready()", "int(1)"),
+        ):
+            with self.subTest(guard=guard, body=body):
+                files["main.py"] = prefix + f"    elif {guard}:\n        {body}\n"
+                self.project(files, unsupported=True)
+
     def test_stub_truth(self):
         files = {
             "lib.pyi": """class Root:

@@ -819,13 +819,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if context.iteration {
                 let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "while" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
+            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "elif" && head != "else")) {
                 require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
             let elif_arm = head == "elif"
-            if elif_arm { require((context.iteration || context.handler) && allows_else)? }
+            if elif_arm { require(!context.scope.is_empty() && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })

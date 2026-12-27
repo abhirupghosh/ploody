@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    self_instance: bool = false,
+    self_instance: bool = false, method_result: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
@@ -2383,7 +2383,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         if condition.typ == "bool" {
             require(condition.literal.is_empty())?
             flag = condition.name.clone()
-        } else { require(has_bool_method(c.module, condition.typ)?)? }
+        } else { require(proven_truth_test(c.module, condition)?)? }
     }
     require(l.accept("else"))?
     let alternate = l.pos
@@ -2405,7 +2405,7 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     let negate = l.accept("not")
     let left = sum_value(mut l, mut c, depth, revealing)?
     if negate {
-        require(l.peek() != "==" && has_bool_method(c.module, left.typ)?)?
+        require(l.peek() != "==" && proven_truth_test(c.module, left)?)?
         return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: left.end_row, predicate: true }
     }
     let op = l.peek()
@@ -2587,9 +2587,11 @@ priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsu
     ""
 }
 
-// Only validated stub methods participate; no implicit object or __len__ fallback.
-fn has_bool_method(m: Module, receiver: str) -> bool fails { Unsupported } {
-    m.bases.contains(receiver) && !method_target(m, receiver, "__bool__")?.is_empty()
+// A method result is a temporary: testing it never narrows the receiver.
+// For nominal types require a validated truth hook, not default object truth.
+fn proven_truth_test(m: Module, v: Value) -> bool fails { Unsupported } {
+    if v.method_result && (" bool int float str bytes ".contains(" ${v.typ} ") || container_type(v.typ)) { return true }
+    m.bases.contains(v.typ) && !method_target(m, v.typ, "__bool__")?.is_empty()
 }
 
 priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, target: str, row: u64, col: u64) -> Value fails { Unsupported } {
@@ -2599,7 +2601,7 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     // Mypy marks explicit bottom-returning calls unreachable, not infix operations.
     if typ == "@typing.NoReturn" { c.terminating_call = true }
     if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
-    Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
+    Value { void_call: typ == "None", method_result: true, predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
 }
 
 // Typeshed preserves the input type even if the explicit hook returns a different class.
@@ -3054,7 +3056,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if name == "bool" && target == name && args.len() == 1 && args[0].keyword.is_empty() {
                 require_builtin(c, name)?
                 require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?
-                require(has_bool_method(c.module, args[0].value.typ)?)?
+                require(proven_truth_test(c.module, args[0].value)?)?
                 return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
             }
             if target.starts_with("Callable[") {

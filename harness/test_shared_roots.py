@@ -269,6 +269,10 @@ else:
                 self.check(None)
                 self.write(name, CLIENTS[name])
 
+    def test_no_implicit_string_methods(self):
+        self.write("main.py", CLIENTS["main.py"] + 's = "X".lower()\n')
+        self.check(None)
+
     def test_single_origin(self):
         for path, args in (
             ("typing.pyi", ()),

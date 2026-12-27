@@ -27,6 +27,10 @@ fn identifier(s: str) -> bool {
     let keywords = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield "
     !keywords.contains(" $s ")
 }
+fn case_method(name: str) -> bool {
+    " lower upper casefold capitalize swapcase title ".contains(" $name ")
+}
+
 fn quoted(s: str) -> bool { s.starts_with("'") || s.starts_with("\"") }
 
 fn record_ignore(text: str, row: u64, mut d: Diagnostics) fails { Unsupported } {

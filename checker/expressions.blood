@@ -45,6 +45,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     }
     if !v.literal.is_empty() { return "Literal[${v.literal}]?" }
     let t = v.typ.clone()
+    if t == "@typing.NoReturn" { return "Never" }
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
     if t.starts_with("Callable[") {
         let sig = callback(t)
@@ -493,7 +494,7 @@ priv fn variant_note(d: Diagnostics, v: Variant, name: str, offset: u64) -> str 
     "    def $name($params) -> $result"
 }
 
-priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, operator: bool, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let dynamic = false
     let union_index = args.len()
     for i in 0..args.len() {
@@ -543,7 +544,7 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
         let t = if c.module.is_dynamic(arg.value.typ) { "Any" } else { c.diagnostics.display(arg.value.typ) }
         types.push("\"$t\"")
     }
-    overload_failure(mut c, name, types, row, col)
+    overload_failure(mut c, name, types, row, col, operator)
     let function_name = name.split("\"")[0].clone()
     for v in variants {
         let note = variant_note(c.diagnostics, v, function_name, offset)
@@ -552,12 +553,12 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
     "<error>"
 }
 
-priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, col: u64) {
+priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, col: u64, operator: bool = false) {
     let noun = if types.len() == 1 { "type" } else { "types" }
     let shown = std.text.join(types, ", ")
     let msg = if types.is_empty() { "All overload variants of \"$name\" require at least one argument" }
               else { "No overload variant of \"$name\" matches argument $noun $shown" }
-    c.diagnostics.error(row, col, msg, "call-overload")
+    c.diagnostics.error(row, col, msg, if operator { "operator" } else { "call-overload" })
     c.diagnostics.add(Diagnostic { row, col, msg: "Possible overload variants:" })
 }
 
@@ -681,9 +682,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         for v in mut sig.variants {
+            if v.operand_self { v.params[1].typ = receiver.clone() }
             if v.returns_self { v.result = receiver.clone() }
         }
-        return overloaded_call(mut c, sig.variants, name, args, offset, row, col, end_row)?
+        return overloaded_call(mut c, sig.variants, name, op == "-", args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
     let slots = sig.slots(offset, named)
@@ -1733,10 +1735,14 @@ priv fn binary_target(m: Module, typ: str, member: str) -> str fails { Unsupport
     method_target(m, typ, member)?
 }
 
-priv fn accepts_operand(m: Module, target: str, arg: str) -> bool fails { Unsupported } {
+priv fn accepts_operand(m: Module, target: str, receiver: str, arg: str) -> bool fails { Unsupported } {
     if target.is_empty() { return false }
     let sig = m.functions.get(target) ?? { fail Unsupported {} }
-    m.subtype(arg, sig.params[1].typ)
+    if sig.variants.is_empty() { return m.subtype(arg, sig.params[1].typ) }
+    for v in sig.variants {
+        if m.subtype(arg, if v.operand_self { receiver } else { v.params[1].typ }) { return true }
+    }
+    false
 }
 
 // Unlike **, builtins.pow uses structural overloads, not reflected dispatch.
@@ -1817,8 +1823,8 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
     }
     // Prefer a strict subtype's reflected implementation when the defining owners differ.
     let priority = !forward.is_empty() && !reverse.is_empty() && c.module.subtype(b, a) && forward.split("@")[0] != reverse.split("@")[0]
-    let direct = accepts_operand(c.module, forward, b)?
-    let reflected = accepts_operand(c.module, reverse, a)?
+    let direct = accepts_operand(c.module, forward, a, b)?
+    let reflected = accepts_operand(c.module, reverse, b, a)?
     let use_reverse = reflected && (!direct || priority)
     if !direct && !reflected {
         require(a != "complex" && b != "complex")?
@@ -1828,13 +1834,15 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
         // mypy reports the first error but discards both result types.
         let has_left = !forward.is_empty() || (orderable(a) && (a != "str" || op == "+" || op == "*"))
         let has_right = !reverse.is_empty() || (orderable(b) && (b != "str" || op == "*"))
-        if has_left && has_right {
+        use_reverse = !has_left || priority
+        let first = if use_reverse { reverse } else { forward }
+        let overloaded = if c.module.functions.lookup(first) is .Some(sig) { !sig.variants.is_empty() } else { false }
+        if has_left && has_right && !overloaded {
             let at = if priority { left } else { right }
             let msg = "Unsupported operand types for $op (\"${c.diagnostics.display(a)}\" and \"${c.diagnostics.display(b)}\")"
             c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
             return "<error>"
         }
-        use_reverse = !has_left
     }
     let target = if use_reverse { reverse } else { forward }
     let receiver = if use_reverse { b } else { a }
@@ -2298,6 +2306,8 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     let args = call_arguments(mut l, mut c, depth, target)?
     let end_row = l.tokens[l.pos - 1].row
     let typ = c.call(target, args, row, col, end_row, true, receiver)?
+    // Mypy marks explicit bottom-returning calls unreachable, not infix operations.
+    if typ == "@typing.NoReturn" { c.terminating_call = true }
     if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
 }

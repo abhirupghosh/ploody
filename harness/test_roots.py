@@ -2209,6 +2209,176 @@ main.py:10:17: note: Revealed type is "Any"
 main.py:10:23: error: Unsupported operand types for - ("float" and "Price")  [operator]
 """)
 
+    def test_subtraction_overload_aliases(self):
+        self.write("interfaces/alias.pyi", """from typing import NoReturn as Bottom, overload as variant
+from typing_extensions import Self as S
+class Frame:
+    @variant
+    def __sub__(self, rhs: Special, /) -> Bottom: ...
+    @variant
+    def __sub__(self, rhs: S, /) -> int: ...
+    @variant
+    def __sub__(self, rhs: str, /) -> S: ...
+class Special(Frame): ...
+""")
+        self.write("interfaces/sub.pyi", """from alias import Frame
+class Part(Frame): ...
+""")
+        self.check("""from alias import Frame, Special
+from sub import Part
+def f(x: Frame, y: Part, z: Special) -> None:
+    reveal_type(x - z)
+    reveal_type(y - y)
+    reveal_type(y - "")
+    reveal_type(y - x)
+""", """main.py:4:17: note: Revealed type is "Never"
+main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "sub.Part"
+main.py:7:17: error: No overload variant of "__sub__" of "Frame" matches argument type "Frame"  [operator]
+main.py:7:17: note: Possible overload variants:
+main.py:7:17: note:     def __sub__(self, Special, /) -> Never
+main.py:7:17: note:     def __sub__(self, Part, /) -> int
+main.py:7:17: note:     def __sub__(self, str, /) -> Part
+main.py:7:17: note: Revealed type is "Any"
+""")
+
+    def test_subtraction_overloads(self):
+        self.write("interfaces/other.pyi", """from typing import overload, Self
+class Base:
+    @overload
+    def __sub__(self, n: Base, /) -> object: ...
+    @overload
+    def __sub__(self, n: int, /) -> Self: ...
+class Child(Base):
+    @overload
+    def __rsub__(self, n: Base, /) -> bool: ...
+    @overload
+    def __rsub__(self, n: int, /) -> str: ...
+class Leaf(Child): ...
+class Foreign:
+    def __rsub__(self, n: Base, /) -> float: ...
+""")
+        self.check("""from other import Base, Child, Leaf, Foreign
+def valid(a: Base, b: Child, c: Leaf, x: Foreign) -> Leaf:
+    first: bool = a - b
+    second: str = 2 - c
+    third: float = c - x
+    return c - 1
+""")
+        self.check("""from other import Base, Child, Leaf, Foreign
+def f(a: Base, b: Child, c: Leaf, x: Foreign) -> None:
+    reveal_type(a - b)
+    reveal_type(b - b)
+    reveal_type(b - c)
+    reveal_type(c - 1)
+    reveal_type(2 - c)
+    reveal_type(b - x)
+    reveal_type(b.__sub__(b))
+    reveal_type(b.__rsub__(b))
+    bad: int = 1 - b
+    reveal_type(b - "x")
+    reveal_type(x - c)
+""", """main.py:3:17: note: Revealed type is "bool"
+main.py:4:17: note: Revealed type is "object"
+main.py:5:17: note: Revealed type is "bool"
+main.py:6:17: note: Revealed type is "other.Leaf"
+main.py:7:17: note: Revealed type is "str"
+main.py:8:17: note: Revealed type is "float"
+main.py:9:17: note: Revealed type is "object"
+main.py:10:17: note: Revealed type is "bool"
+main.py:11:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:12:17: error: No overload variant of "__sub__" of "Base" matches argument type "str"  [operator]
+main.py:12:17: note: Possible overload variants:
+main.py:12:17: note:     def __sub__(self, Base, /) -> object
+main.py:12:17: note:     def __sub__(self, int, /) -> Child
+main.py:12:17: note: Revealed type is "Any"
+main.py:13:17: error: No overload variant of "__rsub__" of "Child" matches argument type "Foreign"  [operator]
+main.py:13:17: note: Possible overload variants:
+main.py:13:17: note:     def __rsub__(self, Base, /) -> bool
+main.py:13:17: note:     def __rsub__(self, int, /) -> str
+main.py:13:17: note: Revealed type is "Any"
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_subtraction_date_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Only date's three variants; no datetime override or other methods.
+        self.write("interfaces/ops.pyi", "\n".join([
+            "from typing import overload, Self, NoReturn", "class timedelta: ...",
+            "class date:", *lines[104:110], "class datetime(date): ...", "class Child(date): ...",
+        ]))
+        self.check("""from ops import date, datetime, Child, timedelta
+def valid(a: date, b: datetime, c: Child, d: timedelta) -> Child:
+    delta: timedelta = c - c
+    bottom: str = a - b
+    return c - delta
+""")
+        self.check("""from ops import date, datetime, Child, timedelta
+def f(a: date, b: datetime, c: Child, d: timedelta) -> None:
+    reveal_type(a - a)
+    reveal_type(c - c)
+    reveal_type(c - d - d)
+    reveal_type(c.__sub__(d))
+    reveal_type(a - b)
+    v = a - b
+    reveal_type(v)
+    bad: Child = a - d
+    reveal_type(c - a)
+    a.__sub__(1)
+    reveal_type(a.__sub__(b))
+""", """main.py:3:17: note: Revealed type is "ops.timedelta"
+main.py:4:17: note: Revealed type is "ops.timedelta"
+main.py:5:17: note: Revealed type is "ops.Child"
+main.py:6:17: note: Revealed type is "ops.Child"
+main.py:7:17: note: Revealed type is "Never"
+main.py:8:9: error: Need type annotation for "v"  [var-annotated]
+main.py:9:17: note: Revealed type is "Never"
+main.py:10:18: error: Incompatible types in assignment (expression has type "date", variable has type "Child")  [assignment]
+main.py:11:17: error: No overload variant of "__sub__" of "date" matches argument type "date"  [operator]
+main.py:11:17: note: Possible overload variants:
+main.py:11:17: note:     def __sub__(self, datetime, /) -> Never
+main.py:11:17: note:     def __sub__(self, Child, /) -> timedelta
+main.py:11:17: note:     def __sub__(self, timedelta, /) -> Child
+main.py:11:17: note: Revealed type is "Any"
+main.py:12:5: error: No overload variant of "__sub__" of "date" matches argument type "int"  [operator]
+main.py:12:5: note: Possible overload variants:
+main.py:12:5: note:     def __sub__(self, datetime, /) -> Never
+main.py:12:5: note:     def __sub__(self, date, /) -> timedelta
+main.py:12:5: note:     def __sub__(self, timedelta, /) -> date
+main.py:13:17: note: Revealed type is "Never"
+""")
+        self.check("""from ops import date, datetime
+def f(a: date, b: datetime) -> None:
+    reveal_type(a)
+    a.__sub__(b)
+    bad: int = "dead"
+""", unsupported=True)
+
+    def test_subtraction_overload_boundaries(self):
+        start = """from typing import overload, Any
+class X:
+    @overload
+    def __sub__(self, n: X) -> int: ...
+    @overload
+"""
+        prefix = 'from ops import X\nbad: int = "s"\nreveal_type(1)\n'
+        for variant in ("self", "self, n: int = 1", "self, *n: int", "self, n: Any",
+                        "self, *, n: int", "self, n: Missing"):
+            with self.subTest(variant=variant):
+                self.write("interfaces/ops.pyi", start + f"    def __sub__({variant}) -> str: ...\n")
+                self.check(prefix, unsupported=True)
+        stub = start + "    def __sub__(self, n: int) -> str: ...\n"
+        self.write("interfaces/ops.pyi", stub)
+        self.check(prefix + """def f(x: X, y: X | int) -> None:
+    reveal_type(x - 1)
+    reveal_type(x - y)
+""", unsupported=True)
+        self.write("interfaces/ops.pyi", stub + """class Y(X):
+    def __rsub__(self, n: X) -> str: ...
+""")
+        self.check("from ops import X\n", unsupported=True, oracle_code="misc")
+
     def test_subtraction_boundaries(self):
         prefix = 'from ops import X\nbad: int = "x"\nreveal_type(1)\n'
         for method in ("__sub__(self) -> int", "__rsub__(self, n: int = 1) -> int",
@@ -3528,7 +3698,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:106:16: unsupported function signature\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:228:21: unsupported function signature\n"))
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_date_factories(self):

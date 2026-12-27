@@ -126,7 +126,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         let external = m.external(id, item)
         return "tuple[$external, ...]"
     }
-    if name == "@typing.TextIO" || name == "@typing.BinaryIO" { return name.clone() }
+    if name == "@typing.NoReturn" || name == "@typing.TextIO" || name == "@typing.BinaryIO" { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
     if name.starts_with("tuple[") {
         if name == "tuple[()]" { return name.clone() }

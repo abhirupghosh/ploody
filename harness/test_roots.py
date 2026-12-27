@@ -713,6 +713,8 @@ bad: int = s.value
         self.check(caller + "x.__closure__()", unsupported=True, oracle_code="operator")
         self.check(caller + "bad: str = 1\nx.__closure__()", unsupported=True)
         self.check(caller + "v = Child.__name__", unsupported=True, oracle_clean=True)
+        self.write("interfaces/builtins.pyi", "property: int\n")
+        self.check("bad: str = 1\n" + caller + "n: int = x.__closure__", unsupported=True)
 
     def test_unsupported_special_properties(self):
         for name in ("__init__", "__new__", "__call__", "__len__", "__iter__", "__getitem__",

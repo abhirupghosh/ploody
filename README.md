@@ -494,7 +494,9 @@ interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
 not validation of the Python runtime or the complete builtins environment.
 CLI search roots still cannot replace intrinsic typing.
 
-A decimal argument may have one unary sign, as in `start(-1)`.
+Unary `+`, unary `-` and the unshadowed builtin `abs` return `int` for
+`int` or `bool` and `float` for `float`. Signs bind after calls and before
+multiplication; repeated signs preserve integer literal reveals.
 Numeric products and sums yield `float` with a `float` operand and `int`
 otherwise (including two booleans). Strings concatenate with strings and
 repeat with `int` or `bool` on either side. Multiplication binds more tightly
@@ -728,7 +730,8 @@ with the above stdlib root, repeated-tuple support alone gets past
 reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
 base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default
 checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
-parse stop to `decimal.pyi:86:16` in `Decimal.__abs__`, before
+parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
+`decimal.pyi:87:16` in `Decimal.__add__`, before
 signature checking. The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -859,6 +862,15 @@ instances in guards, assertions and conditional tests, or convert them
 with `bool(x)` and `not x`. Both branches remain possible; the test does
 not narrow the receiver. No default object truth, `__len__` fallback,
 literal returns or value-producing `and`/`or` are inferred.
+
+Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
+an implicit receiver and an annotated, non-dynamic, non-None result.
+`abs(x)`, `+x`, `-x` and explicit calls on typed variables use the nearest
+inherited signature. A direct `Self` result follows the receiver; a named
+base result does not. A missing sign method reports an operator error;
+unmodeled `abs` operands return unsupported rather than guessing a result.
+The isolated decimal test uses only these three signatures, not the full
+stdlib dependency graph.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

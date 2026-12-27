@@ -92,7 +92,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
     }
-    if sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
+    if t == "Sequence[object]" || sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
@@ -346,6 +346,24 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
     }
     require(!bound.is_empty())?
     bound
+}
+
+// AnyStr joins text and binary bounds before checking its two constraints.
+// An invalid join is still the inferred result used by later diagnostics.
+priv fn text_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
+    if m.is_dynamic(actual) { return "*" }
+    require(" str bytes int bool float object None ".contains(" $actual "))?
+    if prior == "*" || prior == actual { return prior.clone() }
+    if prior.is_empty() { return actual.clone() }
+    if prior == "Sequence[object]" {
+        require(actual == "str" || actual == "bytes")?
+        return prior.clone()
+    }
+    if (prior == "str" && actual == "bytes") || (prior == "bytes" && actual == "str") {
+        return "Sequence[object]"
+    }
+    require(actual != "None" && prior != "None")?
+    infer_bound(m, prior, actual)?
 }
 
 priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
@@ -637,6 +655,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let _ = duplicates.insert(index)
         }
         let expected = sig.params[index].typ.clone()
+        if !sig.text_variable.is_empty() && expected == sig.text_variable {
+            let prior = solutions.get(expected) ?? ""
+            solutions.insert(expected.clone(), text_bound(c.module, prior, args[i].value.typ)?)
+            continue
+        }
         // A literal result context fixes only the returned variable, for this call.
         if !specialized && type_variable(expected) && expected == sig.result && !context.is_empty() {
             require(args[i].value.typ != "<error>")?
@@ -656,6 +679,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
             c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+        }
+    }
+    if !sig.text_variable.is_empty() {
+        require(!too_many && !unexpected && duplicates.is_empty() && misplaced.is_empty() && bound.len() == sig.params.len())?
+        let solution = solutions.get(sig.text_variable) ?? { fail Unsupported {} }
+        if solution != "str" && solution != "bytes" && solution != "*" {
+            let variable = c.diagnostics.display(sig.text_variable)
+            c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$solution\"", "type-var")
         }
     }
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
@@ -1104,6 +1135,16 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         require(!c.vars.contains("${c.scope}:${l.peek()}") && !c.assignments.contains("${c.scope}:${l.peek()}"))?
         let _ = l.take()?
         return Value { typ: "*", row, col, end_row: row }
+    }
+    // A plain ASCII bytes argument needs only its type, not a decoded value.
+    if (l.peek() == "b" || l.peek() == "B") && l.pos + 1 < l.tokens.len() && quoted(l.tokens[l.pos + 1].value) {
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        require(!sig.text_variable.is_empty() && sig.argument_type(position, keyword, 0) == sig.text_variable)?
+        let literal = l.tokens[l.pos + 1].clone()
+        require(literal.row == row && literal.end_row == row && literal.col == col + 1)?
+        for i in 0..literal.value.len() { require(literal.value.byte(i) < 128 && literal.value.byte(i) != 92)? }
+        l.pos = l.pos + 2
+        return Value { typ: "bytes", row, col, end_row: row }
     }
     // A bare exception class is an object, not an exception instance.
     // Do not erase its callable type where the parameter needs more.

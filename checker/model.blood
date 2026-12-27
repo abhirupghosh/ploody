@@ -52,7 +52,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 
 struct Variant { params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
-    variables: Vec<str> = [], result_col: u64 = 0,
+    text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
@@ -112,7 +112,7 @@ fn abstract_set_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr TextIO BinaryIO AbstractSet List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -588,6 +588,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         return std.text.join(arms, " | ")
     }
     let parts = name.split(".")
+    if parts.len() == 2 && parts[1] == "AnyStr" && (m.aliases.get(parts[0]) ?? "") == "@typing" { return "@typing.AnyStr" }
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     let resolved = m.aliases.get(name) ?? name.clone()
     if resolved == "@typing.Any" { return if m.private_members.contains(name) { "" } else { "*" } }

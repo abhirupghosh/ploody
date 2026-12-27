@@ -508,7 +508,7 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
     if qualified {
         require(l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == ".")?
         // Keep the qualified head intact for late resolution, like a re-export.
-        if l.tokens[l.pos + 2].value == "AbstractSet" { return name }
+        if l.tokens[l.pos + 2].value == "AbstractSet" || l.tokens[l.pos + 2].value == "AnyStr" { return name }
         l.pos = l.pos + 2
         binding = "@typing.${l.peek()}"
     }

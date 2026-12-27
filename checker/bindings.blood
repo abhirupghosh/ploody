@@ -11,8 +11,9 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(key != "@invalid_class")?
     require(alias != "__all__" && alias != "Any")?
     if !alias.contains(".") {
-        if key == "@IO" || key == "@typing.TextIO" || key == "@typing.BinaryIO" || key == "@typing.AbstractSet" {
+        if key == "@IO" || key == "@typing.TextIO" || key == "@typing.BinaryIO" || key == "@typing.AbstractSet" || key == "@typing.AnyStr" {
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+            if key == "@typing.AnyStr" { require(m.unshadowed_typing_name(alias))? }
             if key == "@IO" { require(alias == "IO")? }
             else { require(!" list dict tuple IO Mapping Generator Final Any ".contains(" $alias "))? }
         } else {

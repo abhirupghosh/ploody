@@ -46,6 +46,80 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_anystr_inference(self):
+        self.write("interfaces/kinds.pyi", "from typing import AnyStr as AnyStr\n")
+        self.write("interfaces/lib.pyi", """from kinds import AnyStr as AnyStr
+def choose(a: AnyStr, b: AnyStr) -> AnyStr: ...
+def identity(x: AnyStr) -> AnyStr: ...
+""")
+        self.check("""from lib import AnyStr as S, choose as pick, identity
+from typing import Any
+import typing as t
+def keep(x: S) -> S: return x
+def same(x: t.AnyStr) -> t.AnyStr: return x
+def dyn(x: Any) -> None:
+    reveal_type(pick(x, "s"))
+    reveal_type(pick(b"b", x))
+    reveal_type(identity(x))
+reveal_type(pick("a", "b"))
+reveal_type(pick(b"a", b"b"))
+reveal_type(keep(b"b"))
+reveal_type(same("s"))
+bad: str = identity(b"b")
+reveal_type(pick("a", b"b"))
+pick(b"a", "b")
+keep(1)
+same(None)
+def wrong(x: S) -> S: return "s"
+def other(x: S) -> S: return 1
+""", """main.py:7:17: note: Revealed type is "Any"
+main.py:8:17: note: Revealed type is "Any"
+main.py:9:17: note: Revealed type is "Any"
+main.py:10:13: note: Revealed type is "str"
+main.py:11:13: note: Revealed type is "bytes"
+main.py:12:13: note: Revealed type is "bytes"
+main.py:13:13: note: Revealed type is "str"
+main.py:14:12: error: Incompatible types in assignment (expression has type "bytes", variable has type "str")  [assignment]
+main.py:15:13: error: Value of type variable "AnyStr" of "choose" cannot be "Sequence[object]"  [type-var]
+main.py:15:13: note: Revealed type is "typing.Sequence[object]"
+main.py:16:1: error: Value of type variable "AnyStr" of "choose" cannot be "Sequence[object]"  [type-var]
+main.py:17:1: error: Value of type variable "S" of "keep" cannot be "int"  [type-var]
+main.py:18:1: error: Value of type variable "t.AnyStr" of "same" cannot be "None"  [type-var]
+main.py:19:30: error: Incompatible return value type (got "str", expected "bytes")  [return-value]
+main.py:20:30: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:20:30: error: Incompatible return value type (got "int", expected "bytes")  [return-value]
+""")
+        self.write("interfaces/kinds.pyi", "from typing import AnyStr\n")
+        self.check("from kinds import AnyStr",
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "AnyStr"  [attr-defined]\n')
+
+    def test_anystr_boundaries(self):
+        prefix = "from typing import AnyStr as S\nreveal_type(1)\n"
+        for source, code in (
+            ("class S: pass", "no-redef"),
+            ("def f(S: int) -> None:\n    x: S", "valid-type"),
+            ("def f(x: S) -> S: return x\nf([1])", "type-var"),
+            ("def f(x: S) -> S: return x\nf()", "call-arg"),
+            ("x: S", "valid-type"),
+            ("def f() -> S: return 'x'", "type-var"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True, oracle_code=code)
+        for source in (
+            "def f(x: S) -> S: return x + x",
+            "from typing import AnyStr as T\ndef f(x: S, y: T) -> S: return x",
+            "def f(x: list[S]) -> list[S]: return x",
+            "def f(*x: S) -> S: return x[0]",
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True)
+        self.write("interfaces/lib.pyi", "from typing import AnyStr as AnyStr\ndef unused(x: Missing) -> AnyStr: ...")
+        self.check("reveal_type(1)\nfrom lib import AnyStr", unsupported=True)
+        for module in ("typing", "builtins"):
+            self.write(f"interfaces/{module}.pyi", "class AnyStr: ...")
+            self.check(prefix + "def f(x: S) -> S: return x", unsupported=True)
+            (self.cwd / f"interfaces/{module}.pyi").unlink()
+
     def test_typing_reexports(self):
         names = "Any Mapping Generator Final List Optional Literal Callable TYPE_CHECKING".split()
         exports = ", ".join(f"{name} as {name}" for name in names)

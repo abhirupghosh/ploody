@@ -383,7 +383,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc { p.require_intrinsic("abc")? }
     if m.uses_bool_method || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
-        m.typing_names.contains("AbstractSet") { p.require_intrinsic("builtins")? }
+        m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") { p.require_intrinsic("builtins")? }
     if !m.typing_names.is_empty() { p.validate_typing(m.typing_names)? }
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }

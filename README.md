@@ -646,8 +646,6 @@ check before body analysis. With `--explain-unsupported`, a local
 `from decimal import Decimal` without a search root stops at the import;
 with the above stdlib root it passes the repeated `digits` annotation
 and reaches `decimal.pyi:54:28` (the exponent's `Literal` union).
-The unmodified `types.pyi` stops at 75:20: the property parser rejects
-`__closure__` before reading its nullable repeated tuple return type.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
 
@@ -670,7 +668,8 @@ Stub getters can also expose function and descriptor metadata such as
 hooks, inherited `object` fields and unknown double-underscore names are
 unsupported. The isolated `MethodType.__self__` test copies one getter,
 not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
-now reaches the variadic tuple in `FunctionType.__closure__` (75:44).
+parses the nullable repeated tuple in `FunctionType.__closure__` but
+stops at the next declaration, `__code__` (76:13).
 
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the

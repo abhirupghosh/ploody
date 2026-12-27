@@ -1,4 +1,5 @@
 """Supplied header resolution is independent of semantic support."""
+from hashlib import sha256
 from importlib.metadata import version
 from itertools import permutations
 import os
@@ -178,6 +179,8 @@ def unrelated() -> Unknown: ...
         typeshed = Path(mypy.__file__).parent / "typeshed"
         stdlib = typeshed / "stdlib"
         writer = "src/tomli_w/_writer.py"
+        self.assertEqual(sha256((Path(WRITER) / writer).read_bytes()).hexdigest(),
+                         "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b")
         self.assertEqual(self.run_tool(MYPY, "--python-version", "3.12", "--check-untyped-defs",
                                        "--no-incremental", "--cache-dir=/dev/null", "--custom-typeshed-dir",
                                        typeshed, "--no-warn-unused-configs", "--no-error-summary", writer, cwd=WRITER), (0, "", ""))
@@ -194,9 +197,40 @@ def unrelated() -> Unknown: ...
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("unsupported typing import", err)
+            self.assertIn("typing_extensions.pyi:62:17: unsupported typing import", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
+        def private(root, visibility="hidden"):
+            code, out, err = probe(root, "--explain-interface", "typing_extensions:_Alias")
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
+            if visibility:
+                self.assertIn("typing_extensions.pyi:62:17:", err)
+                self.assertIn(f"[{visibility} type-only class; local contract only]", err)
+            else:
+                self.assertIn("typing_extensions.pyi:61:11:", err)
+                self.assertNotIn("local contract", err)
+
+        private(stdlib)
+        typing = changed / "typing.pyi"
+        source = typing.read_text()
+        for old, new in (("typeargs: Any) -> Any", "typeargs: Any) -> bytes"),
+                         ("@type_check_only\nclass _Alias", "@final\nclass _Alias"),
+                         ("func_or_cls: _FT) -> _FT", "func_or_cls: _FT) -> Any"),
+                         ("bound=Callable[..., Any] | type", "bound=type")):
+            self.assertIn(old, source)
+            typing.write_text(source.replace(old, new))
+            self.assertEqual(probe(changed), REFUSAL)
+            private(changed, None)
+        typing.unlink()
+        self.assertEqual(probe(changed), REFUSAL)
+        typing.write_text(source)
+        private(changed)
+        extension = changed / "typing_extensions.pyi"
+        original = extension.read_text()
+        extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
+        private(changed, "exported")
+        extension.write_text(original)
         peer = changed / "_decimal.pyi"
         original = peer.read_text()
         peer.write_text(original.replace("Decimal as Decimal", "Missing as Decimal"))

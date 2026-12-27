@@ -64,7 +64,8 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
             continue
         }
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
-        let key = if from { typing_key(name, m.stub) } else { "@typing" }
+        let nominal = from && m.private_typing.contains(name)
+        let key = if nominal { "typing:$name" } else if from { typing_key(name, m.stub) } else { "@typing" }
         require(!key.is_empty())?
         let renamed = l.accept("as")
         let alias = if renamed { l.name()? } else { name.clone() }
@@ -77,7 +78,7 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
                 require(alias == name && !m.dynamic)?
                 m.dynamic = true
             } else {
-                if !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
+                if !nominal && !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
                 else { require(!reserved.contains(" $alias "))? }
                 m.aliases.insert(alias.clone(), key.clone())
             }
@@ -1193,8 +1194,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     }
     if m.dynamic { require(m.unshadowed_typing_name("Any"))? }
     for alias in m.aliases.keys_view() {
-        require(!m.public_names.contains(alias))?
         let binding = m.aliases.get(alias) ?? ""
+        if m.public_names.contains(alias) {
+            require(binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1]))?
+            let _ = m.hidden.remove(alias)
+        }
         if binding == "@typing" {
             let members = qualified_names.get(alias) ?? Set.new<str>()
             for member in members.items_view() { let _ = m.typing_names.insert(member.clone()) }

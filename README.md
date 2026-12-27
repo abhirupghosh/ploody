@@ -154,6 +154,12 @@ and checks each body statement. Lists yield elements, dictionaries and
 mapping views yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
 
+Named strings and string literals support `join` with one positional
+argument: a typed list, a list of scalar literals or a typed generator.
+The checker compares the element type against `str` and keeps the result
+type `str` even on an argument error. Generator expressions and other
+iterable types are unsupported here.
+
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield`. Each
 yielded value is checked against T (a scalar builtin, `object` or `None`),
@@ -323,9 +329,12 @@ unprefixed string can open a module, class or function body. Unprefixed
 single- and triple-quoted literals are also checked as str values. Triple
 quotes allow physical newlines, including backslash-newline joins. Both
 forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
-and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
-apart from the simple f-strings above, adjacent literals and physical joins
-inside short strings are unsupported.
+and fixed-width x/u/U hex escapes for ASCII. Adjacent strings on one
+logical line form a single expression, including across comments inside
+parentheses. Plain runs reveal the combined decoded literal. A run with
+any supported f-string reveals `str` and checks every replacement field.
+Other escapes, prefixes apart from the simple f-strings above and physical
+joins inside short strings are unsupported.
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 

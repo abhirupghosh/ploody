@@ -74,7 +74,7 @@ priv fn assigned_type(declared: str, actual: str) -> str {
     actual.clone()
 }
 
-priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bool) fails { Unsupported } {
+priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
     let parens = l.accept("(")
     let first = l.name()?
     let name = l.qualified(first)?
@@ -124,7 +124,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
         if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
         if declared == "IO[str]" { require_builtin(c, "str")? }
         if container_type(declared) || generator_type(declared) {
-            require((!conditional || iteration) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
+            require((!conditional || stable_writes) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
             require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
         }
@@ -149,8 +149,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
         if !binding.final_name.is_empty() && declared.is_empty() {
             c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final name \"${binding.final_name}\"", "misc")
         }
-        // No back-edge fixed point: only accept writes that keep the entry type.
-        if iteration && declared.is_empty() && !binding.current.is_empty() {
+        // Loop back-edges and exceptions can re-enter with an earlier value.
+        if stable_writes && declared.is_empty() && !binding.current.is_empty() {
             require(!binding.optional && binding.current == binding.declared)?
             if c.module.subtype(v.typ, binding.declared) { require(v.typ == binding.current)? }
         }
@@ -158,7 +158,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
         } else if binding.declared.is_empty() {
             // An initial None leaves the non-None component unresolved in this scope.
-            require(!conditional || (iteration && v.typ != "None"))?
+            require(!conditional || (stable_writes && v.typ != "None"))?
             binding.current = v.typ.clone()
             if v.typ == "None" { binding.optional = true }
             else { binding.declared = v.typ.clone() }
@@ -315,11 +315,56 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
 }
 
 // These builtins share BaseException's variadic positional constructor.
+priv fn exception_class(c: Context, name: str) fails { Unsupported } {
+    require_builtin(c, name)?
+    require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
+}
+
+struct TryFlow {
+    protected: bool = false, handler: bool = false, normal_exit: bool = false,
+    fresh: Vec<str> = [], normal: Map<str, Binding>
+}
+
+priv fn TryFlow.catch_header(mut t: TryFlow, mut c: Context, l: Line) fails { Unsupported } {
+    let name = l.tokens[1].value
+    if builtin_exception(name) {
+        exception_class(c, name)?
+    } else {
+        require_builtin(c, name)?
+        require(!c.vars.contains(":$name") && !c.module.functions.contains(name))?
+        require(name == "int" || name == "str" || name == "bool" || name == "float" || name == "bytes")?
+        c.diagnostics.error(l.tokens[1].row, l.tokens[1].col, "Exception type must be derived from BaseException (or be a tuple of exception classes)", "misc")
+    }
+    // Even the first assignment may have raised before binding its target.
+    for key in t.fresh {
+        t.normal.insert(key.clone(), c.vars.remove(key) ?? { fail Unsupported {} })
+    }
+    t.fresh = []
+    t.protected = false
+    t.handler = true
+}
+
+priv fn TryFlow.join(t: TryFlow, mut c: Context, exits: bool) fails { Unsupported } {
+    if exits && t.fresh.is_empty() {
+        for key in t.normal.keys() {
+            c.vars.insert(key.clone(), t.normal.get(key) ?? { fail Unsupported {} })
+        }
+        return
+    }
+    if t.normal_exit && t.normal.len() == 0 { return }
+    // Shared locals must agree even when a path ends after assigning them.
+    require(t.normal.len() == t.fresh.len())?
+    for key in t.fresh {
+        let a = t.normal.get(key) ?? { fail Unsupported {} }
+        let b = c.vars.get(key) ?? { fail Unsupported {} }
+        require(a.declared == b.declared && a.current == b.current)?
+    }
+}
+
 priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     let name = l.peek()
     if builtin_exception(name) {
-        require_builtin(c, name)?
-        require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
+        exception_class(c, name)?
         let _ = l.take()?
         if l.accept("(") {
             while !l.accept(")") {
@@ -752,12 +797,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     let iterations = Vec.new<Iteration>()
     let partial = Set.new<str>()
-    let looping = Set.new<str>()
+    let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
-    let fresh = Vec.new<str>()
-    let saved = Vec.new<Binding>()
-    let protected = false
-    let handler = false
+    let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
     for stmt in move body {
@@ -850,31 +892,23 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             continue
         }
-        // Only the normal path reaches the continuation. The handler sees
-        // pre-try locals because even the first assignment could have failed.
         if !stmt.guard && l.peek() == "try" {
-            protected = true
+            require(partial.len() == 0)?
+            let _ = may_fall_through.insert(c.scope.clone())
+            attempt = TryFlow { protected: true, normal: Map.new<str, Binding>() }
             continue
         }
         if !stmt.guard && l.peek() == "except" {
-            require_builtin(c, "ValueError")?
-            require(!c.module.functions.contains("ValueError") && !c.module.bases.contains("ValueError"))?
-            for key in fresh {
-                saved.push(c.vars.remove(key) ?? { fail Unsupported {} })
+            try { attempt.catch_header(mut c, l)? } catch {
+                e => fail l.problem(e, "unsupported exception handler")
             }
-            protected = false
-            handler = true
             continue
         }
-        if protected {
-            let key = "${c.scope}:${l.peek()}"
-            require(!c.vars.contains(key))?
-            fresh.push(move key)
-        }
+        if attempt.protected && stmt.branch_exit { attempt.normal_exit = true }
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require(!c.scope.is_empty() && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional {
+            if !stmt.conditional || (attempt.handler && attempt.normal_exit) {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -915,7 +949,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
         } else if l.accept("for") {
-            let _ = looping.insert(c.scope.clone())
+            let _ = may_fall_through.insert(c.scope.clone())
             try { for_header(mut l, mut c, stmt, mut iterations)? } catch {
                 e => fail l.problem(e, "unsupported iteration")
             }
@@ -930,7 +964,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if l.accept("pass") {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
         } else if l.accept("raise") {
-            raised_value(mut l, mut c)?
+            if !attempt.handler || !l.peek().is_empty() {
+                raised_value(mut l, mut c)?
+                if attempt.handler && l.accept("from") { require(l.accept("None"))? }
+            }
         } else if l.accept("yield") {
             check_yield(mut l, mut c)?
             let _ = needs_yield.remove(c.scope)
@@ -979,17 +1016,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 e => fail l.problem(e, "unsupported call statement")
             }
         } else {
-            try { assignment(mut l, mut c, stmt.conditional, !iterations.is_empty())? } catch {
+            let in_try = attempt.protected || attempt.handler
+            if in_try {
+                require(l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.peek() != "_")?
+                let key = "${c.scope}:${l.peek()}"
+                if !c.vars.contains(key) { attempt.fresh.push(move key) }
+            }
+            try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
         }
-        if handler && stmt.branch_exit {
-            for i in 0..fresh.len() {
-                c.vars.insert(fresh[i].clone(), saved[i].clone())
+        if stmt.handler_end {
+            try { attempt.join(mut c, stmt.branch_exit)? } catch {
+                e => fail l.problem(e, "unsupported exception path join")
             }
-            fresh = []
-            saved = []
-            handler = false
+            attempt.handler = false
         }
         if l.pos != l.tokens.len() {
             fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }
@@ -1001,7 +1042,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for scope in scopes {
             if required.contains(scope) {
                 let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
-                if looping.contains(scope) {
+                if may_fall_through.contains(scope) {
                     if !c.module.is_dynamic(sig.result) { c.diagnostics.error(sig.row, sig.col, "Missing return statement", "return") }
                     continue
                 }

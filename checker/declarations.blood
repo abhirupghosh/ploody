@@ -333,7 +333,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                require(!closed.handler || closed.terminated)?
+                if closed.handler { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
                 version_arm = closed.version_arm
                 matched = closed.matched
@@ -408,9 +408,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = true
                 continue
             }
-            if context.protected {
-                require(identifier(head) && l.tokens.len() >= 3 && l.tokens[1].value == "=")?
-                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+            if context.protected || context.handler {
+                require(!context.terminated && l.annotation.is_empty())?
+                let exits = head == "raise" || head == "return"
+                require(exits || head == "pass" || identifier(head))?
+                if exits { stack[stack.len() - 1].terminated = true }
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, branch_exit: exits })
                 continue
             }
             if head == "try" || head == "except" {
@@ -418,14 +421,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let handler = head == "except"
                 require(handler == needs_handler)?
                 if handler {
-                    require(l.tokens.len() == 3 && l.tokens[1].value == "ValueError" && l.tokens[2].value == ":")?
+                    require(l.tokens.len() == 3 && identifier(l.tokens[1].value) && l.tokens[2].value == ":")?
                 } else { require(l.tokens.len() == 2 && l.tokens[1].value == ":")? }
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
                 let child = context.clone()
                 child.conditional = true
                 child.protected = !handler
                 child.handler = handler
-                child.ordered = handler
                 stack.push(move child)
                 pending = true
                 continue
@@ -434,7 +436,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(!context.terminated)?
                 if head == "return" || head == "raise" {
                     require(!context.scope.is_empty() && l.annotation.is_empty())?
-                    if context.handler { require(head == "return" && l.tokens.len() == 1)? }
                     // Only an exhaustive final arm also terminates its parent.
                     // A loop body can end without ending the enclosing suite.
                     let i = stack.len() - 1
@@ -452,8 +453,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if context.iteration {
                 let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && (context.handler || context.scope.is_empty() || (head != "for" && head != "if" && head != "else")) {
-                require(head == "pass" || identifier(head) || (head == "yield" && !context.handler))?
+            } else if context.ordered && (context.scope.is_empty() || (head != "for" && head != "if" && head != "else")) {
+                require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
@@ -667,7 +668,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
     require(!pending && decorator.is_empty())?
-    for block in stack { require(!block.protected && (!block.handler || block.terminated))? }
+    for block in stack {
+        require(!block.protected)?
+        if block.handler { body[body.len() - 1].handler_end = true }
+    }
     if m.explicit {
         require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?
         require(!(m.dynamic && m.public_names.contains("Any")))?

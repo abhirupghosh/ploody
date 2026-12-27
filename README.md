@@ -490,10 +490,16 @@ The [CLI starter replay](evidence/starter/README.md) exercises the
 module-level `if __name__ == "__main__":` guard (calls or `pass`),
 `import sys` with optional alias, `sys.argv` as `list[str]` and integer
 indexing of that attribute. Positional `print`, `len` of strings or typed
-containers and `float` of strings or numbers are supported. A top-level
-`try` in a function returning `None` may assign fresh locals, with exactly
-one `except ValueError:` containing calls or `pass` and ending in a bare
-`return`. Those locals are available after the handler, not inside it.
+containers and `float` of strings or numbers are supported.
+
+A function-level `try` accepts one named builtin exception handler. Both
+flat suites check calls, `pass`, simple local assignments, returns and raises.
+The handler may re-raise or use `raise ... from None`. It cannot read a
+fresh try local before assigning it. A terminating handler preserves the
+normal path's locals; two continuing paths must introduce identical local
+types. Writes to existing locals must preserve their entry types. Other
+joins, shadowed exceptions, tuples, aliases, nesting, `else` and `finally`
+are unsupported.
 
 Unannotated parameters in checked functions and their dynamic results
 support attribute reads and positional method calls. The receiver supplies

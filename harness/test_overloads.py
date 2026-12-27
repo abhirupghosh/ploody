@@ -100,6 +100,67 @@ main.py:6:30: error: Incompatible return value type (got "str", expected "int") 
                      "a: Any\nreveal_type(f(a))\n",
                      'main.py:8:13: note: Revealed type is "int"\n')
 
+    def test_dynamic_binding_tracks_actual_arguments(self):
+        self.compare("""from typing import overload, Literal, Any
+@overload
+def f(x: Literal[1], y: int | str) -> int: ...
+@overload
+def f(x: int, y: str | int) -> object: ...
+def f(x): pass
+a: Any
+reveal_type(f(1, a))
+reveal_type(f(y=a, x=1))
+reveal_type(f(a, 1))
+reveal_type(f(a, a))
+reveal_type(f(2, a))
+""", """main.py:8:13: note: Revealed type is "int"
+main.py:9:13: note: Revealed type is "int"
+main.py:10:13: note: Revealed type is "Any"
+main.py:11:13: note: Revealed type is "Any"
+main.py:12:13: note: Revealed type is "object"
+""")
+
+    def test_dynamic_union_return_preserves_first_order(self):
+        self.compare(GROUP.replace("-> int", "-> str | int").replace("-> str:", "-> int | str:")
+                     + IMPL + "a: Any\nreveal_type(f(a))\n",
+                     'main.py:8:13: note: Revealed type is "str | int"\n')
+
+    def test_literal_union_and_implementation_boundary(self):
+        variants = """from typing import overload, Literal, Any
+@overload
+def pick(x: Literal[1]) -> str: ...
+@overload
+def pick(x: Literal[2]) -> int: ...
+"""
+        impl = "def pick(x: object) -> object: return x\n"
+        calls = """a: Any
+reveal_type(pick(a))
+b: Literal[1, 2]
+reveal_type(pick(b))
+reveal_type(pick(3))
+"""
+        self.compare(variants + impl + calls, """main.py:8:13: note: Revealed type is "Any"
+main.py:10:13: note: Revealed type is "str | int"
+main.py:11:13: error: No overload variant of "pick" matches argument type "int"  [call-overload]
+main.py:11:13: note: Possible overload variants:
+main.py:11:13: note:     def pick(x: Literal[1]) -> str
+main.py:11:13: note:     def pick(x: Literal[2]) -> int
+main.py:11:13: note: Revealed type is "Any"
+""")
+        broad = "@overload\ndef pick(x: int) -> object: ...\n"
+        self.compare(variants + broad + impl + calls, """main.py:10:13: note: Revealed type is "Any"
+main.py:12:13: note: Revealed type is "object"
+main.py:13:13: note: Revealed type is "object"
+""")
+
+    def test_none_and_object_overload(self):
+        group = GROUP.replace("x: int", "x: None").replace("x: str", "x: object")
+        self.compare(group + IMPL + "a: Any\nreveal_type(f(a))\nreveal_type(f(None))\n",
+                     'main.py:8:13: note: Revealed type is "Any"\n'
+                     'main.py:9:13: note: Revealed type is "int"\n')
+        self.compare(group.replace("object", "int | None") + IMPL,
+                     "main.py:3:1: error: Overloaded function signatures 1 and 2 overlap with incompatible return types  [overload-overlap]\n")
+
     def test_dependencies(self):
         self.compare("import api\n",
                      'api.py:6:39: error: Incompatible return value type (got "float", expected "int | str")  [return-value]\n',

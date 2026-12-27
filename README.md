@@ -726,12 +726,14 @@ computed parameters and nested `Literal` forms are unsupported.
 Source and stub functions and ordinary instance methods can use consecutive
 `@typing.overload` signatures (including direct imports and aliases) with
 `...` or `pass` bodies. A source implementation is checked separately:
-its signature must cover the variants and its body is checked against its
+its signature, if annotated, must cover the variants and its body is checked against its
 own annotations. It never serves as a fallback for calls. Only the ordered
 variants participate in positional and keyword binding, including defaults,
-scalar literals and nominal types across imports. An ambiguous `Any` argument
-with different result types gives `Any`; one union argument can distribute
-across variants. Multiple union arguments, container parameters, nontrivial
+scalar literals and nominal types across imports. An `Any` argument causes
+ambiguity only when matches differ in the corresponding parameter type and
+in their results. Union order alone doesn't cause ambiguity. A concrete
+non-union result for the whole argument takes priority over splitting one
+union across variants. Multiple union arguments, container parameters, nontrivial
 variant bodies, overload overrides and uncertain overlaps are unsupported.
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
 after building and setting up the pinned harness.

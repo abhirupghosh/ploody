@@ -527,6 +527,8 @@ priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool 
         let common = false
         for x in p.typ.split(" | ") {
             for y in q.typ.split(" | ") {
+                // Mypy excludes implicit None/object overlap, not explicit None arms.
+                if (x == "None" && y == "object") || (y == "None" && x == "object") { continue }
                 if m.subtype(x, y) || m.subtype(y, x) { common = true }
             }
         }
@@ -535,7 +537,7 @@ priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool 
     true
 }
 
-priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool) fails { Unsupported } {
+priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
@@ -569,7 +571,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
                 d.error(a.row, a.col, "Overloaded function signatures $n and $k overlap with incompatible return types", "overload-overlap")
             }
         }
-        if !sig.declaration_only && !m.stub {
+        if !sig.declaration_only && !m.stub && !untyped {
             if !covers(m, sig.params, a.params, offset)? {
                 d.error(sig.row, sig.col, "Overloaded function implementation does not accept all possible parameters of signature $n", "misc")
             }
@@ -1074,6 +1076,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
+        let untyped = false
         if sig.result == "*" {
             let constructor = m.bases.contains(scope)
             let annotated = false
@@ -1081,6 +1084,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if (!constructor || i != 0) && sig.params[i].typ != "*" { annotated = true }
             }
             if constructor && annotated { sig.result = "None" }
+            untyped = !annotated
             if !annotated && (constructor || !check_untyped) {
                 let _ = unchecked.insert(scope.clone())
             }
@@ -1126,7 +1130,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
         }
         if type_variable(sig.result) { require(sig.variables.contains(sig.result))? }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"))? }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Standalone TypeVar exports in stubs are outside the function subset.

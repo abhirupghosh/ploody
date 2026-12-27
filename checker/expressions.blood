@@ -269,7 +269,7 @@ priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64,
 }
 
 // Probe without diagnostics: a rejected candidate is not a failed call.
-priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64) -> bool {
+priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64, mut dynamic_params: Vec<str>) -> bool {
     let bound = Set.new<u64>()
     for i in 0..args.len() {
         let kw = args[i].keyword.clone()
@@ -283,6 +283,7 @@ priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64)
         if index >= params.len() || !bound.insert(index) { return false }
         if kw.is_empty() && params[index].keyword_only { return false }
         let actual = args[i].value.clone()
+        if m.is_dynamic(actual.typ) { dynamic_params.push(params[index].typ.clone()) }
         actual.contextualize(params[index].typ)
         if !m.subtype(actual.typ, params[index].typ) { return false }
     }
@@ -292,14 +293,37 @@ priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64)
     true
 }
 
+// Flat union order affects display, not overload ambiguity.
+priv fn same_variant_type(a: str, b: str) -> bool {
+    if a == b { return true }
+    if !a.contains(" | ") || !b.contains(" | ") { return false }
+    let left = a.split(" | ")
+    let right = b.split(" | ")
+    for t in left { if !right.contains(t) { return false } }
+    for t in right { if !left.contains(t) { return false } }
+    true
+}
+
 priv fn select_variant(m: Module, variants: Vec<Variant>, args: Vec<Argument>, offset: u64, dynamic: bool) -> str {
     let result = ""
+    let first = Vec.new<str>()
+    let different_params = false
+    let different_results = false
     for v in variants {
-        if accepts(m, v.params, args, offset) {
-            if !dynamic { return v.result.clone() }
-            if !result.is_empty() && result != v.result { return "*" }
+        let params = Vec.new<str>()
+        if !accepts(m, v.params, args, offset, mut params) { continue }
+        if !dynamic { return v.result.clone() }
+        if result.is_empty() {
             result = v.result.clone()
+            first = move params
+            continue
         }
+        // Each match binds the same dynamic actuals, in call-site order.
+        for i in 0..first.len() {
+            if !same_variant_type(first[i], params[i]) { different_params = true }
+        }
+        if !same_variant_type(result, v.result) { different_results = true }
+        if different_params && different_results { return "*" }
     }
     result
 }
@@ -339,6 +363,9 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
     }
     if union_index < args.len() {
         require(!dynamic)?
+        // A concrete result for the whole union takes priority over splitting.
+        let direct = select_variant(c.module, variants, args, offset, false)
+        if !direct.is_empty() && !direct.contains(" | ") && !c.module.is_dynamic(direct) { return direct }
         let results = Vec.new<str>()
         let split = args.clone()
         for arm in args[union_index].value.typ.split(" | ") {

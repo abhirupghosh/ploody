@@ -751,6 +751,18 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if numeric_unary_method(parts[1]) {
             require(sig.params.len() == 1 && sig.result != "None" && !m.is_dynamic(sig.result))?
         }
+        if copy_method(parts[1]) {
+            require(!sig.abstract_method && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
+            require(sig.variants.is_empty() && sig.result != "None" && m.class_argument(sig.result))?
+            if parts[1] == "__copy__" {
+                require(sig.params.len() == 1)?
+            } else {
+                require(sig.params.len() == 2)?
+                let memo = sig.params[1].clone()
+                require(!memo.keyword_only && !memo.variadic && !memo.has_default)?
+                require(m.is_dynamic(memo.typ) || memo.typ == "object" || memo.typ == "dict[int, Any]")?
+            }
+        }
         if parts[1] == "__reduce__" {
             require(sig.params.len() == 1 && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
             require(!sig.abstract_method && sig.variants.is_empty() && sig.result.starts_with("tuple["))?
@@ -1384,7 +1396,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
         require(!sig.allocator || self_result)?
         let member = scope.split("@")
-        if self_result && (sig.allocator || sig.class_method || (member.len() == 2 && numeric_method(member[1]))) {
+        if self_result && (sig.allocator || sig.class_method || (member.len() == 2 && (numeric_method(member[1]) || copy_method(member[1])))) {
             let owner = scope.split("@")[0].clone()
             require(!m.attributes.contains("$owner@${sig.result}") && !m.functions.contains("$owner@${sig.result}"))?
             sig.returns_self = !sig.allocator

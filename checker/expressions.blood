@@ -589,6 +589,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         name = "${parts[1]}\" of \"${parts[0]}"
     }
     let constructor = c.module.bases.contains(class_head(target))
+    if target.starts_with("@copy.") {
+        return copy_call(mut c, target.split(".")[1], args, row, col, end_row)?
+    }
     if target == "round" && !constructor && !c.module.functions.contains(target) {
         check_builtin(c, target)?
         require(!c.module.excluded.contains(target))?
@@ -664,7 +667,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             else if constructor { target.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
-    require(!bound_method || !named || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    require(!bound_method || !named || copy_method(target.split("@")[1]) || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         for v in mut sig.variants {
@@ -1215,6 +1218,19 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    if l.peek() == "[" && ((target == "@copy.deepcopy" && position == 1) ||
+        (target.ends_with("@__deepcopy__") && position == 0)) {
+        return container_literal(mut l, mut c, depth + 1, "object")?
+    }
+    if l.peek() == "{" && target == "@copy.deepcopy" && position == 1 {
+        return container_literal(mut l, mut c, depth + 1, "dict[int, Any]")?
+    }
+    if l.peek() == "{" && target.ends_with("@__deepcopy__") && position == 0 {
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        if c.module.is_dynamic(sig.params[1].typ) {
+            return container_literal(mut l, mut c, depth + 1, "Any")?
+        }
+    }
     if dynamic_member && l.accept("[") {
         // No contextual element type, but each item still needs checking.
         while !l.accept("]") {
@@ -2273,6 +2289,32 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
 }
 
+// Typeshed preserves the input type even if the explicit hook returns a different class.
+priv fn copy_call(mut c: Context, name: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 1 || args.len() == 2)?
+    require(args[0].keyword.is_empty() || args[0].keyword == "x")?
+    let result = args[0].value.typ.clone()
+    require(result == "None" || c.module.class_argument(result) || container_type(result))?
+    if args.len() == 2 {
+        let memo = args[1].value.clone()
+        let kw = args[1].keyword.clone()
+        if name == "copy" {
+            require(kw.is_empty())?
+            c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"copy\"", "call-arg")
+        } else {
+            require(kw.is_empty() || kw == "memo")?
+            require(!memo.typ.contains(" | "))?
+            let expected = "dict[int, Any] | None"
+            if !c.module.subtype(memo.typ, expected) {
+                let actual = c.diagnostics.display(memo.typ)
+                let label = if kw.is_empty() { "2" } else { "\"memo\"" }
+                c.type_error(memo, expected, "Argument $label to \"deepcopy\" has incompatible type \"$actual\"; expected \"$expected\"", "arg-type")?
+            }
+        }
+    }
+    result
+}
+
 priv fn rounding_operand(m: Module, t: str) fails { Unsupported } {
     require(t == "None" || (m.bases.contains(t) && m.parameters(t).is_empty() && tuple_shape(m, t).is_empty()))?
 }
@@ -2526,7 +2568,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || parts[1] == "__reduce__" || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }

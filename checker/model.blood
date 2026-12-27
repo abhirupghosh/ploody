@@ -39,8 +39,9 @@ struct Module {
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
     uses_classmethod: bool = false,
-    attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
-    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
+    // Direct names during declaration; inclusive C3 orders after linking.
+    attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
+    class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false,
@@ -54,15 +55,14 @@ fn new_module() -> Module {
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
-        imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
-        values: Map.new<str, Binding>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
+        class_order: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
+        values: Map.new<str, Binding>(), bases: Map.new<str, Vec<str>>(), functions: Map.new<str, Signature>()
     }
-    m.bases.insert("object", "")
-    m.bases.insert("int", "object")
-    m.bases.insert("str", "object")
-    m.bases.insert("bytes", "object")
-    m.bases.insert("float", "object")
-    m.bases.insert("bool", "int")
+    m.bases.insert("object", ["object"])
+    for name in ["int", "str", "bytes", "float"] {
+        m.bases.insert(name.clone(), [name.clone(), "object"])
+    }
+    m.bases.insert("bool", ["bool", "int", "object"])
     m.functions.insert("object", Signature { params: [], result: "object" })
     m
 }
@@ -271,20 +271,18 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         else if actual.byte(8) == 39 || actual.byte(8) == 34 { t = "str" }
         else { t = "int" }
     }
-    loop {
-        if t == expected || (t == "int" && expected == "float") { return true }
-        if t.is_empty() { return false }
-        t = m.bases.get(t) ?? ""
+    if t == expected { return true }
+    for base in m.bases.get(t) ?? Vec.new<str>() {
+        if base == expected || (base == "int" && expected == "float") { return true }
     }
+    false
 }
 
 // A marked subclass supersedes its marked parent. Unmarked descendants
 // inherit the closest marker, not a new, mutually exclusive identity.
 fn Module.disjoint_base(m: Module, name: str) -> str {
-    let current = name.clone()
-    while !current.is_empty() {
-        if m.disjoint_classes.contains(current) { return current }
-        current = m.bases.get(current) ?? ""
+    for current in m.bases.get(name) ?? Vec.new<str>() {
+        if m.disjoint_classes.contains(current) { return current.clone() }
     }
     ""
 }

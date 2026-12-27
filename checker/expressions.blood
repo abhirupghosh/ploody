@@ -220,7 +220,7 @@ priv fn abstract_attributes(names: Vec<str>) -> str {
 }
 
 // Each occurrence contributes a lower bound, not an equality constraint.
-// Walk the single-inheritance chain only after checking numeric promotions.
+// An ambiguous common ancestor is not a unique bound.
 priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
     require(actual != "<error>" && !actual.contains(" | ") && !actual.starts_with("Literal["))?
     if prior.is_empty() || prior == actual { return actual.clone() }
@@ -230,12 +230,15 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
     require(m.bases.contains(prior) && m.bases.contains(actual))?
     // Different sequence types can share structural protocols.
     require(!(prior == "bytes" && actual == "str") && !(prior == "str" && actual == "bytes"))?
-    let base = prior.clone()
-    loop {
-        base = m.bases.get(base) ?? { fail Unsupported {} }
-        require(!base.is_empty())?
-        if m.subtype(actual, base) { return base }
+    let bound = ""
+    let order = m.bases.get(prior) ?? { fail Unsupported {} }
+    for base in order {
+        if !m.subtype(actual, base) { continue }
+        if bound.is_empty() { bound = base.clone() }
+        else { require(m.subtype(bound, base))? }
     }
+    require(!bound.is_empty())?
+    bound
 }
 
 priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str {
@@ -383,6 +386,14 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
     "<error>"
 }
 
+priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
+    let order = m.bases.get(target) ?? { fail Unsupported {} }
+    for owner in order {
+        if m.functions.contains(owner) { return owner.clone() }
+    }
+    fail Unsupported {}
+}
+
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -422,10 +433,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let attrs = abstract_attributes(missing)
             c.diagnostics.range_error(row, col, end_row, "Cannot instantiate abstract class \"$name\" with abstract $attrs", "abstract")
         }
-        loop {
-            if c.module.functions.contains(key) || key == "object" { break }
-            key = c.module.bases.get(key) ?? { fail Unsupported {} }
-        }
+        key = constructor_key(c.module, target)?
     }
     let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
     require(!bound_method || !named || sig.class_method || !sig.variants.is_empty())?
@@ -603,10 +611,8 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
             let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { key })?
             require(!container_type(item.typ) && l.accept(":"))?
             // A contextual object key can hide implicit hashing and equality.
-            let owner = item.typ.clone()
-            while c.module.bases.contains(owner) {
+            for owner in c.module.bases.get(item.typ) ?? Vec.new<str>() {
                 require(!c.module.functions.contains("$owner@__hash__") && !c.module.functions.contains("$owner@__eq__"))?
-                owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
             }
             let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
             if infer {
@@ -638,8 +644,9 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
 
 // Literals and generator expressions need the bound parameter for context.
 fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
+    let key = if m.bases.contains(target) { constructor_key(m, target)? } else { target.clone() }
     let sig = if target.starts_with("Callable[") { callback(target) }
-        else { m.functions.get(target) ?? { fail Unsupported {} } }
+        else { m.functions.get(key) ?? { fail Unsupported {} } }
     require(sig.variants.is_empty())?
     if keyword.is_empty() {
         let index = if m.bases.contains(target) || target.contains("@") { position + 1 } else { position }
@@ -1118,16 +1125,15 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
 }
 
 priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
-    let owner = receiver.clone()
-    loop {
+    for owner in c.module.bases.get(receiver) ?? Vec.new<str>() {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
             require(!via_class || c.module.class_vars.contains("$owner@$member"))?
             return typ
         }
-        owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
+    fail Unsupported {}
 }
 
 priv fn orderable(t: str) -> bool {
@@ -1254,12 +1260,9 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
 
 // Walk runtime bases only: assignment promotion does not make int a float.
 priv fn runtime_subclass(m: Module, child: str, parent: str) -> bool {
-    let current = child.clone()
-    while !current.is_empty() {
-        if current == parent { return true }
-        current = m.bases.get(current) ?? ""
-    }
-    false
+    if child == parent { return true }
+    let order = m.bases.get(child) ?? Vec.new<str>()
+    order.contains(parent)
 }
 
 fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTest fails { Unsupported } {
@@ -1314,8 +1317,7 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
                 if !candidates.contains(arm) { candidates.push(arm.clone()) }
             } else if runtime_subclass(c.module, item, arm) {
                 if !candidates.contains(item) { candidates.push(item.clone()) }
-            } else if arm.contains(":") && item.contains(":") &&
-                (!c.module.disjoint_base(arm).is_empty() || !c.module.disjoint_base(item).is_empty()) {
+            } else if arm.contains(":") && item.contains(":") {
                 // A shared layout or an unmarked mixin may require an intersection.
                 require(c.module.final_classes.contains(arm) || c.module.final_classes.contains(item) ||
                     c.module.incompatible_bases(arm, item))?
@@ -1593,10 +1595,9 @@ priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dyn
 }
 
 priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
-    let owner = receiver.clone()
-    while !owner.is_empty() {
+    let order = m.bases.get(receiver) ?? { fail Unsupported {} }
+    for owner in order {
         if m.functions.contains("$owner@$member") { return "$owner@$member" }
-        owner = m.bases.get(owner) ?? { fail Unsupported {} }
     }
     ""
 }

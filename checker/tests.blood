@@ -67,14 +67,14 @@ test "tuple classinfo leaves only unmatched arms after an exit" {
 test "nearest marked bases conflict only across incomparable branches" {
     let m = new_module()
     for root in ["Left", "Right"] {
-        m.bases.insert(root.clone(), "Common")
+        m.bases.insert(root.clone(), [root.clone(), "Common", "object"])
         let _ = m.disjoint_classes.insert(root.clone())
-        m.bases.insert("${root}Child", root.clone())
+        m.bases.insert("${root}Child", ["${root}Child", root.clone(), "Common", "object"])
     }
-    m.bases.insert("Common", "object")
+    m.bases.insert("Common", ["Common", "object"])
     let _ = m.disjoint_classes.insert("Common")
-    m.bases.insert("Mixin", "object")
-    m.bases.insert("Sibling", "Left")
+    m.bases.insert("Mixin", ["Mixin", "object"])
+    m.bases.insert("Sibling", ["Sibling", "Left", "Common", "object"])
     let names = ["Left", "Right", "LeftChild", "RightChild", "Common", "Mixin", "Sibling"]
     for a in names {
         for b in names {
@@ -426,6 +426,20 @@ test "module exports require a string sequence" {
     let d = check_source(src, "api.py", true, false)?
     assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
+}
+
+test "C3 preserves local precedence without duplicating the common ancestor" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "class O: ...\nclass A(O): ...\nclass B(O): ...\nclass C(O): ...\nclass X(A, B): ...\nclass Y(B, C): ...\nclass Z(X, Y): ...\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    let order = c.module.bases.get("Z") ?? Vec.new<str>()
+    assert std.text.join(order, ",") == "Z,X,A,Y,B,C,O,object"
+    assert c.module.subtype("Z", "C")
+    assert !c.module.subtype("X", "C")
+    assert !c.module.subtype("Y", "X")
 }
 
 test "abstract obligations follow the nearest method declaration" {

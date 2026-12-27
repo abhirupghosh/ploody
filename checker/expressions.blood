@@ -864,6 +864,7 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     if !expected.is_empty() && c.module.is_dynamic(v.typ) && (v.dynamic_item || l.pos == start + 1) { return v }
     require(l.pos == start + (if signed { 2 } else { 1 }))?
     if top && c.module.bases.contains(v.typ) { return v }
+    if expected.starts_with("type[") && v.typ.starts_with("type[") { return v }
     require(container_type(v.typ) || " bool int float str None object ".contains(" ${v.typ} "))?
     v
 }
@@ -894,7 +895,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     while !l.accept(close) {
         if mapping {
             require(l.peek() != "{" && l.peek() != "[")?
-            let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { key })?
+            let item = mapping_key(mut l, mut c, depth + 1, if infer { "" } else { key }, ":")?
             require(!container_type(item.typ) && l.accept(":"))?
             // A contextual object key can hide implicit hashing and equality.
             for owner in c.module.bases.get(item.typ) ?? Vec.new<str>() {
@@ -906,9 +907,10 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
                 value = literal_join(c.module, value, v.typ)?
             } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
                 (value != "Any" && !c.module.subtype(v.typ, value)) {
-                let got_key = if item.typ == "*" { "Any" } else { item.typ.clone() }
+                let got_key = if item.typ == "*" { "Any" } else { c.diagnostics.display(item.typ) }
+                let wanted_key = c.diagnostics.display(key)
                 let got_value = if v.typ == "*" { "Any" } else { c.diagnostics.display(v.typ) }
-                let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$key\": \"$value\""
+                let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$wanted_key\": \"$value\""
                 c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
             }
         } else {
@@ -1487,16 +1489,38 @@ priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) 
     typ
 }
 
+// Only a bare class in a contextual type[T] key slot denotes a class
+// object here. A local binding of the same name is an ordinary expression.
+priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
+    let first = l.peek()
+    if expected.starts_with("type[") && identifier(first) && !c.vars.contains("${c.scope}:$first") &&
+        !c.vars.contains(":$first") && !c.assignments.contains("${c.scope}:$first") && !c.assignments.contains(":$first") {
+        let start = l.pos
+        let _ = l.take()?
+        let name = l.qualified(first)?
+        let cls = c.module.resolve_name(name)
+        if l.peek() == close && c.module.class_argument(cls) {
+            require(!c.module.private_members.contains(name) && !c.module.excluded.contains(name))?
+            require(!c.module.protocols.contains(cls) && !c.module.obligations.contains(cls))?
+            return Value { typ: "type[$cls]", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+        }
+        l.pos = start
+    }
+    if close == ":" { return literal_item(mut l, mut c, depth, expected)? }
+    expression(mut l, mut c, depth)?
+}
+
 priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str fails { Unsupported } {
     require(!typ.contains(" | "))?
     let args = container_args(typ)
-    let key = expression(mut l, mut c, depth + 1)?
+    let key = mapping_key(mut l, mut c, depth + 1, args[0], "]")?
     require(!key.void_call && l.accept("]"))?
     if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
-        require(special_map(typ) || (!typ.contains(":") && !key.typ.contains(":")))?
         let got = c.diagnostics.display(key.typ)
+        let expected = c.diagnostics.display(args[0])
+        require(got != expected)?
         let owner = c.diagnostics.display(typ)
-        c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"${args[0]}\"", "index")
+        c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"$expected\"", "index")
     }
     if args[1] == "Any" { return "*" }
     args[1].clone()
@@ -1504,7 +1528,14 @@ priv fn mapping_index(mut l: Line, mut c: Context, typ: str, depth: u64) -> str 
 
 fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Unsupported } {
     require(l.annotation.is_empty())?
-    let typ = c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)?
+    let typ = if first != name && c.vars.contains("${c.scope}:$first") {
+        let parts = name.split(".")
+        require(parts.len() == 2)?
+        let receiver = c.variable(first, first, c.module.resolve_name(first), l.row, l.tokens[0].col, false)?
+        let field = attribute_type(c, receiver, parts[1])?
+        require(field.starts_with("dict["))?
+        field
+    } else { c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)? }
     require(!c.module.private_members.contains(name))?
     if special_map(typ) || typ.starts_with("dict[") {
         require(typ != "dict[Any, Any]")?
@@ -2609,6 +2640,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return Value { typ, row, col, end_row }
             }
             typ = attribute_type(c, receiver, parts[1])?
+            if typ.starts_with("dict[") && l.accept("[") {
+                let item = mapping_index(mut l, mut c, typ, depth)?
+                return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }
+            }
             if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }

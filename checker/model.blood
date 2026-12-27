@@ -180,7 +180,7 @@ fn container_args(t: str) -> Vec<str> {
         return fields
     }
     let start: u64 = if t.starts_with("Mapping[") { 8 } else { 5 }
-    // Keys are scalar; any later commas belong to the value type.
+    // Keys are scalar, nominal or type[T]; commas after the first belong to the value.
     let end = t.len() - 1
     if !t.starts_with("list[") {
         for i in start..end {
@@ -616,6 +616,17 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if !m.parameters(resolved).is_empty() { return "" }
         if resolved != "None" && !m.bases.contains(resolved) { return "" }
         return "tuple[$resolved, ...]"
+    }
+    if name.starts_with("dict[") && !name.contains(" | ") && name != "dict[Any, Any]" {
+        let args = container_args(name)
+        if args.len() != 2 { return "" }
+        let key = args[0].clone()
+        if " int str bool float complex object None ".contains(" $key ") { return name.clone() }
+        if m.private_members.contains(key) { return "" }
+        key = m.resolve_name(key)
+        if !m.class_argument(key) && !(key.starts_with("type[") && m.known(key)) { return "" }
+        if m.protocols.contains(key) || m.excluded.contains(key) { return "" }
+        return "dict[$key, ${args[1]}]"
     }
     if name.starts_with("tuple[") && name.ends_with(" | None") {
         let shape = m.resolve_name(name[0..name.len() - 7].clone())

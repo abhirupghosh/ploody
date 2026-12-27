@@ -657,7 +657,16 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
     require((kind == "list" || kind == "dict" || kind == "Mapping") && l.accept("["))?
     let args = ""
     if kind != "list" {
-        let key = scalar_parameter(mut l)?
+        let key = if depth == 0 && kind == "dict" && identifier(l.peek()) {
+            let first = l.name()?
+            require(first != "Any")?
+            if first == "type" && l.accept("[") {
+                let cls = l.name()?
+                let target = l.qualified(cls)?
+                require(l.accept("]"))?
+                "!type[$target]"
+            } else { l.qualified(first)? }
+        } else { scalar_parameter(mut l)? }
         require(l.accept(","))?
         args.push("$key, ")
     }

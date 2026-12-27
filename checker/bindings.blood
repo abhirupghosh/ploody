@@ -116,6 +116,10 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         return std.text.join(arms, " | ")
     }
     if name.starts_with("Literal[") || name == "<error>" { return name.clone() }
+    if name.starts_with("dict[") && name != "dict[Any, Any]" {
+        let args = container_args(name)
+        return "dict[${m.external(id, args[0])}, ${args[1]}]"
+    }
     if container_type(name) && name.starts_with("list[") {
         let item = container_args(name)[0].clone()
         if m.bases.contains(item) { return "list[${m.external(id, item)}]" }
@@ -155,7 +159,7 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
         if direct && alias.contains(".") { continue }
         let key = m.aliases.get(alias) ?? { fail Unsupported {} }
         if key.starts_with("@abc") || key == "abc:ABC" { continue }
-        if key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
+        if key.starts_with("type[") || key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
         e.names.insert(alias.clone(), key.clone())
     }
 }

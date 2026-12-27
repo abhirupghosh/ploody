@@ -155,7 +155,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
     // Only bare dict produces an implicit Any key; no typing import is needed.
     if typ == "dict[Any, Any]" { return }
     for arg in container_args(typ) {
-        if arg.starts_with("tuple[") || container_type(arg) {
+        if arg.starts_with("type[") || arg.starts_with("tuple[") || container_type(arg) {
             validate_annotation(c, arg, owner, row)?
             continue
         }
@@ -177,6 +177,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         }
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+    require(!c.module.final_fields.contains("$owner@$member"))?
     let generic = type_variable(expected)
     if generic {
         expected = c.module.specialize(receiver, owner, expected)
@@ -187,7 +188,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    } else { require(generic || c.module.protocols.contains(owner))? }
+    } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict["))? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
@@ -1404,7 +1405,9 @@ priv fn stub_aliases(mut m: Module, body: Vec<Statement>, indexing: bool = false
             for part in typ.split(" | ") {
                 require(!m.private_members.contains(part))?
                 for arm in m.resolve_name(part).split(" | ") {
-                    if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) {
+                    if arm.starts_with("type[") {
+                        require(!typ.contains(" | ") && m.known(arm) && !m.functions.contains("type") && !m.values.contains("type"))?
+                    } else if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) {
                         resolved = false
                     }
                     require(!arms.contains(arm))?

@@ -53,7 +53,7 @@ fn Context.revealed(c: Context, v: Value) -> str {
         }
         return t
     }
-    if t == "None" { return t }
+    if t == "None" || t == "Literal[True]" || t == "Literal[False]" { return t }
     if t.contains(" | ") {
         if c.diagnostics.cli { return t }
         let result = ""

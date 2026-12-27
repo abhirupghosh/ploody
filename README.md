@@ -192,11 +192,15 @@ diagnostics. Apart from named lists of tuples, other unpacking sources, starred,
 targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
-`Generator[T, None, None]` producer must have a standalone `yield`. Each
-yielded value is checked against T (a scalar builtin, `object` or `None`),
-and loops over its result bind T even when the producer is imported.
+`Generator[T, None, None]` producer must have a standalone `yield` or
+`yield from`. Both work in supported loops and `if`/`else` arms, including
+named boolean guards in generators (retesting the narrowed flag in a ternary
+is unsupported). Each value or delegated iterable item
+is checked against T (a scalar builtin, `object` or `None`). Delegation
+uses the same item types as single-target loops and checks call arguments
+even for recursive producers. Loops over imported producers also bind T.
 Falling through or returning without a value is valid. Other send or
-return types, `yield from`, consuming a yield expression, generator
+return types, consuming a yield expression, generator
 methods and async generators are unsupported.
 
 Loops can contain `if`/`elif` chains with an optional `else`. Each guard
@@ -207,8 +211,7 @@ to the type after the chain, including the unmatched path without an
 nested loops and terminal exits. If every path returns or raises, further
 statements in that iteration are unsupported.
 
-Only one narrowing chain can be active at a time. A scalar guard may
-enclose a loop. A loop can run zero times: narrowing an
+Guards may nest inside other arms and can enclose loops. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, loop `else`, `break`, `continue`,
@@ -232,6 +235,34 @@ Replay the bad call and repair against mypy after building:
 ```sh
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
 ```
+
+Bare builtin exception classes from the supported `raise` subset can be
+passed to an `object` parameter. This doesn't model general class objects
+or constructor signatures. Container literals with an `Any` or `object`
+item context also accept nominal bindings and unshadowed `bytearray()`;
+other buffer constructors and buffer conversions aren't inferred.
+
+### Caller-only development probe (not a project replay)
+
+After building, run with network access:
+
+```sh
+./harness/setup.sh
+harness/.venv/bin/python harness/probe_callers.py
+```
+
+The probe reads both unchanged test files and package initializers from a
+checksum-pinned Tomli-W 1.2.0 archive. It supplies small typed substitutes
+for the writer, tomli, datetime and pytest. In particular, the manager accepts
+an object; it doesn't verify the real overloads or exception suppression.
+Both tools check both roots together with `--check-untyped-defs`. Only the
+stub's `dumps` keyword changes from `indent` to `indent_width` and back.
+
+Both report 0/3/0 errors. On rename, native prints invalid 22:9 before
+style 280:9 and 293:9; mypy 1.20.2 prints style first. The probe prints
+both streams and checks whole file blocks including definition notes,
+not identical cross-file order. This says nothing about checking the
+real writer or the rest of the project.
 
 ## Changing the checker
 
@@ -408,12 +439,14 @@ indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
-non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements and `elif` outside loops remain unsupported.
+non-narrowing comparison. Nested `if` suites start with their enclosing
+arm's refinements. An inner return or raise ends only that path; an
+exhaustive pair of exits also ends the enclosing arm. Assignments directly
+in arms outside loops and `elif` outside loops remain unsupported.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
-Within a compound guard, typed local booleans, strings and containers
+Within a compound or nested guard, typed local booleans, strings and containers
 can be tested for truth, as can direct calls to local boolean functions and builtin `all`.
 The right operand sees the left operand's true path for `and`, false path
 for `or`. Alternate paths merge per local; `not` exchanges the two paths.
@@ -427,8 +460,8 @@ nonempty tuple of distinct scalar classes, as in `isinstance(x, (int, float))`.
 The test and all classes (`bool`, `int`, `float`, `str`, `bytes`) must be
 unshadowed builtins. An `object` narrows to the matching classes in tuple
 order; scalar unions keep their original order on each path. An integer is
-not a runtime float. After the guard, both continuing paths restore the
-entry type; a return or raise leaves only the other path. Dynamic values,
+not a runtime float. Only continuing paths contribute to the joined type,
+in declaration order for unions. Dynamic values,
 statically impossible arms, some overlapping numeric unions, nested tuples
 and user-defined or imported class targets remain unsupported.
 

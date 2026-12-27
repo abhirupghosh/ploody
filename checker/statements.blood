@@ -195,7 +195,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
 struct Iteration { scope: str, indent: u64, key: str, after: Binding }
 
 priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
-    require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty() && l.peek() != "from")?
+    require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty())?
     let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
     require(generator_type(sig.result))?
     let item = generator_item(sig.result)
@@ -204,11 +204,18 @@ priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
         if item != "None" { c.diagnostics.error(l.row, col, "Yield value expected", "misc") }
         return
     }
-    let v = expression(mut l, mut c, 0, item, true)?
-    require(!v.void_call)?
-    if !c.module.subtype(v.typ, item) {
-        let got = c.diagnostics.display(v.typ)
-        c.diagnostics.range_error(l.row, col, v.end_row, "Incompatible types in \"yield\" (actual type \"$got\", expected type \"$item\")", "misc")
+    let delegated = l.accept("from")
+    let actual = if delegated {
+        iteration_item(mut l, mut c, 0, col)?
+    } else {
+        let v = expression(mut l, mut c, 0, item, true)?
+        require(!v.void_call)?
+        v.typ.clone()
+    }
+    if !c.module.subtype(actual, item) {
+        let kind = if delegated { "yield from" } else { "yield" }
+        let got = c.diagnostics.display(actual)
+        c.diagnostics.range_error(l.row, col, l.tokens[l.pos - 1].end_row, "Incompatible types in \"$kind\" (actual type \"$got\", expected type \"$item\")", "misc")
     }
 }
 
@@ -310,8 +317,7 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
 // These builtins share BaseException's variadic positional constructor.
 priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     let name = l.peek()
-    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
-    if exceptions.contains(" $name ") {
+    if builtin_exception(name) {
         require_builtin(c, name)?
         require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
         let _ = l.take()?
@@ -392,11 +398,11 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
     }
 }
 
-// Only one active narrowing guard is modeled across nested suites.
+// Each chain owns its current arm, unmatched path and prior continuing arms.
 struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    loop_depth: u64 = 0, exited: bool = false
+    live: bool = false, unmatched: bool = true, exited: bool = false
 }
 
 // Join continuing arms in declared union order, not test order.
@@ -518,7 +524,11 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         let value = expression(mut atom, mut c, depth)?
         require(atom.peek().is_empty())?
         if !value.ordered {
-            require((compound || elif_arm || l.peek() == "all") && identifier(l.peek()))?
+            require(identifier(l.peek()))?
+            if !compound && !elif_arm && l.peek() != "all" {
+                let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+                require(generator_type(sig.result) && n == 1 && value.typ == "bool")?
+            }
             if n == 1 {
                 let key = "${c.scope}:${l.peek()}"
                 let binding = c.vars.get(key) ?? { fail Unsupported {} }
@@ -532,6 +542,63 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         }
     }
     paths
+}
+
+// Unwind guards and loop restores in lexical order. A loop between two
+// guards keeps both the inner exit and its refinements off the zero-trip edge.
+priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool) fails { Unsupported } {
+    loop {
+        let loop_indent = if iterations.is_empty() { 0 } else { iterations[iterations.len() - 1].indent }
+        if !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent {
+            let top = flows.len() - 1
+            if flows[top].scope == c.scope && l.indent > flows[top].indent {
+                if exiting { flows[top].exited = true }
+                return
+            }
+            let flow = flows.pop() ?? { fail Unsupported {} }
+            let sibling = flow.scope == c.scope && flow.indent == l.indent
+            let alternate = sibling && (elif_arm || l.peek() == "else")
+            if alternate && !flow.unmatched { fail l.problem(Unsupported {}, "unreachable branch") }
+            flow.live = flow.live || !flow.exited
+            let dead = !flow.live && !flow.unmatched
+            if sibling && dead { fail l.problem(Unsupported {}, "statement after terminating branch") }
+            let nested = !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent
+            for key in flow.paths.keys() {
+                let p = flow.paths.get(key) ?? { fail Unsupported {} }
+                if !flow.exited { p.live.push(p.yes.clone()) }
+                if alternate {
+                    refine(mut c, key, p.no)?
+                    p.yes = p.no.clone()
+                    flow.paths.insert(key.clone(), move p)
+                } else {
+                    if flow.unmatched { p.live.push(p.no.clone()) }
+                    let after = joined(p)?
+                    refine(mut c, key, after)?
+                    if nested {
+                        // First touched in this child: siblings still see its entry type.
+                        let parent = flows.len() - 1
+                        let outer = flows[parent].paths.get(key) ?? Paths { entry: p.entry.clone(), yes: p.entry.clone(), no: p.entry.clone() }
+                        if flows[parent].live && outer.live.is_empty() { outer.live.push(outer.entry.clone()) }
+                        outer.yes = after.clone()
+                        flows[parent].paths.insert(key.clone(), move outer)
+                    }
+                }
+            }
+            if alternate {
+                flow.unmatched = elif_arm
+                flow.exited = false
+                flows.push(move flow)
+                return
+            }
+            if nested && dead { flows[flows.len() - 1].exited = true }
+            continue
+        }
+        if iterations.is_empty() { break }
+        let top = iterations.len() - 1
+        if iterations[top].scope == c.scope && l.indent > loop_indent { break }
+        let frame = iterations.pop() ?? { fail Unsupported {} }
+        c.vars.insert(frame.key, frame.after)
+    }
 }
 
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
@@ -642,43 +709,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let saved = Vec.new<Binding>()
     let protected = false
     let handler = false
-    let flow = GuardFlow {}
+    let flows = Vec.new<GuardFlow>()
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
-        let alternate = (stmt.elif_arm || l.peek() == "else") && flow.scope == c.scope && flow.indent == l.indent
-        // Restore nested targets first, then join before the enclosing loop's zero-trip edge.
-        loop {
-            if flow.paths.len() != 0 && iterations.len() == flow.loop_depth &&
-                (flow.scope != c.scope || l.indent <= flow.indent) {
-                for key in flow.paths.keys() {
-                    let p = flow.paths.get(key) ?? { fail Unsupported {} }
-                    if !flow.exited { p.live.push(p.yes.clone()) }
-                    if alternate {
-                        if p.no.is_empty() { fail l.problem(Unsupported {}, "unreachable branch") }
-                        refine(mut c, key, p.no)?
-                        p.yes = p.no.clone()
-                        if !stmt.elif_arm { p.no = "" }
-                        flow.paths.insert(key.clone(), move p)
-                    } else {
-                        if !p.no.is_empty() { p.live.push(p.no.clone()) }
-                        if p.live.is_empty() && flow.scope == c.scope && l.indent == flow.indent {
-                            fail l.problem(Unsupported {}, "statement after terminating branch")
-                        }
-                        refine(mut c, key, joined(p)?)?
-                    }
-                }
-                if alternate { flow.exited = false }
-                else { flow = GuardFlow {} }
-            }
-            if iterations.is_empty() { break }
-            let top = iterations.len() - 1
-            if iterations[top].scope == c.scope && l.indent > iterations[top].indent { break }
-            let frame = iterations.pop() ?? { fail Unsupported {} }
-            c.vars.insert(frame.key, frame.after)
-        }
-        if stmt.branch_exit && flow.paths.len() != 0 && iterations.len() == flow.loop_depth {
-            flow.exited = true
+        try { resume(mut c, mut flows, mut iterations, l, stmt.elif_arm, stmt.branch_exit)? } catch {
+            e => fail l.problem(e, "unsupported branch join")
         }
         if l.peek() == "else" { continue }
         if l.peek() == "class" {
@@ -703,7 +739,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             continue
         }
-        if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
+        if stmt.ordered && !stmt.guard && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             fail l.problem(Unsupported {}, "unsupported ordering suite statement")
         }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
@@ -781,34 +817,32 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered {
-            let paths = try { guard(l, mut c, 0, false, stmt.elif_arm)? } catch {
+            let paths = try { guard(l, mut c, 0, !flows.is_empty(), stmt.elif_arm)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
-            if paths.len() != 0 {
-                let continuing = flow.paths.len() != 0
-                require(!continuing || alternate)?
-                for key in paths.keys_view() {
-                    let p = paths.get(key) ?? { fail Unsupported {} }
-                    if continuing {
-                        let prior = flow.paths.get(key) ?? { fail Unsupported {} }
-                        prior.yes = p.yes.clone()
-                        prior.no = p.no.clone()
-                        flow.paths.insert(key.clone(), move prior)
-                    } else {
-                        if !iterations.is_empty() {
-                            let after = c.vars.get(key) ?? { fail Unsupported {} }
-                            let indent = iterations[iterations.len() - 1].indent
-                            iterations.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
-                        }
-                        if stmt.prior_live { p.live.push(p.entry.clone()) }
-                        flow.paths.insert(key.clone(), p.clone())
+            let flow = if stmt.elif_arm { flows.pop() ?? { fail Unsupported {} } }
+                else { GuardFlow { scope: c.scope.clone(), indent: l.indent } }
+            let continuing = flow.paths.len() != 0
+            for key in paths.keys_view() {
+                let p = paths.get(key) ?? { fail Unsupported {} }
+                if continuing {
+                    let prior = flow.paths.get(key) ?? { fail Unsupported {} }
+                    prior.yes = p.yes.clone()
+                    prior.no = p.no.clone()
+                    flow.paths.insert(key.clone(), move prior)
+                } else {
+                    if !iterations.is_empty() {
+                        let after = c.vars.get(key) ?? { fail Unsupported {} }
+                        let indent = iterations[iterations.len() - 1].indent
+                        iterations.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
                     }
-                    refine(mut c, key, p.yes)?
+                    if flow.live { p.live.push(p.entry.clone()) }
+                    flow.paths.insert(key.clone(), p.clone())
                 }
-                flow.scope = c.scope.clone()
-                flow.indent = l.indent
-                flow.loop_depth = iterations.len()
+                if p.no.is_empty() { flow.unmatched = false }
+                refine(mut c, key, p.yes)?
             }
+            flows.push(move flow)
             continue
         } else if stmt.guard {
             let _ = expression(mut l, mut c, 0)?

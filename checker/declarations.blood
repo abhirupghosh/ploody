@@ -435,22 +435,25 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if head == "return" || head == "raise" {
                     require(!context.scope.is_empty() && l.annotation.is_empty())?
                     if context.handler { require(head == "return" && l.tokens.len() == 1)? }
-                    stack[stack.len() - 1].terminated = true
-                    // Exhausting every arm ends this iteration, not the zero-trip path.
-                    let exhaustive = !context.allows_else && context.prior_terminated
-                    if exhaustive && context.iteration {
-                        stack[stack.len() - 2].terminated = true
+                    // Only an exhaustive final arm also terminates its parent.
+                    // A loop body can end without ending the enclosing suite.
+                    let i = stack.len() - 1
+                    loop {
+                        stack[i].terminated = true
+                        if stack[i].allows_else || !stack[i].prior_terminated { break }
+                        i = i - 1
+                        if !stack[i].conditional { break }
                     }
-                    let conditional = context.iteration || !exhaustive
+                    let conditional = stack[i].conditional
                     body.push(Statement { line: l, scope: context.scope.clone(), conditional, branch_exit: true })
                     continue
                 }
             }
             if context.iteration {
-                let arm = !context.ordered && (head == "if" || head == "elif" || head == "else")
+                let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && (head != "for" || context.handler) {
-                require(head == "pass" || identifier(head))?
+            } else if context.ordered && (context.handler || context.scope.is_empty() || (head != "for" && head != "if" && head != "else")) {
+                require(head == "pass" || identifier(head) || (head == "yield" && !context.handler))?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
@@ -462,6 +465,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let child = context.clone()
                 child.conditional = true
                 child.ordered = true
+                child.allows_else = false
                 child.prior_terminated = all_terminated
                 stack.push(move child)
                 pending = true
@@ -555,8 +559,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if context.iteration || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require((!context.conditional || context.iteration) && !m.stub)?
+                        if context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
@@ -572,7 +576,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     } else { require(l.accept("1"))? }
                     let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
                     body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true,
-                                          ordered: child.ordered, elif_arm, prior_live: elif_arm && !all_terminated })
+                                          ordered: child.ordered, elif_arm })
                     child.conditional = true
                 }
                 require(l.accept(":"))?

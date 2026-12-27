@@ -586,7 +586,7 @@ Checked function bodies accept `assert predicate()` for calls returning
 as well as equality between two dictionaries.
 Both operands and the optional message use the ordinary expression checker,
 including nested calls and single-positional-argument `str(value)` conversions.
-This checks types, not whether the assertion will pass. Bare truth tests,
+This checks types, not whether the assertion will pass. Except for the stub method below, bare truth tests,
 union comparisons, chained comparisons and narrowing assertions are unsupported.
 
 `from __future__ import annotations` is accepted at the start of a module,
@@ -821,6 +821,14 @@ check the nearest inherited signature, including defaults and keyword
 arguments. A direct `Self` return follows the receiver's static class;
 an explicit base return stays the base. Method values, stacked decorators,
 and changes of binding kind in overrides remain unsupported.
+
+Stub classes can declare an undecorated `def __bool__(self) -> bool: ...`
+with one unannotated receiver. The nearest C3 definition governs explicit
+calls on typed variables and truth tests. Checked functions can use these
+instances in guards, assertions and conditional tests, or convert them
+with `bool(x)` and `not x`. Both branches remain possible; the test does
+not narrow the receiver. No default object truth, `__len__` fallback,
+literal returns or value-producing `and`/`or` are inferred.
 
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with

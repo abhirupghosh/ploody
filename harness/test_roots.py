@@ -1022,6 +1022,82 @@ bad: int = s.value
                            f"class Record:\n    @property\n    def {name}(self) -> int: ...\n")
                 self.check("bad: str = 1\nimport records", unsupported=True)
 
+    def test_source_property_body_and_consumers(self):
+        self.write("src/model.py", """class Box:
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+    @property
+    def size(self) -> int:
+        reveal_type(self.seed)
+        return "bad"
+    @property
+    def copy(this, /) -> int: return this.size
+""")
+        self.write("src/api.py", "from model import Box as Box\n")
+        self.check("""from api import Box as Base
+class Child(Base): pass
+item = Child(1)
+reveal_type(item.copy)
+bad: str = item.size
+item.size = "bad"
+""", """src/model.py:6:21: note: Revealed type is "int"
+src/model.py:7:16: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:4:13: note: Revealed type is "int"
+main.py:5:12: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:6:1: error: Property "size" defined in "Box" is read-only  [misc]
+main.py:6:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+""")
+        self.check("""class A:
+    @property
+    def empty(self) -> int: ...
+    @property
+    def __name__(self) -> str: return "abc"
+a = A()
+reveal_type(a.__name__)
+""", """main.py:3:5: error: Missing return statement  [empty-body]
+main.py:7:13: note: Revealed type is "str"
+""")
+
+    def test_source_property_preserves_declaring_module(self):
+        self.write("src/model.py", """class Token: pass
+class Box:
+    @property
+    def token(self) -> Token: return Token()
+""")
+        self.check("""from model import Box, Token as Original
+class Token: pass
+box = Box()
+ok: Original = box.token
+bad: Token = box.token
+""", 'main.py:5:14: error: Incompatible types in assignment (expression has type "model.Token", variable has type "main.Token")  [assignment]\n')
+
+    def test_source_property_boundaries(self):
+        getter = "    @property\n    def size(self) -> int: return 1\n"
+        source = "class Box:\n" + getter
+        self.check(source + "box = Box()\nbox.size()\n", unsupported=True, oracle_code="operator")
+        self.check(source + "p = Box.size\n", unsupported=True, oracle_clean=True)
+        self.check(source + "    @size.setter\n    def size(self, value: int) -> None: pass\n",
+                   unsupported=True, oracle_clean=True)
+        self.check(source + "    @size.deleter\n    def size(self) -> None: pass\n",
+                   unsupported=True, oracle_clean=True)
+        self.check(source.replace("self", "self, x: int"), unsupported=True, oracle_code="misc")
+        self.check('bad: str = 1\n' + source.replace("return 1", "return int(1)"),
+                   unsupported=True, oracle_code="assignment")
+        for text in (
+            "property = 1\n" + source, "class Box:\n    property: int\n" + getter,
+            source + getter, source.replace("size", "__iter__"),
+            source.replace("@property", "@property()"),
+            source.replace("@property", "@property\n    @staticmethod"),
+            source.replace(" -> int", ""), source + "class Child(Box):\n" + getter,
+            source.replace("return 1", "return int(1)"),
+        ):
+            with self.subTest(text=text):
+                self.write("src/model.py", text)
+                self.check("bad: str = 1\nimport model\n", unsupported=True)
+        self.write("src/model.py", source)
+        self.write("interfaces/builtins.pyi", "property: int\n")
+        self.check("bad: str = 1\nimport model\n", unsupported=True)
+
     def test_inherited_property_interface_edit(self):
         caller = """from readings import Sample
 class Child(Sample): pass

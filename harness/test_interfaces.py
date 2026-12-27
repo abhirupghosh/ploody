@@ -71,6 +71,18 @@ class Interfaces(unittest.TestCase):
                     self.write("stubs/typing.pyi", stub)
                     self.check(src, unknown=True)
 
+    def test_qualified_source_getter_requires_marker(self):
+        program = """import typing as t
+class Box:
+    @property
+    def size(self) -> t.Optional[int]: return 1
+box = Box()
+reveal_type(box.size)
+"""
+        self.check(program, 'main:6: note: Revealed type is "builtins.int | None"\n')
+        self.write("tmp/typing.pyi", API.replace("Optional = 0", ""))
+        self.check(program, unknown=True)
+
     def test_resolution_and_cli_shadow(self):
         self.write("tmp/typing.pyi", "Literal = 0")
         self.write("stubs/typing.pyi", "invalid")

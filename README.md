@@ -980,7 +980,7 @@ annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
 and direct callback alias parameters. Both targets then stop at
-`typing.pyi:33:1` (`__all__`), before grounding the shared component.
+`typing.pyi:146:1` (`class Any`), before grounding the shared component.
 Neither root validates. Recording dependencies at rows 8 and 10 does not
 prove `ReadableBuffer`, the real `re` provider or any annotation uses.
 Reduced same-name class re-exports require a stable origin and checked
@@ -996,6 +996,14 @@ indexing and view Protocols with explicit TypeVar variance, method slots
 and proved Iterator imports. Both indexing and declaration validation parse
 compound target guards with the same precedence, proving even operands
 that would short-circuit. Reduced checks do not establish full `os` support.
+
+Selected static `__all__` lists require grounded list and string classes
+and a checked binding for every distinct entry. List extension also
+requires the checked list addition method; in-place overrides are refused.
+Unused private TypeVars can have scalar defaults from unshadowed builtin
+classes with a direct typing factory. Bounds or one of two constraints
+must match the default exactly. These variables cannot supply Protocol,
+method or class slots and cannot be listed as exports.
 
 Reduced providers check up to 32 distinct inline string choices. A cycle
 requires core warmup; a provisional relative child cannot establish it.

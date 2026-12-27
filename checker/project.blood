@@ -628,15 +628,17 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         for name in ["int", "str", "object", "type", "property", "tuple", "bool", "dict"] {
             if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
         }
-        if id == "sys" {
+        if id == "sys" || id == "builtins" || id == "abc" || id == "_typeshed" || id == "os" {
             let builtin = p.interfaces.get("builtins") ?? { fail Unsupported {} }
             for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException", "frozenset"] {
                 let key = "builtins:$name"
                 if builtin.classes.contains(name) && builtin.stable.contains(name) &&
-                    (p.identities.get(key) ?? "") == key && !p.identities.contains("sys:$name") {
+                    (p.identities.get(key) ?? "") == key && (id == "builtins" || !p.identities.contains("$id:$name")) {
                     unit.builtin_classes.insert(name.clone(), key)
                 }
             }
+        }
+        if id == "sys" {
             if p.interfaces.lookup("types") is .Some(types) {
                 unit.traceback_class = types.classes.contains("TracebackType") && types.stable.contains("TracebackType") &&
                     (p.identities.get("types:TracebackType") ?? "") == "types:TracebackType"

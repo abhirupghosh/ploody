@@ -477,6 +477,9 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
 // @0 and @1 denote class slots in binding order; @F is a fresh method slot.
 struct StubContract {
     current_row: u64 = 0,
+    listed: Set<str> = Set.new<str>(),
+    defaults: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    extended: bool = false, list_add: bool = false,
     prerequisites: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     module_name: str, symbols: Set<str> = Set.new<str>(),
     variance: Map<str, str> = Map.new<str, str>(),
@@ -558,7 +561,44 @@ priv fn StubContract.annotation_alias(mut m: StubContract, name: str, mut l: Lin
     require(m.symbols.insert(name.clone()))?
 }
 
-priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupported } {
+priv fn RootUnit.scalar_class(unit: RootUnit, mut l: Line) -> str fails { Unsupported } {
+    let name = l.name()?
+    require(" object int bool str bytes float complex ".contains(" $name "))?
+    unit.builtin_classes.get(name) ?? { fail Unsupported {} }
+}
+
+// Keep defaults private until slots can represent omitted type arguments.
+// Identity suffices for a bound or constraint; don't infer subtyping here.
+priv fn StubContract.default_variable(mut m: StubContract, name: str, mut l: Line, unit: RootUnit) fails { Unsupported } {
+    require(name.starts_with("_") && !name.starts_with("__") && !unit.exports.contains(name))?
+    require((unit.fixed.get("TypeVar") ?? "") == "typing:TypeVar" &&
+        (unit.sources.get("TypeVar") ?? "") == "typing:TypeVar")?
+    let inputs: Vec<str> = ["${m.module_name}:TypeVar"]
+    require(l.accept(","))?
+    if l.accept("bound") {
+        require(l.accept("="))?
+        inputs.push(unit.scalar_class(mut l)?)
+        require(l.accept(","))?
+    } else if l.peek() != "default" && l.peek() != "covariant" && l.peek() != "contravariant" {
+        inputs.push(unit.scalar_class(mut l)?)
+        require(l.accept(","))?
+        inputs.push(unit.scalar_class(mut l)?)
+        require(inputs[1] != inputs[2] && l.accept(","))?
+    }
+    let direction = "invariant"
+    if l.peek() == "covariant" || l.peek() == "contravariant" {
+        direction = l.take()?
+        require(l.accept("=") && l.accept("True") && l.accept(","))?
+    }
+    require(l.accept("default") && l.accept("="))?
+    let value = unit.scalar_class(mut l)?
+    require((inputs.len() == 1 || inputs.contains(value)) && l.accept(")"))?
+    inputs.push(value)
+    m.defaults.insert(name.clone(), move inputs)
+    m.variance.insert(name.clone(), direction)
+}
+
+priv fn StubContract.assignment(mut m: StubContract, mut l: Line, unit: RootUnit) fails { Unsupported } {
     let name = l.name()?
     if m.shared && annotation_module(m.module_name) { require(m.module_name == "os")? }
     if m.shared && m.module_name == "_typeshed" && name == "AnnotationForm" {
@@ -578,6 +618,14 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupp
         require(name != "Type" && name != "TypeVar")?
         require(m.symbols.contains("TypeVar") && l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
         let _ = l.take()?
+        if m.shared {
+            for i in l.pos..l.tokens.len() {
+                if l.tokens[i].value == "default" {
+                    m.default_variable(name, mut l, unit)?
+                    return
+                }
+            }
+        }
         let variance = "invariant"
         if l.accept(",") {
             if l.accept("bound") {
@@ -626,6 +674,7 @@ priv fn StubContract.contract_type(mut m: StubContract, mut l: Line, base: bool,
     if l.accept("...") { return "..." }
     let name = l.name()?
     if m.variance.lookup(name) is .Some(v) {
+        require(!m.defaults.contains(name))?
         if m.slots.lookup(name) is .Some(slot) { return slot.clone() }
         if base {
             require(m.slots.len() < 2 || (m.generics && m.slots.len() == 2))?
@@ -912,6 +961,11 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
         if name == "iter" { m.signatures.insert(name.clone(), "__iterable:Iterable[@F]->Iterator[@F]") }
         if name == "isinstance" { m.signatures.insert(name.clone(), "x:object,t:Union[type,Tuple[type,...]]->bool") }
     } else { require(!m.variance.contains(name))? }
+    if m.shared && m.module_name == "builtins" && m.owner == "list" && name == "__add__" {
+        require(!m.list_add)?
+        m.list_add = true
+        m.signatures.insert(name.clone(), "self,other:list[@0]->list[@0]")
+    }
     let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
     require(m.pending.is_empty() || m.pending == name)?
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
@@ -1504,6 +1558,22 @@ priv fn root_contract(mut rules: Map<str, Vec<str>>, units: Map<str, RootUnit>, 
             fail Unsupported { reason: "unsupported $id declaration", path: unit.path.clone(), row: m.current_row, col: 1 }
         }
     }
+    for name in m.defaults.keys_view() {
+        rules.insert("@default:$id:$name", m.defaults.get(name) ?? { fail Unsupported {} })
+    }
+    if m.list_add { rules.insert("builtins:list.__add__", ["builtins:list"]) }
+    if !m.listed.is_empty() {
+        // A list is an obligation, never a seed for a missing declaration.
+        let members: Vec<str> = ["builtins:list", "builtins:str"]
+        for name in m.listed.items_view() {
+            require(!unit.renamed.contains(name))?
+            if unit.sources.contains(name) { require(unit.exports.contains(name))? }
+            else { require(symbols.contains(name))? }
+            members.push("$id:$name")
+        }
+        if m.extended { members.push("builtins:list.__add__") }
+        rules.insert("$id:__all__", move members)
+    }
     for name in symbols.items_view() {
         if unit.sources.contains(name) || name == "sys" { continue }
         let inputs = m.prerequisites.get(name) ?? Vec.new<str>()
@@ -1530,7 +1600,10 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     for l in move lines {
         m.current_row = l.row
         require(l.annotation.is_empty())?
-        let declaration = !opaque.is_empty() && !unit.imports.contains(l.row)
+        // Export strings name slots, not annotations. Check them against
+        // the completed contract and its binding closure in root_contract.
+        let metadata = m.shared && l.indent == 0 && l.peek() == "__all__"
+        let declaration = !opaque.is_empty() && !unit.imports.contains(l.row) && !metadata
         for token in l.tokens {
             require(token.annotation.is_empty())?
             if declaration {
@@ -1602,10 +1675,27 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                 }
                 continue
             }
-            if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
+            if m.shared && l.accept("__all__") {
+                // The index checked literal syntax. Only list extension has
+                // a checked operator contract, and only on selected rows.
+                if m.listed.is_empty() { require(l.accept("="))? }
+                else {
+                    require(l.accept("+="))?
+                    m.extended = true
+                }
+                require(l.accept("["))?
+                loop {
+                    require(quoted(l.peek()))?
+                    let name = l.tokens[l.pos].decoded.clone()
+                    require(identifier(name) && name != "__all__" && m.listed.insert(name))?
+                    let _ = l.take()?
+                    if !l.accept(",") || l.peek() == "]" { break }
+                }
+                require(l.accept("]"))?
+            } else if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
             else if l.accept("class") { m.header(mut l)? }
             else if l.peek() == "def" { m.method(mut l, false, mut d)? }
-            else { m.assignment(mut l)? }
+            else { m.assignment(mut l, unit)? }
         } else {
             require(!m.owner.is_empty() && (indent == 0 || l.indent == indent))?
             indent = l.indent

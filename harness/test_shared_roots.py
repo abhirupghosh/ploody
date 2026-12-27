@@ -252,6 +252,57 @@ class SharedRoots(unittest.TestCase):
                                    "--cache-dir=/dev/null", *clients)
             self.assertEqual(oracle, (status, expected, ""))
 
+    def test_private_typevar_defaults(self):
+        self.annotation_library()
+        path = self.cwd / self.lib / "builtins.pyi"
+        original = path.read_text()
+
+        def declaration(options):
+            return original.replace('K = TypeVar', f'_Item = TypeVar("_Item", {options})\nK = TypeVar')
+
+        valid = declaration("default=int")
+        for target in ("linux", "win32"):
+            for options in ("default=int", "bound=str, default=str",
+                            "int, bytes, covariant=True, default=bytes",
+                            "contravariant=True, default=bool"):
+                with self.subTest(target=target, options=options):
+                    path.write_text(declaration(options))
+                    self.check(platform=target)
+            for options in ("default=Missing", "default=_Item", "default=1", "default=list[int]",
+                            "default=int, default=str", "str, default=str", "int, str, default=bytes",
+                            "int, str, bound=int, default=int", "bound=bytes, default=int",
+                            "covariant=True, contravariant=True, default=str"):
+                with self.subTest(target=target, options=options):
+                    path.write_text(declaration(options))
+                    self.check(None, platform=target)
+            for source in (
+                valid.replace("class int:", "class int(str):"),
+                valid.replace("import TypeVar,", "import Any as TypeVar,"),
+                valid.replace('"_Item"', '"_Other"'),
+                valid + 'from typing import Any as int\n',
+                valid + '_Item = TypeVar("_Item")\n',
+                valid + "broken: Missing\n",
+                valid.replace("tuple(Generic[V])", "tuple(Generic[_Item])"),
+                valid.replace("default: D", "default: _Item").replace("Union[V, D]", "Union[V, _Item]"),
+            ):
+                path.write_text(source)
+                self.check(None, platform=target, reverse=True)
+            path.write_text(valid)
+            self.check(platform=target, reverse=True)
+
+    def test_typevar_default_needs_unshadowed_builtin(self):
+        self.annotation_library()
+        for module in ("abc", "_typeshed/__init__", "os"):
+            path = self.cwd / self.lib / (module + ".pyi")
+            original = path.read_text()
+            valid = original + '_Choice = TypeVar("_Choice", default=int)\n'
+            with self.subTest(module=module):
+                path.write_text(valid + "from typing import Any as int\n")
+                self.check(None, platform="linux")
+                path.write_text(valid)
+                self.check(platform="linux")
+            path.write_text(original)
+
     def special_library(self):
         source = LIBRARY["typing.pyi"]
         for name in ("Type", "Protocol", "Tuple", "Union", "Optional", "Final"):
@@ -1200,6 +1251,8 @@ class SupportsGetItemViewable(Protocol[K, V]):
             ('T = TypeVar("T")', 'T = TypeVar("T", contravariant=True)'),
             ('from typing import Iterator', 'from abc import ABC as Iterator'),
             ('from typing import Iterator', 'from typing import Iterable as Iterator'),
+            ('C = TypeVar("C", contravariant=True)', 'C = TypeVar("C", contravariant=True, default=int)'),
+            ('T = TypeVar("T")', 'T = TypeVar("T", default=int)'),
             ("Iterator[K]", "Iterator[V]"),
             ("from typing import Iterator", 'Iterator = TypeVar("Iterator")'),
             ("key: K, /", "key: K"),
@@ -1224,6 +1277,12 @@ class SupportsGetItemViewable(Protocol[K, V]):
 
         versions = self.cwd / self.lib / "VERSIONS"
         versions.write_text(versions.read_text() + "relay: 3.0-\nbridge: 3.0-\n")
+        default = '_Input = TypeVar("_Input", contravariant=True, default=int)\n'
+        private = source.replace('C = TypeVar("C", contravariant=True)\n', default)
+        self.write(provider, private.replace("Protocol[C,", "Protocol[_Input,").replace("key: C", "key: _Input"))
+        both(None)
+        self.write(provider, source + default)
+        both()
         forwarded = source.replace("from typing import Iterator", "from relay import Iterator")
         self.write(provider, forwarded)
         self.write(typing, "from _typeshed import Viewable as Snapshot\n" + direct)
@@ -1327,6 +1386,72 @@ from _collections_abc import __all__ as __all__
             (facade, metadata, 'unused: Missing'),
             ("typing", "Generic[Value, Send]", "Generic[Send, Value]"),
         ])
+
+    def test_provider_export_lists(self):
+        self.annotation_library()
+        root = self.cwd / self.lib
+        types = root / "types.pyi"
+        body = types.read_text()
+        typing = root / "typing.pyi"
+        original = typing.read_text()
+        builtins = root / "builtins.pyi"
+        plain = builtins.read_text()
+        operator = "    def __add__(self, other: list[V]) -> list[V]: ...\n"
+        full = plain.replace("class dict(", operator + "class dict(")
+        base = '__all__ = ["FrameType", "TracebackType",]\n'
+        selected = "import sys\n" + base + '''if sys.version_info >= (3, 12):
+    __all__ += ["ModuleType"]
+if sys.version_info >= (3, 13):
+    __all__ += ["Missing"]
+'''
+        for platform in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(label, exports, valid=False, library=plain, provider=original):
+                    with self.subTest(label=label, platform=platform, reverse=reverse):
+                        types.write_text(exports + body)
+                        typing.write_text(provider)
+                        builtins.write_text(library)
+                        self.check("" if valid else None, platform=platform, reverse=reverse)
+
+                check("types", base, True)
+                check("typing", "", True, provider='__all__ = ["Any", "Mapping"]\n' + original)
+                check("late missing", base, provider=original + '__all__ = ["Any", "Missing"]\n')
+                check("self", '__all__ = ["FrameType", "__all__"]\n')
+                check("duplicate", base + base)
+                check("dynamic", base + '__all__.append("ModuleType")\n')
+                check("opaque", 'from abc import ABC as Alias\n__all__ = ["Alias"]\n')
+                check("inactive declaration", 'import sys\n__all__ = ["Absent"]\n'
+                      'if sys.version_info >= (3, 13):\n    class Absent: ...\n')
+                check("invalid sibling", base + 'class Broken: ...\n')
+                check("no operator", selected)
+                check("incompatible in-place operator", selected, library=full.replace(
+                    operator, operator + "    def __iadd__(self, other: int) -> int: ...\n"))
+                check("missing list", base, library=plain[:plain.index("class list(")] + plain[plain.index("class dict("):])
+                defaulted = full.replace('K = TypeVar', '_Item = TypeVar("_Item", default=int)\nK = TypeVar')
+                check("unused default", selected, True, defaulted)
+                check("used default", selected, library=defaulted.replace("other: list[V]", "other: list[_Item]"))
+                check("listed default", selected, library=defaulted + '__all__ = ["_Item"]\n')
+                check("bad operator", selected, library=full.replace("other: list[V]", "other: int"))
+                check("missing selected", selected.replace("ModuleType", "Absent"), library=full)
+                check("repeat selected", selected.replace("ModuleType", "FrameType"), library=full)
+                check("repaired", selected, True, full, '__all__ = ["Any", "Mapping"]\n' + original)
+
+    def test_listed_provider_needs_grounded_forward(self):
+        self.annotation_library()
+        root = self.cwd / self.lib
+        with (root / "VERSIONS").open("a") as versions:
+            versions.write("relay: 3.0-\nbridge: 3.0-\n")
+        (root / "io.pyi").write_text('from relay import TextIOWrapper\n__all__ = ["TextIOWrapper"]\n')
+        (root / "relay.pyi").write_text("from bridge import TextIOWrapper as TextIOWrapper\n")
+        valid = "from _io import TextIOWrapper as TextIOWrapper\n"
+        for label, source in (("grounded", valid), ("missing", '__all__ = ["TextIOWrapper"]\n'),
+                              ("circular", "from relay import TextIOWrapper as TextIOWrapper\n"),
+                              ("repair", valid)):
+            (root / "bridge.pyi").write_text(source)
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    with self.subTest(label=label, platform=platform, reverse=reverse):
+                        self.check("" if source == valid else None, platform=platform, reverse=reverse)
 
     def test_external_annotation_bindings(self):
         self.annotation_library()

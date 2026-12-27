@@ -156,7 +156,7 @@ fn scalar_iterable_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -587,6 +587,14 @@ fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
     !a.is_empty() && !b.is_empty() && !m.subtype(a, b) && !m.subtype(b, a)
 }
 
+priv fn Module.text_alias(m: Module, name: str) -> bool {
+    if m.private_members.contains(name) { return false }
+    if (m.aliases.get(name) ?? "") == "@typing.Text" { return true }
+    let parts = name.split(".")
+    parts.len() == 2 && parts[1] == "Text" && m.typing_names.contains("Text") &&
+        (m.aliases.get(parts[0]) ?? "") == "@typing"
+}
+
 fn Module.resolve_name(m: Module, name: str) -> str {
     if name.starts_with("!") {
         let root = class_head(name)
@@ -594,6 +602,9 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if m.private_members.contains(spelling) { return "" }
         let head = m.resolve_name(spelling)
         let args = tuple_fields(name, root.len() + 1)
+        for arg in mut args {
+            if m.text_alias(arg) { arg = "str" }
+        }
         let parts = spelling.split(".")
         if spelling == "type" && head == spelling && !m.bases.contains(head) {
             if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
@@ -653,13 +664,14 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let item = repeated_item(name)
         if item == "Any" && m.dynamic { return name.clone() }
         if m.private_members.contains(item) { return "" }
-        let resolved = m.aliases.get(item) ?? item.clone()
+        let resolved = if m.text_alias(item) { "str" } else { m.aliases.get(item) ?? item.clone() }
         if !m.parameters(resolved).is_empty() { return "" }
         if resolved != "None" && !m.bases.contains(resolved) { return "" }
         return "tuple[$resolved, ...]"
     }
     if name.starts_with("list[") && !name.contains(" | ") {
         let item = container_args(name)[0].clone()
+        if m.text_alias(item) { return "list[str]" }
         if m.aliases.lookup(item) is .Some(cls) {
             if m.class_argument(cls) {
                 if m.private_members.contains(item) { return "" }
@@ -708,7 +720,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
                 if item.is_empty() { return "" }
                 continue
             }
-            item = m.aliases.get(item) ?? item.clone()
+            item = if m.text_alias(item) { "str" } else { m.aliases.get(item) ?? item.clone() }
             if !m.parameters(item).is_empty() || (item != "None" && !m.bases.contains(item)) { return "" }
         }
         return applied("tuple", fields)
@@ -729,6 +741,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         }
         return std.text.join(arms, " | ")
     }
+    if m.text_alias(name) { return "str" }
     let parts = name.split(".")
     if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
         let key = typing_key(parts[1], m.stub)

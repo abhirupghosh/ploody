@@ -214,6 +214,10 @@ file. Do not skip imports, call mypy from the checker or count unsupported
 as clean. The challenge flags changed probes for review; add a diagnostic
 comparison before replacing the unsupported baseline.
 
+**Cross-file development replay:** `make crossfile` reproduces [Tomli-W](evidence/crossfile/README.md)'s
+0 → 3 → 0 mypy errors after a keyword rename and restoration. Ploody returns
+unsupported in every state; only an empty initializer passes individually.
+
 ## License
 
 ploody is available under the [MIT License](LICENSE).

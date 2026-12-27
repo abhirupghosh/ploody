@@ -42,6 +42,10 @@ test: build boundaries
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py
 
+.PHONY: crossfile
+crossfile: build
+	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/replay.py
+
 package:
 	bash package.sh
 

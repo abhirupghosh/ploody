@@ -568,7 +568,7 @@ method signatures and overloads before using the shape for constructors,
 key reads and writes, calls and verbose reveals. This does not enable
 general mapping methods, recursive shapes or arbitrary builtin operations.
 A missing dependency or unverified declaration discards the whole result.
-CLI search roots still cannot replace intrinsic typing.
+CLI roots use the separate, restricted component contract under Import roots below.
 
 Unary `+`, unary `-` and the unshadowed builtin `abs` return `int` for
 `int` or `bool` and `float` for `float`. Signs bind after calls and before
@@ -898,7 +898,7 @@ directories accept supported `.pyi` interfaces or regular packages with a
 top-level `py.typed` marker for `.py` files. An unmarked implementation
 stops the check (unsupported, not mypy's `import-untyped` diagnostic).
 
-External stubs use the **same parser and checks** as local stubs, including
+Ordinary external stubs use the **same parser and checks** as local stubs, including
 simple functions, classes and module-level flat container annotations without
 initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
@@ -906,9 +906,24 @@ with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `collections` and `types` interfaces pass their `from typing import` lines but
 still stop at later declarations. None is supported as a whole.
 
-Explicit imports resolve before checking for supplied replacements of
-intrinsic typing, abc and builtin bindings. Replacements still stop the
-check before body analysis. With `--explain-unsupported`, a local
+One dependency tree may supply a **closed mapping interface**: typing and
+abc depend on each other, builtins imports typing and _typeshed, and the
+collections package has an empty initializer and a collections.abc facade
+forwarding Mapping from typing. The checker requires unique stub providers,
+checks the complete contracts (including unused members and tuple comparison
+signatures), and validates sys.version_info as a pair of integers before
+using version-selected exports. Only proved annotation forms, ABC, the
+version guard and the restricted mapping operations are available. Split
+trees, source shadows and unsupported declarations refuse the component.
+This is not support for arbitrary replacements or the full standard library.
+
+`VERIFY_MYPY=1 python harness/test_shared_roots.py` with mypy 1.20.2 checks
+both consumers of a separate stub cycle against the same reduced library
+with Python 3.12, including argument and assignment errors. Without the
+variable the tests run offline, including atomic refusal and restoration.
+
+Explicit dependency failures still precede unsupported implicit bindings.
+With `--explain-unsupported`, a local
 `from decimal import Decimal` without a search root stops at the import;
 with the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
@@ -1214,8 +1229,8 @@ a literal pair of nonnegative integers. Like pinned mypy it compares the
 **3.12** target pair, not the host version or a five-field runtime tuple.
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
-and shadowed `sys` are unsupported. A supplied `sys` interface (including
-typeshed's own) cannot stand in for the intrinsic binding.
+and shadowed `sys` are unsupported. Only the closed component above can
+supply `sys` for guards; full typeshed's interface remains unsupported.
 
 The checker doesn't interpret distribution metadata or typeshed version
 ranges; supply roots appropriate for the target. No stubs are bundled.

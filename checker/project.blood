@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
     opening: Map<str, str> = Map.new<str, str>(),
     pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
@@ -143,6 +144,19 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>, mut deferred: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
+    let top = target.split(".")[0].clone()
+    let standard = " typing abc builtins collections _typeshed sys ".contains(" $top ")
+    if standard && !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
+    if !p.shared.is_empty() {
+        if target == "sys" {
+            require(m.version_guard && edge.member.is_empty() && edge.alias == "sys")?
+            m.bind_name("sys", "@sys")?
+            if m.stub { let _ = m.hidden.insert("sys") }
+            return
+        }
+        // No second, ordinary module identity for a validated root.
+        if standard { require(target == "collections.abc" && edge.member == "Mapping" && !edge.reexport)? }
+    }
     let marker = edge.member == "disjoint_base" || edge.member == "deprecated"
     if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "TypeAlias" || marker) {
         p.verify_extension(edge, mut loaded)?
@@ -159,8 +173,10 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         return
     }
     if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator" || edge.member == "Container") {
-        for root in p.roots { require(locate(root, "collections")?.is_empty())? }
-        if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
+        if p.shared.is_empty() {
+            for root in p.roots { require(locate(root, "collections")?.is_empty())? }
+            if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
+        } else if m.stub { let _ = m.hidden.insert(edge.alias.clone()) }
         require(!m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias))?
         if edge.member == "Container" {
@@ -253,7 +269,6 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind_name("${edge.alias}.argv", "@argv")?
             return
         }
-        let top = target.split(".")[0].clone()
         if stdlib_module(top) { fail Unsupported { reason: "unsupported standard library import $target" } }
         // External stubs are not ordinary project modules. Do not report them missing.
         if !p.cli { require(locate(p.stub_root, top)?.is_empty())? }
@@ -323,6 +338,39 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 
         fail Unsupported { reason: "conflicting module paths", path: path.clone() }
     }
     p.indices.get(id) ?? { fail Unsupported {} }
+}
+
+// A supplied standard library is one dependency tree, not a union of
+// whichever files happen to win the ordinary import search.
+priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsupported } {
+    let origin = ""
+    for root in p.dependencies {
+        if !locate(root, "builtins")?.is_empty() && !locate(root, "typing")?.is_empty() {
+            require(origin.is_empty())?
+            origin = root.clone()
+        }
+    }
+    if origin.is_empty() { return }
+    let sources = Map.new<str, str>()
+    for name in ["typing", "builtins", "abc", "_typeshed", "sys", "collections", "collections.abc"] {
+        let relative = name.replace(".", "/")
+        let path = ""
+        for root in p.roots {
+            let prefix = std.path.join(root, relative)
+            for suffix in [".pyi", ".py", "/__init__.pyi", "/__init__.py"] {
+                let candidate = "$prefix$suffix"
+                if !exists(candidate)? { continue }
+                if root != origin || !path.is_empty() || !candidate.ends_with(".pyi") ||
+                    (name == "collections" && suffix != "/__init__.pyi") {
+                    fail Unsupported { reason: "ambiguous supplied $name", path: candidate }
+                }
+                path = candidate.clone()
+            }
+        }
+        if path.is_empty() { fail Unsupported { reason: "missing supplied $name", path: origin.clone() } }
+        sources.insert(name.clone(), std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } })
+    }
+    p.shared = shared_interfaces(sources) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -512,13 +560,27 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     children.reverse()
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
-    if m.uses_abc { p.require_intrinsic("abc")? }
+    if m.uses_abc || m.uses_tuple || m.uses_list || !m.typing_names.is_empty() {
+        if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
+    }
+    if !p.shared.is_empty() {
+        if m.uses_abc {
+            for alias in m.aliases.keys_view() {
+                let binding = m.aliases.get(alias) ?? ""
+                require(binding != "@abc" && binding != "@abc.abstractmethod")?
+            }
+        }
+        for name in m.typing_names.items_view() {
+            require(p.shared.contains(name))?
+        }
+        m.supplied_mapping = true
+    } else if m.uses_abc { p.require_intrinsic("abc")? }
     if m.typing_names.contains("Deque") {
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?
     }
     if m.typing_names.contains("Type") || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
+        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty()) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
@@ -750,6 +812,14 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
     let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    // Apply the same restrictions to every consumer, independent of DFS
+    // order. Preserve the first explicit dependency error for callers that
+    // never reach a supplied binding.
+    if cli {
+        try { p.check_roots()? } catch {
+            e => p.root_failure = e.context("cannot prove supplied roots")
+        }
+    }
     let queue = Vec.new<u64>()
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }

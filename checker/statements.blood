@@ -5,6 +5,16 @@ priv fn typing_binding(m: Module, name: str) -> bool {
 }
 
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
+    if sequence_union(typ) {
+        for kind in ["tuple", "list"] {
+            require_builtin(c, kind)?
+            require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind) && !c.module.excluded.contains(kind))?
+            if !owner.is_empty() {
+                require(!c.module.attributes.contains("$owner@$kind") && !c.module.functions.contains("$owner@$kind"))?
+            }
+        }
+        return
+    }
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
         require_builtin(c, generator_item(typ))?
@@ -65,10 +75,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
 }
 
-// A gradual dictionary assigned to the same container kind must not
+// A gradual value assigned to the same container kind must not
 // erase concrete parameters, including those of nested dictionaries.
 priv fn assigned_type(declared: str, actual: str) -> str {
-    if actual.contains("dict[Any, Any]") && container_type(declared) && declared[0..4] == actual[0..4] {
+    if (actual == "list[Any]" || actual.contains("dict[Any, Any]")) && container_type(declared) && declared[0..4] == actual[0..4] {
         return declared.clone()
     }
     actual.clone()
@@ -134,6 +144,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = c.module.resolve_name(declared) }
+        if sequence_union(declared) { validate_container(c, declared)? }
         if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -192,7 +203,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     c.vars.insert(key.clone(), move binding)
 }
 
-struct Iteration { scope: str, indent: u64, key: str, after: Binding }
+struct Iteration {
+    scope: str, indent: u64, key: str = "", after: Binding = Binding { declared: "", current: "" },
+    exits: Map<str, Paths> = Map.new<str, Paths>(), continuing: bool = false
+}
 
 priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
     require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty())?
@@ -246,7 +260,7 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
 priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
     if l.pos + 2 == l.tokens.len() {
         let source = expression(mut l, mut c, 0)?
-        require(source.typ.starts_with("list[") && l.accept(":"))?
+        require(!sequence_union(source.typ) && source.typ.starts_with("list[") && l.accept(":"))?
         let item = container_args(source.typ)[0].clone()
         require(item.starts_with("tuple["))?
         let fields = tuple_fields(item)
@@ -402,11 +416,21 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
     for key in m.functions.keys_view() {
         if !key.contains("@") { continue }
         let parts = key.split("@")
-        if parts[1].starts_with("__") { continue }
+        if parts[1].starts_with("__") && !comparison_method(parts[1]) { continue }
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if comparison_method(parts[1]) {
+            if parts[1] == "__hash__" {
+                require(sig.params.len() == 1 && sig.result == "int")?
+            } else {
+                require(sig.params.len() == 2 && sig.result == "bool")?
+                let other = sig.params[1].clone()
+                require(!other.keyword_only && !other.has_default)?
+                if parts[1] == "__eq__" || parts[1] == "__ne__" { require(other.typ == "object")? }
+            }
+        }
         let names = methods.get(parts[0]) ?? Vec.new<str>()
         names.push(parts[1].clone())
         methods.insert(parts[0].clone(), move names)
-        let sig = m.functions.get(key) ?? { fail Unsupported {} }
         if sig.abstract_method { let _ = abstract_owners.insert(parts[0].clone()) }
     }
     if methods.len() == 0 { return }
@@ -430,8 +454,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                // Ordinary methods are limited to an abstract interface and its overrides.
-                require(!base.is_empty() || abstract_owners.contains(owner))?
+                require(!base.is_empty() || abstract_owners.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }
@@ -576,7 +599,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         require(atom.peek().is_empty())?
         if !value.ordered {
             require(identifier(l.peek()))?
-            if !compound && !elif_arm && l.peek() != "all" {
+            if !compound && !elif_arm && l.peek() != "all" && !sequence_union(value.typ) {
                 let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
                 require(generator_type(sig.result) && n == 1 && value.typ == "bool")?
             }
@@ -586,13 +609,63 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
                 require(!binding.optional && !binding.discard)?
                 if value.typ == "bool" {
                     paths.insert(key, Paths { entry: "bool", yes: "Literal[True]", no: "Literal[False]" })
-                } else { require(value.typ == "str" || container_type(value.typ))? }
+                } else { require(value.typ == "str" || container_type(value.typ) || sequence_union(value.typ))? }
             } else {
                 require(value.typ == "bool" && l.tokens[1].value == "(" && (c.module.functions.contains(l.peek()) || l.peek() == "all"))?
             }
         }
     }
     paths
+}
+
+priv fn while_header(l: Line, mut c: Context) -> Iteration fails { Unsupported } {
+    let condition = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(1, l.tokens.len() - 1) }
+    let frame = Iteration { scope: c.scope.clone(), indent: l.indent }
+    if condition.tokens.len() == 1 && (condition.peek() == "True" || condition.peek() == "1") { return frame }
+    let paths = guard(condition, mut c, 0, true)?
+    frame.continuing = true
+    for key in paths.keys_view() {
+        let p = paths.get(key) ?? { fail Unsupported {} }
+        require(!p.yes.is_empty() && !p.no.is_empty())?
+        p.live.push(p.no.clone())
+        refine(mut c, key, p.yes)?
+        frame.exits.insert(key.clone(), move p)
+    }
+    frame
+}
+
+priv fn remember(mut frames: Vec<Iteration>, c: Context, key: str) fails { Unsupported } {
+    if frames.is_empty() { return }
+    let top = frames.len() - 1
+    let after = c.vars.get(key) ?? { fail Unsupported {} }
+    if !frames[top].key.is_empty() {
+        let indent = frames[top].indent
+        frames.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
+    } else if !frames[top].exits.contains(key) {
+        // Earlier breaks and the zero-trip edge still see the entry type.
+        let p = Paths { entry: after.current.clone(), yes: "", no: "" }
+        if frames[top].continuing { p.live.push(p.entry.clone()) }
+        frames[top].exits.insert(key.clone(), move p)
+    }
+}
+
+priv fn break_edge(mut frame: Iteration, c: Context) fails { Unsupported } {
+    require(frame.key.is_empty())?
+    for key in frame.exits.keys() {
+        let p = frame.exits.get(key) ?? { fail Unsupported {} }
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        p.live.push(binding.current.clone())
+        frame.exits.insert(key.clone(), move p)
+    }
+    frame.continuing = true
+}
+
+// First touched in this child: siblings still see its entry type.
+priv fn update_arm(mut parent: GuardFlow, key: str, entry: str, after: str) {
+    let outer = parent.paths.get(key) ?? Paths { entry: entry.clone(), yes: entry.clone(), no: entry.clone() }
+    if parent.live && outer.live.is_empty() { outer.live.push(outer.entry.clone()) }
+    outer.yes = after.clone()
+    parent.paths.insert(key.clone(), move outer)
 }
 
 // Unwind guards and loop restores in lexical order. A loop between two
@@ -626,12 +699,8 @@ priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<It
                     let after = joined(p, c.module)?
                     refine(mut c, key, after)?
                     if nested {
-                        // First touched in this child: siblings still see its entry type.
                         let parent = flows.len() - 1
-                        let outer = flows[parent].paths.get(key) ?? Paths { entry: p.entry.clone(), yes: p.entry.clone(), no: p.entry.clone() }
-                        if flows[parent].live && outer.live.is_empty() { outer.live.push(outer.entry.clone()) }
-                        outer.yes = after.clone()
-                        flows[parent].paths.insert(key.clone(), move outer)
+                        update_arm(mut flows[parent], key, p.entry, after)
                     }
                 }
             }
@@ -648,7 +717,24 @@ priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<It
         let top = iterations.len() - 1
         if iterations[top].scope == c.scope && l.indent > loop_indent { break }
         let frame = iterations.pop() ?? { fail Unsupported {} }
-        c.vars.insert(frame.key, frame.after)
+        if !frame.key.is_empty() {
+            c.vars.insert(frame.key, frame.after)
+            continue
+        }
+        if frame.scope != c.scope { continue }
+        for key in frame.exits.keys_view() {
+            let p = frame.exits.get(key) ?? { fail Unsupported {} }
+            let after = joined(p, c.module)?
+            refine(mut c, key, p.entry)?
+            if after != p.entry {
+                remember(mut iterations, c, key)?
+                if !flows.is_empty() && (iterations.is_empty() || flows[flows.len() - 1].indent > iterations[iterations.len() - 1].indent) {
+                    let parent = flows.len() - 1
+                    update_arm(mut flows[parent], key, p.entry, after)
+                }
+                refine(mut c, key, after)?
+            }
+        }
     }
 }
 
@@ -707,6 +793,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        // __new__ shares the constructor slot with __init__. Only a bound
+        // Self promises the called class, including inherited constructors.
+        if sig.allocator {
+            require((m.aliases.get(sig.result) ?? "") == "@typing.Self")?
+            require(!m.attributes.contains("$scope@${sig.result}") && !m.functions.contains("$scope@${sig.result}"))?
+            sig.result = scope.clone()
+        }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
         if sig.result == "*" {
@@ -908,7 +1001,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require(!c.scope.is_empty() && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional || (attempt.handler && attempt.normal_exit) {
+            if !stmt.conditional || (attempt.handler && attempt.normal_exit && iterations.is_empty()) {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -919,7 +1012,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered {
-            let paths = try { guard(l, mut c, 0, !flows.is_empty(), stmt.elif_arm)? } catch {
+            let in_while = !iterations.is_empty() && iterations[iterations.len() - 1].key.is_empty()
+            let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
             let flow = if stmt.elif_arm { flows.pop() ?? { fail Unsupported {} } }
@@ -933,11 +1027,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     prior.no = p.no.clone()
                     flow.paths.insert(key.clone(), move prior)
                 } else {
-                    if !iterations.is_empty() {
-                        let after = c.vars.get(key) ?? { fail Unsupported {} }
-                        let indent = iterations[iterations.len() - 1].indent
-                        iterations.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
-                    }
+                    remember(mut iterations, c, key)?
                     if flow.live { p.live.push(p.entry.clone()) }
                     flow.paths.insert(key.clone(), p.clone())
                 }
@@ -948,6 +1038,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         } else if stmt.guard {
             let _ = expression(mut l, mut c, 0)?
+        } else if l.accept("break") || l.accept("continue") {
+            require(stmt.branch_exit && !iterations.is_empty())?
+            let top = iterations.len() - 1
+            if l.tokens[0].value == "break" { break_edge(mut iterations[top], c)? }
+        } else if l.accept("while") {
+            let _ = may_fall_through.insert(c.scope.clone())
+            if stmt.branch_exit && !stmt.conditional { let _ = required.remove(c.scope) }
+            let frame = try { while_header(l, mut c)? } catch {
+                e => fail l.problem(e, "unsupported while condition")
+            }
+            iterations.push(move frame)
+            continue
         } else if l.accept("for") {
             let _ = may_fall_through.insert(c.scope.clone())
             try { for_header(mut l, mut c, stmt, mut iterations)? } catch {
@@ -1091,7 +1193,7 @@ priv fn list_mutation(mut l: Line, mut c: Context, mut partial: Set<str>) -> boo
     if infer { require(!c.vars.contains(key))? }
     else {
         let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? { return false }
-        if !binding.current.starts_with("list[") { return false }
+        if !binding.current.starts_with("list[") || sequence_union(binding.current) { return false }
         require(!binding.optional && !binding.discard)?
         require(c.vars.contains(key) || !c.assignments.contains(key))?
         expected = container_args(binding.current)[0].clone()

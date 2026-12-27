@@ -154,7 +154,8 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary reads and other mutations are unsupported.
+comprehensions, literal unpacking, indexing other than bare dictionary and
+sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -211,12 +212,20 @@ to the type after the chain, including the unmatched path without an
 nested loops and terminal exits. If every path returns or raises, further
 statements in that iteration are unsupported.
 
-Guards may nest inside other arms and can enclose loops. A loop can run zero times: narrowing an
+Guards may nest inside other arms and can enclose loops. A `for` loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
-check. Unsupported iterators, loop `else`, `break`, `continue`,
+check. Unsupported iterators, loop `else`, `for`-targeted `break` and `continue`,
 type-changing back edges and unmodeled body statements reject the whole
 check rather than publishing partial diagnostics.
+
+Inside checked functions, indented `while` suites use the guard and loop
+body rules above. A false condition can bypass the body; `while True` and
+`while 1` have no such exit. Only the false condition and reachable
+`break` paths join after the loop. `continue` and body fallthrough repeat
+the loop, while `return` and `raise` leave the current path. A loop with
+no continuing exit satisfies a required return. Statements after an
+unconditional exit and writes requiring a back-edge fixed point are unsupported.
 
 ## Synchronous context managers
 
@@ -492,7 +501,9 @@ module-level `if __name__ == "__main__":` guard (calls or `pass`),
 indexing of that attribute. Positional `print`, `len` of strings or typed
 containers and `float` of strings or numbers are supported.
 
-A function-level `try` accepts one named builtin exception handler. Both
+A `try` directly in a function or its `while` body accepts one named
+builtin exception handler. Inside a `while`, either suite can also
+`break` or `continue`; a handler exit alone does not end the normal path. Both
 flat suites check calls, `pass`, simple local assignments, returns and raises.
 The handler may re-raise or use `raise ... from None`. It cannot read a
 fresh try local before assigning it. A terminating handler preserves the
@@ -526,6 +537,12 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+The two-arm built-in union `tuple | list` (either order) means
+`tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
+fixed tuples, including contextual literals. Truth tests, `len`, iteration
+and integer reads work; elements are dynamic, but a string or integer
+is still an invalid argument. Mutating the union or adding a third arm
+is unsupported.
 Other unions (including class names, quoted members and type comments),
 union aliases and runtime bitwise OR remain unsupported.
 
@@ -623,6 +640,23 @@ setter pairs, stacked or called decorators and `@overload`. This is not
 general method support. The tests use isolated getters from `datetime` and
 `_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
 the complete `datetime` stub is still unsupported.
+
+A stub can declare a single `def __new__(cls, ...) -> Self: ...` with
+typed arguments after the implicit class parameter. Direct imports of
+`Self` from `typing` or `typing_extensions` must be unshadowed. Calls
+use the constructor signature and return the called class, including
+subclasses. A second constructor in the same class, other return types,
+and source implementations are unsupported.
+
+Stub classes can also declare `__hash__(self) -> int` and boolean
+`__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with
+one required positional operand (`object` for equality and inequality).
+Explicit positional calls on typed variables use the nearest signature.
+This does not implement implicit dispatch: `hash(x)` and comparison
+operators on those instances remain unsupported. With the unmodified
+mypy 1.20.2 stdlib root, parsing passes both methods on `timezone` but
+stops at `@type_check_only` on line 45 of `datetime.pyi`, before resolving
+imports or checking those signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

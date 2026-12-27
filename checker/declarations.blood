@@ -248,7 +248,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
-    let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && comparison_method(name)))
+    let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_unary_method(name))))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?

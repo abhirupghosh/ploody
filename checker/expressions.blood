@@ -452,6 +452,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if target == "print" && !constructor { return "None" }
         if args.len() == 1 {
             let arg = args[0].value.typ.clone()
+            if target == "abs" && !constructor {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target))?
+                return unary_result(mut c, arg, "abs", row, col, end_row)?
+            }
             if target == "float" && orderable(arg) { return "float" }
             if target == "len" && !constructor && (arg == "str" || container_type(arg) || c.module.typed_dicts.contains(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty()) { return "int" }
         }
@@ -1761,8 +1766,44 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
 }
 
+priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    if operand == "int" || operand == "bool" { return "int" }
+    if operand == "float" { return "float" }
+    if c.module.bases.contains(operand) {
+        let member = if op == "-" { "__neg__" } else if op == "+" { "__pos__" } else { "__abs__" }
+        let target = method_target(c.module, operand, member)?
+        if !target.is_empty() {
+            return c.call(target, [], row, col, end_row, true, operand)?
+        }
+    } else { require(" str bytes None object ".contains(" $operand "))? }
+    // Failed SupportsAbs inference can introduce Never and contextual errors.
+    require(op != "abs")?
+    let display = c.diagnostics.display(operand)
+    c.diagnostics.range_error(row, col, end_row, "Unsupported operand type for unary $op (\"$display\")", "operator")
+    "<error>"
+}
+
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str = "") -> Value fails { Unsupported } {
     let start = l.pos
+    let op = l.peek()
+    if op == "-" || op == "+" {
+        require(depth < 64)?
+        let col = l.column()?
+        let row = l.tokens[start].row
+        l.pos = start + 1
+        let operand = primary(mut l, mut c, depth + 1, revealing)?
+        require(!operand.void_call)?
+        let end_row = operand.end_row
+        let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
+        let literal = ""
+        if operand.typ == "int" && !operand.literal.is_empty() {
+            literal = operand.literal.clone()
+            if op == "-" && literal != "0" {
+                literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
+            }
+        }
+        return Value { typ, literal, row, col, end_row }
+    }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     while c.module.typed_dicts.contains(value.typ) && l.accept("[") {
         let typ = dict_index(mut l, mut c, value.typ, depth, false)?
@@ -1796,17 +1837,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     let literal = ""
     let callback_call = false
     let void_call = false
-    if digit(atom.byte(0)) || atom == "-" || atom == "+" {
-        let signed = atom == "-" || atom == "+"
-        let number = if signed { l.take()? } else { atom.clone() }
-        require(digit(number.byte(0)))?
-        // A call binds before a unary sign; -1() is not (-1)().
-        require(!signed || l.peek() != "(")?
-        if number.contains(".") { typ = "float" }
+    if digit(atom.byte(0)) {
+        if atom.contains(".") { typ = "float" }
         else {
-            require(number.len() == 1 || !number.starts_with("0"))?
+            require(atom.len() == 1 || !atom.starts_with("0"))?
             typ = "int"
-            literal = if atom == "-" && number != "0" { "-$number" } else { number.clone() }
+            literal = atom.clone()
         }
     } else if atom == "True" || atom == "False" {
         typ = "bool"
@@ -1845,7 +1881,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_unary_method(parts[1]) || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }

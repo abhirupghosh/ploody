@@ -287,6 +287,132 @@ Annotated: _SpecialForm
         self.write("other.py", "")
         return source
 
+    def signature_library(self):
+        self.special_library()
+        self.write(self.lib / "_typeshed.pyi", LIBRARY["_typeshed.pyi"] + """from typing import Any, TypeAlias
+AnnotationForm: TypeAlias = Any
+""")
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "inspect_api: 3.0-\n")
+        stub = """from typing import Any
+from collections.abc import Mapping
+from _typeshed import AnnotationForm as Result
+def inspect_values(
+    obj: Any, scope: dict[str, Any] | None = None, local: Mapping[str, Any] | None = None, extras: bool = False
+) -> dict[str, Result]: ...
+"""
+        self.write(self.lib / "inspect_api.pyi", stub)
+        self.write("main.py", """from inspect_api import inspect_values
+reveal_type(inspect_values(1))
+reveal_type(inspect_values(None, None, extras=True)["a"])
+inspect_values(1, 2)
+inspect_values(1, local="bad")
+inspect_values(1, {"a": 1}, {"b": 2})
+inspect_values(1, {1: 2})
+""")
+        return stub
+
+    def test_nullable_mapping_signature(self):
+        stub = self.signature_library()
+        self.check("""main.py:2:13: note: Revealed type is "dict[str, Any]"
+main.py:3:13: note: Revealed type is "Any"
+main.py:4:19: error: Argument 2 to "inspect_values" has incompatible type "int"; expected "dict[str, Any] | None"  [arg-type]
+main.py:5:25: error: Argument "local" to "inspect_values" has incompatible type "str"; expected "Mapping[str, Any] | None"  [arg-type]
+main.py:7:20: error: Dict entry 0 has incompatible type "int": "int"; expected "str": "Any"  [dict-item]
+""", platform="linux")
+        self.write(self.lib / "inspect_api.pyi", stub.split("def ")[0] + """from typing import Optional
+def collect(data: Optional[Mapping[int, Result]] = None) -> dict[int, str]: ...
+""")
+        self.write("main.py", """from inspect_api import collect
+reveal_type(collect({1: 2}))
+reveal_type(collect(None)[1])
+""")
+        self.check('main.py:2:13: note: Revealed type is "dict[int, str]"\n'
+                   'main.py:3:13: note: Revealed type is "str"\n', platform="linux", reverse=True)
+
+    def test_nullable_mapping_diagnostics(self):
+        imports = self.signature_library().split("def ")[0]
+        self.write(self.lib / "inspect_api.pyi", imports + """
+def f(x: dict[str, object] | None = None) -> Mapping[str, Result] | None: ...
+""")
+        self.write("main.py", """from inspect_api import f
+a: dict[str, int] = {"k": 1}
+f(a)
+reveal_type(f({"k": 1}))
+""")
+        self.check("""main.py:3:3: error: Argument 1 to "f" has incompatible type "dict[str, int]"; expected "dict[str, object] | None"  [arg-type]
+main.py:3:3: note: "dict" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance
+main.py:3:3: note: Consider using "Mapping" instead, which is covariant in the value type
+main.py:4:13: note: Revealed type is "typing.Mapping[str, Any] | None"
+""", platform="linux")
+
+    def test_nullable_mapping_signature_refusal(self):
+        self.signature_library()
+        for module, old, new in (
+            ("inspect_api", "dict[str, Any]", "dict[str]"),
+            ("inspect_api", "Mapping[str, Any]", "Mapping[str, Any, int]"),
+            ("inspect_api", "dict[str, Result]", "dict[str, Unknown]"),
+            ("inspect_api", "dict[str, Result]", "dict[str, Result()]"),
+            ("inspect_api", "Mapping[str, Any] | None", "Mapping[str, Any] | int"),
+            ("inspect_api", "from collections.abc import Mapping", ""),
+            ("inspect_api", "from typing import Any", ""),
+            ("inspect_api", "from _typeshed import AnnotationForm as Result", "from absent import Result"),
+            ("inspect_api", "AnnotationForm as Result", "SupportsKeysAndGetItem as Result"),
+            ("_typeshed", "TypeAlias = Any", "TypeAlias = int"),
+            ("typing", "key: Key) -> Value", "key: Key) -> Any"),
+            ("builtins", "dict(Mapping[K, V])", "dict(Mapping[V, K])"),
+        ):
+            with self.subTest(module=module, change=new):
+                path = self.cwd / self.lib / f"{module}.pyi"
+                original = path.read_text()
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1))
+                try:
+                    self.check(None, platform="linux")
+                finally:
+                    path.write_text(original)
+        self.write("main.py", "from inspect_api import Result\n")
+        self.check('main.py:1:1: error: Module "inspect_api" does not explicitly export '
+                   'attribute "Result"  [attr-defined]\n', platform="linux")
+
+    @unittest.skipUnless(os.getenv("VERIFY_MYPY") == "1", "requires pinned mypy")
+    def test_nullable_mapping_signature_wheel(self):
+        import mypy
+        stub = self.signature_library()
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        source = (stdlib / "typing_extensions.pyi").read_text()
+        start = source.index("def get_type_hints(")
+        declaration = source[start:source.index("def get_args(", start)]
+        path = self.lib / "inspect_api.pyi"
+        reduced = stub.split("def ")[0].replace(" as Result", "") + declaration
+        self.write(path, reduced)
+        self.write("main.py", """from inspect_api import get_type_hints
+reveal_type(get_type_hints(1, localns=None, include_extras=True))
+""")
+        self.check('main.py:2:13: note: Revealed type is "dict[str, Any]"\n', platform="linux")
+        self.write(path, reduced.replace("Mapping[str, Any]", "Mapping[str]"))
+        self.check(None, platform="linux")
+        code, out, err = self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--custom-typeshed-dir",
+                                       "reduced", "--no-silence-site-packages", "--no-incremental",
+                                       "--cache-dir=/dev/null", "main.py")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("[type-arg]", out)
+
+    @unittest.skipUnless(os.getenv("VERIFY_MYPY") == "1", "requires pinned mypy")
+    def test_nullable_mapping_signature_changed_provider(self):
+        self.signature_library()
+        self.write("main.py", """from inspect_api import inspect_values
+reveal_type(inspect_values(1)["a"])
+""")
+        provider = self.cwd / self.lib / "_typeshed.pyi"
+        provider.write_text(provider.read_text().replace("TypeAlias = Any", "TypeAlias = int"))
+        self.check(None, platform="linux")
+        # Valid in mypy, but no longer the shared Any contract.
+        oracle = self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--custom-typeshed-dir",
+                               "reduced", "--no-silence-site-packages", "--no-incremental",
+                               "--cache-dir=/dev/null", "main.py")
+        self.assertEqual(oracle, (0, 'main.py:2:13: note: Revealed type is "int"\n', ""))
+
     def fallback_library(self):
         self.write(self.lib / "typing.pyi", self.special_library() + self.private_declaration("_Alias"))
         self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"] + """C = TypeVar("C", covariant=True)

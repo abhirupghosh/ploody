@@ -129,7 +129,8 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return applied(class_head(t), fields)
     }
-    if t.contains(" | ") && !t.contains("[") {
+    if t.contains(" | ") && (!t.contains("[") ||
+        ((t.starts_with("Mapping[") || t.starts_with("dict[")) && t.ends_with(" | None") && t.split(" | ").len() == 2)) {
         let names = Vec.new<str>()
         for arm in t.split(" | ") {
             names.push(c.revealed(Value { typ: arm.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
@@ -370,10 +371,13 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         }
         return
     }
-    if !container_type(actual) || !container_type(expected) { return }
+    let target = if expected.starts_with("dict[") && expected.ends_with(" | None") && expected.split(" | ").len() == 2 {
+        expected.split(" | ")[0].clone()
+    } else { expected.clone() }
+    if !container_type(actual) || !container_type(target) { return }
     if actual.starts_with("Mapping[") || expected.starts_with("Mapping[") { return }
     let got = container_args(actual)
-    let want = container_args(expected)
+    let want = container_args(target)
     if got.len() != want.len() || (got.len() == 2 && got[0] != want[0]) { return }
     if !c.module.subtype(got[got.len() - 1], want[want.len() - 1]) { return }
     let row = v.row
@@ -1520,6 +1524,10 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         (c.module.functions.contains(c.module.resolve_name(atom)) && l.pos + 1 < l.tokens.len() &&
         (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")")) {
         expected = parameter_type(c.module, target, position, keyword)?
+        if l.peek() == "{" && expected.ends_with(" | None") && (expected.starts_with("dict[") || expected.starts_with("Mapping[")) {
+            let arms = expected.split(" | ")
+            if arms.len() == 2 { return container_literal(mut l, mut c, depth + 1, arms[0])? }
+        }
         if type_variable(expected) && (l.peek() == "[" || l.peek() == "{") {
             return container_literal(mut l, mut c, depth + 1, "")?
         }

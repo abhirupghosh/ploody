@@ -544,12 +544,15 @@ priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails {
 
 // Only a leading dictionary may pair with an unresolved generic application.
 // Resolution checks the Container identity and matching key type.
-priv fn union_arm(mut arms: Vec<str>, typ: str) fails { Unsupported } {
+priv fn union_arm(mut arms: Vec<str>, typ: str, signature: bool = false) fails { Unsupported } {
     for member in typ.split(" | ") {
-        if member.starts_with("dict[") {
+        if member.starts_with("dict[") || (signature && member.starts_with("Mapping[")) {
             require(arms.is_empty())?
+        } else if !arms.is_empty() && arms[0].starts_with("Mapping[") {
+            require(signature && arms.len() == 1 && member == "None")?
         } else if !arms.is_empty() && arms[0].starts_with("dict[") {
-            require((arms.len() == 1 && member.starts_with("!")) || (arms.len() == 2 && member == "None"))?
+            require((arms.len() == 1 && member.starts_with("!")) ||
+                (member == "None" && (arms.len() == 2 || signature)))?
         } else if !member.starts_with("list[") && !member.starts_with("tuple[") {
             require(!member.contains("[") || member.starts_with("Literal["))?
         }
@@ -572,21 +575,21 @@ fn Line.class_arguments(mut l: Line) -> Vec<str> fails { Unsupported } {
     args
 }
 
-fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0) -> str fails { Unsupported } {
+fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0, signature: bool = false) -> str fails { Unsupported } {
     require(depth < 32)?
     let arms = Vec.new<str>()
     loop {
         let literal = quoted(l.peek())
-        let arm = l.annotation_atom(aliases, depth)?
+        let arm = l.annotation_atom(aliases, depth, signature)?
         if arms.is_empty() && l.peek() != "|" { return arm }
         require(!literal)?
-        union_arm(mut arms, arm)?
+        union_arm(mut arms, arm, signature)?
         if !l.accept("|") { break }
     }
     std.text.join(arms, " | ")
 }
 
-priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) -> str fails { Unsupported } {
+priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, signature: bool) -> str fails { Unsupported } {
     let kind = l.annotation_head(aliases)?
     if kind == "@typing.Callable" {
         let _ = l.name()?
@@ -628,14 +631,14 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
         let arms = Vec.new<str>()
         loop {
             require(!quoted(l.peek()))?
-            let arm = l.annotation_type(aliases, depth + 1)?
-            union_arm(mut arms, arm)?
+            let arm = l.annotation_type(aliases, depth + 1, signature)?
+            union_arm(mut arms, arm, signature)?
             if l.accept("]") { break }
             require(l.accept(","))?
             if l.accept("]") { break }
             require(kind == "@typing.Union")?
         }
-        if kind == "@typing.Optional" { union_arm(mut arms, "None")? }
+        if kind == "@typing.Optional" { union_arm(mut arms, "None", signature)? }
         require(arms.len() >= 2)?
         return std.text.join(arms, " | ")
     }
@@ -710,7 +713,10 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
             args.push(l.annotation_type(aliases, depth + 1)?)
         } else { args.push(l.name()?) }
     } else if kind != "list" && l.accept("Any") { args.push("Any") }
-    else { args.push(scalar_parameter(mut l)?) }
+    else if signature && kind != "list" && identifier(l.peek()) && !" int str bool float complex object ".contains(" ${l.peek()} ") {
+        // An imported value type is unresolved until after the declaration pass.
+        args.push("?${l.name()?}")
+    } else { args.push(scalar_parameter(mut l)?) }
     require(l.accept("]"))?
     "$kind[$args]"
 }

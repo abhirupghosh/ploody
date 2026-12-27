@@ -80,7 +80,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
             annotation_binding(c, arm, owner, row)?
         }
     }
-    if typ.starts_with("dict[") && typ.contains(" | ") {
+    if (typ.starts_with("dict[") || typ.starts_with("Mapping[")) && typ.contains(" | ") {
         for arm in typ.split(" | ") { validate_annotation(c, arm, owner, row)? }
         return
     }

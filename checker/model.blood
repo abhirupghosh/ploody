@@ -398,6 +398,7 @@ fn Module.known(m: Module, t: str) -> bool {
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
+            if t.starts_with("Mapping[") && arm.starts_with("Mapping[") && t == "$arm | None" { continue }
             if t.starts_with("dict[") && (arm.starts_with("dict[") || !membership_item(arm).is_empty()) { continue }
             if arm != "None" && !sequence_arm(arm) && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
@@ -764,6 +765,20 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             let resolved = m.resolve_name(item)
             if !resolved.starts_with("type[") || !m.known(resolved) { return "" }
             return "list[$resolved]"
+        }
+    }
+    if name.starts_with("dict[") || name.starts_with("Mapping[") {
+        if name.ends_with(" | None") && name.split(" | ").len() == 2 {
+            let value = m.resolve_name(name.split(" | ")[0])
+            if !container_type(value) { return "" }
+            return "$value | None"
+        }
+        if name.contains(", ?") && !name.contains(" | ") {
+            let args = container_args(name)
+            if args.len() != 2 || !args[1].starts_with("?") { return "" }
+            let alias = args[1][1..args[1].len()].clone()
+            if !m.stub || !m.dynamic || !m.hidden.contains(alias) || (m.aliases.get(alias) ?? "") != "Any" { return "" }
+            return m.resolve_name("${class_head(name)}[${args[0]}, Any]")
         }
     }
     if name.starts_with("dict[") && name.contains(" | ") {

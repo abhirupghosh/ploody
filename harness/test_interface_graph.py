@@ -230,7 +230,7 @@ def unrelated() -> Unknown: ...
                              ("typing_extensions:deprecated", "typing_extensions:deprecated")):
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
-            self.assertIn("typing_extensions.pyi:273:51: unsupported function signature", err)
+            self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
             self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
@@ -255,7 +255,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_Alias -> typing:_Alias", err)
             if visibility:
-                self.assertIn("typing_extensions.pyi:273:51:", err)
+                self.assertIn("typing_extensions.pyi:295:21:", err)
                 self.assertIn(f"[{visibility} type-only class; local contract only]", err)
             else:
                 self.assertIn("typing_extensions.pyi:61:11:", err)
@@ -287,7 +287,7 @@ def unrelated() -> Unknown: ...
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions:_SpecialForm -> typing:_SpecialForm", err)
             self.assertEqual("hidden type-only class; local contract only" in err, proved)
-            position = "273:51" if proved else "62:17"
+            position = "295:21" if proved else "62:17"
             self.assertIn(f"typing_extensions.pyi:{position}:", err)
 
         operator(stdlib, True)
@@ -322,6 +322,12 @@ def unrelated() -> Unknown: ...
         private(changed)
         extension = changed / "typing_extensions.pyi"
         original = extension.read_text()
+        extension.write_text(original.replace("globalns: dict[str, Any]", "globalns: dict[str]", 1))
+        self.assertEqual(probe(changed), REFUSAL)
+        code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("typing_extensions.pyi:273:", err)
+        self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),

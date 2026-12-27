@@ -320,7 +320,7 @@ priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Un
         l.pos = l.pos + 2
         return "$name | None"
     }
-    l.annotation_type(m.aliases)?
+    l.annotation_type(m.aliases, 0, m.stub)?
 }
 
 priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64) -> str fails { Unsupported } {

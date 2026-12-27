@@ -230,6 +230,15 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             if m.stub && !edge.reexport && !m.public_names.contains(edge.alias) { let _ = m.hidden.insert(edge.alias.clone()) }
             return
         }
+        if m.stub && target == "_typeshed" && edge.member == "AnnotationForm" {
+            require(p.shared.contains("_typeshed:AnnotationForm") && m.dynamic && !edge.reexport)?
+            require((p.identities.get("${d.module_name}:${edge.alias}") ?? "") == "typing:Any")?
+            require(!edge.alias.starts_with("__") && !" list dict type tuple Mapping IO Generator ".contains(" ${edge.alias} "))?
+            require(!m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias) && m.unshadowed_typing_name(edge.alias))?
+            m.bind_name(edge.alias, "Any")?
+            let _ = m.hidden.insert(edge.alias.clone())
+            return
+        }
         // No second, ordinary module identity for a validated root.
         if standard || p.shared.contains("module:$top") {
             require(p.shared.contains("collections.abc:Mapping") && target == "collections.abc" && edge.member == "Mapping" && !edge.reexport)?

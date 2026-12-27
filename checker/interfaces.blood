@@ -1884,7 +1884,8 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let providers = Map.new<str, Set<str>>()
     providers.insert("typing", typing.clone())
     providers.insert("abc", move abc)
-    let fallback = builtins.contains("frozenset") && protocols.contains("AnnotationForm") &&
+    let annotation_form = protocols.contains("AnnotationForm")
+    let fallback = builtins.contains("frozenset") && annotation_form &&
         typing.contains("type_check_only") && typing.contains("TypedDict") && typing.contains("ClassVar") &&
         typing.contains("Never") && typing.contains("Self")
     providers.insert("_typeshed", move protocols)
@@ -1892,6 +1893,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     if typing.contains("_TypedDict") { require(!private.contains("_TypedDict") && typing.contains("NoReturn"))? }
     let forms = Set.new<str>()
     if fallback { let _ = forms.insert("@mapping-fallback") }
+    if annotation_form { let _ = forms.insert("_typeshed:AnnotationForm") }
     if typing.contains("_TypedDict") && typing.contains("TypedDict") {
         for name in ["TypedDict", "Required", "NotRequired"] {
             if typing.contains(name) { let _ = forms.insert(name.clone()) }

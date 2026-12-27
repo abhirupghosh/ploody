@@ -971,10 +971,18 @@ validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 guarded builtins cannot independently establish `sys.version_info`. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
-reported symptom is the `get_type_hints` signature at 273:51. Neither
+reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
+
+Stub signatures now accept nullable dictionary and Mapping annotations.
+The declaration pass keeps an imported value type unresolved until linking.
+In reduced shared roots a hidden import of the checked `_typeshed.AnnotationForm`
+alias resolves to `Any`; its spelling alone proves nothing. No annotation
+is evaluated. The isolated wheel signature and renamed caller probes run with
+`VERIFY_MYPY=1 harness/.venv/bin/python harness/test_shared_roots.py -k nullable_mapping_signature`.
+Passing the intact declaration locally is not proof of the whole provider.
 
 In a **reduced** shared library the public `TypedDict` factory can use
 the checked fallback in `typing`, or an explicit re-export from a closed
@@ -1389,7 +1397,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `get_type_hints` signature (273:51). This explanatory location
+at the `Concatenate` import (295:21). This explanatory location
 does not supersede the earlier shared-root failure. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

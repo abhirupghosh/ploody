@@ -678,3 +678,19 @@ test "a provisional extension factory can describe keys but is not an exported a
     assert !m.aliases.contains("Record") && m.extension_factories.contains("Record")
     assert !body.is_empty() && body[0].line.peek() == "from"
 }
+
+test "nullable mapping signatures retain arguments, defaults and pending alias ownership" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "from typing import Mapping, Any\ndef collect(data: Mapping[int, Any] | None = None) -> dict[str, Item]: ...\n"
+    let _ = declarations(src, mut m, mut d)?
+    let sig = m.functions.get("collect") ?? { fail Unsupported {} }
+    assert sig.params.len() == 1 && sig.params[0].default_type == "None"
+    assert sig.params[0].typ == "Mapping[int, Any] | None"
+    assert m.resolve_name(sig.result).is_empty()
+    m.aliases.insert("Item", "Any")
+    let _ = m.hidden.insert("Item")
+    assert m.resolve_name(sig.result) == "dict[str, Any]"
+    assert m.subtype("None", sig.params[0].typ) && !m.subtype("int", sig.params[0].typ)
+}

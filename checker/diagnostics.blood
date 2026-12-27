@@ -68,6 +68,11 @@ fn Diagnostics.render(d: Diagnostics) -> str {
     output
 }
 fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ.contains(":") && typ.contains(" | ") {
+        let names = Vec.new<str>()
+        for arm in typ.split(" | ") { names.push(d.display(arm)) }
+        return std.text.join(names, " | ")
+    }
     if typ.contains(":") { return typ.split(":")[1].clone() }
     if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
         return "${d.module_name}.$typ"

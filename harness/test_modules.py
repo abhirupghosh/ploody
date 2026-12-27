@@ -33,7 +33,7 @@ class Modules(unittest.TestCase):
                 )
                 self.assertTrue(nested["match"], (case, nested))
 
-    def project(self, files, output="", *roots, unsupported=False, oracle=False):
+    def project(self, files, output="", *roots, unsupported=False, oracle=False, reference=None):
         with tempfile.TemporaryDirectory() as tmp:
             for name, content in files.items():
                 path = Path(tmp) / name
@@ -42,16 +42,17 @@ class Modules(unittest.TestCase):
             roots = roots or ("main.py",)
             if oracle and os.environ.get("PLOODY_COMPARE_MYPY"):
                 (Path(tmp) / "empty.ini").write_text("[mypy]\n")
-                reference = subprocess.run(
+                expected = output if reference is None else reference
+                result = subprocess.run(
                     [MYPY, *FLAGS, "--no-incremental", *roots],
                     cwd=tmp,
                     env=ENV,
                     capture_output=True,
                     timeout=30,
                 )
-                self.assertEqual(reference.stderr, b"")
-                self.assertEqual(reference.stdout, output.encode())
-                self.assertEqual(reference.returncode, int(": error: " in output))
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(result.stdout, expected.encode())
+                self.assertEqual(result.returncode, int(": error: " in expected))
             result = subprocess.run(
                 [BINARY, "--cli", *roots],
                 cwd=tmp,
@@ -66,6 +67,92 @@ class Modules(unittest.TestCase):
             self.assertEqual(
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
+
+    def test_imported_instance_arms(self):
+        source = """from lib import A as Parent, B as Child
+import lib as ns
+def take(x: Child) -> None: pass
+def run(x: Parent | str | None) -> None:
+    if isinstance(x, (ns.B, str)):
+        reveal_type(x)
+        take(x)
+    else:
+        reveal_type(x)
+        take(x)
+    reveal_type(x)
+def other(x: ns.B | int | None) -> None:
+    if not isinstance(x, Parent):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+def partial(x: Parent) -> None:
+    if isinstance(x, Child):
+        reveal_type(x)
+        return
+    reveal_type(x)
+"""
+        self.project({"lib.py": "class A: pass\nclass B(A): pass\n", "main.py": source},
+                     """main.py:6:21: note: Revealed type is "lib.B | str"
+main.py:7:14: error: Argument 1 to "take" has incompatible type "B | str"; expected "B"  [arg-type]
+main.py:9:21: note: Revealed type is "lib.A | None"
+main.py:10:14: error: Argument 1 to "take" has incompatible type "A | None"; expected "B"  [arg-type]
+main.py:11:17: note: Revealed type is "lib.A | str | None"
+main.py:14:21: note: Revealed type is "int | None"
+main.py:16:21: note: Revealed type is "lib.B"
+main.py:19:21: note: Revealed type is "lib.B"
+main.py:21:17: note: Revealed type is "lib.A"
+""", oracle=True)
+
+    def test_reduced_writer_guard_with_resolved_standins(self):
+        # Tomli-W writer:103 shape only. The real datetime import still declines.
+        source = """from calendar_types import date, datetime
+def literal(obj: object) -> None:
+    if isinstance(obj, bool):
+        return
+    if isinstance(obj, (int, float, date, datetime)):
+        reveal_type(obj)
+    else:
+        reveal_type(obj)
+"""
+        for targets, result in [
+            ("int, float, date, datetime", "int | float | calendar_types.date"),
+            ("datetime, int, date", "int | calendar_types.date"),
+        ]:
+            with self.subTest(targets=targets):
+                self.project({
+                    "calendar_types.pyi": "class date: ...\nclass datetime(date): ...\n",
+                    "main.py": source.replace("int, float, date, datetime", targets),
+                }, f"""main.py:6:21: note: Revealed type is "{result}"
+main.py:8:21: note: Revealed type is "object"
+""", oracle=True)
+
+    def test_imported_guard_declines_atomically(self):
+        source = """from lib import B as Child
+def run(x: object, Child: int) -> None:
+    if isinstance(x, (str, Child)):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+"""
+        lib = "class B: pass\nvalue: int = 1\n"
+        self.project({"lib.py": lib, "main.py": source}, unsupported=True,
+                     oracle=True, reference="""main.py:3:22: error: Argument 2 to "isinstance" has incompatible type "tuple[type[str], int]"; expected "_ClassInfo"  [arg-type]
+main.py:4:21: note: Revealed type is "str"
+main.py:6:21: note: Revealed type is "object"
+""")
+        plain = source.replace(", Child: int", "")
+        for case in (
+            source, plain + "    Child = 1\n",
+            plain.replace("str, Child", "Child, ns.B"),
+            plain.replace("str, Child", "Child, ns.value"),
+            plain.replace("str, Child", "Child, ns.Missing"),
+            plain.replace("str, Child", "Child, (int, str)"),
+            plain.replace("str, Child", "ns.B").replace("object", "object, ns: int"),
+            plain.replace("str, Child", "Child").replace("object", "str"),
+        ):
+            with self.subTest(case=case):
+                self.project({"lib.py": lib, "main.py": "import lib as ns\nbad: int = 'x'\n" + case},
+                             unsupported=True)
 
     def test_checked_cli_paths(self):
         source = """import sys as runtime

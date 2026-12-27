@@ -400,7 +400,7 @@ struct GuardFlow {
 }
 
 // Join continuing arms in declared union order, not test order.
-priv fn joined(p: Paths) -> str fails { Unsupported } {
+priv fn joined(p: Paths, m: Module) -> str fails { Unsupported } {
     let members = Vec.new<str>()
     for path in p.live {
         if path == p.entry { return p.entry.clone() }
@@ -419,9 +419,15 @@ priv fn joined(p: Paths) -> str fails { Unsupported } {
     for arm in p.entry.split(" | ") {
         if members.contains(arm) { ordered.push(arm.clone()) }
     }
-    // A bool match can split an int arm while its complement stays int.
-    let subsumed = ordered.contains("int") && members.contains("bool") && !ordered.contains("bool")
-    require(ordered.len() + (if subsumed { 1 } else { 0 }) == members.len())?
+    // A partial subclass match rejoins its surviving base, including bool/int.
+    for member in members {
+        if ordered.contains(member) { continue }
+        let subsumed = member == "bool" && ordered.contains("int")
+        for arm in ordered {
+            if member.contains(":") && m.subtype(member, arm) { subsumed = true }
+        }
+        require(subsumed)?
+    }
     std.text.join(ordered, " | ")
 }
 
@@ -665,7 +671,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                         if p.live.is_empty() && flow.scope == c.scope && l.indent == flow.indent {
                             fail l.problem(Unsupported {}, "statement after terminating branch")
                         }
-                        refine(mut c, key, joined(p)?)?
+                        let merged = joined(p, c.module)?
+                        refine(mut c, key, merged)?
                     }
                 }
                 if alternate { flow.exited = false }

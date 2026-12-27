@@ -156,9 +156,15 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
-    if name.ends_with(" | None") {
-        let head = m.resolve_name(name[0..name.len() - 7].clone())
-        return "$head | None"
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for part in name.split(" | ") {
+            let arm = m.resolve_name(part)
+            if !(" bool int str float bytes None ".contains(" $arm ") || arm.contains(":")) ||
+                m.private_members.contains(part) || arms.contains(arm) { return "" }
+            arms.push(arm.clone())
+        }
+        return std.text.join(arms, " | ")
     }
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }

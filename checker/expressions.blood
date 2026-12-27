@@ -740,6 +740,30 @@ fn refine(mut c: Context, key: str, typ: str) fails { Unsupported } {
 
 struct InstanceTest { key: str = "", entry: str = "", yes: str = "", no: str = "" }
 
+priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsupported } {
+    let name = l.qualified(root)?
+    require(!c.vars.contains(":$root") && !c.vars.contains("${c.scope}:$root"))?
+    require(!c.assignments.contains(":$root") && !c.assignments.contains("${c.scope}:$root"))?
+    require(!c.module.functions.contains(root) && !c.module.private_members.contains(name))?
+    if " bool int float str bytes ".contains(" $name ") {
+        require(!c.module.aliases.contains(name))?
+        return name
+    }
+    let key = c.module.aliases.get(name) ?? { fail Unsupported {} }
+    require(key.contains(":") && c.module.bases.contains(key))?
+    key
+}
+
+// Walk runtime bases only: assignment promotion does not make int a float.
+priv fn runtime_subclass(m: Module, child: str, parent: str) -> bool {
+    let current = child.clone()
+    while !current.is_empty() {
+        if current == parent { return true }
+        current = m.bases.get(current) ?? ""
+    }
+    false
+}
+
 fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTest fails { Unsupported } {
     let negate = l.accept("not")
     require(l.accept("isinstance") && l.accept("("))?
@@ -764,10 +788,9 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let targets = Vec.new<str>()
     let seen = Set.new<str>()
     loop {
-        require(" bool int float str bytes ".contains(" $target ") && seen.insert(target.clone()))?
-        require_builtin(c, target)?
-        require(!c.module.functions.contains(target) && !c.vars.contains(":$target"))?
-        targets.push(target.clone())
+        let resolved = instance_target(mut l, c, target)?
+        require(seen.insert(resolved.clone()))?
+        targets.push(resolved.clone())
         if !tuple || !l.accept(",") || l.peek() == ")" { break }
         target = l.name()?
     }
@@ -777,26 +800,33 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let binding = c.vars.get(key) ?? { fail Unsupported {} }
     require(!binding.discard && !binding.optional && !c.module.aliases.contains(name))?
     // Avoid unions requiring subtype simplification or promotion-dependent ordering.
-    let numeric = binding.current.contains("int") || binding.current.contains("bool")
-    require(!(binding.current.contains("bool") && binding.current.contains("int")))?
-    require(!(numeric && binding.current.contains("float") && binding.current.contains("str")))?
-    let matches = Vec.new<str>()
+    let arms = binding.current.split(" | ")
+    let numeric = arms.contains("int") || arms.contains("bool")
+    require(!(arms.contains("bool") && arms.contains("int")))?
+    require(!(numeric && arms.contains("float") && arms.contains("str")))?
+    let candidates = Vec.new<str>()
     let no = Vec.new<str>()
-    for arm in binding.current.split(" | ") {
-        require(" object bool int float str bytes None ".contains(" $arm "))?
-        // Keep input order for unions, classinfo order for an open object.
-        // Assignment promotion does not make an int a runtime float.
-        if arm == "object" {
-            for item in targets {
-                if item != "bool" || !seen.contains("int") { matches.push(item.clone()) }
+    for arm in arms {
+        require(" object bool int float str bytes None ".contains(" $arm ") ||
+            (arm.contains(":") && c.module.bases.contains(arm)))?
+        let covered = false
+        for item in targets {
+            if runtime_subclass(c.module, arm, item) {
+                covered = true
+                if !candidates.contains(arm) { candidates.push(arm.clone()) }
+            } else if runtime_subclass(c.module, item, arm) && !candidates.contains(item) {
+                candidates.push(item.clone())
             }
-            no.push(arm.clone())
-        } else if seen.contains(arm) || (arm == "bool" && seen.contains("int")) {
-            matches.push(arm.clone())
-        } else {
-            if arm == "int" && seen.contains("bool") { matches.push("bool") }
-            no.push(arm.clone())
         }
+        if !covered { no.push(arm.clone()) }
+    }
+    // Keep input order, then classinfo order, dropping redundant subclasses.
+    let matches = Vec.new<str>()
+    for item in candidates {
+        let redundant = for other in candidates {
+            if item != other && runtime_subclass(c.module, item, other) { break true }
+        } else { false }
+        if !redundant { matches.push(item.clone()) }
     }
     // A final elif can consume the entire remaining union. Never check a dead suite.
     require(!matches.is_empty() && (!no.is_empty() || (elif_arm && !negate)))?

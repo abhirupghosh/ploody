@@ -423,14 +423,18 @@ and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The second argument can also be a flat,
-nonempty tuple of distinct scalar classes, as in `isinstance(x, (int, float))`.
-The test and all classes (`bool`, `int`, `float`, `str`, `bytes`) must be
-unshadowed builtins. An `object` narrows to the matching classes in tuple
-order; scalar unions keep their original order on each path. An integer is
+nonempty tuple of distinct classes, as in `isinstance(x, (int, models.Item))`.
+The test must be the unshadowed builtin. Targets can be unshadowed scalars
+(`bool`, `int`, `float`, `str`, `bytes`) or resolved imported classes, including
+aliases and qualified names. An `object` narrows in tuple order, omitting
+subclasses already covered by a base. Unions keep input order. Testing a
+base against a subclass leaves the base on the negative path. An integer is
 not a runtime float. After the guard, both continuing paths restore the
 entry type; a return or raise leaves only the other path. Dynamic values,
 statically impossible arms, some overlapping numeric unions, nested tuples
-and user-defined or imported class targets remain unsupported.
+and local class targets remain unsupported. The reduced Tomli-W writer
+line 103 test uses a two-class stub to exercise inheritance; it does not
+resolve the real `datetime` dependency or check the writer.
 
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional

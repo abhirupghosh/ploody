@@ -975,11 +975,14 @@ to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 on Linux and win32 the record pass handles `_flags` and `_thread_info`.
 On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
-then stop at `sys/__init__.pyi:9:1`: `LiteralString` is forwarded through
-a cycle. The same import's `deprecated` class passes a local shape check,
+then stop at `sys/__init__.pyi:14:1`: the union alias `_ExitCode` is unsupported.
+Private result variables require a direct unconditional TypeVar factory;
+a positional callback signature can return the same variable as its
+`Callable[..., T]` parameter. This does not expose a callable to clients.
+The preceding cyclic `LiteralString` import passes the bootstrap check,
+and the same import's `deprecated` class passes a local shape check,
 not full provider validation. Neither Python 3.12 target selects the
-3.13 decorator uses. Importing `LiteralString` directly on a scratch copy
-exposes another unsupported binding, `_T`. The private
+3.13 decorator uses. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -1530,9 +1533,14 @@ imports and explicit re-exports preserve that identity; spelling alone is
 insufficient. A platform fact using the form requires a preceding
 unconditional import, a platform-independent declaration and forwarding
 path, and successful validation of the whole component. For a forwarded
-form in the target provider, a selected import path back to that provider
-is unsupported: a canonical identity alone does not guarantee that the
-re-export is available during bootstrap. The bundled
+form in the target provider, a canonical identity does not prove bootstrap
+availability. In a cycle (including an implicit edge through builtins),
+the checker requires an unconditional import from a direct, explicit
+re-export available after version selection. Builtins must reach sys and
+all other [mypy 1.20.2 warmup modules](https://github.com/python/mypy/blob/145a062651b5f9996b75ef32b7040bd2e885ed82/mypy/semanal_main.py#L67-L76)
+through unconditional imports. Every module implicitly imports builtins,
+so these modules participate in the [same component](https://github.com/python/mypy/blob/145a062651b5f9996b75ef32b7040bd2e885ed82/mypy/semanal_main.py#L173-L177).
+Merely loading them from client roots is insufficient. The bundled
 `platform: LiteralString` (row 48) has a canonical import candidate;
 its identity alone does not establish support for platform inequality.
 

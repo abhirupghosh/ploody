@@ -736,11 +736,98 @@ else:
         self.write("main.py", client)
         self.check(platform="linux")
         self.check(platform="linux", reverse=True)
+        # Even without an explicit return path through typing, every
+        # facade implicitly imports builtins, which can close the cycle.
+        self.write(self.lib / "builtins.pyi", "import sys\n" + LIBRARY["builtins.pyi"])
+        for reverse in (False, True):
+            self.check(None, platform="linux", reverse=reverse)
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"])
         for invalid in ("import sys\n" + relay, relay.replace(" as LiteralString", ""),
                         relay + "from missing import Extra as Extra\n",
                         'import sys\nif sys.platform == "win32":\n    from absent import Future\nelse:\n    ' + relay):
             self.write(self.lib / "typing_extensions.pyi", invalid)
             self.check(None, platform="linux")
+
+    def test_literal_string_core_warmup(self):
+        typing = self.special_library()
+        self.write(self.lib / "collections/__init__.pyi", "from typing import Mapping as Mapping\n")
+        self.write(self.lib / "_collections_abc.pyi", "from typing import Iterable as Iterable\n")
+        links = ["from collections import Mapping\n", "from collections.abc import Sequence\n",
+                 "from _collections_abc import Iterable\n"]
+        relay = "from typing import LiteralString as LiteralString\n"
+        extension = self.lib / "typing_extensions.pyi"
+        system = self.lib / "sys.pyi"
+        body = self.literal_system("typing_extensions").replace("tag: Invalid", "tag: str")
+        self.write(extension, relay)
+        self.write(self.lib / "relay.pyi", relay)
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(expected=""):
+                    self.check(expected, platform=target, reverse=reverse)
+
+                prefix = "".join(reversed(links) if reverse else links)
+                for module in ("typing", "typing_extensions", "relay"):
+                    self.write(system, prefix + body.replace("typing_extensions", module))
+                    self.write("main.py", f'from {module} import LiteralString as Label\ns: Label = "ok"\n')
+                    check()
+                    self.write("main.py", f'from {module} import LiteralString as Label\ns: Label = 1\n')
+                    check('main.py:2:12: error: Incompatible types in assignment (expression has type "int", '
+                          'variable has type "str")  [assignment]\n')
+
+                self.write("main.py", 'from typing_extensions import LiteralString as Label\ns: Label = "ok"\n')
+                renamed = body.replace("import LiteralString", "import LiteralString as Word").replace(
+                    "platform: LiteralString", "platform: str").replace("[LiteralString]", "[Word]").replace(
+                    "tag: LiteralString", "tag: Word")
+                self.write(system, prefix + renamed)
+                check()
+                self.write(system, prefix + body)
+                self.write(extension, "import sys\nif sys.version_info >= (3, 11):\n    " + relay)
+                check()
+                for bad in (relay.replace(" as LiteralString", ""), relay + "from missing import Extra as Extra\n",
+                            relay + "class Unrelated: ...\n", relay.replace("import LiteralString", "import Any"),
+                            f'import sys\nif sys.platform == "{target}":\n    ' + relay):
+                    self.write(extension, bad)
+                    check(None)
+                self.write(extension, relay)
+
+                self.write(self.lib / "_collections_abc.pyi",
+                           "from typing import Iterable as Iterable\nclass Unrelated: ...\n")
+                check(None)
+                self.write(self.lib / "_collections_abc.pyi", "from typing import Iterable as Iterable\n")
+
+                # A client loading a module isn't a dependency of builtins.
+                # Check an implicit return path independently of typing -> sys.
+                plain = typing.replace("import sys\n", "").replace("else:\n    Never: Invalid\n", "")
+                plain = re.sub(r"(?m)^( *)if sys.version_info.*:\n((?:\1    [^\n]*\n)+)",
+                               lambda match: re.sub(r"(?m)^    ", "", match[2]), plain)
+                self.write(self.lib / "typing.pyi", plain)
+                self.write(self.lib / "builtins.pyi", "import sys\n" + LIBRARY["builtins.pyi"])
+                check()
+                self.write(system, body)
+                check(None)
+                self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"])
+                check()
+                self.write(self.lib / "typing.pyi", typing)
+                self.write(system, prefix.replace(links[0], "") +
+                           "if sys.version_info >= (3, 10):\n    " + links[0] + body)
+                check(None)  # Conservative: warmup evidence must be unconditional.
+
+                # Same imported modules, but one core member is now outside
+                # the builtin SCC. A direct sibling cannot seed the facade.
+                for link in links:
+                    self.write("other.py", link)
+                    self.write(system, prefix.replace(link, "") + "from typing import LiteralString as Direct\n" + body)
+                    check(None)
+                    if os.getenv("VERIFY_MYPY") == "1":
+                        clients = ["main.py", "other.py"]
+                        if reverse:
+                            clients.reverse()
+                        oracle = self.run_tool(MYPY, *FLAGS, "--platform", target, "--custom-typeshed-dir", "reduced",
+                                               "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
+                                               *clients)
+                        self.assertEqual(oracle, (1, 'reduced/stdlib/sys.pyi:5:1: error: Module "typing_extensions" '
+                                                  'has no attribute "LiteralString"  [attr-defined]\n', ""))
+                self.write("other.py", "")
 
     def test_sys_message_decorator(self):
         self.annotation_library()
@@ -2476,6 +2563,102 @@ def snapshot() -> _Metrics: ...
                 self.check(platform=target)
             self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", "=="))
             self.check(reverse=True)
+
+    def test_private_callback_result(self):
+        typing = self.special_library()
+        path = self.lib / "sys.pyi"
+        prefix = """import sys
+from typing import Callable, Any, TypeVar
+version_info: tuple[int, int]
+platform: str
+"""
+        binding = '_Result = TypeVar("_Result")\n'
+        use = 'def invoke(fn: Callable[..., _Result], args: Any, /) -> _Result: ...\n'
+        source = prefix + binding + use
+        for target in ("linux", "win32"):
+            tracing = "def call_tracing(func: Callable[..., _T], args: Any, /) -> _T: ...\n"
+            self.write(path, prefix + '_T = TypeVar("_T")\n' + tracing)
+            self.check(platform=target)
+            # typing._T exists but cannot supply a missing sys._T.
+            self.write(path, prefix + tracing)
+            self.check(None, platform=target)
+            guarded = 'if sys.platform == "linux":\n    ' + use.replace("-> _Result", "-> _Missing")
+            self.write(path, prefix + binding + guarded)
+            self.check(None if target == "linux" else "", platform=target)
+            self.write(path, source)
+            self.check(platform=target)
+            self.write(path, source.replace("_Result", "_Value").replace("TypeVar", "TV")
+                       .replace("Any, TV", "Any, TypeVar as TV"))
+            self.check(platform=target, reverse=True)
+            different = prefix + binding + '_Other = TypeVar("_Other")\n' + use.replace("-> _Result", "-> _Other")
+            if os.getenv("VERIFY_MYPY") == "1":
+                self.write("main.py", 'import sys\ndef cb() -> str: return "ok"\nreveal_type(sys.invoke(cb, ()))\n')
+                for stub, result, error in (
+                    (source, "str", ""),
+                    (different, "Never", "reduced/stdlib/sys.pyi:7:57: error: A function returning TypeVar should "
+                     "receive at least one argument containing the same TypeVar  [type-var]\n"),
+                ):
+                    self.write(path, stub)
+                    self.check(None, platform=target)
+                    oracle = self.run_tool(MYPY, *FLAGS, "--platform", target, "--custom-typeshed-dir", "reduced",
+                                           "--no-silence-site-packages", "--no-incremental",
+                                           "--cache-dir=/dev/null", "main.py")
+                    self.assertEqual(oracle, (int(bool(error)), error +
+                                              f'main.py:3:13: note: Revealed type is "{result}"\n', ""))
+                self.write("main.py", CLIENTS["main.py"])
+            ordinary = "def direct(f: Callable[[int], str], n: int = ...) -> str: ...\n"
+            for combined in (prefix + ordinary + binding + use, source + ordinary,
+                             source.replace("Callable, Any, TypeVar", "Callable as Fn, Any as A, TypeVar as TV")
+                             .replace("= TypeVar", "= TV").replace(": Callable", ": Fn").replace(": Any", ": A")):
+                self.write(path, combined)
+                for reverse in (False, True):
+                    self.check(platform=target, reverse=reverse)
+            for invalid in (
+                prefix + use, prefix + use + binding, prefix + binding * 2 + use,
+                source.replace('"_Result"', '"_Other"'), source.replace("_Result", "Public"),
+                source.replace('"_Result"', '"_Result", bound=int'),
+                source.replace("Any, TypeVar", "Any, Mapping as TypeVar"),
+                source.replace("Callable, Any", "Mapping as Callable, Any"),
+                source.replace("Any, TypeVar", "Mapping as Any, TypeVar"),
+                source.replace("-> _Result", "-> int"),
+                source.replace("..., _Result", "..., _Unknown"),
+                different,
+                source.replace("args:", "fn:"), source.replace("args: Any", "args: _Result"),
+                source + "value: _Result\n", source + "def bad() -> _Result: ...\n",
+                source + "def bad(x: list[_Result]) -> None: ...\n",
+                source + "def bad(x: Callable[..., int]) -> int: ...\n",
+                source + use, source + "_Result: str\n",
+                prefix + "_Result: int\n" + binding + use,
+                prefix + "from typing import Any as _Result\n" + binding + use,
+                prefix + binding + "def _Result() -> str: ...\n" + use,
+                source + "from typing import TypeVar as _Result\n",
+                source + "def TypeVar() -> str: ...\n",
+                source + "invoke: str\n",
+                source.replace("Any, TypeVar", "Any, TypeVar as _Result").replace("= TypeVar", "= _Result"),
+                source.replace(", TypeVar\n", '\nif sys.version_info >= (3, 12):\n    from typing import TypeVar\n'),
+                source + ordinary.replace("-> str", "-> _Result"),
+                source + ordinary.replace("Callable[[int]", "Callable[[_Result]"),
+            ):
+                with self.subTest(target=target, invalid=invalid):
+                    self.write(path, invalid)
+                    for reverse in (False, True):
+                        self.check(None, platform=target, reverse=reverse)
+            self.write(path, source)
+            for old, new in (("TypeVar = 0", "TypeVar = object()"),
+                             ("TypeVar = 0", "TypeVar = 0\nTypeVar = 0"),
+                             ("Callable: _SpecialForm", "Callable = 0")):
+                self.write(self.lib / "typing.pyi", typing.replace(old, new))
+                for reverse in (False, True):
+                    self.check(None, platform=target, reverse=reverse)
+            self.write(self.lib / "typing.pyi", typing)
+            for client in ("from sys import invoke\ninvoke(1, ())\n", "import sys\nsys.invoke(1, ())\n",
+                           "from sys import _Result\nx: _Result\n"):
+                self.write("main.py", client)
+                for reverse in (False, True):
+                    self.check(None, platform=target, reverse=reverse)
+            self.write("main.py", CLIENTS["main.py"])
+            for reverse in (False, True):
+                self.check(platform=target, reverse=reverse)
 
     def test_selected_provider_functions(self):
         path = self.lib / "sys.pyi"

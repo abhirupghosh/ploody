@@ -445,7 +445,7 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 
 
 // A solved identity does not establish when a re-export becomes
 // available during bootstrap. Follow selected dependencies, not aliases.
-priv fn Project.reaches(p: Project, start: str, goal: str) -> bool {
+priv fn Project.reaches(p: Project, start: str, goal: str, unconditional: bool = false) -> bool {
     let seen = Set.new<str>()
     let queue: Vec<str> = [start.clone()]
     let pos: u64 = 0
@@ -455,10 +455,30 @@ priv fn Project.reaches(p: Project, start: str, goal: str) -> bool {
         if id == goal { return true }
         if !seen.insert(id.clone()) { continue }
         if p.interfaces.lookup(id) is .Some(idx) {
-            for edge in idx.edges { queue.push(edge.target.clone()) }
+            for edge in idx.edges {
+                if !unconditional || idx.unconditional.contains(edge.row) { queue.push(edge.target.clone()) }
+            }
         }
     }
     false
+}
+
+// mypy 1.20.2 warms up typing and builtins before the rest of their SCC
+// only when all core modules participate (semanal_main.process_top_levels).
+// Every stub implicitly depends on builtins. Prove the other direction
+// without platform facts, then require a direct, explicit re-export.
+priv fn Project.warmed_literal(p: Project, facade: str) -> bool {
+    let peer = p.interfaces.get(facade) ?? { return false }
+    let direct = false
+    for edge in peer.edges {
+        if edge.target == "typing" && edge.member == "LiteralString" && edge.alias == edge.member &&
+            edge.reexport && peer.version_rows.contains(edge.row) { direct = true }
+    }
+    if !direct { return false }
+    for id in ["typing", "_collections_abc", "abc", "collections", "collections.abc", "sys"] {
+        if !p.reaches("builtins", id, true) { return false }
+    }
+    true
 }
 
 // Replay the canonical path with only the facts available at this stage.
@@ -666,7 +686,11 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             // A forwarded LiteralString has a separate bootstrap constraint:
             // mypy can see an incomplete facade even with a solved origin.
             if id == "sys" && identity == "typing:LiteralString" && edge.target != "typing" {
-                unit.cyclic_forward = unit.cyclic_forward || p.reaches(edge.target, id)
+                let cyclic = p.reaches(edge.target, id) || p.reaches("builtins", id)
+                if cyclic && (!idx.unconditional.contains(edge.row) ||
+                    (unit.after_version.get(edge.alias) ?? "") != identity || !p.warmed_literal(edge.target)) {
+                    let _ = unit.blocked_forward.insert(edge.alias.clone())
+                }
             }
             if edge.reexport || idx.listed.contains(edge.alias) {
                 let _ = unit.exports.insert(edge.alias.clone())

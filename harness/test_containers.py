@@ -1678,6 +1678,118 @@ main.py:4:26: error: Dict entry 0 has incompatible type "int": "Any"; expected "
             "write({1: 2, 'x': [{'k': unknown()}]})", None,
         )
 
+    def test_bare_mapping_iteration_and_predicates(self):
+        self.check("""from collections.abc import Mapping
+def need(n: int) -> None: pass
+def visit(data: Mapping, obj: object) -> Mapping:
+    for key in data:
+        need(key)
+        need(data[key])
+    for k, v in data.items():
+        need(k)
+        need(v)
+        if isinstance(v, Mapping):
+            for a, b in v.items():
+                need(b)
+    if isinstance(obj, Mapping):
+        for item in obj:
+            need(obj[item])
+    return data
+visit({'a': 3}, 1)
+""")
+        self.check("""from typing import Mapping, Any
+def tables(obj: Any) -> bool:
+    return all(isinstance(v, Mapping) for v in obj)
+def is_table(obj: object) -> bool:
+    return isinstance(obj, Mapping)
+""")
+
+    def test_bare_mapping_import_and_late_refusal(self):
+        api = """from typing import Mapping
+def load() -> Mapping:
+    return {'a': 1}
+"""
+        source = """from api import load
+def use() -> None:
+    for k, v in load().items():
+        reveal_type(k)
+        reveal_type(v)
+    for key in load():
+        reveal_type(key)
+    load(1)
+"""
+        expected = """main.py:4:21: note: Revealed type is "Any"
+main.py:5:21: note: Revealed type is "Any"
+main.py:7:21: note: Revealed type is "Any"
+main.py:8:5: error: Too many arguments for "load"  [call-arg]
+"""
+        self.check(source, expected, api)
+        self.check(source + "    int(1)\n", None, api, rejected_oracle=expected)
+
+    def test_bare_mapping_is_read_only(self):
+        self.check("""from collections.abc import Mapping
+def emit(row: Mapping) -> None:
+    for key, value in row.items():
+        reveal_type(key)
+        reveal_type(value)
+        if isinstance(value, Mapping):
+            value[key] = row[key]
+    row.clear()
+    row.update({'a': 1})
+emit(42)
+""", """main.py:4:21: note: Revealed type is "Any"
+main.py:5:21: note: Revealed type is "Any"
+main.py:7:13: error: Unsupported target for indexed assignment ("Mapping[Any, Any]")  [index]
+main.py:8:5: error: "Mapping[Any, Any]" has no attribute "clear"  [attr-defined]
+main.py:9:5: error: "Mapping[Any, Any]" has no attribute "update"  [attr-defined]
+main.py:10:6: error: Argument 1 to "emit" has incompatible type "int"; expected "Mapping[Any, Any]"  [arg-type]
+""")
+
+    def test_mapping_guard_keeps_known_types(self):
+        self.check("""from typing import Mapping
+def need(n: int) -> None: pass
+def visit(data: Mapping[str, int], obj: object) -> None:
+    if isinstance(data, Mapping):
+        for k, v in data.items():
+            need(k)
+            wrong: str = v
+        reveal_type(data)
+        data[1] = 'bad'
+        reveal_type(data[1])
+    if isinstance(obj, Mapping):
+        reveal_type(obj)
+        obj.clear()
+        for key in obj:
+            need('bad')
+    reveal_type(obj)
+""", """main.py:6:18: error: Argument 1 to "need" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:26: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:8:21: note: Revealed type is "typing.Mapping[str, int]"
+main.py:9:9: error: Unsupported target for indexed assignment ("Mapping[str, int]")  [index]
+main.py:10:21: note: Revealed type is "int"
+main.py:10:26: error: Invalid index type "int" for "Mapping[str, int]"; expected type "str"  [index]
+main.py:12:21: note: Revealed type is "typing.Mapping[Any, Any]"
+main.py:13:9: error: "Mapping[Any, Any]" has no attribute "clear"  [attr-defined]
+main.py:15:18: error: Argument 1 to "need" has incompatible type "str"; expected "int"  [arg-type]
+main.py:16:17: note: Revealed type is "object"
+""")
+
+    def test_mapping_gradual_reassignment(self):
+        self.check("""from typing import Mapping
+def f(data: Mapping[str, int], raw: Mapping, mutable: dict[str, int]) -> int:
+    data = raw
+    if isinstance(mutable, Mapping):
+        reveal_type(mutable)
+    reveal_type(data)
+    return data['x']
+def nested(x: Mapping[str, Mapping[str, int]], y: Mapping[str, Mapping]) -> None:
+    x = y
+    reveal_type(x)
+""", """main.py:5:21: note: Revealed type is "dict[str, int]"
+main.py:6:17: note: Revealed type is "typing.Mapping[str, int]"
+main.py:10:17: note: Revealed type is "typing.Mapping[str, typing.Mapping[str, int]]"
+""")
+
     def test_unsupported_mapping(self):
         prefix = "from collections.abc import Mapping\n"
         for source in (
@@ -1686,10 +1798,12 @@ main.py:4:26: error: Dict entry 0 has incompatible type "int": "Any"; expected "
             prefix + "def f(x: Mapping[str, Unknown]) -> None: pass",
             prefix + "def f(x: Mapping[str, list[Unknown]]) -> None: pass",
             prefix + "def f(x: Mapping[str]) -> None: pass",
-            prefix + "def f(x: Mapping) -> None: pass",
-            prefix + "def f(x: Mapping[str, int]) -> None:\n    x.clear()",
-            prefix + "def f(x: Mapping[str, int]) -> int:\n    return x['key']",
-            prefix + "def f(x: Mapping[str, int]) -> None:\n    x['key'] = 1",
+            "def f(x: Mapping) -> None: pass",
+            prefix + "def f(x: Mapping, y: Any) -> None: pass",
+            prefix + "def f(x: Mapping) -> None:\n    x.clear()\n    x.update(unknown())",
+            prefix + "def f(x: Mapping) -> None:\n    x['key'] = unknown()",
+            prefix + "def f(x: object) -> None:\n    if isinstance(x, Mapping[str, int]):\n        pass",
+            prefix + "def f(x: object, Mapping: int) -> None:\n    if isinstance(x, Mapping):\n        pass",
             prefix + "def f(x: Mapping[str, int]) -> None: pass\nf({'a': unknown()})",
             prefix + "Mapping = 1",
         ):

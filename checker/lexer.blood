@@ -628,9 +628,9 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64) ->
     }
     let indexed = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "["
     if !indexed || !" tuple Generator IO dict list Mapping ".contains(" $kind ") {
-        if kind == "dict" || kind == "list" || kind == "tuple" {
+        if kind == "dict" || kind == "Mapping" || kind == "list" || kind == "tuple" {
             let spelling = l.name()?
-            if kind == "dict" { return "dict[Any, Any]" }
+            if kind == "dict" || kind == "Mapping" { return "$kind[Any, Any]" }
             // Only a sequence union gives these bare forms a meaning. Don't
             // resolve them as user-defined classes named list or tuple.
             if spelling != kind { return if kind == "list" { "@typing.List" } else { "@typing.Tuple" } }

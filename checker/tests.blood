@@ -62,6 +62,15 @@ test "nested calls inherit literal expectations but operands and later calls do 
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "upper bounds check each call without promoting a subtype" {
+    let src = "from typing import TypeVar\nN = TypeVar('N', bound=int)\ndef keep(x: N) -> N: return x\n"
+    src.push("reveal_type(keep(True))\nkeep('bad')\nreveal_type(keep(2))\n")
+    let want = "m.py:4:13: note: Revealed type is \"bool\"\n"
+    want.push("m.py:5:1: error: Value of type variable \"N\" of \"keep\" cannot be \"str\"  [type-var]\n")
+    want.push("m.py:6:13: note: Revealed type is \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "generic solutions belong to calls, not declarations" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
     let values = ["True", "1", "2.5", "'s'"]

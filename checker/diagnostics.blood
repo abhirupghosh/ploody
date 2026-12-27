@@ -101,7 +101,7 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
         let rest = std.text.join(others, " | ")
         return "Literal[$items] | $rest"
     }
-    if typ.starts_with("Callable[") {
+    if typ.starts_with("Callable[") || (typ.contains("[") && typ.ends_with("]") && typ.contains(":") && !typ.contains(" | ")) {
         // Strip internal module qualifiers independently for each nested type.
         let shown = ""
         let start: u64 = 0

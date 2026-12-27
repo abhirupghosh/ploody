@@ -150,6 +150,32 @@ main.py:9:21: note: Revealed type is "api.Other"
             self.project({**files, "main.py": imports + "bad: int = 'x'\n" + tail},
                          unsupported=True)
 
+    def test_disjoint_guard_preserves_reexported_final_tuple(self):
+        api = """from typing import final, type_check_only
+from typing_extensions import disjoint_base
+@disjoint_base
+class Base: ...
+class Leaf(Base): ...
+@type_check_only
+@final
+class Pair(tuple[str, int]): ...
+"""
+        facade = "from api import Base as Base, Leaf as Leaf, Pair as Pair\n"
+        source = """from facade import Base as Root, Leaf, Pair as Slot
+def read(x: Leaf | Slot) -> int:
+    if isinstance(x, Root):
+        reveal_type(x)
+        return 0
+    reveal_type(x)
+    return x[1]
+class Bad(Slot): pass
+"""
+        self.project({"api.pyi": api, "facade.pyi": facade, "main.py": source},
+                     'main.py:4:21: note: Revealed type is "api.Leaf"\n'
+                     'main.py:6:17: note: Revealed type is "tuple[str, int, fallback=api.Pair]"\n'
+                     'main.py:8:1: error: Cannot inherit from final class "Pair"  [misc]\n',
+                     oracle=True)
+
     def test_disjoint_marker_binding(self):
         marker = "from typing_extensions import disjoint_base as layout\n"
         body = "@layout\nclass A: ...\n"

@@ -348,6 +348,22 @@ class Device:
         self.write("interfaces/abc.pyi", "abstractmethod: int\n")
         self.check(caller, unsupported=True)
 
+    def test_inherited_allocator_after_handler(self):
+        self.write("interfaces/tickets.pyi", """from typing import Self
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+""")
+        self.check("""from tickets import Ticket
+class Priority(Ticket): pass
+def issue(code: int) -> Priority:
+    try:
+        item = Priority(code)
+    except ValueError:
+        item = Priority(0)
+    reveal_type(item)
+    return item
+""", 'main.py:8:17: note: Revealed type is "main.Priority"\n')
+
     def test_stub_allocator(self):
         stub = """from typing_extensions import Self
 class Ticket:

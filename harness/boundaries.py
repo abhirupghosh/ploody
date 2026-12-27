@@ -28,6 +28,7 @@ API = {
         "Context.exports Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
+    "interfaces": "validate_interface",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin builtin_exception",
     "statements": "check_body",
@@ -44,10 +45,11 @@ ALLOWED = {
     "model": {"diagnostics"},
     "stdlib": set(),
     "bindings": {"lexer", "model", "support"},
+    "interfaces": {"support", "lexer", "diagnostics"},
     "declarations": SHARED,
     "expressions": SHARED,
     "statements": SHARED | {"expressions"},
-    "project": SHARED | {"stdlib", "bindings", "declarations", "statements"},
+    "project": SHARED | {"interfaces", "stdlib", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
     "tests": SHARED | {"declarations", "statements"},
 }
@@ -70,7 +72,7 @@ def verify_policy(allowed):
                     raise ValueError(f"stdlib must remain a leaf: {route}")
                 if start in SHARED and target not in SHARED:
                     raise ValueError(f"shared code reaches a feature: {route}")
-                if start in {"bindings", "declarations", "expressions", "statements"}:
+                if start in {"interfaces", "bindings", "declarations", "expressions", "statements"}:
                     if target not in SHARED and (start, target) != ("statements", "expressions"):
                         raise ValueError(f"cross-feature dependency: {route}")
                 if target not in seen:

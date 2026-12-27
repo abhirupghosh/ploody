@@ -480,6 +480,20 @@ it does not load typeshed. A narrow set of guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+In fixture mode, a supplied typing interface must be a closed stub. The first
+project match wins over the library root; there is no fallback on failure.
+The checker validates all declarations before using annotation markers for
+`Any`, `Callable`, `Final`, `Literal`, `Optional`, `Union` or the
+`TYPE_CHECKING` guard. It accepts zero-valued placeholders (`object()` for
+`Any`) under mypy's special-form rules, not arbitrary same-named values.
+Unconstrained type variables, simple generic classes, covariant protocols
+and identity signatures can be checked within that stub but do not authorize
+class operations, decorators or factories in consumers. Imports within the
+interface, rebinding, explicit exports, conditional definitions and larger
+interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
+not validation of the Python runtime or the complete builtins environment.
+CLI search roots still cannot replace intrinsic typing.
+
 A decimal argument may have one unary sign, as in `start(-1)`.
 Numeric products and sums yield `float` with a `float` operand and `int`
 otherwise (including two booleans). Strings concatenate with strings and

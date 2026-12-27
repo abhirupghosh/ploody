@@ -1,0 +1,222 @@
+namespace checker
+
+// Closed declaration subset. Classes are checked for consistency but never
+// substituted for native operations. Only special forms can escape this pass.
+struct Interface {
+    symbols: Set<str>, markers: Set<str>, variance: Map<str, str>,
+    classes: Map<str, Header>, members: Map<str, str>
+}
+
+struct Header {
+    params: Vec<str>, parent: str = "", protocol: bool = false
+}
+
+priv fn Interface.assignment(mut env: Interface, name: str, mut l: Line) fails { Unsupported } {
+    require(l.accept("="))?
+    if name == "Any" || l.accept("0") {
+        if name == "Any" { require(l.accept("object") && l.accept("(") && l.accept(")"))? }
+        let _ = env.markers.insert(name.clone())
+        return
+    }
+    require(env.markers.contains("TypeVar") && l.accept("TypeVar") && l.accept("("))?
+    require(quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+    let _ = l.take()?
+    let variance = "invariant"
+    if l.accept(",") {
+        variance = l.name()?
+        require((variance == "covariant" || variance == "contravariant") && l.accept("=") && l.accept("True"))?
+    }
+    require(l.accept(")"))?
+    env.variance.insert(name.clone(), variance)
+}
+
+priv fn Interface.parameters(env: Interface, mut l: Line) -> Vec<str> fails { Unsupported } {
+    let params = Vec.new<str>()
+    require(l.accept("["))?
+    loop {
+        let arg = l.name()?
+        require(env.variance.contains(arg) && !params.contains(arg))?
+        params.push(arg)
+        if !l.accept(",") { break }
+    }
+    require(l.accept("]"))?
+    params
+}
+
+priv fn Interface.header(mut env: Interface, name: str, mut l: Line) fails { Unsupported } {
+    let h = Header { params: [] }
+    if l.accept("(") {
+        let base = l.name()?
+        if base != "Generic" && base != "Protocol" {
+            let parent = env.classes.get(base) ?? { fail Unsupported {} }
+            h.parent = base.clone()
+            h.params = env.parameters(mut l)?
+            require(h.params.len() == parent.params.len())?
+            for i in 0..h.params.len() {
+                let variance = env.variance.get(h.params[i]) ?? ""
+                require(variance == "invariant" || variance == (env.variance.get(parent.params[i]) ?? ""))?
+            }
+            base = if l.accept(",") { l.name()? } else { "" }
+        }
+        if !base.is_empty() {
+            require((base == "Generic" || base == "Protocol") && env.markers.contains(base))?
+            h.protocol = base == "Protocol"
+            if h.protocol && !h.parent.is_empty() {
+                let parent = env.classes.get(h.parent) ?? { fail Unsupported {} }
+                require(parent.protocol)?
+            }
+            if l.peek() == "[" {
+                let params = env.parameters(mut l)?
+                for arg in h.params { require(params.contains(arg))? }
+                h.params = params
+            } else { require(h.protocol && !h.params.is_empty())? }
+        }
+        require(l.accept(")"))?
+    }
+    if h.protocol {
+        require(h.params.len() == 1 && (env.variance.get(h.params[0]) ?? "") == "covariant")?
+    }
+    require(l.accept(":"))?
+    env.classes.insert(name.clone(), h)
+}
+
+priv fn empty_suite(mut l: Line) fails { Unsupported } {
+    require(l.accept("pass") || l.accept("..."))?
+}
+
+// Flat type applications only. Resolve forward method annotations after
+// collecting the headers, and check occurrences against declared variance.
+priv fn Interface.result(env: Interface, h: Header, mut l: Line) -> str fails { Unsupported } {
+    let t = l.name()?
+    if t == "int" || (t == "Any" && env.markers.contains(t)) { return t }
+    if h.params.contains(t) {
+        require((env.variance.get(t) ?? "") != "contravariant")?
+        return t
+    }
+    let target = env.classes.get(t) ?? { fail Unsupported {} }
+    require(!target.params.is_empty() && l.accept("["))?
+    let forwarded = target.params.len() == h.params.len()
+    for i in 0..target.params.len() {
+        if i != 0 { require(l.accept(","))? }
+        let arg = l.name()?
+        if !forwarded || h.params[i] != arg { forwarded = false }
+        if arg == "Any" && env.markers.contains(arg) { continue }
+        require(h.params.contains(arg))?
+        let v = env.variance.get(arg) ?? ""
+        require(v == "invariant" || v == (env.variance.get(target.params[i]) ?? ""))?
+    }
+    require(l.accept("]"))?
+    if forwarded { t } else { "" }
+}
+
+priv fn Interface.method(mut env: Interface, owner: str, mut l: Line) fails { Unsupported } {
+    let h = env.classes.get(owner) ?? { fail Unsupported {} }
+    require(l.accept("def"))?
+    let name = l.name()?
+    require(!env.members.contains("$owner.$name") && l.accept("(") && l.accept("self"))?
+    let unary = !l.accept(",")
+    if name.starts_with("__") {
+        require(if unary { " __iter__ __next__ __len__ __await__ ".contains(" $name ") } else { name == "__getitem__" })?
+    }
+    if !unary {
+        let param = l.name()?
+        require(param != "self" && l.accept(":"))?
+        let arg = l.name()?
+        require((arg == "Any" && env.markers.contains(arg)) ||
+            (h.params.contains(arg) && (env.variance.get(arg) ?? "") != "covariant"))?
+    }
+    require(l.accept(")") && l.accept("->"))?
+    let start = l.pos
+    let result = env.result(h, mut l)?
+    if name == "__len__" { require(result == "int")? }
+    if h.protocol {
+        let uses_parameter = false
+        for i in start..l.pos {
+            if l.tokens[i].value == h.params[0] { uses_parameter = true }
+        }
+        require(uses_parameter)?
+    }
+    require(l.accept(":"))?
+    empty_suite(mut l)?
+    let base = h.parent.clone()
+    while !base.is_empty() {
+        if env.members.contains("$base.$name") {
+            // An argument-free override returning Self can narrow a
+            // forwarded generic result to a direct subclass.
+            let inherited = env.members.get("$base.$name") ?? ""
+            let direct = env.classes.get(h.parent) ?? { fail Unsupported {} }
+            require(unary && result == owner && inherited == h.parent && direct.parent == base && direct.params.len() == 1)?
+        }
+        let parent = env.classes.get(base) ?? { fail Unsupported {} }
+        base = parent.parent.clone()
+    }
+    env.members.insert("$owner.$name", if unary { result } else { "" })
+}
+
+priv fn identity_signature(env: Interface, mut l: Line) fails { Unsupported } {
+    require(l.accept("("))?
+    let _ = l.name()?
+    require(l.accept(":"))?
+    let arg = l.name()?
+    require((env.variance.get(arg) ?? "") == "invariant")?
+    require(l.accept(")") && l.accept("->") && l.accept(arg) && l.accept(":"))?
+    empty_suite(mut l)?
+}
+
+fn validate_interface(src: str, names: Set<str>) fails { Unsupported } {
+    require(src.len() <= 65536)?
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0 && lines.len() <= 256)?
+    let env = Interface {
+        symbols: Set.new<str>(), markers: Set.new<str>(), variance: Map.new<str, str>(),
+        classes: Map.new<str, Header>(), members: Map.new<str, str>()
+    }
+    let owner = ""
+    let indent: u64 = 0
+    let methods = Vec.new<Line>()
+    let owners = Vec.new<str>()
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        if l.indent != 0 {
+            require(!owner.is_empty() && (indent == 0 || indent == l.indent))?
+            indent = l.indent
+            owners.push(owner.clone())
+            methods.push(move l)
+            continue
+        }
+        require(owner.is_empty() || indent != 0)?
+        owner = ""
+        indent = 0
+        let cls = l.accept("class")
+        let function = !cls && l.accept("def")
+        let name = l.name()?
+        require(env.symbols.insert(name.clone()) && !name.starts_with("__") && name != "object" && name != "int")?
+        if cls {
+            env.header(name, mut l)?
+            if l.peek().is_empty() { owner = name.clone() }
+            else {
+                let header = env.classes.get(name) ?? { fail Unsupported {} }
+                require(!header.protocol)?
+                empty_suite(mut l)?
+            }
+        } else if function {
+            identity_signature(env, mut l)?
+        } else {
+            env.assignment(name, mut l)?
+        }
+        require(l.peek().is_empty())?
+    }
+    require(owner.is_empty() || indent != 0)?
+    for i in 0..methods.len() {
+        env.method(owners[i], mut methods[i])?
+        require(methods[i].peek().is_empty())?
+    }
+    // Annotation hooks and the static import guard only. A marker does
+    // not prove factory, decorator, class layout or member semantics.
+    let forms = " Any Literal Final TYPE_CHECKING Callable Optional Union "
+    for name in names.items_view() {
+        if name == "@module" { continue }
+        require(forms.contains(" $name ") && env.markers.contains(name))?
+    }
+}

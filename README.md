@@ -236,6 +236,34 @@ Replay the bad call and repair against mypy after building:
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_with.py
 ```
 
+Bare builtin exception classes from the supported `raise` subset can be
+passed to an `object` parameter. This doesn't model general class objects
+or constructor signatures. Container literals with an `Any` or `object`
+item context also accept nominal bindings and unshadowed `bytearray()`;
+other buffer constructors and buffer conversions aren't inferred.
+
+### Caller-only development probe (not a project replay)
+
+After building, run with network access:
+
+```sh
+./harness/setup.sh
+harness/.venv/bin/python harness/probe_callers.py
+```
+
+The probe reads both unchanged test files and package initializers from a
+checksum-pinned Tomli-W 1.2.0 archive. It supplies small typed substitutes
+for the writer, tomli, datetime and pytest. In particular, the manager accepts
+an object; it doesn't verify the real overloads or exception suppression.
+Both tools check both roots together with `--check-untyped-defs`. Only the
+stub's `dumps` keyword changes from `indent` to `indent_width` and back.
+
+Both report 0/3/0 errors. On rename, native prints invalid 22:9 before
+style 280:9 and 293:9; mypy 1.20.2 prints style first. The probe prints
+both streams and checks whole file blocks including definition notes,
+not identical cross-file order. This says nothing about checking the
+real writer or the rest of the project.
+
 ## Changing the checker
 
 Run **`make boundaries`** before handing off a change (also in `make test`).
@@ -427,13 +455,15 @@ requiring new unions outside the input type, constant truth operands,
 and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
-on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
-`str`, `bytes`) must be unshadowed builtins. An `object` narrows on a match;
-flat scalar unions lose matching members on the other path. An integer is
-not a runtime float. After the guard, only continuing paths contribute
-to the joined type, in declaration order for unions. Dynamic values,
-statically impossible arms, some overlapping numeric unions, tuple tests
-and user-defined classes remain unsupported.
+on a typed local or parameter. The second argument can also be a flat,
+nonempty tuple of distinct scalar classes, as in `isinstance(x, (int, float))`.
+The test and all classes (`bool`, `int`, `float`, `str`, `bytes`) must be
+unshadowed builtins. An `object` narrows to the matching classes in tuple
+order; scalar unions keep their original order on each path. An integer is
+not a runtime float. Only continuing paths contribute to the joined type,
+in declaration order for unions. Dynamic values,
+statically impossible arms, some overlapping numeric unions, nested tuples
+and user-defined or imported class targets remain unsupported.
 
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional

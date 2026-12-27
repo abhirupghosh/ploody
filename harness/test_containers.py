@@ -994,6 +994,25 @@ main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expec
             'main.py:8:5: error: Argument 1 to "use" has incompatible type "dict[bool, int]"; expected "Mapping[int, int]"  [arg-type]\n',
         )
 
+    def test_contextual_nominal_and_buffer_values(self):
+        api = """from typing import Mapping, Any
+class Token: pass
+def send(data: Mapping[str, Any]) -> None: pass
+"""
+        source = """from api import Token, send
+def run(t: Token) -> None:
+    send({"token": t, "data": bytearray()})
+    send({1: t})
+    send({2: bytearray()})
+"""
+        self.check(source,
+                   'main.py:4:11: error: Dict entry 0 has incompatible type "int": "Token"; expected "str": "Any"  [dict-item]\n'
+                   'main.py:5:11: error: Dict entry 0 has incompatible type "int": "bytearray"; expected "str": "Any"  [dict-item]\n',
+                   api)
+        for tail in ('send({"x": bytearray(1)})', 'send({"x": unknown()})',
+                     'bytearray = 1\n    send({"x": bytearray()})'):
+            self.check(source + "    " + tail + "\n", None, api)
+
     def test_bare_dict_callers(self):
         api = """from typing import Mapping, Any
 def echo(data: dict) -> dict:

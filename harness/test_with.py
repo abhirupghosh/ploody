@@ -102,6 +102,23 @@ with acquire() as item:
         self.project(prefix + 'with Session():\n', None)
         self.project('import absent\n' + prefix + 'with absent.start():\n    pass\n', None)
 
+    def test_exception_class_arguments(self):
+        api = API.replace("key: int", "key: object")
+        source = """from api import start, take
+def run():
+    with start(RuntimeError) as item:
+        take(item)
+    with start(key=IndexError):
+        take(1)
+"""
+        flags = ("--check-untyped-defs",)
+        self.project(source, "main.py:4:14: " + ERROR, api, flags)
+        self.project(source, None, API, flags)
+        self.project(source + "        int(1)\n", None, api, flags)
+        self.project(source + "    IndexError = 1\n", None, api, flags)
+        self.project("from api import take\nRuntimeError = 'bad'\ntake(RuntimeError)\n",
+                     "main.py:3:6: " + ERROR)
+
     def test_protocol_required(self):
         for api in (
             "class Session: pass\n",

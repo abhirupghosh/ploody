@@ -317,8 +317,7 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
 // These builtins share BaseException's variadic positional constructor.
 priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     let name = l.peek()
-    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
-    if exceptions.contains(" $name ") {
+    if builtin_exception(name) {
         require_builtin(c, name)?
         require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
         let _ = l.take()?
@@ -426,7 +425,9 @@ priv fn joined(p: Paths) -> str fails { Unsupported } {
     for arm in p.entry.split(" | ") {
         if members.contains(arm) { ordered.push(arm.clone()) }
     }
-    require(ordered.len() == members.len())?
+    // A bool match can split an int arm while its complement stays int.
+    let subsumed = ordered.contains("int") && members.contains("bool") && !ordered.contains("bool")
+    require(ordered.len() + (if subsumed { 1 } else { 0 }) == members.len())?
     std.text.join(ordered, " | ")
 }
 

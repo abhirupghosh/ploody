@@ -418,7 +418,7 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
 }
 fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
-    require(" int str bool float object None ".contains(" $t "))?
+    require(" int str bool float complex object None ".contains(" $t "))?
     t
 }
 
@@ -440,7 +440,7 @@ priv fn Line.tuple_type(mut l: Line, nested: bool = false) -> str fails { Unsupp
             }
             return "tuple[$item, ...]"
         }
-        if nested { require(" int str bool float object None bytes Any ".contains(" $item "))? }
+        if nested { require(" int str bool float complex object None bytes Any ".contains(" $item "))? }
         fields.push(move item)
         if !comma {
             require(l.accept("]"))?

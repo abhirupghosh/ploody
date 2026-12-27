@@ -809,8 +809,9 @@ parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 `88:19` in `Decimal.__divmod__`. Division and remainder methods with fixed
 tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
 `Decimal.__rsub__` at `105:17`. Subtraction reached `Decimal.__float__`
-at `110:18`. Receiver-only conversions advance to `Decimal.__complex__`
-at `118:20`, still before signature checking.
+at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
+at `118:20`. Complex conversion now reaches the first `Decimal.__round__`
+overload at `120:18`, still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -950,6 +951,17 @@ corresponding method or `__index__`; Python 3.12's `int(x)` also accepts
 `__trunc__`. The intrinsic `operator.index(x)` requires `__index__` and
 does not replace a supplied module. This does not add general builtin
 `int` overloads, a base argument, or support for arbitrary index expressions.
+
+`complex` accepts `bool`, `int` and `float` by numeric promotion, not
+runtime inheritance. A receiver-only `__complex__` returning `complex`
+supports explicit and inherited calls, but does not promote its class.
+`complex()` accepts up to two positional arguments. Either component
+can be numeric or implement `__float__` or `__index__`; only the first
+may rely solely on `__complex__`, and a string must stand alone.
+Simple imaginary literals (e.g. `2j`, `1.5J`), signs and numeric
+`+`, `-`, `*`, `/` and `**` with a complex operand yield `complex`.
+`abs` yields `float`. Keyword construction, ordering and remainder
+on complex numbers remain unsupported.
 
 Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
 an implicit receiver and an annotated, non-dynamic, non-None result.

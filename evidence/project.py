@@ -105,6 +105,12 @@ def fresh_checks(work, states, files, baseline, checker=CHECK, *, include_probes
                              ploody=project, supported=supported)
         if include_probes:
             checks[phase]["probes"] = probes
+            if supported:
+                checks[phase]["isolated_mypy"] = {
+                    name: run(work, BIN / "mypy", *FLAGS, "--no-incremental",
+                              "--cache-dir=/dev/null", name)
+                    for name in supported
+                }
     if checks["cold"] != checks["revert"]:
         raise RuntimeError("Fresh results changed after revert")
     return checks

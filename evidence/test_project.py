@@ -7,6 +7,23 @@ import project
 
 
 class ReplayTests(unittest.TestCase):
+    def test_initializer_only_is_not_project_support(self):
+        here = Path(__file__).parent
+        prior = json.loads((here / "revised.json").read_text())
+        replay = json.loads((here / "d3f709d.json").read_text())
+        self.assertEqual(replay["revision"], "d3f709dfe292903816f377b8727d62c28dddd23a")
+        self.assertNotIn("pairs", replay)
+        self.assertNotIn("median_p95", replay)
+        for key in ("files", "versions", "refs"):
+            self.assertEqual(replay[key], prior[key])
+        initializer = "src/packaging/__init__.py"
+        for phase in project.PHASES:
+            expected = prior["checks"][phase]
+            expected["supported"] = [initializer]
+            expected["probes"][initializer] = [0, "", "SUPPORTED\n"]
+            expected["isolated_mypy"] = {initializer: [0, "", ""]}
+            self.assertEqual(replay["checks"][phase], expected)
+
     def test_per_file_order_status_and_stderr_are_required(self):
         error = "a:1:2: error: x  [assignment]\n"
         note = "a:1:2: note: y\n"

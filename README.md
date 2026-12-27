@@ -81,6 +81,11 @@ not ploody.
 The [four-checker project benchmark](evidence/Project.md) repeats the replay
 with compiled mypy, dmypy, ty and ploody. It separates semantic overlap from
 exact diagnostics and publishes paired costs only for equivalent results.
+Its 0/16 counts are historical. In the [separate untimed replay](evidence/d3f709d.json)
+at [d3f709d](https://github.com/abhirupghosh/ploody/commit/d3f709dfe292903816f377b8727d62c28dddd23a),
+only the initializer checked cleanly in isolation, matching fresh mypy in
+all three states. The package remained unsupported. To repeat, use that
+revision in the benchmark's diagnostics-only instructions.
 
 Start with a failing test for the first unsupported construct in metadata.
 The goal is native project checks matching the reference in all three states,

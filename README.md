@@ -693,15 +693,24 @@ use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
 and source implementations are unsupported.
 
+In dependency stubs, a bare `@classmethod` can decorate a typed method
+with an unannotated class parameter and an inline ellipsis body. Calls
+through a class or typed variable bind that parameter implicitly and
+check the nearest inherited signature, including defaults and keyword
+arguments. A direct `Self` return follows the receiver's static class;
+an explicit base return stays the base. Method values, stacked decorators,
+and changes of binding kind in overrides remain unsupported.
+
 Stub classes can also declare `__hash__(self) -> int` and boolean
 `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with
 one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
-operators on those instances remain unsupported. With the unmodified
-mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` and the first
-`@disjoint_base` but stops at `@classmethod` on line 60 of `datetime.pyi`, before resolving
-imports or checking those signatures. The datetime caller is still unsupported.
+operators on those instances remain unsupported. The isolated date probe
+uses only five factory declarations. With the unmodified mypy 1.20.2
+stdlib root, parsing passes those declarations but stops at `__format__`
+in `datetime.pyi` (90:19), before resolving imports or checking signatures.
+The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

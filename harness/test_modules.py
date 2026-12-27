@@ -188,13 +188,98 @@ class Bad(Slot): pass
             body, body + marker, marker + "@layout\n" + body,
             marker + "layout: int\n" + body, marker + "@layout()\nclass A: ...\n",
             marker + "@layout\ndef A() -> None: ...\n",
-            marker + "@layout\nclass A:\n    @classmethod\n    def make(cls) -> int: ...\n",
+            marker + "@layout\nclass A:\n    @classmethod()\n    def make(cls) -> int: ...\n",
             "from typing import disjoint_base as layout\n" + body,
         ):
             with self.subTest(api=api):
                 self.project({"api.pyi": api, "main.py": source}, unsupported=True)
         self.project({"api.pyi": marker + body, "main.py": source,
                       "typing_extensions.pyi": "disjoint_base: int\n"}, unsupported=True)
+
+    def test_inherited_class_factories(self):
+        files = {"api.pyi": """from typing import Self as Result
+class Base:
+    @classmethod
+    def make(cls, n: int, /) -> Result: ...
+    @classmethod
+    def other(cls, *, label: str) -> Base: ...
+""", "child.pyi": """from api import Base
+class Child(Base): ...
+""", "main.py": """import child
+from child import Child as Alias
+class Leaf(Alias): pass
+a: Alias = child.Child.make(1)
+b: Leaf = Leaf.make(2)
+reveal_type(a.make(3))
+reveal_type(b.make(4))
+reveal_type(Leaf.other(label="ok"))
+"""}
+        self.project(files, """main.py:6:13: note: Revealed type is "child.Child"
+main.py:7:13: note: Revealed type is "main.Leaf"
+main.py:8:13: note: Revealed type is "api.Base"
+""", oracle=True)
+        files["main.py"] = """from child import Child
+Child.make("x")
+Child.make()
+Child.make(n=2)
+Child.other()
+Child.other(label=1)
+Child.make(1,2)
+"""
+        self.project(files, """main.py:2:12: error: Argument 1 to "make" of "Base" has incompatible type "str"; expected "int"  [arg-type]
+main.py:3:1: error: Too few arguments for "make" of "Base"  [call-arg]
+main.py:4:1: error: Unexpected keyword argument "n" for "make" of "Base"  [call-arg]
+main.py:4:1: note: "make" defined in "api"
+main.py:5:1: error: Missing named argument "label" for "other" of "Base"  [call-arg]
+main.py:5:1: note: "other" defined in "api"
+main.py:6:19: error: Argument "label" to "other" of "Base" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:1: error: Too many arguments for "make" of "Base"  [call-arg]
+""", oracle=True)
+        files["main.py"] += "factory = Child.make\n"
+        self.project(files, unsupported=True)
+
+    def test_class_factory_override(self):
+        files = {"api.pyi": """from typing_extensions import Self
+class Parent:
+    @classmethod
+    def create(cls, value: int) -> Self: ...
+class Child(Parent):
+    @classmethod
+    def create(cls, value: object = ...) -> Self: ...
+class Leaf(Child): ...
+""", "main.py": """from api import Leaf
+reveal_type(Leaf.create())
+leaf: Leaf = Leaf.create(value="ok")
+"""}
+        self.project(files, 'main.py:2:13: note: Revealed type is "api.Leaf"\n', oracle=True)
+
+    def test_class_factory_boundaries(self):
+        stub = """from typing import Self
+class A:
+    @classmethod
+    def make(cls) -> Self: ...
+"""
+        caller = "from api import A\nA.make()\n"
+        for invalid in (
+            stub.replace("cls", ""), stub.replace("cls", "cls: int"),
+            stub.replace("cls", "cls, x"), stub.replace("...", "pass"),
+            stub.replace("    @", "    classmethod: int\n    @"),
+            stub.replace("    @", "    Self: int\n    @"),
+            stub.replace("class A", "classmethod: int\nclass A"),
+            stub + "class B(A):\n    def make(self) -> B: ...\n",
+            stub + "class B(A):\n    @classmethod\n    def make(cls, x: int) -> Self: ...\n",
+        ):
+            with self.subTest(invalid=invalid):
+                self.project({"api.pyi": invalid, "main.py": caller}, unsupported=True)
+        for other in ("builtins.pyi", "typing.pyi"):
+            self.project({"api.pyi": stub, "main.py": caller, other: "x: int\n"}, unsupported=True)
+        self.project({"api.pyi": """class A:
+    @staticmethod
+    def make() -> A: ...
+""",
+                      "main.py": caller}, unsupported=True, oracle=True)
+        self.project({"api.pyi": stub, "main.py": caller + "factory = A.make\n"},
+                     unsupported=True, oracle=True)
 
     def test_nested_imported_tuple_exit(self):
         source = """from lib import A, B

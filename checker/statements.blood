@@ -177,6 +177,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let parts = name.split(".")
         require(!parens && parts.len() == 2)?
         let receiver = c.vars.get("${c.scope}:$first") ?? { fail Unsupported {} }
+        require(!receiver.class_receiver)?
         restricted_write(mut l, mut c, receiver.current, parts[1])?
         return
     }
@@ -656,7 +657,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require(overridden.contains(name) || !sig.variants.is_empty())?
+                    require(sig.class_method || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
@@ -1123,7 +1124,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 sig.params[i].typ = "*"
             }
             require(!typing_binding(m, p.name))?
-            vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
+            vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone(), class_receiver: sig.class_method && i == 0 })
         }
         if type_variable(sig.result) { require(sig.variables.contains(sig.result))? }
         if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"))? }
@@ -1188,6 +1189,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
         if sig.class_method {
+            let key = "$scope:${sig.params[0].name}"
+            require(!c.assignments.contains(key) && !imports.contains(key))?
             require(!c.module.attributes.contains("$owner@classmethod") && !c.module.functions.contains("$owner@classmethod"))?
         }
         for v in sig.variants { validate_container(c, v.result, owner)? }
@@ -1426,11 +1429,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
                 }
                 let compatible = c.module.subtype(v.typ, sig.result)
+                if sig.returns_self {
+                    // A concrete Base() is not Self. Local aliases lose provenance.
+                    require(!c.module.is_dynamic(v.typ) && v.typ != "<error>")?
+                    require(!compatible || v.self_instance || v.name.is_empty())?
+                    compatible = v.self_instance
+                }
                 if !compatible && sig.result == "None" {
                     c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "No return value expected", "return-value")
                 } else if !compatible {
-                    let got = c.diagnostics.contrast(v.typ, sig.result)
-                    let want = c.diagnostics.contrast(sig.result, v.typ)
+                    let expected = if sig.returns_self { "Self" } else { sig.result.clone() }
+                    let got = c.diagnostics.contrast(v.typ, expected)
+                    let want = c.diagnostics.contrast(expected, v.typ)
                     c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
                 } else if c.warn && (c.module.is_dynamic(v.typ) || v.typ == "<error>") {
                     if sig.result != "object" && !c.module.is_dynamic(sig.result) {

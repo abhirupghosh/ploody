@@ -951,9 +951,20 @@ VERIFY_MYPY=1 TOMLI_W_ROOT=/path/to/tomli-w harness/.venv/bin/python harness/tes
 With `--platform linux`, the writer reaches 63 supplied headers, not mypy's semantic graph.
 `_decimal:Decimal` resolves to `decimal:Decimal`, `decimal:MAX_PREC` to
 `_decimal:MAX_PREC`, and `collections.abc:Mapping` through a star to
-`typing:Mapping`. Native checking still declines at the `typing._Alias`
-import in `typing_extensions`; mypy accepts the writer. No writer or
-project parity is claimed.
+`typing:Mapping`. For a direct private typing import, the checker also
+checks the selected type-only class, identity decorator and bounded type
+variable, zero-argument construction and dynamic subscription signature.
+The query `typing_extensions:_Alias` reports a hidden local contract, **not**
+a validated module. Native checking declines the next import, `_SpecialForm`;
+mypy accepts the writer. No writer or project parity is claimed.
+
+Only the closed shared-root subset can publish these classes. The private
+import keeps its defining identity through renames and follows normal stub
+visibility rules. In an ordinary proxy, calling the class yields an instance,
+not a type alias. A library alias still needs a separately verified target;
+the assignment alone cannot establish one. Run
+`VERIFY_MYPY=1 harness/.venv/bin/python harness/test_shared_roots.py`
+for reduced examples and mutation checks.
 
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_stub_cycles.py`
 for cold mypy 1.20.2 comparisons after harness setup. Offline tests also
@@ -1305,7 +1316,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing._Alias` import (61:11). The datetime caller is still unsupported.
+at the `typing._SpecialForm` import (62:17). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

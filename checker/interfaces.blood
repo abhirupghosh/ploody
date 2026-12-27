@@ -809,17 +809,92 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, i
     }
 }
 
+// Local evidence for a type-only, zero-argument class. It can reserve a
+// nominal slot during parsing, never authorize a library alias or a body.
+// The closed root pass consumes these same rows and checks all other lines.
+struct PrivateClasses {
+    names: Set<str> = Set.new<str>(), rows: Map<u64, str> = Map.new<u64, str>()
+}
+
+priv fn matches_line(l: Line, pattern: str) -> bool {
+    let tokens = pattern.split(" ")
+    if l.tokens.len() != tokens.len() || !l.annotation.is_empty() { return false }
+    for i in 0..tokens.len() {
+        if l.tokens[i].value != tokens[i] || !l.tokens[i].annotation.is_empty() { return false }
+    }
+    true
+}
+
+priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses {
+    let result = PrivateClasses {}
+    let bounds = Map.new<str, u64>()
+    let decorator = false
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if selected.is_empty() {
+            if l.indent != 0 { continue }
+        } else if !selected.contains(l.row) { continue }
+        let t = l.tokens
+        if t.len() > 4 && identifier(t[0].value) && t[0].value.starts_with("_") &&
+            quoted(t[4].value) && t[4].decoded == t[0].value &&
+            matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] | type )") {
+            bounds.insert(t[0].value.clone(), l.row)
+        }
+        if t.len() == 11 && identifier(t[3].value) &&
+            matches_line(l, "def type_check_only ( ${t[3].value} : ${t[5].value} ) -> ${t[5].value} : ...") {
+            let row = bounds.get(t[5].value) ?? { continue }
+            result.rows.insert(row, t[5].value.clone())
+            result.rows.insert(l.row, "type_check_only")
+            decorator = true
+        }
+        if !decorator || !matches_line(l, "@ type_check_only") || i + 2 >= lines.len() { continue }
+        if i > 0 && lines[i - 1].indent == l.indent && lines[i - 1].peek() == "@" { continue }
+        let cls = lines[i + 1].clone()
+        let method = lines[i + 2].clone()
+        if cls.indent != l.indent || cls.tokens.len() != 3 || method.indent <= l.indent ||
+            (i + 3 < lines.len() && lines[i + 3].indent > l.indent) { continue }
+        let name = cls.tokens[1].value.clone()
+        if !identifier(name) || !name.starts_with("_") || name.starts_with("__") ||
+            !matches_line(cls, "class $name :") ||
+            !matches_line(method, "def __getitem__ ( self , typeargs : Any ) -> Any : ...") { continue }
+        let _ = result.names.insert(name.clone())
+        result.rows.insert(l.row, "")
+        result.rows.insert(cls.row, name.clone())
+        result.rows.insert(method.row, "")
+    }
+    result
+}
+
+fn private_candidates(src: str, selected: Set<u64>) -> Set<str> fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    let candidates = private_classes(lines, selected)
+    for row in candidates.rows.keys_view() { require(!d.ignores.contains(row))? }
+    candidates.names
+}
+
 priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
     require(!d.has_errors && lines.len() <= 256 && (!generics || d.ignores.len() == 0))?
     let m = StubContract { module_name: module_name.clone(), generics, shared }
+    let private = if shared && module_name == "typing" { private_classes(lines, Set.new<u64>()) }
+        else { PrivateClasses {} }
     let indent: u64 = 0
     let decorated = false
     for l in move lines {
         require(l.annotation.is_empty())?
         for token in l.tokens { require(token.annotation.is_empty())? }
+        if private.rows.lookup(l.row) is .Some(symbol) {
+            require(!decorated && m.signatures.len() == 0 && !private.names.is_empty())?
+            for dep in ["TypeVar", "Callable", "Any"] {
+                require(m.symbols.contains(dep) && !m.variance.contains(dep))?
+            }
+            if !symbol.is_empty() { require(m.symbols.insert(symbol.clone()))? }
+            m.owner = ""
+            continue
+        }
         if l.indent == 0 {
             require(!decorated && m.signatures.len() == 0)?
             m.owner = ""
@@ -1065,7 +1140,7 @@ priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
 // abc.ABCMeta, abc needs typing.Type/Any/TypeVar, and their scalar and
 // tuple annotations need builtins, which itself imports typing. Nothing
 // escapes this function until every provider and reverse edge is checked.
-fn shared_interfaces(sources: Map<str, str>, mut target: Target) -> Set<str> fails { Unsupported } {
+fn shared_interfaces(sources: Map<str, str>, private: Set<str>, mut target: Target) -> Set<str> fails { Unsupported } {
     let typing = contract_module("typing", sources.get("typing") ?? "",
         "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true)?
     let _ = contract_module("abc", sources.get("abc") ?? "",
@@ -1099,6 +1174,10 @@ fn shared_interfaces(sources: Map<str, str>, mut target: Target) -> Set<str> fai
     target = move proved
     // Imports and internal helpers are not public annotation capabilities.
     let forms = Set.new<str>()
+    for name in private.items_view() {
+        require(typing.contains(name))?
+        let _ = forms.insert(name.clone())
+    }
     for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple"] {
         if typing.contains(name) { let _ = forms.insert(name.clone()) }
     }

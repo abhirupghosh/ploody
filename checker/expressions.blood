@@ -3027,6 +3027,20 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
+    if l.peek() == "[" && c.module.functions.lookup("${value.typ}@__getitem__") is .Some(item) {
+        require(item.params.len() == 2 && item.params[1].typ == "*" && item.result == "*")?
+        let _ = l.take()?
+        loop {
+            if bare_class(mut l, c, ",")?.is_empty() {
+                let arg = expression(mut l, mut c, depth + 1)?
+                require(!arg.void_call)?
+            }
+            if !l.accept(",") || l.peek() == "]" { break }
+        }
+        require(l.accept("]"))?
+        return Value { typ: item.result.clone(), row: value.row, col: value.col,
+            end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+    }
     if l.peek() == "[" && !c.module.mapping_view(value.typ).is_empty() {
         let _ = l.take()?
         let typ = mapping_index(mut l, mut c, value.typ, depth)?
@@ -3118,6 +3132,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
+                (callee.starts_with("typing:_") && c.module.bases.contains(callee) && c.module.functions.contains("$callee@__getitem__")) ||
                 (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }

@@ -11,6 +11,7 @@ struct PendingStub {
 struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
+    private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
     identities: Map<str, str> = Map.new<str, str>(),
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
@@ -437,7 +438,15 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         let idx = p.interfaces.get(name) ?? { fail Unsupported {} }
         sources.insert(name.clone(), idx.source.clone())
     }
-    p.shared = shared_interfaces(sources, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
+    let provider = p.interfaces.get("typing") ?? { fail Unsupported {} }
+    let candidates = private_candidates(provider.source, provider.selected) ?? Set.new<str>()
+    for name in candidates.items_view() {
+        let key = "typing:$name"
+        if provider.classes.contains(name) && (p.identities.get(key) ?? "") == key {
+            let _ = p.private_typing.insert(name.clone())
+        }
+    }
+    p.shared = shared_interfaces(sources, p.private_typing, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -591,6 +600,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let m = new_module()
     m.stub = path.ends_with(".pyi")
     m.resolved = true
+    m.private_typing = p.private_typing.clone()
     let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
         let relative = std.path.relative(p.roots[0], path)
         "tmp/$relative"
@@ -675,6 +685,14 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         for name in m.typing_names.items_view() {
             require(p.shared.contains(name))?
+            if m.private_typing.contains(name) {
+                let key = "typing:$name"
+                m.bases.insert(key.clone(), [key.clone(), "object"])
+                m.functions.insert("$key@__getitem__", Signature {
+                    params: [Param { name: "self", typ: key.clone() }, Param { name: "typeargs", typ: "*" }],
+                    result: "*", declaration_only: true
+                })
+            }
         }
         m.supplied_mapping = true
     } else if m.uses_abc { p.require_intrinsic("abc")? }
@@ -738,14 +756,43 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let _ = p.low.remove(id)
 }
 
+// Reconcile a direct import with the selected edge, not just its final
+// spelling. This local fact is available even if another member refuses.
+priv fn Project.private_visibility(p: Project, slot: str) -> str {
+    let parts = slot.split(":")
+    if parts.len() != 2 { return "" }
+    let identity = p.identities.get(slot) ?? ""
+    if !identity.starts_with("typing:_") { return "" }
+    let idx = p.interfaces.get(parts[0]) ?? { return "" }
+    for edge in idx.edges {
+        if edge.alias == parts[1] && edge.target == "typing" &&
+            identity == "typing:${edge.member}" && p.private_typing.contains(edge.member) {
+            return if edge.reexport || idx.listed.contains(edge.alias) { "exported" } else { "hidden" }
+        }
+    }
+    ""
+}
+
 priv fn Project.verify_identities(p: Project, exports: Exports) fails { Unsupported } {
+    // A factory value in a regular proxy is not evidence for a special
+    // library alias. Require a separate target contract for such exports.
+    if exports.id == "typing_extensions" && !exports.values.is_empty() {
+        for name in p.private_typing.items_view() {
+            require(!exports.bases.contains("typing:$name"))?
+        }
+    }
     if !p.interfaces.contains(exports.id) { return }
     for name in exports.names.keys_view() {
         if name.contains(".") { continue }
         let key = exports.names.get(name) ?? { fail Unsupported {} }
         if !exports.bases.contains(key) && !exports.functions.contains(key) { continue }
-        let identity = p.identities.get("${exports.id}:$name") ?? { fail Unsupported {} }
-        require(identity.starts_with("external:") || identity == key)?
+        let slot = "${exports.id}:$name"
+        let identity = p.identities.get(slot) ?? { fail Unsupported {} }
+        if key.starts_with("typing:_") {
+            require(identity == key)?
+            let visibility = p.private_visibility(slot)
+            if !visibility.is_empty() { require(exports.hidden.contains(name) == (visibility == "hidden"))? }
+        } else { require(identity.starts_with("external:") || identity == key)? }
     }
 }
 
@@ -953,7 +1000,9 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
             e => {
                 if query.is_empty() { fail e }
                 let identity = p.identities.get(query) ?? "unresolved"
-                fail Unsupported { reason: "${e.reason} [${p.interfaces.len()} interfaces, $query -> $identity]", path: e.path.clone(), row: e.row, col: e.col }
+                let visibility = p.private_visibility(query)
+                let detail = if visibility.is_empty() { "" } else { " [$visibility type-only class; local contract only]" }
+                fail Unsupported { reason: "${e.reason} [${p.interfaces.len()} interfaces, $query -> $identity]$detail", path: e.path.clone(), row: e.row, col: e.col }
             }
         }
     }

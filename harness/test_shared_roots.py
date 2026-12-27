@@ -195,7 +195,7 @@ class SharedRoots(unittest.TestCase):
         if expected is None:
             self.assertEqual(native, (3, "", "UNSUPPORTED\n"))
             return
-        status = int(bool(expected))
+        status = int(": error:" in expected)
         self.assertEqual(native, (status, expected, "SUPPORTED\n"))
         if os.getenv("VERIFY_MYPY") == "1":
             self.assertEqual(version("mypy"), "1.20.2")
@@ -203,6 +203,128 @@ class SharedRoots(unittest.TestCase):
                                    "--no-silence-site-packages", "--no-incremental",
                                    "--cache-dir=/dev/null", *clients)
             self.assertEqual(oracle, (status, expected, ""))
+
+    def private_library(self, name="_Alias"):
+        src = LIBRARY["typing.pyi"] + """Callable = 0
+_FT = TypeVar("_FT", bound=Callable[..., Any] | type)
+def type_check_only(func_or_cls: _FT) -> _FT: ...
+@type_check_only
+class _Alias:
+    def __getitem__(self, typeargs: Any) -> Any: ...
+""".replace("_Alias", name)
+        self.write(self.lib / "typing.pyi", src)
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "proxy: 3.0-\n")
+        self.write("other.py", "")
+        return src
+
+    def test_private_value(self):
+        self.private_library()
+        self.write(self.lib / "proxy.pyi", "from typing import _Alias\nOrderedDict = _Alias()\n")
+        self.write("main.py", """from typing import _Alias as Token
+from proxy import OrderedDict
+def identity(x: Token) -> Token:
+    return x
+a = identity(Token())
+reveal_type(a)
+reveal_type(a[int])
+reveal_type(OrderedDict)
+reveal_type(OrderedDict[str, int])
+""")
+        self.check('main.py:6:13: note: Revealed type is "typing._Alias"\n'
+                   'main.py:7:13: note: Revealed type is "Any"\n'
+                   'main.py:8:13: note: Revealed type is "typing._Alias"\n'
+                   'main.py:9:13: note: Revealed type is "Any"\n')
+        self.write("main.py", "from proxy import OrderedDict\nx: OrderedDict[str, int]\n")
+        self.check(None)
+        if os.getenv("VERIFY_MYPY") == "1":
+            result = self.run_tool(MYPY, *FLAGS, "--custom-typeshed-dir", "reduced",
+                                   "--no-incremental", "--cache-dir=/dev/null", "main.py")
+            self.assertEqual(result[0], 1)
+            self.assertIn('Variable "proxy.OrderedDict" is not valid as a type  [valid-type]', result[1])
+
+    def test_private_visibility(self):
+        self.private_library("_Factory")
+        self.write("main.py", "from proxy import _Factory\nreveal_type(_Factory())\n")
+        note = 'main.py:2:13: note: Revealed type is "typing._Factory"\n'
+        for binding in ("_Factory", "_Factory as _Factory"):
+            self.write(self.lib / "proxy.pyi", f"from typing import {binding}\n")
+            error = ('main.py:1:1: error: Module "proxy" does not explicitly export '
+                     'attribute "_Factory"  [attr-defined]\n' if binding == "_Factory" else "")
+            self.check(error + note)
+        self.write(self.lib / "proxy.pyi", '''import sys
+if sys.version_info >= (3, 13):
+    from absent import _Factory
+else:
+    from typing import _Factory
+__all__ = ["_Factory"]
+''')
+        self.check(note)
+
+    def test_private_cycle(self):
+        self.private_library("_Factory")
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "peer: 3.0-\n")
+        self.write(self.lib / "proxy.pyi", """from typing import _Factory as Local
+from peer import Peer
+class Node:
+    peer: Peer
+    factory: Local
+""")
+        peer = self.lib / "peer.pyi"
+        src = """from proxy import Node
+class Peer:
+    node: Node
+"""
+        self.write(peer, src)
+        self.write("main.py", "from proxy import Node\nn: Node\nreveal_type(n.factory)\n")
+        self.write("other.py", "from peer import Peer\np: Peer\n")
+        note = 'main.py:3:13: note: Revealed type is "typing._Factory"\n'
+        for reverse in (False, True):
+            self.check(note, reverse=reverse)
+            self.write(peer, src.replace("node: Node", "node: Missing"))
+            self.check(None, reverse=reverse)
+            (self.cwd / peer).unlink()
+            self.check(None, reverse=reverse)
+            self.write(peer, src)
+            self.check(note, reverse=reverse)
+
+    def test_private_closed_proof(self):
+        original = self.private_library()
+        self.write("main.py", "from proxy import make\nvalue = make()\n")
+        proxy = "from typing import _Alias as T\ndef make() -> T: ...\n"
+        self.write(self.lib / "proxy.pyi", proxy)
+        self.check()
+        for old, new in (
+            ("-> Any: ...", "-> bytes: ..."), ("typeargs: Any", "typeargs: int"),
+            ("@type_check_only", "@unknown"), ("-> _FT", "-> Any"),
+            (" | type", ""), ("class _Alias:", "class _Alias: ..."),
+            ("class _Alias:", "class _Missing:"), ("@type_check_only", ""),
+            ("Callable = 0", "Callable = 1"), ("Any = object()", "Any = 0"),
+        ):
+            with self.subTest(change=(old, new)):
+                self.write(self.lib / "typing.pyi", original.replace(old, new))
+                self.check(None)
+        self.write(self.lib / "typing.pyi", original)
+        for name, change in (("typing.pyi", "    extra: int\n"), ("typing.pyi", "extra = 1\n"),
+                             ("abc.pyi", "class Unknown: ...\n"), ("proxy.pyi", "class T: ...\n"),
+                             ("proxy.pyi", "def unrelated() -> Missing: ...\n")):
+            path = self.cwd / self.lib / name
+            source = path.read_text()
+            path.write_text(source + change)
+            self.check(None)
+            path.write_text(source)
+        for name in ("typing", "abc", "builtins", "proxy"):
+            path = self.cwd / self.lib / f"{name}.pyi"
+            source = path.read_text()
+            path.unlink()
+            self.check(None)
+            path.write_text(source)
+        self.check()
+        self.write("main.py", "from typing_extensions import OrderedDict\n")
+        for rhs in ("_Alias()", 'b"changed"'):
+            self.write(self.lib / "typing_extensions.pyi", f"from typing import _Alias\nOrderedDict = {rhs}\n")
+            self.check(None)
 
     def test_both_directions(self):
         for reverse in (False, True):

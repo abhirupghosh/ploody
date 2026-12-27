@@ -52,6 +52,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
 
 // Header identities only. Nothing here proves a type, body or decorator.
 struct InterfaceIndex {
+    selected: Set<u64> = Set.new<u64>(),
     path: str, source: str, edges: Vec<Import> = [],
     classes: Set<str> = Set.new<str>(), functions: Set<str> = Set.new<str>(),
     locals: Set<str> = Set.new<str>(), aliases: Map<str, str> = Map.new<str, str>(),
@@ -155,6 +156,7 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
             matched = matched || selected
         } else {
             chain = false
+            let _ = idx.selected.insert(l.row)
             try { idx.header(mut l, package_name)? } catch {
                 e => fail l.problem(e, "unsupported interface header")
             }

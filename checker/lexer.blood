@@ -818,3 +818,28 @@ fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
     require(!target.supplied && op == "!=")?
     !equal
 }
+
+priv fn condition_atom(mut l: Line, target: Target, depth: u64) -> bool fails { Unsupported } {
+    if l.accept("(") {
+        let result = interface_condition(mut l, target, depth + 1)?
+        require(l.accept(")"))?
+        return result
+    }
+    target_condition(mut l, target)?
+}
+
+// Consume and prove every atom, including short-circuited operands.
+fn interface_condition(mut l: Line, target: Target, depth: u64 = 0) -> bool fails { Unsupported } {
+    require(depth < 64)?
+    let result = false
+    loop {
+        let term = condition_atom(mut l, target, depth)?
+        while l.accept("and") {
+            let next = condition_atom(mut l, target, depth)?
+            term = term && next
+        }
+        result = result || term
+        if !l.accept("or") { break }
+    }
+    result
+}

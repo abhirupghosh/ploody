@@ -971,6 +971,105 @@ else:
     def activate_stack_trampoline(backend: str, /) -> NoReturn: ...
 ''')
 
+    def test_dependency_only_provider_imports(self):
+        self.annotation_library()
+        imports = {
+            "typing": "import collections",
+            "abc": "import _typeshed",
+            "_typeshed/__init__": "from abc import ABC",
+            "builtins": "import types",
+            "types": "from _typeshed import SupportsKeysAndGetItem",
+            "io": "import abc",
+            "_io": "import builtins",
+            "_typeshed/importlib": "from collections.abc import Sequence",
+            "os": "from abc import ABC",
+        }
+        sources = {}
+        for module, edge in imports.items():
+            path = self.cwd / self.lib / (module + ".pyi")
+            sources[path] = edge + "\n" + path.read_text()
+            path.write_text(sources[path])
+
+        def both(expected=""):
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(expected, platform=platform, reverse=reverse)
+
+        both()
+        for path, source in sources.items():
+            with self.subTest(provider=path.name):
+                path.write_text(source + "from abc import Missing\n")
+                both(None)
+                path.write_text(source)
+        for module, extra in (
+            ("types", "import builtins"),  # builtins imports types
+            ("types", "import absent"),
+            ("types", "import types"),
+            ("types", "import collections.abc"),
+            ("types", "from abc import ABC as ABC"),
+            ("types", "from abc import ABC as Other"),
+            ("types", "late: Missing"),
+            ("abc", "from builtins import type"),  # earlier ABCMeta base
+        ):
+            with self.subTest(module=module, extra=extra):
+                path = self.cwd / self.lib / (module + ".pyi")
+                path.write_text(sources[path] + extra + "\n")
+                both(None)
+                path.write_text(sources[path])
+        both()
+
+    def test_module_dependency_requires_complete_peer(self):
+        self.annotation_library()
+        root = self.cwd / self.lib
+        typing = (root / "typing.pyi").read_text()
+        consumer = "import collections\n" + typing
+        self.write(self.lib / "typing.pyi", consumer)
+        peer = root / "collections/__init__.pyi"
+        valid = "from abc import ABC as ABC\n"
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(expected=None):
+                    self.check(expected, platform=target, reverse=reverse)
+
+                peer.write_text(valid)
+                check("")
+                for bad in (None, "from abc import Missing as Missing\n", valid + "late: Missing\n",
+                            '__all__ = ["ABC"]\n', "from collections import ABC as ABC\n",
+                            "class Hidden: ...\n", "from abc import ABC\n"):
+                    if bad is None:
+                        peer.unlink()
+                    else:
+                        peer.write_text(bad)
+                    check()
+                    peer.write_text(valid)
+                for edge in ("import collections as collections", "import collections as other",
+                             "import collections\nclass X(collections.ABC): ...",
+                             "from abc import ABC\nclass X(ABC): ..."):
+                    self.write(self.lib / "typing.pyi", edge + "\n" + typing)
+                    check()
+                self.write(self.lib / "typing.pyi", consumer)
+                for client in ("from typing import collections\n", "import typing\nreveal_type(typing.collections)\n"):
+                    self.write("main.py", client)
+                    check()
+                self.write("main.py", CLIENTS["main.py"])
+                check("")
+
+    def test_unused_provider_forwarding_still_needs_a_declaration(self):
+        self.annotation_library()
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "relay: 3.0-\nbridge: 3.0-\n")
+        types = self.cwd / self.lib / "types.pyi"
+        types.write_text("from relay import ABC\n" + types.read_text())
+        self.write(self.lib / "relay.pyi", "from bridge import ABC as ABC\n")
+        valid = "from abc import ABC as ABC\n"
+        for source in (valid, "from relay import ABC as ABC\n", '__all__ = ["ABC"]\n',
+                       "from abc import ABC\n", valid):
+            with self.subTest(bridge=source):
+                self.write(self.lib / "bridge.pyi", source)
+                for platform in ("linux", "win32"):
+                    for reverse in (False, True):
+                        self.check("" if source == valid else None, platform=platform, reverse=reverse)
+
     def test_external_annotations(self):
         self.annotation_library()
         for platform in ("linux", "win32"):
@@ -2191,6 +2290,75 @@ if sys.version_info >= (3, 12):
                     self.assertEqual((code, out), (3, ""))
                     self.assertIn(f"{slot} -> {origin}", err)
                 check()
+
+    def test_compound_provider_guards(self):
+        system = LIBRARY["sys.pyi"] + "platform: str\n"
+        self.write(self.lib / "sys.pyi", system)
+        provider = self.lib / "collections/abc.pyi"
+        good = "from typing import Mapping as Mapping, Sequence as Sequence"
+        bad = "from future import Mapping as Mapping"
+
+        def branch(condition, yes=bad, no=good):
+            self.write(provider, f"import sys\nif {condition}:\n    {yes}\nelse:\n    {no}\n")
+
+        # Mirror both outcomes: a selected missing dependency must refuse
+        # atomically, while the same inactive import must not enter the graph.
+        for condition, linux, windows in (
+            ('sys.platform == "darwin" and sys.version_info >= (3, 12)', False, False),
+            ('sys.platform == "linux" and sys.version_info >= (3, 12)', True, False),
+            ('sys.platform == "win32" and sys.version_info >= (3, 12)', False, True),
+            ('sys.platform == "linux" or sys.platform == "win32" and sys.version_info >= (3, 13)', True, False),
+            ('(sys.platform == "linux" or sys.platform == "win32") and sys.version_info >= (3, 13)', False, False),
+        ):
+            for target, selected in (("linux", linux), ("win32", windows)):
+                with self.subTest(condition=condition, target=target):
+                    yes, no = (good, bad) if selected else (bad, good)
+                    branch(condition, no, yes)
+                    self.check(None, platform=target, reverse=True)
+                    if os.getenv("VERIFY_MYPY") == "1":
+                        oracle = self.run_tool(MYPY, *FLAGS, "--platform", target, "--custom-typeshed-dir",
+                                               "reduced", "--no-silence-site-packages", "--no-incremental",
+                                               "--cache-dir=/dev/null", "main.py", "other.py")
+                        self.assertEqual((oracle[0], oracle[2]), (1, ""))
+                        row = 3 if selected else 5
+                        self.assertIn(f"{provider}:{row}:1: error:", oracle[1])
+                        self.assertIn("  [import-not-found]", oracle[1])
+                    branch(condition, yes, no)
+                    self.check(platform=target)
+
+        for condition in (
+            'sys.version_info >= (3, 13) and sys.platform != "win32"',
+            'sys.version_info >= (3, 12) or sys.platform.startswith("lin")',
+            'sys.platform == "linux" and unknown',
+            'sys.platform == "linux" or sys.version_info >= (3, 12, 1)',
+        ):
+            branch(condition, good, good)
+            self.check(None, platform="linux")
+
+        branch('sys.version_info >= (3, 13) and sys.platform == "win32"')
+        self.check(None)
+        for invalid in (LIBRARY["sys.pyi"], system + "platform: str\n", system + "late: Missing\n"):
+            self.write(self.lib / "sys.pyi", invalid)
+            self.check(None, platform="linux", reverse=True)
+            self.write(self.lib / "sys.pyi", system)
+            self.check(platform="linux")
+
+        self.write(provider, LIBRARY["collections/abc.pyi"])
+        guarded = '''import sys
+if sys.platform != "win32" and sys.version_info >= (3, 12):
+    abiflags: str
+else:
+    windows: int
+'''
+        self.write(self.lib / "sys.pyi", guarded + system)
+        for target in ("linux", "win32"):
+            self.check(None, platform=target)
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"].replace(
+            "class object:", "class object:\n    def __ne__(self, other: object) -> bool: ..."))
+        for target in ("linux", "win32"):
+            self.check(platform=target)
+        self.write(self.lib / "sys.pyi", guarded.replace("abiflags: str", "platform: str") + LIBRARY["sys.pyi"])
+        self.check(None, platform="linux")
 
     def test_platform_inequality(self):
         system = '''import sys

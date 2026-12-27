@@ -720,6 +720,8 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             }
             if !edge.member.is_empty() {
                 unit.sources.insert(edge.alias.clone(), "${edge.target}:${edge.member}")
+            } else if identity == "module:${edge.alias}" && identity != "module:sys" {
+                unit.sources.insert(edge.alias.clone(), "@$identity")
             }
             // A forwarded LiteralString has a separate bootstrap constraint:
             // mypy can see an incomplete facade even with a solved origin.

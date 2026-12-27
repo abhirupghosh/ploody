@@ -1421,7 +1421,7 @@ priv fn RootUnit.select_declarations(unit: RootUnit, move lines: Vec<Line>, targ
             body = false
             let head = l.take()?
             if head != "else" {
-                try { let _ = target_condition(mut l, target)? } catch {
+                try { let _ = interface_condition(mut l, target)? } catch {
                     e => fail e.context("unsupported target guard at row ${l.row}")
                 }
             }
@@ -1450,17 +1450,16 @@ priv fn RootUnit.select_declarations(unit: RootUnit, move lines: Vec<Line>, targ
 
 // Cycles may use a slot before its provider has been checked. Reserve
 // only the name; discharge the canonical dependency after all contracts.
-priv fn StubContract.shared_import(mut m: StubContract, identity: str) fails { Unsupported } {
+priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
     if annotation_module(m.module_name) {
-        require(identity == "module:sys" || m.module_name == "io" && identity == "_io:TextIOWrapper" ||
+        return identity == "module:sys" || m.module_name == "io" && identity == "_io:TextIOWrapper" ||
             m.module_name == "_typeshed.importlib" && identity == "typing:Protocol" ||
-            m.module_name == "os" && (identity == "typing:TypeVar" || identity == "typing:Generic"))?
+            m.module_name == "os" && (identity == "typing:TypeVar" || identity == "typing:Generic")
     } else {
-        require(identity == "module:sys" || identity == "abc:ABCMeta" ||
+        return identity == "module:sys" || identity == "abc:ABCMeta" ||
             identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:") ||
-            m.module_name == "_typeshed" && " types:FrameType types:TracebackType os:PathLike ".contains(" $identity "))?
+            m.module_name == "_typeshed" && " types:FrameType types:TracebackType os:PathLike ".contains(" $identity ")
     }
-    require(m.symbols.insert(identity.split(":")[1].clone()))?
 }
 
 priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false) -> Set<str> fails { Unsupported } {
@@ -1493,12 +1492,28 @@ priv fn root_contract(mut rules: Map<str, Vec<str>>, units: Map<str, RootUnit>, 
 priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d: Diagnostics, required: str, unit: RootUnit, cast: CastContract) -> Set<str> fails { Unsupported } {
     let private = if m.shared && m.module_name == "typing" { private_classes(lines, Set.new<u64>()) }
         else { PrivateClasses {} }
+    // Track dependency-only names before reading even the first declaration:
+    // a later import can shadow an earlier annotation. Never publish a slot.
+    let opaque = Set.new<str>()
+    for row in unit.imports.keys_view() {
+        let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
+        for local in bindings.keys_view() {
+            let identity = bindings.get(local) ?? { fail Unsupported {} }
+            if !m.usable_import(identity) { let _ = opaque.insert(local.clone()) }
+        }
+    }
     let indent: u64 = 0
     let decorated = false
     for l in move lines {
         m.current_row = l.row
         require(l.annotation.is_empty())?
-        for token in l.tokens { require(token.annotation.is_empty())? }
+        let declaration = !opaque.is_empty() && !unit.imports.contains(l.row)
+        for token in l.tokens {
+            require(token.annotation.is_empty())?
+            if declaration {
+                require(!opaque.contains(token.value) && (!quoted(token.value) || !opaque.contains(token.decoded)))?
+            }
+        }
         if !unit.products.is_empty() {
             if unit.products.lookup(l.row) is .Some(name) {
                 require(l.indent == 0 && !decorated && m.signatures.is_empty() && m.symbols.contains("_SpecialForm"))?
@@ -1549,7 +1564,13 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                 let bindings = unit.imports.get(l.row) ?? { fail Unsupported {} }
                 for local in bindings.keys_view() {
                     let identity = bindings.get(local) ?? { fail Unsupported {} }
-                    m.shared_import(identity)?
+                    if !opaque.contains(local) {
+                        require(m.symbols.insert(identity.split(":")[1].clone()))?
+                    } else {
+                        require(identifier(local) && !unit.exports.contains(local))?
+                        provider_binding(local)?
+                        require(!identity.is_empty() && identity.ends_with(":$local") && unit.sources.contains(local))?
+                    }
                 }
                 continue
             }
@@ -1824,6 +1845,10 @@ priv fn RootUnit.verify(unit: RootUnit, marker: MarkerProof, id: str, providers:
         for local in bindings.keys_view() {
             let identity = bindings.get(local) ?? { fail Unsupported {} }
             if identity == "module:sys" || unit.child(id, local, identity) { continue }
+            if providers.contains(id) && identity == "module:$local" {
+                require(local != id && (unit.sources.get(local) ?? "") == "@$identity")?
+                continue
+            }
             let parts = identity.split(":")
             require(parts.len() == 2 && parts[0] != id && !parts[1].starts_with("_"))?
             if id == "sys" && identity == marker.identity { continue }

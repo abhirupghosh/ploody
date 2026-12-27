@@ -980,9 +980,17 @@ annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
 and direct callback alias parameters. Both targets then stop at
-`typing.pyi:4:1` (`import collections`), before grounding the shared
-component. Neither root validates. The class getter permits no module
+`typing.pyi:8:1` (imports from `_typeshed`), before grounding the shared
+component. On copies with just one member at row 8, `ReadableBuffer`
+alone reproduces that refusal; each other member reaches row 10. This
+does not prove the other imports or their uses. Neither root validates. The class getter permits no module
 hook, dynamic client attribute access or constructor.
+A selected provider may have unused, unrenamed imports without acquiring
+annotation symbols. The complete module or immediate forwarding chain must
+still validate and ground. Both indexing and declaration validation parse
+compound target guards with the same precedence, proving even operands
+that would short-circuit. Reduced checks do not establish full `os` support.
+
 Reduced providers check up to 32 distinct inline string choices. A cycle
 requires core warmup; a provisional relative child cannot establish it.
 Class-object arguments require unshadowed, unconditional class declarations.

@@ -63,30 +63,6 @@ struct InterfaceIndex {
     imported_sys: bool = false, explicit: bool = false, listed: Set<str> = Set.new<str>()
 }
 
-priv fn condition_atom(mut l: Line, target: Target, depth: u64) -> bool fails { Unsupported } {
-    if l.accept("(") {
-        let result = interface_condition(mut l, target, depth + 1)?
-        require(l.accept(")"))?
-        return result
-    }
-    target_condition(mut l, target)?
-}
-
-priv fn interface_condition(mut l: Line, target: Target, depth: u64 = 0) -> bool fails { Unsupported } {
-    require(depth < 64)?
-    let result = false
-    loop {
-        let term = condition_atom(mut l, target, depth)?
-        while l.accept("and") {
-            let next = condition_atom(mut l, target, depth)?
-            term = term && next
-        }
-        result = result || term
-        if !l.accept("or") { break }
-    }
-    result
-}
-
 priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name: str) fails { Unsupported } {
     if l.peek() == "from" || l.peek() == "import" {
         let start = idx.edges.len()

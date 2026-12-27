@@ -31,7 +31,7 @@ API = {
     ),
     "interfaces": "validate_interface validate_mapping_interface",
     "declarations": "declarations",
-    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception",
+    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",
     "project": "Project check_project",
     "main": "",

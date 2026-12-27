@@ -6,6 +6,16 @@ priv fn typing_binding(m: Module, name: str) -> bool {
         (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
+// Alias expansion can erase the root (e.g. L[int] becomes list[int]).
+// Local annotations, unlike signatures, are in the parameter namespace.
+priv fn local_annotation(c: Context, l: Line, start: u64) fails { Unsupported } {
+    if c.scope.is_empty() { return }
+    for i in start..l.pos {
+        let name = l.tokens[i].value.clone()
+        if typing_binding(c.module, name) { require(!c.vars.contains("${c.scope}:$name"))? }
+    }
+}
+
 priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupported } {
     for i in 1..4 {
         let typ = sig.params[i].typ.clone()
@@ -260,6 +270,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         declared = if head == "@typing.Callable" || head == "@typing.List" {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
+        local_annotation(c, comment, 0)?
         require(comment.peek().is_empty())?
         if head == "@typing.List" {
             require(declared.starts_with("list[") && !conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
@@ -270,11 +281,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(declared.is_empty())?
         type_col = l.column()?
         type_row = l.tokens[l.pos].row
+        let start = l.pos
         if (c.module.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
             final_name = name.clone()
             require(!conditional && !parens && name != "_" && !c.module.stub && l.accept("["))?
         }
         declared = l.annotation_type(c.module.aliases)?
+        local_annotation(c, l, start)?
         if !final_name.is_empty() { require(l.accept("]") && l.peek() == "=")? }
         if container_type(declared) || generator_type(declared) {
             require((!conditional || stable_writes) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
@@ -1522,7 +1535,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 sig.params[i].typ = "*"
             }
             check_default(m, p, mut diagnostics)?
-            require(!typing_binding(m, p.name))?
+            if typing_binding(m, p.name) {
+                require(!m.stub && !scope.contains("@") && !m.bases.contains(scope) &&
+                        !builtin_name(p.name) && p.name != "Any" && p.name != "Final")?
+            }
             if p.variadic && !m.stub { require(!p.typ.contains(" | ") && !type_variable(p.typ))? }
             let local = p.local_type()
             vars.insert("$scope:${p.name}", Binding { declared: local.clone(), current: local, class_receiver: sig.class_method && i == 0 })

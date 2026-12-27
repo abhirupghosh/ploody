@@ -2564,6 +2564,66 @@ def snapshot() -> _Metrics: ...
             self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", "=="))
             self.check(reverse=True)
 
+    def test_private_union_declarations(self):
+        typing = self.special_library()
+        types = "class FrameType: ...\nclass UnionType: ...\n"
+        self.write(self.lib / "types.pyi", types)
+        self.write(self.lib / "typing_extensions.pyi", "from typing import TypeAlias as TypeAlias\n")
+        system = self.lib / "sys.pyi"
+        prefix = """import sys
+from typing import TypeAlias, NoReturn
+from types import FrameType
+platform: str
+version_info: tuple[int, int]
+"""
+        alias = "_Choice: TypeAlias = str | int | None\n"
+        use = "def stop(status: _Choice = None, /) -> NoReturn: ...\n"
+        source = prefix + alias + use
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(stub, expected=None):
+                    self.write(system, stub)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(source, "")
+                check(source.replace("_Choice", "_ExitCode").replace("stop(", "exit(").replace(
+                    "from typing import TypeAlias, NoReturn",
+                    "from typing import NoReturn\nfrom typing_extensions import TypeAlias"), "")
+                check(source.replace("TypeAlias", "Marker").replace("import Marker", "import TypeAlias as Marker")
+                      .replace("str | int | None", "None | bytes"), "")
+                chain = prefix + alias + "_Nested: TypeAlias = bool | _Choice\n"
+                check(chain + use.replace("_Choice", "_Nested") +
+                      "values: list[_Nested]\ndef lookup(key: _Choice) -> _Nested: ...\n", "")
+                check(source.replace(" | None", "").replace(" = None", ""), "")
+                for expr in ("int", "str | Missing | None", "_Choice | None", "str | str | None",
+                             "str | None |", "str | None = 0", "FrameType | None", "NoReturn | None"):
+                    check(source.replace("str | int | None", expr))
+                for bad in (source.replace(" | None", ""), source.replace(" = None,", " = 1,"),
+                            source.replace("status: _Choice", "status: list[_Choice]"),
+                            source.replace("status: _Choice", "status: _Missing"),
+                            source.replace("TypeAlias, NoReturn", "Any as TypeAlias, NoReturn"),
+                            source.replace("_Choice", "Public"), prefix + use + alias,
+                            prefix + alias + alias + use, source + "_Choice: int\n",
+                            source + "str: int\n", source + "late: Missing\n",
+                            chain.replace("_Choice: TypeAlias = str", "_Choice: TypeAlias = _Nested"),
+                            source.replace("str | int | None", "int | None  # type: ignore[misc]")):
+                    check(bad)
+                for peer, original, malformed in (
+                    ("types.pyi", types, types.replace("class UnionType: ...", "")),
+                    ("types.pyi", types, types.replace("UnionType:", "UnionType(int):")),
+                    ("typing.pyi", typing, typing.replace("TypeAlias: _SpecialForm", "TypeAlias = 0")),
+                    ("typing.pyi", typing, typing.replace("NoReturn: _SpecialForm", "NoReturn = 0")),
+                ):
+                    self.write(self.lib / peer, malformed)
+                    check(source)
+                    self.write(self.lib / peer, original)
+                for client in ("from sys import _Choice\nx: _Choice\n", "import sys\nsys.stop(0)\n",
+                               "from sys import stop\nstop(None)\n"):
+                    self.write("main.py", client)
+                    check(source)
+                self.write("main.py", CLIENTS["main.py"])
+                check(source, "")
+
     def test_private_callback_result(self):
         typing = self.special_library()
         path = self.lib / "sys.pyi"

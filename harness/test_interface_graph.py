@@ -14,7 +14,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 CHECK = ROOT.parent / "check"
 COMPARE = os.environ.get("VERIFY_MYPY") == "1"
 WRITER = os.environ.get("TOMLI_W_ROOT")
-SYS_FAILURE = "unsupported sys alias _ExitCode"
+SYS_FAILURE = "unsupported sys annotation byteorder"
 REFUSAL = (3, "", "UNSUPPORTED\n")
 
 
@@ -300,7 +300,7 @@ def unrelated() -> Unknown: ...
             'view.py:4:13: note: Revealed type is "tuple[int, int, int]"\n'
             'view.py:5:13: note: Revealed type is "int"\n'
             'view.py:6:1: error: Tuple index out of range  [misc]\n', ""))
-        failures = dict.fromkeys(("linux", "win32"), f"14:1: {SYS_FAILURE}")
+        failures = dict.fromkeys(("linux", "win32"), f"22:1: {SYS_FAILURE}")
         for target, failure in failures.items():
             cases = [(writer, "")]
             for filename, module in (("caller.py", "tomli_w"), ("client.py", "tomli_w._writer")):
@@ -343,7 +343,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 14]", err)
+            self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 22]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -400,13 +400,26 @@ def unrelated() -> Unknown: ...
         self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
         system.write_text(original)
 
+        # A renamed private union still reaches the next field. A bad
+        # operand is rejected even though the consuming signature is later.
+        renamed_alias = original.replace("_ExitCode", "_Status")
+        for target in failures:
+            for value, stop in (("bytes | None", "22:1: unsupported sys annotation byteorder"),
+                                ("str | Undefined | None", "14:1: unsupported sys alias _Status")):
+                system.write_text(renamed_alias.replace("_Status: TypeAlias = str | int | None",
+                                                        f"_Status: TypeAlias = {value}"))
+                self.assertEqual(probe(changed, target=target), REFUSAL)
+                self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                                 (3, "", f"UNSUPPORTED\n{system}:{stop}\n"))
+        system.write_text(original)
+
         # Split just this forwarding edge on a copy, not on the writer replay.
         direct = original.replace("from typing_extensions import LiteralString, TypeAlias, deprecated",
                                   "from typing import LiteralString\nfrom typing_extensions import TypeAlias, deprecated")
         system.write_text(direct)
         for target in failures:
             self.assertEqual(probe(changed, "--explain-unsupported", target=target),
-                             (3, "", f"UNSUPPORTED\n{system}:15:1: unsupported sys alias _ExitCode\n"))
+                             (3, "", f"UNSUPPORTED\n{system}:23:1: unsupported sys annotation byteorder\n"))
         system.write_text(original)
         extension = changed / "typing_extensions.pyi"
         provider = extension.read_text()
@@ -502,7 +515,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 14]", err)
+        self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 22]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -514,7 +527,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 14]", err)
+                self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 22]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

@@ -975,7 +975,13 @@ to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 on Linux and win32 the record pass handles `_flags` and `_thread_info`.
 On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
-then stop at `sys/__init__.pyi:14:1`: the union alias `_ExitCode` is unsupported.
+then accept the shape of the private union alias at row 14 and stop at
+`sys/__init__.pyi:22:1` (the inline string Literal for `byteorder`).
+This is not validation of the later `exit` signature or of the full root.
+Reduced providers check private union aliases of up to eight distinct
+scalar, None or earlier private union operands. The marker, operands
+and UnionType must all be grounded. An explicit None parameter default
+is checked against the alias's nullability, not a nested element's.
 Private result variables require a direct unconditional TypeVar factory;
 a positional callback signature can return the same variable as its
 `Callable[..., T]` parameter. This does not expose a callable to clients.

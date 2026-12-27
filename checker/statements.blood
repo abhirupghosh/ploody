@@ -109,6 +109,15 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
 }
 
+// A TypeVar's spelling in the signature is also its diagnostic name.
+// Do not conflate two declarations imported under different names.
+priv fn scoped_type(m: Module, module_name: str, scope: str, name: str) -> str fails { Unsupported } {
+    let key = m.resolve_name(name)
+    if !type_variable(key) { return key }
+    require(!m.private_members.contains(name))?
+    return "%$module_name.$scope:$name"
+}
+
 // A gradual value assigned to the same container kind must not
 // erase concrete parameters, including those of nested dictionaries.
 priv fn assigned_type(declared: str, actual: str) -> str {
@@ -177,9 +186,12 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         if c.module.private_members.contains(declared) {
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
-        } else { declared = c.module.resolve_name(declared) }
+        } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
         if sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
-        if !binding.current.is_empty() || !c.module.known(declared) {
+        if type_variable(declared) {
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(binding.current.is_empty() && sig.variables.contains(declared))?
+        } else if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
         binding = Binding { final_name, declared: declared.clone(), current: declared.clone() }
@@ -824,6 +836,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let required = Set.new<str>()
     let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
+    let bound_variables = Set.new<str>()
     let scopes = m.functions.keys()
     for scope in scopes {
         if scope.contains(":") { continue }
@@ -848,8 +861,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let _ = unchecked.insert(scope.clone())
             }
         }
-        sig.result = m.resolve_name(sig.result)
-        if !m.known(sig.result) {
+        sig.result = scoped_type(m, diagnostics.module_name, scope, sig.result)?
+        if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
         if generator_type(sig.result) {
@@ -857,6 +870,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
+        let declarations_seen = Set.new<str>()
         for i in 0..sig.params.len() {
             // Nullable exit slots have a protocol-specific domain, checked
             // below once module and class shadows are known.
@@ -864,9 +878,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 require(!typing_binding(m, sig.params[i].name))?
                 continue
             }
-            sig.params[i].typ = m.resolve_name(sig.params[i].typ)
+            let annotation = sig.params[i].typ.clone()
+            sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
             let p = sig.params[i].clone()
-            if !m.known(p.typ) {
+            if type_variable(p.typ) {
+                require(!scope.contains("@") && !m.bases.contains(scope) && !p.has_default)?
+                if !sig.variables.contains(p.typ) {
+                    let key = m.resolve_name(annotation)
+                    require(declarations_seen.insert(key.clone()))?
+                    let _ = bound_variables.insert(key.clone())
+                    sig.variables.push(p.typ.clone())
+                }
+            } else if !m.known(p.typ) {
                 if p.comment_row == 0 || !diagnostics.ignored(p.comment_row, "name-defined") {
                     fail Unsupported { reason: "unresolved parameter annotation", row: sig.row, col: sig.col }
                 }
@@ -876,7 +899,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!typing_binding(m, p.name))?
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
         }
+        if type_variable(sig.result) { require(sig.variables.contains(sig.result))? }
         m.functions.insert(scope.clone(), move sig)
+    }
+    // Standalone TypeVar exports in stubs are outside the function subset.
+    if m.stub {
+        for alias in m.aliases.keys_view() {
+            let key = m.resolve_name(alias)
+            if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key))? }
+        }
     }
     check_methods(mut m)?
     // Do not diagnose a forward variable reference as an undefined name.

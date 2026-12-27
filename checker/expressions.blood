@@ -49,6 +49,7 @@ fn Context.revealed(c: Context, v: Value) -> str {
         let base = t.replace(":", ".")
         return "${record[0..record.len() - 1]}, fallback=$base]"
     }
+    if type_variable(t) { return c.diagnostics.display(t) }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "IO[str]" || t == "IO[bytes]" {
         if c.diagnostics.cli { return "typing.$t" }
@@ -186,6 +187,25 @@ priv fn abstract_attributes(names: Vec<str>) -> str {
     "attributes \"$first\" and \"${names[n - 1]}\""
 }
 
+// Each occurrence contributes a lower bound, not an equality constraint.
+// Walk the single-inheritance chain only after checking numeric promotions.
+priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
+    require(actual != "<error>" && !actual.contains(" | ") && !actual.starts_with("Literal["))?
+    if prior.is_empty() || prior == actual { return actual.clone() }
+    require(!m.is_dynamic(prior) && !m.is_dynamic(actual))?
+    if m.subtype(actual, prior) { return prior.clone() }
+    if m.subtype(prior, actual) { return actual.clone() }
+    require(m.bases.contains(prior) && m.bases.contains(actual))?
+    // Different sequence types can share structural protocols.
+    require(!(prior == "bytes" && actual == "str") && !(prior == "str" && actual == "bytes"))?
+    let base = prior.clone()
+    loop {
+        base = m.bases.get(base) ?? { fail Unsupported {} }
+        require(!base.is_empty())?
+        if m.subtype(actual, base) { return base }
+    }
+}
+
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -241,6 +261,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if named && !p.positional_only { keywords.insert(p.name.clone(), i) }
         if p.keyword_only || p.has_default || p.positional_only { check_types = true }
     }
+    let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
     let too_many = false
@@ -263,9 +284,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             c.diagnostics.range_error(row, col, end_row, "\"$name\" gets multiple values for keyword argument \"$kw\"", "misc")
             continue
         }
+        let expected = sig.params[index].typ.clone()
+        if type_variable(expected) {
+            let prior = solutions.get(expected) ?? ""
+            solutions.insert(expected.clone(), infer_bound(c.module, prior, args[i].value.typ)?)
+            continue
+        }
         if !check_types || !op.is_empty() { continue }
         let v = args[i].value.clone()
-        let expected = sig.params[index].typ.clone()
         if !c.module.subtype(v.typ, expected) {
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
@@ -307,6 +333,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     }
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\" for \"$name\"", target, i == 0)
+    }
+    if type_variable(sig.result) {
+        return solutions.get(sig.result) ?? { fail Unsupported {} }
     }
     if constructor { target.clone() } else { sig.result.clone() }
 }
@@ -622,6 +651,9 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     let expected = ""
     if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) {
         expected = parameter_type(c.module, target, position, keyword)?
+        if type_variable(expected) && (l.peek() == "[" || l.peek() == "{") {
+            return container_literal(mut l, mut c, depth + 1, "")?
+        }
     }
     expression(mut l, mut c, depth, expected)?
 }

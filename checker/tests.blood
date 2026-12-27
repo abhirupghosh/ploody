@@ -1,5 +1,19 @@
 namespace checker
 
+test "generic solutions belong to calls, not declarations" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
+    let values = ["True", "1", "2.5", "'s'"]
+    let types = ["bool", "int", "float", "str", "object"]
+    for i in 0..values.len() {
+        for j in 0..values.len() {
+            let join = if i != j && (i == 3 || j == 3) { 4 } else if i > j { i } else { j }
+            let calls = "reveal_type(pick(${values[i]}, ${values[j]}))\nreveal_type(wrap(${values[i]}))\n"
+            let want = "m.py:5:13: note: Revealed type is \"${types[join]}\"\nm.py:6:13: note: Revealed type is \"${types[i]}\"\n"
+            assert render_source("$src$calls", "m.py", true, false)? == want
+        }
+    }
+}
+
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"

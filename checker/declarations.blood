@@ -86,13 +86,13 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
-    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
+    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn Self SupportsIndex overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && m.stub && stub_forms.contains(" $name ") {
+        } else if from && (name == "TypeVar" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -112,6 +112,24 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
+priv fn declare_variable(mut l: Line, mut m: Module, module_name: str) fails { Unsupported } {
+    let name = l.name()?
+    require(l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
+    require(name != "dict" && name != "list" && name != "tuple" && name != "Any")?
+    require(l.accept("="))?
+    let factory = l.name()?
+    if m.resolve_name(factory) == "@typing" {
+        require(l.accept(".") && l.accept("TypeVar"))?
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar")? }
+    require(l.accept("("))?
+    let label = l.take()?
+    require(quoted(label) && label[1..label.len() - 1] == name)?
+    let _ = l.accept(",")
+    require(l.accept(")") && l.peek().is_empty())?
+    m.guarded_imports = true
+    m.aliases.insert(name.clone(), "%$module_name:$name")
 }
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
@@ -555,6 +573,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 (l.tokens[2].value == "(" || l.tokens[2].value == "[") {
                 static_exports(mut l, mut m)?
                 continue
+            }
+            if root && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
+                let factory = m.resolve_name(l.tokens[2].value)
+                if factory == "@typing.TypeVar" || factory == "@typing" {
+                    declare_variable(mut l, mut m, d.module_name)?
+                    continue
+                }
             }
             if head == "while" && !context.scope.is_empty() {
                 require(!m.stub && (!context.conditional || context.iteration || context.ordered))?

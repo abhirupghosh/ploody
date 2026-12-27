@@ -45,11 +45,19 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
+    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn SupportsIndex TypeVar overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
+        } else if from && m.stub && stub_forms.contains(" $name ") {
+            // Reserve the intrinsic identity, not a value or an arbitrary type.
+            m.guarded_imports = true
+            let alias = if l.accept("as") { l.name()? } else { name.clone() }
+            require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+            require(alias != "list" && alias != "dict" && alias != "IO")?
+            m.aliases.insert(alias.clone(), "@typing.$name")
         } else if from && (name == "IO" || name == "Final" || (m.stub && name == "final")) {
             m.guarded_imports = true
             require(!m.aliases.contains(name))?
@@ -505,8 +513,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__") && !m.attributes.contains(key) && l.annotation.is_empty() && l.accept(":"))?
+                let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
+                if shared {
+                    let form = l.take()?
+                    require(!m.attributes.contains("${context.owner}@$form"))?
+                    require(l.accept("["))?
+                    let _ = m.class_vars.insert(key.clone())
+                }
                 let typ = l.annotation_type()?
-                require(l.peek().is_empty())?
+                require((!shared || l.accept("]")) && l.peek().is_empty())?
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
                 l.tokens[1].value == "." && (l.tokens[3].value == ":" || l.tokens[3].value == "=") {

@@ -20,15 +20,20 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
     }
 }
 
-priv fn property_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
+priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
     let owner = receiver.clone()
-    while !c.module.properties.contains("$owner@$member") {
+    while !c.module.attributes.contains("$owner@$member") {
         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
-    let display = c.diagnostics.display(owner)
-    c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
+    if c.module.class_vars.contains("$owner@$member") {
+        c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
+    } else {
+        require(c.module.properties.contains("$owner@$member"))?
+        let display = c.diagnostics.display(owner)
+        c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
+    }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
@@ -47,7 +52,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         let parts = name.split(".")
         require(!parens && parts.len() == 2)?
         let receiver = c.vars.get("${c.scope}:$first") ?? { fail Unsupported {} }
-        property_write(mut l, mut c, receiver.current, parts[1])?
+        restricted_write(mut l, mut c, receiver.current, parts[1])?
         return
     }
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
@@ -306,7 +311,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
         if !stmt.attribute.is_empty() {
-            require(!c.module.properties.contains(stmt.attribute))?
+            require(!c.module.properties.contains(stmt.attribute) && !c.module.class_vars.contains(stmt.attribute))?
             require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
             if stmt.inferred {
                 for i in l.pos..l.tokens.len() {

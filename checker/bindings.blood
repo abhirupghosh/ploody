@@ -9,13 +9,14 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
 
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(alias != "__all__" && !(m.dynamic && alias == "Any"))?
-    require(alias.contains(".") || (key != "@IO" && key != "@Final" && key != "@final"))?
+    require(alias.contains(".") || (key != "@IO" && key != "@Final" && key != "@final" && !key.starts_with("@typing.")))?
     require(!m.bases.contains(alias) && !m.functions.contains(alias))?
     require((m.aliases.get(alias) ?? key.clone()) == key)?
     m.aliases.insert(alias.clone(), key.clone())
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.class_vars.items_view() { let _ = m.class_vars.insert(k.clone()) }
     for k in e.properties.items_view() { let _ = m.properties.insert(k.clone()) }
     for k in e.final_classes.items_view() { let _ = m.final_classes.insert(k.clone()) }
     for k in e.attributes.keys_view() {
@@ -60,7 +61,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = Exports {
-        properties: Set.new<str>(), final_classes: Set.new<str>(),
+        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
         explicit: c.module.explicit, public_names: c.module.public_names.clone(),
         id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
         attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, Binding>()
@@ -74,6 +75,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.bases.insert(key.clone(), c.module.external(id, base))
     }
     for name in c.module.attributes.keys_view() {
+        if c.module.class_vars.contains(name) { let _ = e.class_vars.insert(c.module.external(id, name)) }
         if c.module.properties.contains(name) { let _ = e.properties.insert(c.module.external(id, name)) }
         let typ = c.module.attributes.get(name) ?? { fail Unsupported {} }
         e.attributes.insert(c.module.external(id, name), c.module.external(id, typ))
@@ -108,7 +110,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
-    properties: Set<str>, final_classes: Set<str>,
+    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>,
     explicit: bool, public_names: Set<str>,
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
     attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, Binding>

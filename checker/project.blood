@@ -262,7 +262,8 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     for edge in edges {
         // A dotted import also binds its top-level package in Python.
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
-        if (m.aliases.get("final") ?? "") == "@final" { require(!edge.alias.starts_with("final."))? }
+        let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
+        require(binding != "@final" && !binding.starts_with("@typing."))?
         try { p.resolve(edge, mut m, mut diagnostics)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }

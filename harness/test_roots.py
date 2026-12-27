@@ -237,6 +237,94 @@ class Sample:
             self.check(caller, "" if typ == "int" else
                        'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
 
+    def test_class_variables_across_interfaces(self):
+        self.write("interfaces/limits.pyi", """from typing import (ClassVar as Shared, Literal, overload,)
+class Config:
+    limit: Shared[int]
+""")
+        self.write("interfaces/api.pyi", "from limits import Config as Config")
+        self.check("""from api import Config as C
+class Child(C): pass
+reveal_type(C.limit)
+def f(v: Child) -> str:
+    v.limit = "hi"
+    return v.limit
+""", 'main.py:3:13: note: Revealed type is "int"\n'
+     'main.py:5:5: error: Cannot assign to class variable "limit" via instance  [misc]\n'
+     'main.py:5:15: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+     'main.py:6:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n')
+        caller = "from palette import Theme\ndef color() -> str:\n    return Theme.default"
+        for typ in ("str", "int", "str"):
+            self.write("interfaces/palette.pyi", f"""from typing import ClassVar
+class Theme:
+    default: ClassVar[{typ}]
+""")
+            self.check(caller, 'main.py:3:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
+                       if typ == "int" else "")
+
+    def test_stub_typing_binding_failures_are_atomic(self):
+        prefix = "from typing import ClassVar, TypeVar, overload, Literal\n"
+        field = "class Row:\n    count: ClassVar[int]\n"
+        self.write("interfaces/other.pyi", "ClassVar: int")
+        self.write("interfaces/ClassVar/__init__.pyi", "")
+        self.write("interfaces/ClassVar/helpers.pyi", "")
+        caller = "bad: str = 1\nfrom data import Row"
+        for source in (
+            field, prefix + "from typing import Missing\n" + field,
+            prefix + "class ClassVar: ...\n" + field,
+            prefix + "ClassVar: int\n" + field,
+            prefix + "from other import ClassVar\n" + field,
+            prefix + "import ClassVar.helpers\n" + field,
+            prefix + "class Row:\n    ClassVar: str\n    count: ClassVar[int]",
+            prefix + field.replace("int", "Unknown"),
+            prefix + field.replace("int", "Literal"),
+            prefix + field.replace("int", "int, str"),
+            prefix + field + "def unused(x: ClassVar[str]) -> None: ...",
+            prefix + field + "def unused() -> Literal[1]: ...",
+            prefix + field + "def unused() -> TypeVar: ...",
+            prefix + field + '@overload\ndef unused() -> str: ...',
+            prefix + field + 'T = TypeVar("T")',
+        ):
+            with self.subTest(source=source):
+                self.write("interfaces/data.pyi", source)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/data.pyi", prefix + field)
+        self.check("from data import Row, ClassVar", unsupported=True, oracle_code="attr-defined")
+        self.check("from data import Row\nRow.count = 1", unsupported=True, oracle_clean=True)
+        for path in ("src/typing.py", "interfaces/typing.pyi", "site/typing/__init__.pyi"):
+            self.write(path, "class ClassVar: ...")
+            self.check(caller, unsupported=True)
+            (self.cwd / path).unlink()
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_typeshed_typing_import_probes(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        for module in ("decimal", "datetime", "collections/__init__", "types"):
+            lines = (stdlib / f"{module}.pyi").read_text().splitlines()
+            imports = next(line for line in lines if line.startswith("from typing import "))
+            with self.subTest(module=module):
+                self.write("interfaces/probe.pyi", imports + "\nclass Counter:\n    size: ClassVar[int]")
+                self.check("from probe import Counter\nx: str = Counter.size",
+                           'main.py:2:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n')
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_invalid_typing_declarations(self):
+        # Ask mypy about the stub itself; it may silence dependency errors.
+        for declaration, code in (
+            ("from typing import NotThere", "attr-defined"),
+            ("class Data:\n    x: ClassVar[Missing]", "name-defined"),
+            ("def invalid(v: ClassVar[int]) -> None: ...", "misc"),
+        ):
+            with self.subTest(declaration=declaration):
+                self.write("interfaces/data.pyi", "from typing import ClassVar\n" + declaration)
+                self.check("bad: str = 1\nimport data", unsupported=True)
+                ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS,
+                                      "--no-incremental", "interfaces/data.pyi"],
+                                     cwd=self.cwd, capture_output=True, text=True, timeout=30)
+                self.assertEqual((ref.returncode, ref.stderr), (1, ""))
+                self.assertIn(f"[{code}]", ref.stdout)
+
     def test_unmodeled_decorators_are_atomic(self):
         getter = "    @property\n    def size(self) -> int: ...\n"
         stub = "class Sample:\n" + getter

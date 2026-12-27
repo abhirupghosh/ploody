@@ -640,7 +640,9 @@ Every possible source type must fit at least one destination member.
 
 Dependencies and callers can use `tuple[T, ...]` and `tuple[T, ...] | None`
 with a simple builtin, nominal class name, `None` or imported `Any` as the
-element. A repeated tuple accepts any compatible fixed tuple (including
+element. Fixed tuples can also mix simple nominal class names with builtin
+fields. Each field keeps its defining module across imports.
+A repeated tuple accepts any compatible fixed tuple (including
 `tuple[()]` and singletons). It cannot promise a fixed length in reverse,
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
 use the element type, and `len` returns `int`. Slices, starred shapes,
@@ -785,7 +787,8 @@ base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring defaul
 checks reached `Decimal.__bool__` at 80:17. Stub truth tests now move the
 parse stop to `Decimal.__abs__` at 86:16. Unary methods advance it to
 `decimal.pyi:87:16` in `Decimal.__add__`. Binary addition advances it to
-`88:19` in `Decimal.__divmod__`, still before signature checking.
+`88:19` in `Decimal.__divmod__`. Division and remainder methods with fixed
+tuple results reach `Decimal.__pow__` at `99:16`, still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
 Parsing the earlier exit signature does not validate it: the narrower
@@ -926,10 +929,13 @@ unmodeled `abs` operands return unsupported rather than guessing a result.
 The unary decimal test uses only these three signatures, not the full
 stdlib dependency graph.
 
-Stub `__add__`, `__radd__`, `__mul__` and `__rmul__` accept one required
-positional operand after the receiver. Infix `+` and `*` check nominal
-instances against each other or `int`, `bool`, `float` and `str` when a stub
-candidate exists. Equal types skip reflection. A strict subtype on the
+Stub `__add__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`,
+`__divmod__` and their reflected counterparts accept one required positional
+operand after the receiver. Infix `+`, `*`, `/`, `//`, `%` and unshadowed
+two-positional-argument `divmod` check nominal instances against each other
+or `int`, `bool`, `float` and `str` when a stub candidate exists. Builtin-only
+division and remainder and string formatting with `%` remain unsupported.
+Equal types skip reflection. A strict subtype on the
 right gets priority if the methods have different defining classes;
 otherwise the left method gets the first attempt. A rejected candidate
 does not emit an error if the other matches. Positional explicit calls

@@ -10,6 +10,10 @@ fn ordering_operator(name: str) -> str {
 
 fn binary_operator(name: str) -> str {
     if name == "__add__" || name == "__radd__" { return "+" }
+    if name == "__truediv__" || name == "__rtruediv__" { return "/" }
+    if name == "__floordiv__" || name == "__rfloordiv__" { return "//" }
+    if name == "__mod__" || name == "__rmod__" { return "%" }
+    if name == "__divmod__" || name == "__rdivmod__" { return "divmod" }
     if name == "__mul__" || name == "__rmul__" { return "*" }
     ""
 }
@@ -518,6 +522,15 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let shape = m.resolve_name(name[0..name.len() - 7].clone())
         if !repeated_tuple(shape) { return "" }
         return "$shape | None"
+    }
+    if name.starts_with("tuple[") && name != "tuple[()]" {
+        let fields = tuple_fields(name)
+        for item in mut fields {
+            if m.private_members.contains(item) { return "" }
+            item = m.aliases.get(item) ?? item.clone()
+            if !m.parameters(item).is_empty() || (item != "None" && !m.bases.contains(item)) { return "" }
+        }
+        return applied("tuple", fields)
     }
     if name == "tuple | list" { return "tuple[Any, ...] | list[Any]" }
     if name == "list | tuple" { return "list[Any] | tuple[Any, ...]" }

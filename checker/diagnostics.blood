@@ -64,7 +64,7 @@ fn Diagnostics.render(d: Diagnostics) -> str {
     let help = d.show_help
     for item in d.entries {
         let level = if item.code.is_empty() { "note" } else { "error" }
-        let loc = if d.cli { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
+        let loc = if d.cli && item.col != 0 { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
         output.push("$loc: $level: ${item.msg}")
         if d.cli {
             if !item.code.is_empty() { output.push("  [${item.code}]") }

@@ -175,11 +175,9 @@ priv fn iteration_item(mut l: Line, mut c: Context) -> str fails { Unsupported }
     "<error>"
 }
 
-priv fn for_header(mut l: Line, mut c: Context) -> Iteration fails { Unsupported } {
-    let name = l.name()?
-    require(l.accept("in") && !c.module.known(name) && !typing_binding(c.module, name))?
+priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: Set<str>) -> Iteration fails { Unsupported } {
+    require(!c.module.known(name) && !typing_binding(c.module, name))?
     require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
-    let item = iteration_item(mut l, mut c)?
     let key = "${c.scope}:$name"
     let binding = c.vars.get(key) ?? Binding { declared: item.clone(), current: item.clone(), discard: name == "_" }
     require(binding.final_name.is_empty() && !binding.optional && binding.current == binding.declared)?
@@ -192,12 +190,52 @@ priv fn for_header(mut l: Line, mut c: Context) -> Iteration fails { Unsupported
     } else if !c.module.subtype(item, binding.declared) {
         let got = c.diagnostics.contrast(item, binding.declared)
         let want = c.diagnostics.contrast(binding.declared, item)
-        c.diagnostics.error(l.row, l.tokens[0].col, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+        let msg = "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")"
+        if errors.insert(msg.clone()) { c.diagnostics.error(l.row, l.tokens[0].col, msg, "assignment") }
     } else if !c.module.is_dynamic(binding.declared) && !c.module.is_dynamic(item) && item != "<error>" {
         binding.current = item.clone()
     }
     c.vars.insert(key, move binding)
     frame
+}
+
+priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
+    // Only items() yields a modeled fixed-width record. Check the receiver
+    // as an expression, including arguments to mapping-producing calls.
+    require(l.pos + 5 < l.tokens.len())?
+    let receiver = Line { row: l.row, indent: l.indent, tokens: [] }
+    while l.pos + 5 < l.tokens.len() {
+        receiver.tokens.push(l.tokens[l.pos].clone())
+        let _ = l.take()?
+    }
+    require(l.accept(".") && l.accept("items") && l.accept("(") && l.accept(")") && l.accept(":"))?
+    let source = expression(mut receiver, mut c, 0)?
+    require(receiver.peek().is_empty() && !source.void_call)?
+    require(source.typ.starts_with("dict[") || source.typ.starts_with("Mapping["))?
+    let fields = container_args(source.typ)
+    // An imported signature can contain Any without a local typing import.
+    if fields[1] == "Any" { fields[1] = "*" }
+    fields
+}
+
+priv fn for_header(mut l: Line, mut c: Context, stmt: Statement, mut frames: Vec<Iteration>) fails { Unsupported } {
+    l.pos = stmt.source_pos
+    let items = Vec.new<str>()
+    if stmt.unpack { items = unpacked_item(mut l, mut c)? }
+    else { items.push(iteration_item(mut l, mut c)?) }
+    let width = items.len()
+    let count = stmt.targets.len()
+    if count != width {
+        let msg = if count < width { "Too many values to unpack ($count expected, $width provided)" }
+                  else { "Need more than $width values to unpack ($count expected)" }
+        c.diagnostics.error(l.row, l.tokens[0].col, msg, "misc")
+    }
+    // All targets share the same diagnostic location.
+    let errors = Set.new<str>()
+    for i in 0..count {
+        let item = if count == width { items[i].clone() } else { "<error>" }
+        frames.push(bind_target(l, mut c, stmt.targets[i], item, mut errors)?)
+    }
 }
 
 fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
@@ -304,7 +342,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in body {
         let tokens = stmt.line.tokens
         if tokens[0].value == "for" {
-            let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
+            for name in stmt.targets { let _ = assignments.insert("${stmt.scope}:$name") }
         } else if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
             let _ = assignments.insert("${stmt.scope}:${tokens[tokens.len() - 2].value}")
         } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == ":") {
@@ -433,7 +471,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!stmt.ordered || condition.ordered)?
         } else if l.accept("for") {
             let _ = looping.insert(c.scope.clone())
-            try { iterations.push(for_header(mut l, mut c)?) } catch {
+            try { for_header(mut l, mut c, stmt, mut iterations)? } catch {
                 e => fail l.problem(e, "unsupported iteration")
             }
         } else if l.accept("assert") {

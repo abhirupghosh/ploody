@@ -162,6 +162,125 @@ class Containers(unittest.TestCase):
             'main.py:8:20: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n',
         )
 
+    def test_unpack_mapping_yield(self):
+        self.check(
+            'from collections.abc import Mapping, Generator\n'
+            'from typing import Any\n'
+            'def chunks(table: Mapping[str, Any]) -> Generator[str, None, None]:\n'
+            '    for k, v in table.items():\n'
+            '        reveal_type(k)\n'
+            '        reveal_type(v)\n'
+            '        yield k\n'
+            '        bad: int = k\n',
+            'main.py:5:21: note: Revealed type is "str"\n'
+            'main.py:6:21: note: Revealed type is "Any"\n'
+            'main.py:8:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_typed_body(self):
+        self.check(
+            'def consume(key: str, value: int) -> None: pass\n'
+            'def run(xs: dict[int, str]) -> None:\n'
+            '    for (key, value) in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '        consume(key, value)\n',
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:21: note: Revealed type is "str"\n'
+            'main.py:6:17: error: Argument 1 to "consume" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:6:22: error: Argument 2 to "consume" has incompatible type "str"; expected "int"  [arg-type]\n',
+        )
+
+    def test_unpack_arity(self):
+        self.check(
+            'def run(xs: dict[str, int]) -> None:\n'
+            '    for a, b, c in xs.items():\n'
+            '        reveal_type(a)\n'
+            '        reveal_type(c)\n'
+            '    for d, in xs.items():\n'
+            '        reveal_type(d)\n'
+            '        bad: int = "x"\n',
+            'main.py:2:5: error: Need more than 2 values to unpack (3 expected)  [misc]\n'
+            'main.py:3:21: note: Revealed type is "Any"\n'
+            'main.py:4:21: note: Revealed type is "Any"\n'
+            'main.py:5:5: error: Too many values to unpack (1 expected, 2 provided)  [misc]\n'
+            'main.py:6:21: note: Revealed type is "Any"\n'
+            'main.py:7:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_scope(self):
+        self.check(
+            'def run(xs: dict[str, int], key: object, value: object) -> None:\n'
+            '    for [key, value] in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '    reveal_type(key)\n'
+            '    reveal_type(value)\n',
+            'main.py:3:21: note: Revealed type is "str"\n'
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:17: note: Revealed type is "object"\n'
+            'main.py:6:17: note: Revealed type is "object"\n',
+        )
+
+    def test_unpack_imported_call(self):
+        self.check(
+            'from api import rows\n'
+            'def run(key: int) -> None:\n'
+            '    for key, value in rows("x").items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '        ok: str = value\n',
+            'main.py:3:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:3:28: error: Argument 1 to "rows" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:21: note: Revealed type is "Any"\n',
+            'from typing import Mapping, Any\n'
+            'def rows(n: int) -> Mapping[str, Any]:\n'
+            '    return {}\n',
+        )
+
+    def test_unpack_target_errors(self):
+        self.check(
+            'def run(xs: dict[str, int], key: int, value: str) -> None:\n'
+            '    for key, value in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n',
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+            'main.py:3:21: note: Revealed type is "int"\n'
+            'main.py:4:21: note: Revealed type is "str"\n',
+        )
+
+    def test_unpack_matching_and_duplicate_errors(self):
+        self.check(
+            "def run(xs: dict[str, int]) -> None:\n"
+            "    for key, value in xs.items():\n"
+            "        text: str = key\n"
+            "        number: int = value\n"
+        )
+        self.check(
+            "def run(xs: dict[str, str], x: int, y: int) -> None:\n"
+            "    for x, y in xs.items():\n        pass\n",
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_atomic_fallback(self):
+        for loop in (
+            "for k, v in xs:",
+            "for k, v in xs.items(1):",
+            "for k, v in xs.values():",
+            "for k, *v in xs.items():",
+            "for k, (v, w) in xs.items():",
+            "for k, k in xs.items():",
+            "for k, v in xs.items():\n        reveal_type(v)\n        int(1)",
+            "for k, v in xs.items():\n        if isinstance(v, int):\n            pass",
+            "for k, v in xs.items():\n        break",
+            "reveal_type(v)\n    for k, v in xs.items():",
+        ):
+            with self.subTest(loop=loop):
+                self.check("def run(xs: dict[str, int]) -> None:\n"
+                           "    bad: str = 1\n    " + loop + "\n        pass\n", None)
+
     def test_iteration_control_flow(self):
         self.check(
             "def take(i: int) -> None: pass\n"

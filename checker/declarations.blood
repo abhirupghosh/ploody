@@ -315,9 +315,26 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if head == "for" {
                 require(!context.scope.is_empty() && (!context.conditional || context.iteration) && !m.stub)?
-                require(l.annotation.is_empty() && l.tokens.len() >= 5 && identifier(l.tokens[1].value))?
-                require(l.tokens[2].value == "in" && l.tokens[l.tokens.len() - 1].value == ":")?
-                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
+                require(l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
+                let _ = l.take()?
+                let close = if l.accept("(") { ")" } else if l.accept("[") { "]" } else { "" }
+                let unpack = close == "]"
+                let targets = Vec.new<str>()
+                let seen = Set.new<str>()
+                loop {
+                    let name = l.name()?
+                    require(seen.insert(name.clone()))?
+                    targets.push(name)
+                    if !l.accept(",") { break }
+                    unpack = true
+                    if l.peek() == close || (close.is_empty() && l.peek() == "in") { break }
+                }
+                require(close.is_empty() || l.accept(close))?
+                require(l.accept("in") && l.pos + 1 < l.tokens.len())?
+                let source_pos = l.pos
+                l.pos = 0
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional,
+                                      targets, unpack, source_pos })
                 let child = context.clone()
                 child.conditional = true
                 child.iteration = true

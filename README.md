@@ -140,8 +140,14 @@ VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harne
 In checked functions, an indented `for name in expression:` checks the
 expression (including call arguments), assigns its item type to the target
 and checks each body statement. Lists yield elements, dictionaries and
-mapping views yield keys, strings yield strings, bytes yield integers and
+mappings yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
+
+For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
+checks both targets against the ordered pair K, V. The receiver can also
+be a checked call. Flat tuple and list targets work, including arity
+diagnostics. Other unpacking sources, starred, repeated and nested
+targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield`. Each
@@ -155,7 +161,7 @@ Nested loops, calls, stable local assignments, assertions and terminal
 returns or raises are supported. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
-check. Unsupported iterators, unpacking, loop `else`, `break`, `continue`,
+check. Unsupported iterators, loop `else`, `break`, `continue`,
 type-changing back edges and unmodeled body statements reject the whole
 check rather than publishing partial diagnostics.
 

@@ -208,14 +208,20 @@ def unrelated() -> Unknown: ...
                 self.assertIn(expected, err)
                 self.assertIn("builtins:tuple -> builtins:tuple", err)
 
-        # The next guard is a platform inequality, not a version comparison.
-        next_failure = "unsupported target guard at row 17"
+        # Platform inequality passes, but the complete sys provider does not.
+        next_failure = "unsupported sys declaration contract"
         probe(stdlib, next_failure)
         root = shutil.copytree(stdlib, self.cwd / "copy")
         operators = root / "builtins.pyi"
         source = operators.read_text()
         operators.write_text(source.replace("_T_co", "_Renamed").replace("value: tuple[", "item: tuple["))
         probe(root, next_failure)
+        before, string = source.split("class str(Sequence[str]):", 1)
+        method = "def __ne__(self, value: object, /) -> bool"
+        self.assertIn(method, string)
+        for altered in (method.replace("object", "int"), method.replace("bool", "int")):
+            operators.write_text(before + "class str(Sequence[str]):" + string.replace(method, altered, 1))
+            probe(root, "unproven unconditional builtin version operators")
         operators.write_text(source)
         for module, old, new, stage in (
             ("typing", "class _Generic:", "class _Generic:\n    def __lt__(self, other: object) -> int: ...",
@@ -308,7 +314,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
+            self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -413,7 +419,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
+        self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -425,7 +431,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn("[supplied roots: unsupported target guard at row 17]", err)
+                self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

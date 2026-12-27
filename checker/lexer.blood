@@ -777,7 +777,7 @@ priv fn version_number(value: str) -> u64 fails { Unsupported } {
 
 // Targets belong to the check, never to the machine running it.
 struct Target {
-    platform: str = "", equality_only: bool = false
+    platform: str = "", supplied: bool = false, platform_ne: bool = false
 }
 
 fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
@@ -786,8 +786,7 @@ fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
         if target.platform.is_empty() { fail Unsupported { reason: "platform guard requires --platform and a proven sys.platform" } }
         let prefix = l.accept(".")
         let op = l.take()?
-        // The reduced builtins contract proves object.__eq__, not __ne__ or str.startswith.
-        require(!target.equality_only || (!prefix && op == "=="))?
+        if target.supplied { require(!prefix && (op == "==" || (op == "!=" && target.platform_ne)))? }
         if prefix { require(op == "startswith" && l.accept("("))? }
         else { require(op == "==" || op == "!=")? }
         require(quoted(l.take()?))?
@@ -816,6 +815,6 @@ fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
     if op == ">" { return !older && !equal }
     if op == ">=" { return !older }
     if op == "==" { return equal }
-    require(!target.equality_only && op == "!=")?
+    require(!target.supplied && op == "!=")?
     !equal
 }

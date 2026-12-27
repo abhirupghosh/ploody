@@ -479,6 +479,7 @@ struct StubContract {
     module_name: str, symbols: Set<str> = Set.new<str>(),
     variance: Map<str, str> = Map.new<str, str>(),
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
+    inequality: Map<str, str> = Map.new<str, str>(),
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
     pending: str = "", generics: bool = false, shared: bool = false
 }
@@ -746,6 +747,9 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
         expected = "int"
     } else {
         require(" str type bytes function float complex ellipsis BaseException ".contains(" $owner "))?
+    }
+    if m.inequality.lookup(owner) is .Some(signature) {
+        m.signatures.insert("__ne__", signature.clone())
     }
     require(bases == expected && variance.len() == m.slots.len())?
     for key in m.slots.keys_view() {
@@ -1381,11 +1385,11 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
     m.validate(move lines, mut d, required, RootUnit {}, CastContract {})?
 }
 
-priv fn root_contract(units: Map<str, RootUnit>, target: Target, id: str, required: str, cast: CastContract = CastContract {}) -> Set<str> fails { Unsupported } {
+priv fn root_contract(units: Map<str, RootUnit>, target: Target, id: str, required: str, cast: CastContract = CastContract {}, inequality: Map<str, str> = Map.new<str, str>()) -> Set<str> fails { Unsupported } {
     let unit = units.get(id) ?? { fail Unsupported { reason: "missing supplied $id" } }
     let d = new_diagnostics("", "", false)
     let lines = unit.declarations(target, mut d)?
-    let m = StubContract { module_name: id.clone(), shared: true }
+    let m = StubContract { module_name: id.clone(), shared: true, inequality: inequality.clone() }
     m.validate(move lines, mut d, required, unit, cast)?
 }
 
@@ -1742,7 +1746,29 @@ priv fn Foundation.ordering(f: Foundation, start: u64, operand: str, variable: s
     f.methods(start, mut methods, variable)?
 }
 
-priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
+// Bind an optional operator before selecting guards. Recheck its exact
+// signature in the closed builtins contract along with all other methods.
+priv fn Foundation.inequality(f: Foundation, start: u64, owner: str, mut signatures: Map<str, str>) fails { Unsupported } {
+    for i in (start + 1)..f.lines.len() {
+        let l = f.lines[i].clone()
+        if l.indent == 0 { break }
+        let _ = l.accept("async")
+        if !l.accept("def") { let _ = l.accept("class") }
+        if l.peek() != "__ne__" { continue }
+        require(l.accept("__ne__") && l.accept("(") && l.accept("self") && l.accept(","))?
+        let arg = l.name()?
+        require(l.accept(":") && l.accept("object"))?
+        let positional = l.accept(",")
+        let methods = Map.new<str, str>()
+        methods.insert("__ne__", if positional { "object , / ) -> bool : ..." } else { "object ) -> bool : ..." })
+        f.methods(start, mut methods)?
+        let suffix = if positional { ",/" } else { "" }
+        signatures.insert(owner.clone(), "self,$arg:object$suffix->bool")
+        return
+    }
+}
+
+priv fn version_builtins(units: Map<str, RootUnit>, mut inequality: Map<str, str>) fails { Unsupported } {
     let unit = units.get("builtins") ?? { fail Unsupported {} }
     let b = foundation(unit)?
     let tuple = b.slots.get("tuple") ?? { fail Unsupported {} }
@@ -1759,7 +1785,9 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
         b.variable(slot, "TypeVar", "")?
         let equality = Map.new<str, str>()
         equality.insert("__eq__", "object ) -> bool : ...")
-        b.methods(b.expect("object", "class object :")?, mut equality)?
+        let base = b.expect("object", "class object :")?
+        b.methods(base, mut equality)?
+        b.inequality(base, "object", mut inequality)?
         let _ = b.expect("int", "class int :")?
         let typing = foundation(units.get("typing") ?? { fail Unsupported {} })?
         let _ = typing.expect("Generic", "Generic = 0")?
@@ -1776,7 +1804,12 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
         }
         b.methods(tuple, mut operators, slot)?
         let _ = b.expect("bool", "class bool ( int ) : ...")?
-        let _ = b.expect("str", "class str : ...")?
+        let string = b.declaration("str")?
+        if !matches_line(b.lines[string], "class str : ...") {
+            require(matches_line(b.lines[string], "class str :"))?
+            b.inequality(string, "str", mut inequality)?
+            require(inequality.contains("str"))?
+        }
         return
     }
     for name in ["Sequence", "Any", "Callable", "final"] {
@@ -1820,7 +1853,10 @@ priv fn version_builtins(units: Map<str, RootUnit>) fails { Unsupported } {
     let _ = b.expect("type", "class type :", "disjoint_base")?
     let _ = b.expect("bool", "class bool ( int ) :", "final")?
     b.ordering(b.expect("int", "class int :", "disjoint_base")?, "int")?
-    b.ordering(b.expect("str", "class str ( Sequence [ str ] ) :", "disjoint_base")?, "str")?
+    let string = b.expect("str", "class str ( Sequence [ str ] ) :", "disjoint_base")?
+    b.ordering(string, "str")?
+    // Sequence is not a reduced empty str: require a direct operator.
+    b.inequality(string, "str", mut inequality)?
     let _ = b.declaration("tuple", "disjoint_base")?
     require(matches_line(head, "class tuple ( Sequence [ $slot ] ) :"))?
     b.variable(slot, "TypeVar", " , covariant = True")?
@@ -2049,7 +2085,7 @@ priv fn struct_version(lines: Vec<Line>, binding: Line, unit: RootUnit, mut fact
         }
         let guard = lines[i + 1].clone()
         require(matches_line(guard, "if sys . version_info >= ( 3 , 10 ) :"))?
-        require(guard.accept("if") && target_condition(mut guard, Target { equality_only: true })?)?
+        require(guard.accept("if") && target_condition(mut guard, Target { supplied: true })?)?
         let args = lines[i + 2].clone()
         require(args.indent > indent && args.accept("__match_args__") && args.accept(":") &&
             args.accept("Final") && args.accept("=") && args.accept("("))?
@@ -2060,7 +2096,7 @@ priv fn struct_version(lines: Vec<Line>, binding: Line, unit: RootUnit, mut fact
     fail Unsupported {}
 }
 
-priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool) -> Target fails { Unsupported } {
+priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -2113,7 +2149,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         typing.special_base()?
         require(product && (unit.after_version.get("LiteralString") ?? "") == "typing:LiteralString")?
     }
-    let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
+    let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, supplied: true, platform_ne }
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
     let imported = Set.new<str>()
@@ -2145,13 +2181,14 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
 // Canonical identities are solved before this pass. Validate every provider
 // against the same closure; never publish provisional forms or guard facts.
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
-    let proved = Target { equality_only: true }
+    let proved = Target { supplied: true }
     let descriptors = false
+    let inequality = Map.new<str, str>()
     if units.lookup("sys") is .Some(system) {
-        try { version_builtins(units)? } catch {
+        try { version_builtins(units, mut inequality)? } catch {
             _ => fail Unsupported { reason: "unproven unconditional builtin version operators" }
         }
-        try { proved = guard_target(system, target, units, mut descriptors)? } catch {
+        try { proved = guard_target(system, target, units, mut descriptors, !inequality.is_empty())? } catch {
             e => fail e.context("unsupported sys declaration contract")
         }
     }
@@ -2161,7 +2198,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let abc = root_contract(units, proved, "abc", "Type Any TypeVar ABCMeta ABC")?
     let protocols = root_contract(units, proved, "_typeshed", "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     let builtins = root_contract(units, proved, "builtins",
-        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
+        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis", CastContract {}, inequality)?
     require(!descriptors || (builtins.contains("property") && protocols.contains("structseq")))?
     let providers = Map.new<str, Set<str>>()
     providers.insert("typing", typing.clone())

@@ -1432,6 +1432,73 @@ else:
         self.write("left.pyi", '__all__ = ["Left", "fetch"]\n' + CLIENTS["left.pyi"])
         self.check()
 
+    def test_platform_inequality(self):
+        system = '''import sys
+if sys.platform != "win32":
+    abiflags: str
+else:
+    windows: int
+version_info: tuple[int, int]
+platform: str
+'''
+        path = self.lib / "builtins.pyi"
+        base = LIBRARY["builtins.pyi"]
+        method = "    def __ne__(self, other: object) -> bool: ..."
+        inherited = base.replace("class object:", "class object:\n" + method)
+        direct = base.replace("class str: ...", "class str:\n" + method.replace("other: object", "value: object, /"))
+        left = CLIENTS["left.pyi"] + '''if sys.platform != "win32":
+    def result() -> str: ...
+else:
+    def result() -> int: ...
+'''
+        self.write("left.pyi", left)
+        self.write("main.py", "from left import result\nreveal_type(result())\n")
+        self.write(self.lib / "sys.pyi", system)
+        for source in (direct, inherited):
+            self.write(path, source)
+            self.check(None)
+            for target, result in (("linux", "str"), ("win32", "int")):
+                self.check(f'main.py:2:13: note: Revealed type is "{result}"\n', platform=target)
+
+        def refuse(code=None, reverse=False):
+            self.check(None, platform="linux", reverse=reverse)
+            if code and os.getenv("VERIFY_MYPY") == "1":
+                oracle = self.run_tool(MYPY, *FLAGS, "--platform", "linux", "--custom-typeshed-dir", "reduced",
+                                       "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
+                                       "main.py", "other.py")
+                self.assertEqual((oracle[0], oracle[2]), (1, ""))
+                self.assertIn(f"  [{code}]\n", oracle[1])
+
+        for invalid, code in (
+            (base, "operator"),
+            (inherited.replace("__ne__", "__lt__"), "operator"),
+            (inherited.replace("other: object", "other: int", 1), "operator"),
+            # Even if mypy permits a truthy result, we require bool.
+            (inherited.replace("-> bool", "-> int", 1), None),
+            (inherited.replace(method, method + "\n" + method), "no-redef"),
+            (inherited.replace(method, "    @staticmethod\n" + method), None),
+            (inherited.replace(method, method + "  # type: ignore[misc]"), None),
+            (inherited.replace(method, '    if sys.platform != "win32":\n    ' + method), None),
+            (inherited.replace("class str: ...", "class str:\n    __ne__: int"), "operator"),
+            (inherited.replace("class str: ...", "class str:\n" + method.replace("object", "int")), "override"),
+            (direct.replace("value: object", "value: int"), "operator"),
+            (direct + "class bool: ...\n", None),
+        ):
+            with self.subTest(mutation=invalid):
+                self.write(path, invalid)
+                refuse(code)
+        self.write(path, inherited)
+        for condition in ('sys.platform.startswith("win")', 'sys.version_info != (3, 12)'):
+            self.write("left.pyi", left.replace('sys.platform != "win32"', condition))
+            self.check(None, platform="linux")
+        self.write("left.pyi", left)
+        for late, code in (("sys: int", "no-redef"), ("platform: str", "no-redef"), ("late: Missing", "name-defined")):
+            self.write(self.lib / "sys.pyi", system + late + "\n")
+            refuse(code, reverse=True)
+        self.special_library()
+        self.write(self.lib / "sys.pyi", self.literal_system("typing").replace('== "linux"', '!= "win32"'))
+        self.check('main.py:2:13: note: Revealed type is "str"\n', platform="linux")
+
     def test_platform_requires_proved_member_and_target(self):
         guard = "sys.version_info >= (3, 12)"
         left = CLIENTS["left.pyi"].replace(guard, 'sys.platform == "linux"')

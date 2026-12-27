@@ -969,7 +969,7 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
-the platform inequality at sys row 17 lacks a proven operator. The private
+the broader sys contract still fails after the platform inequality at row 17. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -1422,8 +1422,11 @@ suites can compare `sys.platform` to a string literal using `==`, `!=`
 or `.startswith("prefix")`. No platform is inferred from the host. A
 platform condition without a target is unsupported. The reduced shared
 component additionally requires an unconditional string annotation for
-`platform` and supports only equality: its builtins prove neither `__ne__` nor
-`str.startswith`. Target facts must be unconditional: neither a selected
+`platform`. Equality does not prove inequality: `!=` requires an unconditional
+`str.__ne__(self, other: object) -> bool` or, for an empty base-less `str`,
+the corresponding inherited `object.__ne__`. The operand may be positional-only.
+This does not authorize `str.startswith` or version inequality.
+Target facts must be unconditional: neither a selected
 nor an inactive arm can supply them. The provider can itself import
 `sys` and guard other fields. Additional fields require annotations
 without initializers, using checked scalar builtins, lists, dictionaries,
@@ -1441,7 +1444,7 @@ form in the target provider, a selected import path back to that provider
 is unsupported: a canonical identity alone does not guarantee that the
 re-export is available during bootstrap. The bundled
 `platform: LiteralString` (row 48) has a canonical import candidate;
-it does not establish support for platform inequality.
+its identity alone does not establish support for platform inequality.
 
 In addition to `version_info: tuple[int, int]`, a reduced provider can
 annotate `version_info` with an earlier unconditional private class. The

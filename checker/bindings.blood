@@ -17,6 +17,9 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    for k in e.typed_dicts.keys_view() {
+        m.typed_dicts.insert(k.clone(), e.typed_dicts.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.class_vars.items_view() { let _ = m.class_vars.insert(k.clone()) }
     for k in e.properties.items_view() { let _ = m.properties.insert(k.clone()) }
     for k in e.disjoint_classes.items_view() { let _ = m.disjoint_classes.insert(k.clone()) }
@@ -83,6 +86,11 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
     }
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
+        if c.module.typed_dicts.lookup(name) is .Some(record) {
+            let shape = record.clone()
+            for item in mut shape.items { item.typ = c.module.external(id, item.typ) }
+            e.typed_dicts.insert(key.clone(), move shape)
+        }
         if c.module.tuple_bases.lookup(name) is .Some(shape) {
             e.tuple_bases.insert(key.clone(), shape.clone())
         }
@@ -132,6 +140,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>,
     explicit: bool, public_names: Set<str>,

@@ -33,19 +33,33 @@ fn builtin_exception(name: str) -> bool {
     exceptions.contains(" $name ")
 }
 
-fn Context.revealed(c: Context, v: Value) -> str {
+fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsupported } {
+    require(depth < 16)?
     if !v.alternatives.is_empty() {
         let names = Vec.new<str>()
         for arm in v.alternatives {
-            names.push(c.revealed(Value { typ: arm.typ.clone(), literal: arm.literal.clone(), row: v.row, col: v.col, end_row: v.end_row }))
+            names.push(c.revealed(Value { typ: arm.typ.clone(), literal: arm.literal.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
         }
         return std.text.join(names, " | ")
     }
     if !v.literal.is_empty() { return "Literal[${v.literal}]?" }
     let t = v.typ.clone()
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
+    if c.module.typed_dicts.lookup(t) is .Some(shape) {
+        let name = if t.contains(":") { t.replace(":", ".") } else { "${c.diagnostics.module_name}.$t" }
+        let fields = ""
+        for item in shape.items {
+            let value = Value { typ: item.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }
+            let shown = c.revealed(value, depth + 1)?
+            let mark = if item.required { "" } else { "?" }
+            if !fields.is_empty() { fields.push(", ") }
+            fields.push("'${item.name}'$mark: $shown")
+            require(fields.len() < 65536)?
+        }
+        return "TypedDict($name, {$fields})"
+    }
     if c.module.tuple_bases.lookup(t) is .Some(shape) {
-        let record = c.revealed(Value { typ: shape.clone(), row: v.row, col: v.col, end_row: v.end_row })
+        let record = c.revealed(Value { typ: shape.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
         let base = t.replace(":", ".")
         return "${record[0..record.len() - 1]}, fallback=$base]"
     }
@@ -110,6 +124,34 @@ fn matching_bytes(a: str, b: str) -> u64 {
 
 struct Suggestion { name: str, matches: u64, total: u64 }
 
+priv fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
+    let best = Vec.new<Suggestion>()
+    for name in options {
+        if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }
+        require(name.len() < 200 && kw.len() < 200)?
+        let matches = matching_bytes(kw, name)
+        let total = kw.len() + name.len()
+        if 8 * matches <= 3 * total { continue }
+        let i = best.len()
+        best.push(Suggestion { name: name.clone(), matches, total })
+        loop {
+            if i == 0 { break }
+            let prev = best[i - 1].clone()
+            let a = prev.matches * total
+            let b = matches * prev.total
+            if a > b || (a == b && prev.name < name) { break }
+            best.swap(i - 1, i)
+            i = i - 1
+        }
+        if best.len() > 3 { let _ = best.pop() ?? { fail Unsupported {} } }
+    }
+    if best.is_empty() { return "" }
+    let hint = "\"${best[0].name}\""
+    if best.len() == 3 { hint = "$hint, \"${best[1].name}\"," }
+    if best.len() > 1 { hint = "$hint or \"${best[best.len() - 1].name}\"" }
+    hint
+}
+
 fn keyword_hint(m: Module, sig: Signature, offset: u64, kw: str, actual: str) -> str fails { Unsupported } {
     for compatible in [true, false] {
         let options = Vec.new<str>()
@@ -119,31 +161,8 @@ fn keyword_hint(m: Module, sig: Signature, offset: u64, kw: str, actual: str) ->
             let total = kw.len() + p.name.len()
             if 8 * kw.len() > 3 * total && 8 * p.name.len() > 3 * total { options.push(p.name.clone()) }
         }
-        let best = Vec.new<Suggestion>()
-        for name in options {
-            if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }
-            require(name.len() < 200 && kw.len() < 200)?
-            let matches = matching_bytes(kw, name)
-            let total = kw.len() + name.len()
-            if 8 * matches <= 3 * total { continue }
-            let i = best.len()
-            best.push(Suggestion { name: name.clone(), matches, total })
-            loop {
-                if i == 0 { break }
-                let prev = best[i - 1].clone()
-                let a = prev.matches * total
-                let b = matches * prev.total
-                if a > b || (a == b && prev.name < name) { break }
-                best.swap(i - 1, i)
-                i = i - 1
-            }
-            if best.len() > 3 { let _ = best.pop() ?? { fail Unsupported {} } }
-        }
-        if best.is_empty() { continue }
-        let hint = "; did you mean \"${best[0].name}\""
-        if best.len() == 3 { hint = "$hint, \"${best[1].name}\"," }
-        if best.len() > 1 { hint = "$hint or \"${best[best.len() - 1].name}\"" }
-        return "$hint?"
+        let hint = spelling_hint(options, kw)?
+        if !hint.is_empty() { return "; did you mean $hint?" }
     }
     ""
 }
@@ -209,7 +228,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if args.len() == 1 {
             let arg = args[0].value.typ.clone()
             if target == "float" && orderable(arg) { return "float" }
-            if target == "len" && !constructor && (arg == "str" || container_type(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty()) { return "int" }
+            if target == "len" && !constructor && (arg == "str" || container_type(arg) || c.module.typed_dicts.contains(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty()) { return "int" }
         }
     }
     if target == "str" && args.len() == 1 && !named {
@@ -666,8 +685,163 @@ priv fn Value.contextualize(mut v: Value, expected: str) {
     }
 }
 
+priv fn key_list(keys: Vec<str>) -> str {
+    if keys.len() == 1 { return "key \"${keys[0]}\"" }
+    let names = std.text.join(keys, "\", \"")
+    "keys (\"$names\")"
+}
+
+priv fn literal_key(mut l: Line) -> str fails { Unsupported } {
+    require(quoted(l.peek()))?
+    let name = ""
+    while quoted(l.peek()) {
+        name.push(l.tokens[l.pos].decoded)
+        let _ = l.take()?
+    }
+    require(!name.contains("\n") && !name.contains("\r"))?
+    name
+}
+
+// Both contextual dict literals and constructors bind against the same shape.
+priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64, call: bool) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let mapping = l.accept("{")
+    require(mapping || call)?
+    let close = if mapping { "}" } else { ")" }
+    let seen = Set.new<str>()
+    let extra = Vec.new<str>()
+    let args = Vec.new<Argument>()
+    // Missing required keys stop contextual checking in mypy. Still parse
+    // every value so an unsupported expression invalidates the whole run.
+    let before = c.diagnostics.clone()
+    while !l.accept(close) {
+        let key = if mapping { literal_key(mut l)? } else { l.name()? }
+        require(seen.insert(key.clone()) && l.accept(if mapping { ":" } else { "=" }))?
+        let expected = ""
+        for item in shape.items {
+            if item.name == key { expected = item.typ.clone() }
+        }
+        if expected.is_empty() { extra.push(key.clone()) }
+        let value = expression(mut l, mut c, depth + 1, expected)?
+        require(!value.void_call)?
+        args.push(Argument { keyword: key, value })
+        if l.accept(close) { break }
+        require(l.accept(","))?
+    }
+    if mapping && call {
+        let _ = l.accept(",")
+        require(l.accept(")"))?
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    let missing = Vec.new<str>()
+    for item in shape.items {
+        if item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
+    }
+    let name = c.diagnostics.display(typ)
+    if !missing.is_empty() {
+        c.diagnostics = move before
+        c.diagnostics.range_error(row, col, end_row, "Missing ${key_list(missing)} for TypedDict \"$name\"", "typeddict-item")
+    }
+    if !extra.is_empty() {
+        c.diagnostics.range_error(row, col, end_row, "Extra ${key_list(extra)} for TypedDict \"$name\"", "typeddict-unknown-key")
+    }
+    if missing.is_empty() {
+        for arg in args {
+            for item in shape.items {
+                if item.name != arg.keyword || c.module.subtype(arg.value.typ, item.typ) { continue }
+                let got = c.diagnostics.contrast(arg.value.typ, item.typ)
+                let want = c.diagnostics.contrast(item.typ, arg.value.typ)
+                c.type_error(arg.value, item.typ, "Incompatible types (expression has type \"$got\", TypedDict item \"${item.name}\" has type \"$want\")", "typeddict-item")
+            }
+        }
+    }
+    Value { typ: typ.clone(), row, col, end_row }
+}
+
+priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement: bool) -> str fails { Unsupported } {
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let key = ""
+    if quoted(l.peek()) {
+        key = literal_key(mut l)?
+        require(l.accept("]"))?
+    } else {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call && l.accept("]"))?
+        if index.typ.starts_with("Literal['") {
+            require(!index.typ.contains(" | "))?
+            key = decode_literals(index.typ[9..index.typ.len() - 2].clone())
+            require(identifier(key))?
+        } else {
+            require(!index.typ.contains("Literal[") && index.typ != "<error>")?
+            if !index.name.is_empty() {
+                let binding = c.vars.get("${c.scope}:${index.name}") ?? c.vars.get(":${index.name}") ?? { fail Unsupported {} }
+                require(binding.final_name.is_empty())?
+            }
+            let keys = Vec.new<str>()
+            for item in shape.items {
+                if keys.len() == 5 {
+                    keys.push("...")
+                    break
+                }
+                keys.push("\"${item.name}\"")
+            }
+            let names = std.text.join(keys, ", ")
+            c.diagnostics.range_error(row, col, index.end_row, "TypedDict key must be a string literal; expected one of ($names)", "literal-required")
+            return "<error>"
+        }
+    }
+    let options = Vec.new<str>()
+    for item in shape.items {
+        if item.name == key { return item.typ.clone() }
+        let total = key.len() + item.name.len()
+        if 8 * key.len() > 3 * total && 8 * item.name.len() > 3 * total { options.push(item.name.clone()) }
+    }
+    let name = c.diagnostics.display(typ)
+    let code = if statement && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
+    if !c.diagnostics.ignored(row, code) {
+        c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
+        let hint = spelling_hint(options, key)?
+        if !hint.is_empty() { c.diagnostics.add(Diagnostic { row, col, msg: "Did you mean $hint?" }) }
+    }
+    "<error>"
+}
+
+fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Unsupported } {
+    require(l.annotation.is_empty())?
+    let typ = c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)?
+    require(!c.module.private_members.contains(name))?
+    let start = l.pos
+    let expected = dict_index(mut l, mut c, typ, 0, true)?
+    while l.accept("[") {
+        start = l.pos
+        expected = dict_index(mut l, mut c, expected, 0, true)?
+    }
+    if l.peek().is_empty() { return }
+    require(l.accept("="))?
+    let key = ""
+    if quoted(l.tokens[start].value) {
+        for i in start..l.pos - 2 { key.push(l.tokens[i].decoded) }
+    }
+    let v = expression(mut l, mut c, 0, expected)?
+    require(!v.void_call)?
+    if !c.module.subtype(v.typ, expected) {
+        let got = c.diagnostics.contrast(v.typ, expected)
+        let want = c.diagnostics.contrast(expected, v.typ)
+        let subject = if key.is_empty() { "Argument 2 to \"__setitem__\"" } else { "Value of \"$key\"" }
+        c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")
+    }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        if l.peek() == "{" && c.module.typed_dicts.contains(expected) {
+            let col = l.column()?
+            let row = l.tokens[l.pos].row
+            return typed_literal(mut l, mut c, depth, expected, row, col, false)?
+        }
         if sequence_union(expected) || expected.starts_with("tuple[") {
             if sequence_union(expected) && l.peek() == "[" { return container_literal(mut l, mut c, depth, "list[Any]")? }
             if tuple_literal(l) {
@@ -791,7 +965,7 @@ priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> 
 
 priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
     check_builtin(c, "len")?
-    if arg == "str" || container_type(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty() || arg == "<error>" || c.module.is_dynamic(arg) { return }
+    if arg == "str" || container_type(arg) || c.module.typed_dicts.contains(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty() || arg == "<error>" || c.module.is_dynamic(arg) { return }
     require(" int float bool object None ".contains(" $arg "))?
     field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
 }
@@ -861,7 +1035,7 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
         return name
     }
     let key = c.module.aliases.get(name) ?? { fail Unsupported {} }
-    require(key.contains(":") && c.module.bases.contains(key))?
+    require(key.contains(":") && c.module.bases.contains(key) && !c.module.typed_dicts.contains(key))?
     key
 }
 
@@ -1225,6 +1399,10 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let value = atom_value(mut l, mut c, depth, revealing)?
+    while c.module.typed_dicts.contains(value.typ) && l.accept("[") {
+        let typ = dict_index(mut l, mut c, value.typ, depth, false)?
+        value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
     while value.typ == "str" && l.accept("[") {
         string_subscript(mut l, mut c, depth + 1)?
         value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
@@ -1354,13 +1532,16 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
             typ = "bool"
         } else if l.accept("(") {
             require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
+            if c.module.typed_dicts.contains(target) {
+                return typed_literal(mut l, mut c, depth, target, row, col, true)?
+            }
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
                 let v = if l.peek() == "{" { expression(mut l, mut c, depth + 1)? }
                     else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
-                let shown = c.revealed(v)
+                let shown = c.revealed(v)?
                 c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
                 return Value { typ: v.typ.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }

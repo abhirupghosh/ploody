@@ -68,6 +68,154 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def typed_project(self, main, expected="", *, unsupported=False, **modules):
+        files = {
+            "models.py": """from typing import TypedDict, NotRequired
+class Entry(TypedDict):
+    id: int
+    name: str
+    opt: NotRequired[int]
+""",
+            "main.py": main,
+            **modules,
+        }
+        self.project(files, "" if unsupported else expected, oracle=True,
+                     reference=expected, unsupported=unsupported)
+
+    def test_typed_dict_exports(self):
+        api = """from models import Entry
+def build() -> Entry:
+    return {'id': 1, 'name': 'Ada'}
+def accept(v: Entry) -> None: pass
+"""
+        self.typed_project("""from api import build, accept
+import models as m
+x = build()
+reveal_type(x["name"])
+x["id"] = 4
+accept({"id":1, "name": "A"})
+d: m.Entry = {"id": False, "name": "A"}
+reveal_type(m.Entry(id=1, name="X")["opt"])
+reveal_type(d)
+""", """main.py:4:13: note: Revealed type is "str"
+main.py:8:13: note: Revealed type is "int"
+main.py:9:13: note: Revealed type is "TypedDict(models.Entry, {'id': int, 'name': str, 'opt'?: int})"
+""", **{"api.py": api})
+
+    def test_typed_dict_errors(self):
+        self.typed_project("""from models import Entry as Row
+a: Row = {}
+b = Row(id=1, extra=3)
+c: Row = {"name": 1, "id": "bad"}
+a["id"] = "oops"
+a["other"] = 1
+reveal_type(a["nme"])
+wrong: str = a["opt"]
+def read(row: Row, key: str) -> int:
+    return row[key]
+""", """main.py:2:10: error: Missing keys ("id", "name") for TypedDict "Entry"  [typeddict-item]
+main.py:3:5: error: Missing key "name" for TypedDict "Entry"  [typeddict-item]
+main.py:3:5: error: Extra key "extra" for TypedDict "Entry"  [typeddict-unknown-key]
+main.py:4:19: error: Incompatible types (expression has type "int", TypedDict item "name" has type "str")  [typeddict-item]
+main.py:4:28: error: Incompatible types (expression has type "str", TypedDict item "id" has type "int")  [typeddict-item]
+main.py:5:11: error: Value of "id" has incompatible type "str"; expected "int"  [typeddict-item]
+main.py:6:3: error: TypedDict "Entry" has no key "other"  [typeddict-unknown-key]
+main.py:7:13: note: Revealed type is "Any"
+main.py:7:15: error: TypedDict "Entry" has no key "nme"  [typeddict-item]
+main.py:7:15: note: Did you mean "name"?
+main.py:8:14: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:10:16: error: TypedDict key must be a string literal; expected one of ("id", "name", "opt")  [literal-required]
+""")
+
+    def test_typed_dict_nested(self):
+        self.typed_project("""from typing import TypedDict as Record, Required
+class Base(Record, total=False):
+    id: Required[int]
+    desc: str
+class Child(Base):
+    nested: Base
+def use(value: Base) -> int: return value["id"]
+x: Child = {"nested": {"id": 2}, "id": 1}
+y = use(x)
+reveal_type(x["nested"]["id"])
+bad: Child = {"nested": {}}
+wrong: Child = {"id": 1, "nested": {}}
+""", """main.py:10:13: note: Revealed type is "int"
+main.py:11:14: error: Missing key "id" for TypedDict "Child"  [typeddict-item]
+main.py:12:36: error: Missing key "id" for TypedDict "Base"  [typeddict-item]
+""")
+
+    def test_typed_dict_structural(self):
+        self.typed_project("""import typing as t
+from models import Entry
+class Small(t.TypedDict):
+    id: int
+class Partial(t.TypedDict, total=False):
+    id: int
+class Wide(t.TypedDict):
+    id: object
+x = Entry(id=1, name="abc")
+s: Small = x
+o: Partial = x
+w: Wide = x
+""", """main.py:11:14: error: Incompatible types in assignment (expression has type "Entry", variable has type "Partial")  [assignment]
+main.py:12:11: error: Incompatible types in assignment (expression has type "Entry", variable has type "Wide")  [assignment]
+""")
+
+    def test_typed_dict_literal_keys_and_values(self):
+        self.typed_project("""from typing import Literal
+from models import Entry
+def pick(row: Entry, key: Literal["id"]) -> int:
+    row[key] = "bad"
+    reveal_type(row[key])
+    return row[key]
+""", """main.py:4:16: error: Argument 2 to "__setitem__" has incompatible type "str"; expected "int"  [typeddict-item]
+main.py:5:17: note: Revealed type is "int"
+""")
+        self.typed_project("""from typing import Literal, TypedDict
+class Message(TypedDict):
+    tag: Literal["count"]
+    count: int
+msg = Message(tag="other", count="2")
+reveal_type(msg["tag"])
+""", """main.py:5:19: error: Incompatible types (expression has type "Literal['other']", TypedDict item "tag" has type "Literal['count']")  [typeddict-item]
+main.py:5:34: error: Incompatible types (expression has type "str", TypedDict item "count" has type "int")  [typeddict-item]
+main.py:6:13: note: Revealed type is "Literal['count']"
+""")
+
+    def test_typed_dict_private_field_type(self):
+        api = """from typing import TypedDict
+class Token: pass
+class Packet(TypedDict):
+    token: Token
+def make() -> Packet:
+    return Packet(token=Token())
+"""
+        self.typed_project("""from api import make
+class Token: pass
+packet = make()
+reveal_type(packet["token"])
+packet["token"] = Token()
+""", """main.py:4:13: note: Revealed type is "api.Token"
+main.py:5:19: error: Value of "token" has incompatible type "main.Token"; expected "api.Token"  [typeddict-item]
+""", **{"api.py": api})
+
+    def test_typed_dict_unsupported(self):
+        for tail in ["y = x.get('id')", "y = {**x}", "del x['opt']"]:
+            with self.subTest(tail=tail):
+                self.typed_project("""from models import Entry
+x: Entry = {}
+reveal_type(x['id'])
+""" + tail + "\n", """main.py:2:12: error: Missing keys ("id", "name") for TypedDict "Entry"  [typeddict-item]
+main.py:3:13: note: Revealed type is "int"
+""", unsupported=True)
+        self.typed_project("""from typing import TypedDict
+Item = TypedDict('Item', {'id': int})
+""", unsupported=True)
+        self.project({"typing.pyi": "class TypedDict: ...\n", "main.py":
+                      "from typing import TypedDict\nclass Row(TypedDict):\n    n: int\n"},
+                     unsupported=True)
+
     def test_disjoint_stub_hierarchy(self):
         # Isolated stubs, not a replacement for a real typeshed dependency.
         api = """from typing_extensions import disjoint_base

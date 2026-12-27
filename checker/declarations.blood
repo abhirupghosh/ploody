@@ -92,7 +92,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
+        } else if from && (" Literal TypedDict Required NotRequired ".contains(" $name ") || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -112,6 +112,41 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
+priv fn typing_form(m: Module, name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" { return "@typing.${parts[1]}" }
+    m.aliases.get(name) ?? ""
+}
+
+priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported } {
+    let shape = m.typed_dicts.get(owner) ?? { fail Unsupported {} }
+    require(l.annotation.is_empty())?
+    if l.accept("pass") || (m.stub && l.accept("...")) {
+        require(l.peek().is_empty())?
+        return
+    }
+    let name = l.name()?
+    require(!name.starts_with("__") && l.accept(":"))?
+    for field in shape.items { require(field.name != name)? }
+    let required = shape.total
+    let wrapper = false
+    if identifier(l.peek()) {
+        let probe = l.clone()
+        let first = probe.name()?
+        let form = typing_form(m, probe.qualified(first)?)
+        if form == "@typing.Required" || form == "@typing.NotRequired" {
+            require(probe.accept("["))?
+            l.pos = probe.pos
+            required = form == "@typing.Required"
+            wrapper = true
+        }
+    }
+    let typ = l.annotation_type(m.aliases)?
+    require((!wrapper || l.accept("]")) && l.peek().is_empty())?
+    shape.items.push(DictItem { name, typ, required })
+    m.typed_dicts.insert(owner.clone(), move shape)
 }
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
@@ -442,6 +477,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if docstring { continue }
             }
             allow_future = false
+            if in_class && m.typed_dicts.contains(context.owner) {
+                dict_field(mut l, mut m, context.owner)?
+                continue
+            }
             let sealed = pending_final
             let type_only = pending_type_only
             let disjoint = pending_disjoint
@@ -643,7 +682,20 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             base = l.qualified(first)?
                         }
                         let pair = Vec.new<str>()
-                        if l.accept(",") {
+                        if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
+                            require(!sealed && !type_only && !disjoint)?
+                            m.guarded_imports = true
+                            let shape = m.typed_dicts.get(base) ?? DictShape {}
+                            shape.total = true
+                            if l.accept(",") && l.peek() != ")" {
+                                require(l.accept("total") && l.accept("="))?
+                                shape.total = !l.accept("False")
+                                if shape.total { require(l.accept("True"))? }
+                                let _ = l.accept(",")
+                            }
+                            m.typed_dicts.insert(name.clone(), move shape)
+                            base = "object"
+                        } else if l.accept(",") {
                             require(!m.stub && !m.aliases.contains(name))?
                             let second = l.name()?
                             pair.push(base.clone())

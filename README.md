@@ -126,6 +126,29 @@ keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
 dictionary to a typed dictionary variable preserves its declared key and
 value checks. Shadowing the builtin in the annotation scope is unsupported.
 
+Class-based `typing.TypedDict` records keep their fields through imports,
+including aliases, re-exports and function signatures. A contextual dict
+literal or keyword constructor checks missing and extra keys and item types.
+String literals and single string `Literal` keys select the field type for
+reads and writes. Writable fields are invariant, including requiredness.
+
+```python
+from typing import NotRequired, TypedDict
+
+class Entry(TypedDict):
+    name: str
+    count: NotRequired[int]
+
+entry: Entry = {"name": "sample"}
+entry["count"] = 2
+reveal_type(entry["name"])  # str
+```
+
+`total=False`, `Required`, nested records and a single earlier local record
+base are supported. Functional definitions, imported record bases, dictionary
+unpacking, deletion and methods such as `get` are outside this subset.
+A supplied replacement for `typing` still blocks intrinsic resolution.
+
 Import `Mapping` directly from `collections.abc` or `typing` for a read-only
 view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:
 values are covariant, keys invariant. Both `dict` and `Mapping` also accept

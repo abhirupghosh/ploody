@@ -140,6 +140,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     let parens = l.accept("(")
     let first = l.name()?
     let name = l.qualified(first)?
+    if !parens && l.accept("[") {
+        dict_statement(mut l, mut c, first, name)?
+        return
+    }
     if parens { require(l.accept(")"))? }
     if name.contains(".") && c.vars.contains("${c.scope}:$first") {
         let parts = name.split(".")
@@ -832,7 +836,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
         let key = m.aliases.get(base) ?? { fail Unsupported {} }
-        require(m.bases.contains(key))?
+        require(m.bases.contains(key) && !m.typed_dicts.contains(key))?
         m.bases.insert(name.clone(), key.clone())
     }
     let vars = Map.new<str, Binding>()
@@ -921,6 +925,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    for owner in c.module.typed_dicts.keys() {
+        if owner.contains(":") { continue }
+        let shape = c.module.typed_dicts.get(owner) ?? { fail Unsupported {} }
+        for item in mut shape.items {
+            require(!c.module.private_members.contains(item.typ))?
+            item.typ = c.module.resolve_name(item.typ)
+            require(c.module.known(item.typ))?
+            validate_container(c, item.typ)?
+        }
+        c.module.typed_dicts.insert(owner.clone(), move shape)
+    }
     for owner in c.module.tuple_bases.keys_view() {
         if owner.contains(":") { continue }
         require(!c.module.functions.contains(owner))?
@@ -1203,8 +1218,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && l.tokens[l.tokens.len() - 1].value == "]" {
             require(l.annotation.is_empty())?
-            let read = expression(mut l, mut c, 0)?
-            require(read.typ == "str")?
+            let name = l.peek()
+            let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? Binding { declared: "", current: "" }
+            if c.module.typed_dicts.contains(binding.current) {
+                require(l.accept(name) && l.accept("["))?
+                dict_statement(mut l, mut c, name, name)?
+            } else {
+                let read = expression(mut l, mut c, 0)?
+                require(read.typ == "str")?
+            }
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {

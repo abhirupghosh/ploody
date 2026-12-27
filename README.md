@@ -687,6 +687,12 @@ unknown buffer types and dynamic write arguments are unsupported.
 re-exports retain the same covariant type. Calls, returns, iteration and
 `len` are checked; set literals, set operators and methods are unsupported.
 
+A stub can explicitly re-export supported typing names, for example
+`from typing import Any as Any, Mapping as Mapping`. An unaliased stub
+import is private. Same-name imports through another stub keep their
+typing identity: `Any` stays dynamic and `Mapping` keeps its argument checks.
+Renaming `Any`, conflicting bindings and unsupported typing forms are declined.
+
 Use `Final[T]` on initialized names and constructor fields. A constructor
 field can also use bare `Final` when copying a typed parameter. The checker
 validates initializers and reports reassignment, including writes to imported

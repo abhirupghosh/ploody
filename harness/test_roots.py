@@ -46,6 +46,70 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_typing_reexports(self):
+        names = "Any Mapping Generator Final List Optional Literal Callable TYPE_CHECKING".split()
+        exports = ", ".join(f"{name} as {name}" for name in names)
+        self.write("interfaces/kinds.pyi", f"from typing import ({exports},)\n")
+        self.write("interfaces/api.pyi", f"from kinds import {exports}\n"
+                   "def read(x: Mapping[str, Any]) -> Any: ...\n")
+        self.check("""from api import Any, Mapping, List, Literal, Optional, Final, read
+def inspect(x: Mapping[str, Any], y: Any) -> str:
+    reveal_type(y)
+    reveal_type(read(x))
+    return y
+items: List[int] = [1]
+flag: Literal[1] = 1
+value: Optional[int] = None
+total: Final[int] = 2
+read(42)
+""", """main.py:3:17: note: Revealed type is "Any"
+main.py:4:17: note: Revealed type is "Any"
+main.py:10:6: error: Argument 1 to "read" has incompatible type "int"; expected "Mapping[str, Any]"  [arg-type]
+""")
+        self.check("""import api
+def f(x: api.Any) -> int:
+    reveal_type(x)
+    return x
+""", 'main.py:3:17: note: Revealed type is "Any"\n')
+        self.write("interfaces/kinds.pyi", "from typing import Any, Mapping\n")
+        self.check("from kinds import Any, Mapping\n",
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Any"  [attr-defined]\n'
+                   'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Mapping"  [attr-defined]\n')
+
+    def test_typing_reexport_cycle(self):
+        self.write("interfaces/kinds.pyi", "from typing import Any as Any\nfrom api import Item\n"
+                   "def read(x: Item) -> Any: ...\n")
+        self.write("interfaces/api.pyi", "from kinds import Any as Any\nclass Item: ...\n"
+                   "def value() -> Any: ...\n")
+        self.check("from api import Any, value\nx: Any = value()\nreveal_type(x)\n",
+                   'main.py:3:13: note: Revealed type is "Any"\n')
+        self.write("interfaces/kinds.pyi", "from typing import Any as Any\nfrom api import Item\n"
+                   "def unused(x: Missing) -> Any: ...\n")
+        self.check("reveal_type(1)\nfrom api import Any", unsupported=True)
+
+    def test_typing_reexport_boundaries(self):
+        self.write("interfaces/api.pyi", "from typing import Any as Any\n")
+        prefix = "reveal_type(1)\nfrom api import Any\n"
+        for source, code in (
+            ("class Any: pass", "no-redef"),
+            ("def f(Any: int) -> None:\n    x: Any", "valid-type"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source, unsupported=True, oracle_code=code)
+        for source in ("from typing import Any as A", "from api import Any as A",
+                       "from api import Any\ndef f(x: Any[int]) -> None: pass",
+                       "from api import Any\nfrom typing import Any",
+                       "from api import Any\nfrom api import Any"):
+            with self.subTest(source=source):
+                self.check("reveal_type(1)\n" + source, 'main.py:1:13: note: Revealed type is "Literal[1]?"\n',
+                           unsupported=True, oracle_clean=True)
+        self.write("interfaces/other.pyi", "class Any: ...")
+        self.check("reveal_type(1)\nfrom other import Any\ndef f(x: Any) -> int: return x",
+                   unsupported=True, oracle_code="return-value")
+        self.check("from other import Any\nfrom api import Any", unsupported=True, oracle_code="assignment")
+        self.write("interfaces/typing.pyi", "class Any: ...")
+        self.check(prefix, unsupported=True)
+
     def test_abstract_set_stub(self):
         self.write("interfaces/groups.pyi", """from typing import AbstractSet as Set
 def keys() -> Set[int]: ...
@@ -2110,7 +2174,8 @@ main.py:4:10: error: Incompatible types in assignment (expression has type "Lite
                 self.write("interfaces/data.pyi", source)
                 self.check(caller, unsupported=True)
         self.write("interfaces/data.pyi", prefix + field)
-        self.check("from data import Row, ClassVar", unsupported=True, oracle_code="attr-defined")
+        self.check("from data import Row, ClassVar",
+                   'main.py:1:1: error: Module "data" does not explicitly export attribute "ClassVar"  [attr-defined]\n')
         self.check("from data import Row\nRow.count = 1", unsupported=True, oracle_clean=True)
         for path in ("src/typing.py", "interfaces/typing.pyi", "site/typing/__init__.pyi"):
             self.write(path, "class ClassVar: ...")
@@ -2136,6 +2201,8 @@ main.py:4:10: error: Incompatible types in assignment (expression has type "Lite
             ("class Data:\n    @property\n    def __dict__(self) -> int: ...", "override"),
             ("class Data:\n    @property\n    def __closure__(self) -> Missing: ...", "name-defined"),
             ("from typing import NotThere", "attr-defined"),
+            ("from typing import Any as Any\ndef unused(x: Missing) -> Any: ...", "name-defined"),
+            ("from typing import Any as Any\nclass Any: ...", "no-redef"),
             ("from typing import final, type_check_only\n@final\n@type_check_only\n"
              "class Pair(tuple[int, Missing]): ...", "name-defined"),
             ("from typing import type_check_only as static\nstatic: int\n"

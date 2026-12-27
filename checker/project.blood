@@ -103,6 +103,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
         return
     }
+    let start = edges.len()
     loop {
         let first = l.name()?
         let name = if from { first.clone() } else { l.qualified(first)? }
@@ -115,6 +116,11 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         if !l.accept(",") { break }
     }
     require(l.peek().is_empty())?
+    // Dependencies are visited backwards, but private names on the same
+    // from-import share a diagnostic position and must retain source order.
+    if from {
+        for i in 0..((edges.len() - start) / 2) { edges.swap(start + i, edges.len() - 1 - i) }
+    }
 }
 
 priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {

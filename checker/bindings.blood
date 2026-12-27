@@ -9,14 +9,14 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
 
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(key != "@invalid_class")?
-    require(alias != "__all__" && !(m.dynamic && alias == "Any"))?
+    require(alias != "__all__" && alias != "Any")?
     if !alias.contains(".") {
         if key == "@IO" || key == "@typing.TextIO" || key == "@typing.BinaryIO" || key == "@typing.AbstractSet" {
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
             if key == "@IO" { require(alias == "IO")? }
             else { require(!" list dict tuple IO Mapping Generator Final Any ".contains(" $alias "))? }
         } else {
-            require(key != "@Final" && key != "@Mapping" && key != "@Generator" && key != "@final" && key != "@typing" && !key.starts_with("@typing."))?
+            require(key != "@TYPE_CHECKING" && key != "@Final" && key != "@Mapping" && key != "@Generator" && key != "@final" && key != "@typing" && !key.starts_with("@typing."))?
         }
     }
     require(!m.bases.contains(alias) && !m.functions.contains(alias))?
@@ -58,6 +58,19 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
 
 fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsupported } {
     let key = e.names.get(name) ?? { fail Unsupported {} }
+    // Only a verified typing import can carry an intrinsic through a facade.
+    // The ordinary name binder still rejects arbitrary typing markers.
+    if alias == name && e.typing_names.contains(name) && key == typing_key(name, true) {
+        require(!m.aliases.contains(alias) && !m.public_names.contains(alias) && m.unshadowed_typing_name(alias))?
+        if name == "Any" {
+            require(!m.dynamic)?
+            m.dynamic = true
+        } else {
+            m.aliases.insert(alias.clone(), key.clone())
+        }
+        let _ = m.typing_names.insert(name.clone())
+        return
+    }
     m.bind_name(alias, key)?
     let binding = e.values.get(name) ?? { return }
     m.values.insert(alias.clone(), move binding)
@@ -127,6 +140,8 @@ priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
 }
 
 priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) fails { Unsupported } {
+    e.typing_names = m.typing_names.clone()
+    if m.dynamic { e.names.insert("Any", "@typing.Any") }
     for alias in m.aliases.keys_view() {
         if direct && alias.contains(".") { continue }
         let key = m.aliases.get(alias) ?? { fail Unsupported {} }
@@ -228,6 +243,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    typing_names: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     variance: Map<str, str> = Map.new<str, str>(),

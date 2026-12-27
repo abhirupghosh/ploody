@@ -1412,6 +1412,14 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         require(generator_type(param) && (clause.wrapped || (position == 0 && keyword.is_empty())))?
         return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
     }
+    if !dynamic_member && (c.module.functions.contains(target) || c.module.bases.contains(target)) {
+        let typ = bare_class(mut l, c, ",")?
+        if !typ.is_empty() {
+            let param = parameter_type(c.module, target, position, keyword)?
+            require(param.starts_with("type[") || (c.module.class_argument(param) && !c.module.protocols.contains(param)))?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
+    }
     let expected = ""
     if c.module.classes.len() != 0 && identifier(atom) {
         let probe = l.clone()
@@ -1701,11 +1709,11 @@ priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) 
     typ
 }
 
-// Only a bare class in a contextual type[T] key slot denotes a class
-// object here. A local binding of the same name is an ordinary expression.
-priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
+// A class name denotes a class object only in a contextual slot. A
+// shadowing local, instance construction or longer expression falls through.
+priv fn bare_class(mut l: Line, c: Context, close: str) -> str fails { Unsupported } {
     let first = l.peek()
-    if expected.starts_with("type[") && identifier(first) && !c.vars.contains("${c.scope}:$first") &&
+    if identifier(first) && !c.vars.contains("${c.scope}:$first") &&
         !c.vars.contains(":$first") && !c.assignments.contains("${c.scope}:$first") && !c.assignments.contains(":$first") {
         let start = l.pos
         let _ = l.take()?
@@ -1714,9 +1722,20 @@ priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, clos
         if (l.peek() == close || (close == "," && " : ] ) } ".contains(" ${l.peek()} "))) && c.module.class_argument(cls) {
             require(!c.module.private_members.contains(name) && !c.module.excluded.contains(name))?
             require(!c.module.protocols.contains(cls) && !c.module.obligations.contains(cls))?
-            return Value { typ: "type[$cls]", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+            return "type[$cls]"
         }
         l.pos = start
+    }
+    ""
+}
+
+priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
+    if expected.starts_with("type[") {
+        let start = l.pos
+        let typ = bare_class(mut l, c, close)?
+        if !typ.is_empty() {
+            return Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+        }
     }
     if close == ":" { return literal_item(mut l, mut c, depth, expected)? }
     expression(mut l, mut c, depth)?
@@ -1788,6 +1807,14 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        if expected.starts_with("type[") || (expected.contains(":") && c.module.class_argument(expected) && !c.module.protocols.contains(expected)) {
+            let start = l.pos
+            let typ = bare_class(mut l, c, "")?
+            if !typ.is_empty() {
+                let token = l.tokens[start].clone()
+                return Value { typ, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
+            }
+        }
         if (expected.starts_with("frozenset[") || expected.starts_with("typing:AbstractSet[")) && identifier(l.peek()) {
             let probe = l.clone()
             let root = probe.name()?

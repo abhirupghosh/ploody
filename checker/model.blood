@@ -156,7 +156,7 @@ fn scalar_iterable_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -606,7 +606,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if m.text_alias(arg) { arg = "str" }
         }
         let parts = spelling.split(".")
-        if spelling == "type" && head == spelling && !m.bases.contains(head) {
+        if head == "@typing.Type" || (spelling == "type" && head == spelling && !m.bases.contains(head)) {
             if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
             let cls = m.aliases.get(args[0]) ?? args[0].clone()
             if !m.class_argument(cls) || m.protocols.contains(cls) || m.tuple_bases.contains(cls) { return "" }
@@ -745,6 +745,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     let parts = name.split(".")
     if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
         let key = typing_key(parts[1], m.stub)
+        if key == "@typing.Type" && m.typing_names.contains("Type") { return key }
         if key == "@typing.ForwardRef" {
             return if m.typing_names.contains("ForwardRef") { "typing:ForwardRef" } else { "" }
         }

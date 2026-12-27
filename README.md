@@ -746,6 +746,13 @@ construction accepts typed lists, scalar set views, deques and list
 literals, or no arguments with an element context. Set literals, algebra
 and other mutation methods remain unsupported.
 
+Verified `typing.Type[C]` and `type[C]` share a covariant class-object
+type for concrete non-generic classes. Calls, annotated assignments and
+returns distinguish subclasses from instances and unrelated classes.
+A parameter typed as an imported class object can call its inherited
+constructor. Rebinding to a bare class can narrow to a constructor
+callable, so that form remains unsupported.
+
 `typing.Text` is an alias of `str`, not `bytes` or a separate class.
 Explicit stub re-exports retain the verified alias, including in caller
 annotations and the supported `str` constructor forms. A same-named
@@ -1184,7 +1191,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.Type` import (57:10). The datetime caller is still unsupported.
+at the `typing._Alias` import (61:11). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

@@ -14,6 +14,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 CHECK = ROOT.parent / "check"
 COMPARE = os.environ.get("VERIFY_MYPY") == "1"
 WRITER = os.environ.get("TOMLI_W_ROOT")
+RECORD_FAILURE = "unsupported sys record _thread_info: expected homogeneous scalar tuple, found first slot _ThreadInfoName"
 REFUSAL = (3, "", "UNSUPPORTED\n")
 
 
@@ -209,7 +210,7 @@ def unrelated() -> Unknown: ...
                 self.assertIn("builtins:tuple -> builtins:tuple", err)
 
         # Platform inequality passes, but the complete sys provider does not.
-        next_failure = "unsupported sys declaration contract"
+        next_failure = RECORD_FAILURE
         probe(stdlib, next_failure)
         root = shutil.copytree(stdlib, self.cwd / "copy")
         operators = root / "builtins.pyi"
@@ -283,15 +284,27 @@ def unrelated() -> Unknown: ...
         writer = "src/tomli_w/_writer.py"
         self.assertEqual(sha256((Path(WRITER) / writer).read_bytes()).hexdigest(),
                          "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b")
-        self.assertEqual(self.run_tool(MYPY, "--python-version", "3.12", "--platform", "linux", "--check-untyped-defs",
-                                       "--no-incremental", "--cache-dir=/dev/null", "--custom-typeshed-dir",
-                                       typeshed, "--no-warn-unused-configs", "--no-error-summary", writer, cwd=WRITER), (0, "", ""))
-
-        def probe(root, *options):
+        def probe(root, *options, target="linux", source=writer):
             return self.run_tool(CHECK, "--cli", "--check-untyped-defs", "--source-root", "src",
-                                 "--dependency-root", root, "--platform", "linux", *options, writer, cwd=WRITER)
+                                 "--dependency-root", root, "--platform", target, *options, source, cwd=WRITER)
 
-        self.assertEqual(probe(stdlib), REFUSAL)
+        caller = self.cwd / "caller.py"
+        error = (f'{caller}:2:37: error: Argument "indent" to "dumps" has incompatible type "str"; '
+                 'expected "int"  [arg-type]\n')
+        for target in ("linux", "win32"):
+            for indent, expected in ((None, ""), ("4", ""), ('"bad"', error)):
+                source = writer if indent is None else caller
+                if indent is not None:
+                    caller.write_text('from tomli_w import dumps\n'
+                                      f'value: str = dumps({{"a": 1}}, indent={indent})\n')
+                self.assertEqual(self.run_tool(
+                    MYPY, "--python-version", "3.12", "--platform", target, "--check-untyped-defs",
+                    "--no-incremental", "--cache-dir=/dev/null", "--custom-typeshed-dir", typeshed,
+                    "--no-warn-unused-configs", "--no-error-summary", "--show-column-numbers", source,
+                    cwd=WRITER, env=dict(ENV, MYPYPATH="src")), (int(bool(expected)), expected, ""))
+                self.assertEqual(probe(stdlib, target=target, source=source), REFUSAL)
+                self.assertEqual(probe(stdlib, "--explain-unsupported", target=target, source=source),
+                                 (3, "", f"UNSUPPORTED\n{stdlib}/sys/__init__.pyi:311:1: {RECORD_FAILURE}\n"))
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:Concatenate", "typing:Concatenate"),
@@ -314,7 +327,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
+            self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 311]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -322,6 +335,16 @@ def unrelated() -> Unknown: ...
         # An unbound annotation cannot establish a platform fact.
         system = changed / "sys/__init__.pyi"
         original = system.read_text()
+        renamed = original.replace("_flags", "_Settings").replace("_UninstantiableStructseq", "_Mixin")
+        system.write_text(renamed)
+        for target in ("linux", "win32"):
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{system}:311:1: {RECORD_FAILURE}\n"))
+        system.write_text(renamed.replace("def safe_path(self) -> bool", "def safe_path(self) -> str"))
+        for target in ("linux", "win32"):
+            self.assertEqual(probe(changed, target=target), REFUSAL)
+            self.assertEqual(probe(changed, "--explain-unsupported", target=target),
+                             (3, "", f"UNSUPPORTED\n{system}:104:1: unsupported sys record _Settings\n"))
         system.write_text(original.replace("platform: LiteralString", "platform: Unknown"))
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
         self.assertEqual((code, out), (3, ""))
@@ -419,7 +442,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
+        self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 311]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -431,7 +454,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
+                self.assertIn(f"[supplied roots: {RECORD_FAILURE} at row 311]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

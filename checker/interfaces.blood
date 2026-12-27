@@ -1383,6 +1383,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    path: str = "",
     wildcard: bool = false, invalid_forward: bool = false,
     fixed: Map<str, str> = Map.new<str, str>(), shadows: Set<str> = Set.new<str>(),
     after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
@@ -2154,15 +2155,105 @@ priv fn provider_function(mut l: Line, imported: Map<str, str>) fails { Unsuppor
     require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
 }
 
+priv fn record_field(name: str, mut seen: Set<str>) fails { Unsupported } {
+    require(!name.starts_with("_") && !" int float str bytes bool sys count index property n_fields n_sequence_fields n_unnamed_fields ".contains(" $name ") &&
+        seen.insert(name.clone()))?
+}
+
+// Only the mixin already proved by struct_version may precede a
+// homogeneous tuple. Guards here consume the version, never establish it.
+priv fn homogeneous_record(lines: Vec<Line>, start: u64, name: str, mut head: Line, mut facts: Set<u64>) fails { Unsupported } {
+    require(head.accept(",") && head.accept("tuple") && head.accept("["))?
+    let item = head.name()?
+    if !" int str bytes bool float ".contains(" $item ") || !head.accept(",") || !head.accept("...") {
+        fail Unsupported { reason: "unsupported sys record $name: expected homogeneous scalar tuple, found first slot $item", row: head.row, col: 1 }
+    }
+    require(head.accept("]") && head.accept(")") && head.accept(":") && head.peek().is_empty())?
+    let indent = lines[start + 3].indent
+    require(indent > 0)?
+    let nested: u64 = 0
+    let active = true
+    let taken = false
+    let seen = Set.new<str>()
+    let fields = Vec.new<str>()
+    let i = start + 3
+    while i < lines.len() && lines[i].indent != 0 {
+        let l = lines[i].clone()
+        if l.indent == indent && (l.peek() == "if" || l.peek() == "elif") {
+            if l.accept("if") { taken = false }
+            else { require(nested != 0 && l.accept("elif"))? }
+            require(l.tokens.len() > 4 && l.tokens[4].value == ">=")?
+            let selected = target_condition(mut l, Target { supplied: true })?
+            require(l.accept(":") && l.peek().is_empty() && i + 1 < lines.len())?
+            nested = lines[i + 1].indent
+            require(nested > indent)?
+            active = !taken && selected
+            taken = taken || selected
+            i = i + 1
+            continue
+        }
+        if l.indent == indent {
+            nested = 0
+            active = true
+        } else { require(l.indent == nested)? }
+        if l.accept("__match_args__") {
+            require(l.accept(":") && l.accept("Final") && l.accept("=") && l.accept("("))?
+            if active { require(fields.is_empty())? }
+            loop {
+                require(quoted(l.take()?))?
+                if active {
+                    require(fields.len() < 32)?
+                    fields.push(l.tokens[l.pos - 1].decoded.clone())
+                }
+                if !l.accept(",") {
+                    require(l.accept(")"))?
+                    break
+                }
+                if l.accept(")") { break }
+            }
+            require(l.peek().is_empty())?
+        } else {
+            require(matches_line(l, "@ property") && i + 1 < lines.len())?
+            i = i + 1
+            let getter = lines[i].clone()
+            require(getter.indent == l.indent && getter.accept("def"))?
+            let field = getter.name()?
+            require(field != "__debug__" && getter.accept("(") && getter.accept("self") &&
+                getter.accept(")") && getter.accept("->"))?
+            if !active && getter.accept("Literal") {
+                require(getter.accept("["))?
+                loop {
+                    let _ = getter.literal_value()?
+                    if !getter.accept(",") { break }
+                }
+                require(getter.accept("]"))?
+            } else { require(getter.accept(item) || (item == "int" && getter.accept("bool")))? }
+            require(getter.accept(":") && getter.accept("...") && getter.peek().is_empty())?
+            if active {
+                require(seen.len() < fields.len() && fields[seen.len()] == field)?
+                record_field(field, mut seen)?
+            }
+        }
+        i = i + 1
+    }
+    require(fields.len() >= 2 && fields.len() == seen.len())?
+    for j in start..i { let _ = facts.insert(lines[j].row) }
+}
+
 // Secondary struct sequences never establish target facts. Check their
 // two bases, pattern metadata and complete getter list as one declaration.
-priv fn provider_record(lines: Vec<Line>, start: u64, mut facts: Set<u64>) -> str fails { Unsupported } {
+priv fn provider_record(lines: Vec<Line>, start: u64, mixin: str, mut facts: Set<u64>) -> str fails { Unsupported } {
     require(start + 4 < lines.len() && matches_line(lines[start], "@ final") &&
         lines[start + 1].indent == 0 && matches_line(lines[start + 1], "@ type_check_only"))?
     let head = lines[start + 2].clone()
     require(head.indent == 0 && head.accept("class"))?
     let name = head.name()?
-    require(private_name(name) && head.accept("(") && head.accept("structseq") && head.accept("["))?
+    require(private_name(name) && head.accept("("))?
+    if !mixin.is_empty() && head.accept(mixin) {
+        homogeneous_record(lines, start, name, mut head, mut facts)?
+        return name
+    }
+    require(head.accept("structseq") && head.accept("["))?
     let item = head.name()?
     let scalar = " int float str bytes bool "
     if item == "Any" {
@@ -2195,9 +2286,8 @@ priv fn provider_record(lines: Vec<Line>, start: u64, mut facts: Set<u64>) -> st
         require(marker.indent == indent && matches_line(marker, "@ property") &&
             getter.indent == indent && getter.accept("def"))?
         let field = getter.name()?
-        require(!field.starts_with("_") && !scalar.contains(" $field ") &&
-            !" count index property n_fields n_sequence_fields n_unnamed_fields ".contains(" $field ") &&
-            seen.insert(field.clone()) && matches_line(getter, "def $field ( self ) -> ${slots[j]} : ..."))?
+        record_field(field, mut seen)?
+        require(matches_line(getter, "def $field ( self ) -> ${slots[j]} : ..."))?
         fields.push(move field)
     }
     string_slots(mut args, fields, ")", true)?
@@ -2483,16 +2573,32 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         // The graph already checked unique bindings. Allow forward field
         // annotations only for fully checked records, not arbitrary classes.
         let deps = Set.new<str>()
+        let mixin = ""
         for i in 0..selected.len() {
             let marker = selected[i]
+            if marker.indent == 0 && facts.contains(marker.row) &&
+                matches_line(marker, "${marker.peek()} : TypeAlias = structseq [ Any ]") {
+                mixin = marker.peek()
+            }
             if unit.imports.lookup(marker.row) is .Some(bindings) {
                 record_imports(bindings, mut deps)?
             }
             if marker.indent == 0 && !facts.contains(marker.row) && matches_line(marker, "@ final") {
                 for identity in ["module:sys", "_typeshed:structseq", "typing:Any", "typing:Final", "typing:final", "typing:type_check_only"] {
-                    require(deps.contains(identity))?
+                    if !deps.contains(identity) {
+                        fail Unsupported { reason: "unproven sys record dependency $identity", row: marker.row, col: 1 }
+                    }
                 }
-                let record = provider_record(selected, i, mut facts)?
+                let record = try { provider_record(selected, i, mixin, mut facts)? } catch {
+                    e => {
+                        if i + 2 < selected.len() && selected[i + 2].peek() == "class" && selected[i + 2].tokens.len() >= 2 {
+                            let head = selected[i + 2]
+                            if e.row != 0 { fail e }
+                            fail Unsupported { reason: "unsupported sys record ${head.tokens[1].value}", row: head.row, col: 1 }
+                        }
+                        fail e.context("unsupported sys record decorator", marker.row, 1)
+                    }
+                }
                 require(!imported.contains(record))?
                 imported.insert(record.clone(), "sys:$record")
             }
@@ -2588,7 +2694,12 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
             _ => fail Unsupported { reason: "unproven unconditional builtin version operators" }
         }
         try { proved = guard_target(system, target, units, mut descriptors, !inequality.is_empty())? } catch {
-            e => fail e.context("unsupported sys declaration contract")
+            e => {
+                if e.row != 0 && e.path.is_empty() {
+                    fail Unsupported { reason: e.reason.clone(), path: system.path.clone(), row: e.row, col: e.col }
+                }
+                fail e.context("unsupported sys declaration contract")
+            }
         }
     }
     let rules = Map.new<str, Vec<str>>()

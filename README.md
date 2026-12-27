@@ -508,6 +508,9 @@ a dependency. Locations use the physical file, one-based row and one-based
 UTF-8 byte column of the token or enclosing construct. Unknown locations are
 omitted. The explanation is not a type diagnostic. Exit codes and supported
 results are unchanged; no partial diagnostics are published.
+When a supplied record fails shared validation, its source location takes
+precedence over a subsequent stub import failure. Use `--explain-interface`
+to see the downstream binding and the failed proof together.
 
 For ordinary functions without a return annotation, a typed parameter is
 enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
@@ -969,13 +972,17 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
-the broader sys contract still fails after the platform inequality at row 17. The private
+on Linux and win32 the record pass handles `_flags` at row 104 but stops
+at `sys/__init__.pyi:311:1`. The mixin is proved, but `_thread_info`
+starts with `_ThreadInfoName`, not a homogeneous scalar tuple. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
 The interface query reports both failures and labels local special-form
 provider evidence without making it available to the declaration pass;
-mypy accepts the writer. No writer or project parity is claimed.
+mypy accepts the writer and `dumps({"a": 1}, indent=4)` but reports
+`arg-type` for `indent="bad"`. Native checking refuses all three on
+both targets. No writer or project parity is claimed.
 
 Stub signatures now accept nullable dictionary and Mapping annotations.
 The declaration pass keeps an imported value type unresolved until linking.
@@ -1218,6 +1225,7 @@ unsupported. The isolated `MethodType.__self__` test copies one getter,
 not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
 now parses the covariant `_KT_co` and `_VT_co` declarations (previously
 blocked at 68:28), then stops at `FunctionType.__code__` (76:13).
+The CLI explanation prioritizes the earlier shared `sys` record failure.
 This is still an unsupported dependency, not a successful check of
 `types`. The nullable getter is tested separately.
 
@@ -1410,8 +1418,8 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `Concatenate` import (295:21). This explanatory location
-does not supersede the earlier shared-root failure. The datetime caller is still unsupported.
+at the `Concatenate` import (295:21). The CLI reports the earlier
+`_thread_info` failure instead. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with
@@ -1439,8 +1447,11 @@ No overloads, executable bodies, arbitrary defaults or variadics are inferred.
 
 When the version proof already establishes struct sequences, additional
 private final, type-check-only records may use a direct `structseq` base
-and a fixed tuple of 2–32 scalar slots. The guarded pattern names, ordered
-properties and tuple types must agree. References to such records may
+and a fixed tuple of 2–32 scalar slots. Alternatively, the already proved
+`structseq[Any]` mixin alias can accompany a homogeneous scalar tuple.
+In that case, version guards select 2–32 ordered properties, not a fixed
+tuple length. Pattern names and getters must agree, and each getter must
+return the element type (or `bool` for `int`). References to such records may
 precede them, but they cannot establish target facts. These declarations
 do not authorize new consumer operations or skip any supplied root.
 Unproved imports, aliases and other record layouts

@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-EXTENSION_FAILURE = "typing_extensions.pyi:295:21: unsupported typing import"
+ROOT_FAILURE = "sys/__init__.pyi:311:1: unsupported sys record _thread_info: expected homogeneous scalar tuple, found first slot _ThreadInfoName"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")
@@ -2002,7 +2002,7 @@ main.py:5:13: note: Revealed type is "api.Ticket"
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib, "--platform", "linux"], f"{stdlib}/{EXTENSION_FAILURE}"),
+            (["--dependency-root", stdlib, "--platform", "linux"], f"{stdlib}/{ROOT_FAILURE}"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -2017,7 +2017,7 @@ main.py:5:13: note: Revealed type is "api.Ticket"
                               "--dependency-root", stdlib, "--platform", "linux", "main.py"], cwd=self.cwd,
                              capture_output=True, text=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout, run.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:76:13: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/{ROOT_FAILURE}\n"))
 
     def test_repeated_tuples(self):
         self.write("interfaces/api.pyi", """from typing import Any
@@ -5614,7 +5614,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/{EXTENSION_FAILURE}\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/{ROOT_FAILURE}\n"))
 
     def test_deprecated_stub_methods(self):
         self.write("interfaces/api.pyi", """from typing_extensions import deprecated as retire, Self

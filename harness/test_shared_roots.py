@@ -2076,6 +2076,34 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         path = self.lib / "sys.pyi"
         self.write(path, system)
         self.check()
+        repeated = """@final
+@type_check_only
+class _Stats(_Base, tuple[int, ...]):
+    if sys.version_info >= (3, 13):
+        __match_args__: Final = ("size",)
+    elif sys.version_info >= (3, 11):
+        __match_args__: Final = ("size", "ready")
+    @property
+    def size(self) -> int: ...
+    if sys.version_info >= (3, 11):
+        @property
+        def ready(self) -> bool: ...
+stats: _Stats
+"""
+        for target in ("linux", "win32"):
+            self.write(path, (system + repeated).replace("_Base", "_Container"))
+            self.check(platform=target)
+            for old, new in (
+                ("_Base", "_Fake"), ("int, ...", "str, ..."), ("int, ...", "int, int"),
+                ("ready(self)", "size(self)"), ("ready(self)", "ready(self, x: int)"),
+                ("-> bool", "-> str"), ("ready", "index"), ("size", "sys"),
+                ("(3, 13)", "(3, 12)"), ('"ready"', '"other"'), ("@property", "@other"),
+                ("stats:", "    unused: Missing\nstats:"), ("stats:", "later: Missing\nstats:"),
+            ):
+                with self.subTest(target=target, change=new):
+                    self.write(path, system + repeated.replace(old, new))
+                    for reverse in (False, True):
+                        self.check(None, platform=target, reverse=reverse)
         extra = """metrics: _Metrics
 @final
 @type_check_only

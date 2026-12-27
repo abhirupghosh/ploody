@@ -592,6 +592,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             }
         }
         let unit = RootUnit {
+            path: idx.path.clone(),
             source: idx.source.clone(), selected: idx.selected.clone(), guards: idx.guards.clone() }
         for name in ["int", "str", "object", "type", "property", "tuple", "bool", "dict"] {
             if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
@@ -678,6 +679,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                 let member = special.get(key) ?? { fail Unsupported {} }
                 let _ = p.local_forms.insert("typing:$member")
             }
+            if !e.path.is_empty() { fail e }
             fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
         }
     }
@@ -1358,13 +1360,23 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         let id = if cli { entries[i].id.clone() } else { "" }
         try { queue.push(p.ensure(id, entries[i].package_name, paths[i])?) } catch {
             e => {
-                if query.is_empty() { fail e }
+                if query.is_empty() {
+                    // Prefer a located root failure over a downstream stub
+                    // symptom, but preserve unrelated client errors.
+                    if p.root_failure.row != 0 {
+                        for id in p.interfaces.keys_view() {
+                            if p.interfaces.lookup(id) is .Some(peer) && peer.path == e.path { fail p.root_failure.clone() }
+                        }
+                    }
+                    fail e
+                }
                 let identity = p.identities.get(query) ?? "unresolved"
                 let visibility = p.private_visibility(query)
                 let detail = if visibility.is_empty() { "" } else { " [$visibility type-only class; local contract only]" }
                 if p.local_forms.contains(identity) { detail = "$detail [special form provider; local contract only]" }
                 if !p.root_failure.reason.is_empty() && p.root_failure.reason != e.reason {
-                    detail = "$detail [supplied roots: ${p.root_failure.reason}]"
+                    let site = if p.root_failure.row == 0 { "" } else { " at row ${p.root_failure.row}" }
+                    detail = "$detail [supplied roots: ${p.root_failure.reason}$site]"
                 }
                 fail Unsupported { reason: "${e.reason} [${p.interfaces.len()} interfaces, $query -> $identity]$detail", path: e.path.clone(), row: e.row, col: e.col }
             }

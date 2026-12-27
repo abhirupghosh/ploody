@@ -705,7 +705,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if !binary_operator(parts[1]).is_empty() {
             require(sig.params.len() == 2 && sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
             let other = sig.params[1].clone()
-            require(!other.keyword_only && !other.has_default && !m.is_dynamic(other.typ))?
+            require(!sig.variadic() && !other.keyword_only && !other.has_default && !m.is_dynamic(other.typ))?
             require(!other.typ.contains("Literal[") && sig.result != "None" && !m.is_dynamic(sig.result))?
         }
         if comparison_method(parts[1]) {

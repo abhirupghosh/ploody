@@ -350,7 +350,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:88:19: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:99:16: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -1098,6 +1098,172 @@ main.py:7:18: error: Incompatible types in assignment (expression has type "Deci
 main.py:8:22: error: Unsupported operand types for + ("Price" and "str")  [operator]
 main.py:9:24: error: Unsupported operand types for + ("float" and "Price")  [operator]
 main.py:10:16: error: Unsupported operand types for + ("str" and "Price")  [operator]
+""")
+
+    def test_division_dispatch(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class Base:
+    def __truediv__(self, other: Base) -> object: ...
+    def __rtruediv__(self, other: Base) -> str: ...
+    def __floordiv__(self, n: int) -> Self: ...
+    def __rfloordiv__(self, n: int) -> Self: ...
+    def __mod__(self, n: int) -> Self: ...
+    def __rmod__(self, n: int) -> Base: ...
+    def __divmod__(self, n: int) -> tuple[int, Base]: ...
+    def __rdivmod__(self, n: int) -> tuple[Base, str]: ...
+class Other:
+    def __rtruediv__(self, other: Base) -> float: ...
+""")
+        self.write("interfaces/child.pyi", """from ops import Base
+class Derived(Base): ...
+class Child(Derived):
+    def __rtruediv__(self, other: Base) -> str: ...
+""")
+        self.check("""from ops import Base, Other
+from child import Child, Derived
+def f(b: Base, d: Derived, x: Child, z: Other) -> None:
+    reveal_type(b / d)
+    reveal_type(b / x)
+    reveal_type(x / b)
+    reveal_type(x / x)
+    reveal_type(x / z)
+    reveal_type(2 // x % 3)
+    reveal_type(2 % x)
+    reveal_type(x // 2 / b)
+    reveal_type(divmod(x, 2))
+    reveal_type(divmod(2, x))
+    reveal_type(x.__divmod__(1))
+    reveal_type(x.__rdivmod__(1))
+    bad: tuple[int, Child] = divmod(x, 1)
+    x.__floordiv__()
+    x.__rmod__(1, 2)
+    x.__rtruediv__(1)
+    x.__divmod__("s")
+    x.__rdivmod__("s")
+    reveal_type(x % 1.5)
+    reveal_type(1.5 // x)
+    reveal_type(divmod(x, 1.5))
+    reveal_type(x // "s")
+    reveal_type(divmod("s", x))
+    reveal_type(divmod(x, x))
+""", """main.py:4:17: note: Revealed type is "object"
+main.py:5:17: note: Revealed type is "str"
+main.py:6:17: note: Revealed type is "object"
+main.py:7:17: note: Revealed type is "object"
+main.py:8:17: note: Revealed type is "float"
+main.py:9:17: note: Revealed type is "child.Child"
+main.py:10:17: note: Revealed type is "ops.Base"
+main.py:11:17: note: Revealed type is "object"
+main.py:12:17: note: Revealed type is "tuple[int, ops.Base]"
+main.py:13:17: note: Revealed type is "tuple[ops.Base, str]"
+main.py:14:17: note: Revealed type is "tuple[int, ops.Base]"
+main.py:15:17: note: Revealed type is "tuple[ops.Base, str]"
+main.py:16:30: error: Incompatible types in assignment (expression has type "tuple[int, Base]", variable has type "tuple[int, Child]")  [assignment]
+main.py:17:5: error: Too few arguments for "__floordiv__" of "Base"  [call-arg]
+main.py:18:5: error: Too many arguments for "__rmod__" of "Base"  [call-arg]
+main.py:19:20: error: Unsupported operand types for / ("int" and "Child")  [operator]
+main.py:20:18: error: Unsupported operand types for divmod ("Child" and "str")  [operator]
+main.py:21:19: error: Unsupported operand types for divmod ("str" and "Child")  [operator]
+main.py:22:17: note: Revealed type is "Any"
+main.py:22:21: error: Unsupported operand types for % ("Child" and "float")  [operator]
+main.py:23:17: note: Revealed type is "Any"
+main.py:23:24: error: Unsupported operand types for // ("float" and "Child")  [operator]
+main.py:24:17: note: Revealed type is "Any"
+main.py:24:27: error: Unsupported operand types for divmod ("Child" and "float")  [operator]
+main.py:25:17: note: Revealed type is "child.Child"
+main.py:25:22: error: Unsupported operand types for // ("Child" and "str")  [operator]
+main.py:26: error: Unsupported operand types for divmod ("str" and "Child")  [operator]
+main.py:26:17: note: Revealed type is "tuple[ops.Base, str]"
+main.py:27:17: note: Revealed type is "tuple[int, ops.Base]"
+main.py:27:27: error: Unsupported operand types for divmod ("Child" and "Child")  [operator]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_division_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias = next(line for line in lines if line.startswith("_Decimal:"))
+        names = tuple(f"    def __{prefix}{stem}__(" for prefix in ("", "r")
+                      for stem in ("truediv", "floordiv", "mod", "divmod"))
+        methods = [line for line in lines if line.startswith(names)]
+        self.assertEqual(len(methods), 8)
+        self.write("interfaces/shape.pyi", "\n".join([
+            "from typing import TypeAlias", alias, "class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Decimal, Price
+def f(p: Price, d: Decimal) -> None:
+    reveal_type(p / d // 2 % p)
+    reveal_type(1 / p)
+    reveal_type(1 // p)
+    reveal_type(1 % p)
+    reveal_type(divmod(p, d))
+    reveal_type(divmod(1, p))
+    good: tuple[Decimal, Decimal] = p.__divmod__(1)
+    bad: Price = p % 1
+    p.__truediv__("x")
+    p.__rfloordiv__(1.5)
+    p.__mod__("x")
+    p.__rmod__(1.5)
+    p.__divmod__()
+    p.__rdivmod__(1, 2)
+    reveal_type(divmod(1.5, p))
+""", """main.py:3:17: note: Revealed type is "shape.Decimal"
+main.py:4:17: note: Revealed type is "shape.Decimal"
+main.py:5:17: note: Revealed type is "shape.Decimal"
+main.py:6:17: note: Revealed type is "shape.Decimal"
+main.py:7:17: note: Revealed type is "tuple[shape.Decimal, shape.Decimal]"
+main.py:8:17: note: Revealed type is "tuple[shape.Decimal, shape.Decimal]"
+main.py:10:18: error: Incompatible types in assignment (expression has type "Decimal", variable has type "Price")  [assignment]
+main.py:11:19: error: Unsupported operand types for / ("Price" and "str")  [operator]
+main.py:12:21: error: Unsupported operand types for // ("float" and "Price")  [operator]
+main.py:13:15: error: Unsupported operand types for % ("Price" and "str")  [operator]
+main.py:14:16: error: Unsupported operand types for % ("float" and "Price")  [operator]
+main.py:15:5: error: Too few arguments for "__divmod__" of "Decimal"  [call-arg]
+main.py:16:5: error: Too many arguments for "__rdivmod__" of "Decimal"  [call-arg]
+main.py:17:17: note: Revealed type is "Any"
+main.py:17:29: error: Unsupported operand types for divmod ("float" and "Price")  [operator]
+""")
+
+    def test_division_pair_identity(self):
+        self.write("interfaces/units.pyi", """class Unit:
+    def __divmod__(self, n: int, /) -> tuple[Unit, Unit]: ...
+""")
+        self.write("interfaces/amounts.pyi", """from units import Unit as U
+class Amount(U): ...
+def split(x: Amount) -> tuple[U, U]: ...
+""")
+        self.check("""from amounts import Amount, split
+from units import Unit as U
+def f(x: Amount) -> tuple[U, U]:
+    pair: tuple[U, U] = divmod(x, 2)
+    item: U = pair[1]
+    return split(x)
+""")
+
+    def test_division_boundaries(self):
+        prefix = 'from ops import X\nbad: int = "x"\nreveal_type(1)\n'
+        for method in ("__truediv__(self) -> int", "__rtruediv__(self, *n: int) -> int",
+                       "__floordiv__(self, n: int = 1) -> int", "__rfloordiv__(self, *, n: int) -> int",
+                       "__mod__(self, n: Any) -> int", "__rmod__(self, n: int) -> None",
+                       "__divmod__(self, n: int) -> tuple[X, Missing]",
+                       "__rdivmod__(self, n: int) -> tuple[X, Any]"):
+            with self.subTest(method=method):
+                self.write("interfaces/ops.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/ops.pyi", """class X:
+    def __truediv__(self, n: int) -> X: ...
+    def __rmod__(self, n: str) -> X: ...
+    def __divmod__(self, n: int) -> tuple[X, X]: ...
+""")
+        self.check("from ops import X\ndef f(x: X, n: int | str) -> None:\n    reveal_type(x / 2)\n",
+                   'main.py:3:17: note: Revealed type is "ops.X"\n')
+        for expr in ("x / n", "x / [1]", "x.__truediv__(n=1)", '"%s" % x',
+                     "x ** 2", "x / / 2", "divmod(x)", "divmod(x, 1, 2)", "divmod(x, n)"):
+            with self.subTest(expr=expr):
+                self.check(prefix + f"def f(x: X, n: int | str) -> None:\n    reveal_type({expr})\n",
+                           unsupported=True)
+        self.check("""from ops import X
+def divmod(x: X, n: int) -> int: return n
+def f(x: X) -> int: return divmod(x, 1)
 """)
 
     def test_stub_unary_numeric(self):

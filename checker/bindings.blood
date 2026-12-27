@@ -97,7 +97,13 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         return "tuple[$external, ...]"
     }
     if name == "Any" && m.dynamic { return "*" }
-    if name.starts_with("tuple[") || name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
+    if name.starts_with("tuple[") {
+        if name == "tuple[()]" { return name.clone() }
+        let fields = tuple_fields(name)
+        for field in mut fields { field = m.external(id, field) }
+        return applied("tuple", fields)
+    }
+    if name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 

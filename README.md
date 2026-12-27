@@ -151,8 +151,11 @@ Falling through or returning without a value is valid. Other send or
 return types, `yield from`, consuming a yield expression, generator
 methods and async generators are unsupported.
 
-Nested loops, calls, stable local assignments, assertions and terminal
-returns or raises are supported. A loop can run zero times: narrowing an
+Loops can contain scalar comparison `if`/`else` statements and appear in
+either arm. Inside a loop, both arms allow the same stable local writes,
+calls, assertions, yields and terminal exits as the loop body. If both
+arms return or raise, no further statement in that iteration is supported.
+Nested loops are also supported. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, unpacking, loop `else`, `break`, `continue`,
@@ -347,10 +350,10 @@ Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
 an operator error. Checked functions can use such a comparison in an
 indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
-`return` or `raise`. Only when both terminate is the function complete.
+`return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
-non-narrowing comparison. Assignments in these suites, nesting,
-`elif` and compound conditions need flow analysis and remain unsupported.
+non-narrowing comparison. Assignments directly in arms outside loops,
+directly nested `if` statements, `elif` and compound conditions remain unsupported.
 
 Checked functions can raise an unshadowed builtin class or its direct
 construction with positional arguments: `BaseException`, `Exception`,

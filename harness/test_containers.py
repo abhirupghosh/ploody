@@ -179,6 +179,67 @@ class Containers(unittest.TestCase):
         self.check("def first(xs: list[int]) -> int:\n"
                    "    for x in xs:\n        return x\n    return 0\n")
 
+    def test_branch_in_loop(self):
+        self.check("""def take(n: int) -> None: pass
+def first(xs: list[int], x: object) -> int:
+    for x in xs:
+        if x < 0:
+            take(x)
+            return 'bad'
+        else:
+            bad: str = x
+            raise ValueError
+    take(x)
+""", '''main.py:2:1: error: Missing return statement  [return]
+main.py:6:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:8:24: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_loop_in_branch(self):
+        self.check("""def take(n: int) -> None: pass
+def first(xs: list[str], n: int, x: object) -> int:
+    if n != 0:
+        return 0
+    else:
+        for x in xs:
+            take(x)
+            return x
+    take(x)
+""", '''main.py:2:1: error: Missing return statement  [return]
+main.py:7:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:9:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_iteration_arm_joins(self):
+        self.check("""def take(n: int) -> None: pass
+def run(xs: list[int], n: int, x: object) -> None:
+    if n < 0:
+        for x in xs:
+            if x > 0:
+                return
+            take(x)
+    else:
+        take(x)
+    take(x)
+""", '''main.py:9:14: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_nested_iteration_atomic_fallback(self):
+        for tail in (
+            "for x in xs:\n        if x < 0:\n            return\n        else:\n            raise ValueError\n        pass",
+            "for x in xs:\n        if x < 0:\n            obj = x",
+            "for x in xs:\n        if x < 0:\n            reveal_type(x)\n        else:\n            int(1)",
+            "if n < 0:\n        for x in xs:\n            pass\n        else:\n            pass",
+            "if n < 0:\n        for x in xs:\n            reveal_type(x)\n            int(1)",
+            "if n < 0:\n        return\n        for x in xs:\n            pass",
+        ):
+            with self.subTest(tail=tail):
+                self.check("def f(xs: list[int], n: int, obj: object) -> None:\n"
+                           f"    bad: str = n\n    {tail}\n", None)
+
     def test_iteration_atomic_fallback(self):
         for tail in (
             "for x, y in xs:\n        pass", "for x in xs:\n        break",

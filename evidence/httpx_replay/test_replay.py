@@ -41,7 +41,8 @@ class ReplayTests(unittest.TestCase):
                     [], status, "", ""), Path("."))
 
     def test_evidence_scores(self):
-        for directory in (replay.HERE, replay.HERE / "integrated", replay.HERE / "revised"):
+        for path in replay.HERE.rglob("results.json"):
+            directory = path.parent
             with self.subTest(directory=directory):
                 self.check_evidence(directory)
 

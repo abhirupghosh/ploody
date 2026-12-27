@@ -9,6 +9,7 @@ The synthetic signature edit tests static compatibility, not runtime behavior.
 | ploody resolver (a533a49) | unsupported | unsupported | unsupported | — | — | 3 |
 | ploody integrated (565710b) | unsupported | unsupported | unsupported | — | — | 3 |
 | ploody revised (f3c7c17) | unsupported | unsupported | unsupported | — | — | 3 |
+| ploody main (d3f709d) | unsupported | unsupported | unsupported | — | — | 3 |
 | mypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | dmypy 1.20.2 | valid | detected | cleared | 0 | 0 | 0 |
 | ty 1.5.0 | valid | detected | cleared | 0 | 0 | 0 |
@@ -22,6 +23,12 @@ The synthetic signature edit tests static compatibility, not runtime behavior.
 In both rechecks all nine
 ploody probes and all reference diagnostics matched the resolver run.
 Only the checkout ID and Pyright/basedpyright timing metadata changed.
+
+**Post-update recheck:** [results](d3f709d/results.json) and
+[raw streams](d3f709d/raw.json) for main at
+`d3f709dfe292903816f377b8727d62c28dddd23a` (substitute this revision
+in the reproduction command below). No changes in scores, diagnostic
+counts or locations compared with the revised checker.
 
 “Valid” and “cleared” refer **only** to the call, not a clean project.
 Every participating reference still exited 1 after repair.

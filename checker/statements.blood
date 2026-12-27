@@ -129,13 +129,13 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    } else { require(generic)? }
+    } else { require(generic || c.module.protocols.contains(owner))? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
-        c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+        c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
     }
 }
 
@@ -277,7 +277,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             let got = c.diagnostics.contrast(v.typ, binding.declared)
             let want = c.diagnostics.contrast(binding.declared, v.typ)
             if binding.optional { want.push(" | None") }
-            c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+            c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
         } else if declared.is_empty() && v.typ != "<error>" {
             if conditional {
                 require(!binding.optional)?
@@ -569,7 +569,7 @@ priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) 
 priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupported } {
     let actual = p.default_type.clone()
     if actual.is_empty() { return }
-    require(p.typ != "*")?
+    require(p.typ != "*" && !m.protocols.contains(p.typ))?
     if m.subtype(actual, p.typ) || d.ignored(p.default_row, "assignment") { return }
     if actual.starts_with("Literal[") && !p.typ.contains("Literal[") {
         for base in ["bool", "int", "str"] {
@@ -660,6 +660,36 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
     }
 }
 
+priv fn concrete_member_type(m: Module, typ: str) -> bool {
+    typ == "None" || (m.class_argument(typ) && !m.protocols.contains(typ))
+}
+
+// Keep structural descent finite: both sides must be ordinary methods
+// or writable fields over closed, non-protocol types. Never infer a
+// negative answer from an unsupported descriptor or generic signature.
+priv fn validate_protocols(m: Module) fails { Unsupported } {
+    for owner in m.protocols.keys_view() {
+        for name in m.protocols.get(owner) ?? Vec.new<str>() {
+            let method = m.functions.contains("$owner@$name")
+            for base in m.bases.keys_view() {
+                let key = "$base@$name"
+                if m.attributes.lookup(key) is .Some(field) {
+                    require(!method && (owner != base || !m.class_vars.contains(key)))?
+                    require(concrete_member_type(m, field))?
+                }
+                if m.functions.lookup(key) is .Some(sig) {
+                    require(method && !sig.class_method && sig.variants.is_empty() && !sig.returns_self)?
+                    require(concrete_member_type(m, sig.result))?
+                    for i in 1..sig.params.len() {
+                        let p = sig.params[i].clone()
+                        require(!p.keyword_only && !p.has_default && concrete_member_type(m, p.typ))?
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Resolve after linking: an override in a different module has the same
 // obligation as a local one, and a later subclass may re-abstract it.
 priv fn check_methods(mut m: Module) fails { Unsupported } {
@@ -697,6 +727,12 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         let names = members.get(parts[0]) ?? Vec.new<str>()
         names.push(parts[1].clone())
         members.insert(parts[0].clone(), move names)
+    }
+    for owner in m.protocols.keys() {
+        let names = members.get(owner) ?? { fail Unsupported {} }
+        require(!names.is_empty() && names.len() <= 8)?
+        names.sort()
+        m.protocols.insert(owner.clone(), move names)
     }
     for owner in m.bases.keys_view() {
         let missing = Vec.new<str>()
@@ -1168,7 +1204,7 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
             require(!m.private_members.contains(base))?
             base = m.aliases.get(base) ?? base.clone()
             require(base == "object" || base.contains(":") || ready.contains(base))?
-            require(!m.typed_dicts.contains(base))?
+            require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
             let order = m.bases.get(base) ?? { fail Unsupported {} }
             // Generic projection supports only a single inheritance path.
@@ -1273,7 +1309,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if generator_type(sig.result) {
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
-        } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
+        } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
                 if !m.subtype("None", sig.result) { diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body") }
             } else { let _ = required.insert(scope.clone()) }
@@ -1414,6 +1450,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         validate_container(c, typ, parts[0])?
         c.module.attributes.insert(key.clone(), typ)
     }
+    validate_protocols(c.module)?
     let iterations = Vec.new<Iteration>()
     let partial = Set.new<str>()
     let may_fall_through = Set.new<str>()
@@ -1509,7 +1546,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !c.module.subtype(v.typ, expected) {
                 let got = c.diagnostics.contrast(v.typ, expected)
                 let want = c.diagnostics.contrast(expected, v.typ)
-                c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+                c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
             }
             continue
         }
@@ -1647,7 +1684,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     let expected = if sig.returns_self { "Self" } else { sig.result.clone() }
                     let got = c.diagnostics.contrast(v.typ, expected)
                     let want = c.diagnostics.contrast(expected, v.typ)
-                    c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
+                    c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")?
                 } else if c.warn && (c.module.is_dynamic(v.typ) || v.typ == "<error>") {
                     if sig.result != "object" && !c.module.is_dynamic(sig.result) {
                         let want = c.diagnostics.display(sig.result)

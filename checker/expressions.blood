@@ -201,11 +201,107 @@ fn Context.keyword_error(mut c: Context, row: u64, col: u64, end_row: u64, msg: 
     }
 }
 
-fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) {
+priv fn method_text(d: Diagnostics, name: str, sig: Signature) -> str {
+    let params = Vec.new<str>()
+    params.push("self")
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        let typ = d.display(p.typ)
+        if p.positional_only {
+            params.push(typ.clone())
+            if i + 1 == sig.params.len() || !sig.params[i + 1].positional_only { params.push("/") }
+        } else { params.push("${p.name}: $typ") }
+    }
+    let args = std.text.join(params, ", ")
+    let result = d.display(sig.result)
+    "        def $name($args) -> $result"
+}
+
+priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
+    let names = m.protocols.get(expected) ?? { return }
+    let missing = Vec.new<str>()
+    let conflicts = Vec.new<str>()
+    let flags = Vec.new<str>()
+    let actual = d.display(v.typ)
+    let target = d.display(expected)
+    for name in names {
+        let key = m.protocol_member(v.typ, expected, name)
+        if key == "=" { continue }
+        if key.is_empty() {
+            missing.push(name.clone())
+            continue
+        }
+        if m.class_vars.contains(key) {
+            flags.push("Protocol member $target.$name expected instance variable, got class variable")
+        } else if m.properties.contains(key) || m.final_fields.contains(key) {
+            flags.push("Protocol member $target.$name expected settable variable, got read-only attribute")
+        }
+        if m.attributes.lookup(key) is .Some(field) {
+            let want = m.attributes.get("$expected@$name") ?? { return }
+            if field == want { continue }
+        }
+        conflicts.push(key.clone())
+    }
+    if missing.len() == names.len() || missing.len() > 2 { return }
+    let row = v.row
+    let col = v.col
+    if !missing.is_empty() {
+        let suffix = if missing.len() == 1 { "" } else { "s" }
+        let list = std.text.join(missing, ", ")
+        d.add(Diagnostic { row, col, msg: "\"$actual\" is missing following \"$target\" protocol member$suffix:" })
+        d.add(Diagnostic { row, col, msg: "    $list" })
+    }
+    if !conflicts.is_empty() {
+        d.add(Diagnostic { row, col, msg: "Following member(s) of \"$actual\" have conflicts:" })
+    }
+    for i in 0..conflicts.len() {
+        if i == 2 {
+            let more = conflicts.len() - 2
+            d.add(Diagnostic { row, col, msg: "    <$more more conflict(s) not shown>" })
+            break
+        }
+        let key = conflicts[i].clone()
+        let name = key.split("@")[1].clone()
+        let want = "$expected@$name"
+        if m.functions.lookup(key) is .Some(got) {
+            let sig = m.functions.get(want) ?? { return }
+            d.add(Diagnostic { row, col, msg: "    Expected:" })
+            d.add(Diagnostic { row, col, msg: method_text(d, name, sig) })
+            d.add(Diagnostic { row, col, msg: "    Got:" })
+            d.add(Diagnostic { row, col, msg: method_text(d, name, got) })
+        } else {
+            let field = m.attributes.get(key) ?? { return }
+            let typ = m.attributes.get(want) ?? { return }
+            let a = d.contrast(typ, field)
+            let b = d.contrast(field, typ)
+            d.add(Diagnostic { row, col, msg: "    $name: expected \"$a\", got \"$b\"" })
+        }
+    }
+    for i in 0..flags.len() {
+        if i == 2 {
+            let more = flags.len() - 2
+            d.add(Diagnostic { row, col, msg: "    <$more more conflict(s) not shown>" })
+            break
+        }
+        d.add(Diagnostic { row, col, msg: flags[i].clone() })
+    }
+}
+
+fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
+    if c.module.protocols.contains(expected) {
+        // Builtins and container surfaces aren't in the user's member table.
+        require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?
+        require(!" int bool float str bytes ".contains(" ${v.typ} "))?
+    }
     let before = c.diagnostics.entries.len()
     c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    if before == c.diagnostics.entries.len() { return }
+    if c.module.protocols.contains(expected) {
+        protocol_notes(c.module, mut c.diagnostics, v, expected)
+        return
+    }
     let actual = v.typ.clone()
-    if before == c.diagnostics.entries.len() || !container_type(actual) || !container_type(expected) { return }
+    if !container_type(actual) || !container_type(expected) { return }
     if actual.starts_with("Mapping[") || expected.starts_with("Mapping[") { return }
     let got = container_args(actual)
     let want = container_args(expected)
@@ -251,7 +347,7 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
     bound
 }
 
-priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str {
+priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let sig = callback(typ)
     if sig.ellipsis { return sig.result.clone() }
     let positional: u64 = 0
@@ -267,7 +363,7 @@ priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64,
         if !c.module.subtype(v.typ, expected) {
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
-            c.type_error(v, expected, "Argument $positional has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+            c.type_error(v, expected, "Argument $positional has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
         }
     }
     if positional > sig.params.len() {
@@ -477,6 +573,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let infer_class = constructor && !c.module.parameters(target).is_empty()
     if constructor {
         key = class_head(target)
+        require(!c.module.protocols.contains(key))?
         if c.module.tuple_bases.contains(target) { require(args.is_empty())? }
         if c.module.obligations.lookup(key) is .Some(missing) {
             let attrs = abstract_attributes(missing)
@@ -547,7 +644,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
-            c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
+            c.type_error(v, expected, "Argument $label to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
         }
     }
     if too_many { c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg") }
@@ -1089,7 +1186,7 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
                 if item.name != arg.keyword || c.module.subtype(arg.value.typ, item.typ) { continue }
                 let got = c.diagnostics.contrast(arg.value.typ, item.typ)
                 let want = c.diagnostics.contrast(item.typ, arg.value.typ)
-                c.type_error(arg.value, item.typ, "Incompatible types (expression has type \"$got\", TypedDict item \"${item.name}\" has type \"$want\")", "typeddict-item")
+                c.type_error(arg.value, item.typ, "Incompatible types (expression has type \"$got\", TypedDict item \"${item.name}\" has type \"$want\")", "typeddict-item")?
             }
         }
     }
@@ -1168,7 +1265,7 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         let subject = if key.is_empty() { "Argument 2 to \"__setitem__\"" } else { "Value of \"$key\"" }
-        c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")
+        c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")?
     }
 }
 
@@ -1462,6 +1559,7 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
         return name
     }
     let key = c.module.aliases.get(name) ?? { fail Unsupported {} }
+    require(!c.module.protocols.contains(key))?
     require(key.contains(":") && c.module.bases.contains(key) && !c.module.typed_dicts.contains(key))?
     key
 }
@@ -1510,6 +1608,7 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     require(!binding.class_receiver && !binding.discard && !binding.optional && !c.module.aliases.contains(name))?
     // Avoid unions requiring subtype simplification or promotion-dependent ordering.
     let arms = binding.current.split(" | ")
+    for arm in arms { require(!c.module.protocols.contains(arm))? }
     let numeric = arms.contains("int") || arms.contains("bool")
     require(!(arms.contains("bool") && arms.contains("int")))?
     require(!(numeric && arms.contains("float") && arms.contains("str")))?
@@ -2056,7 +2155,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             if target.starts_with("Callable[") {
                 callback_call = true
-                typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)
+                typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
             } else if l.accept(".") {
                 typ = call_member(c, name, args, l.name()?)?
             } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
@@ -2069,7 +2168,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             while typ.starts_with("Callable[") && l.accept("(") {
                 callback_call = true
                 let more = call_arguments(mut l, mut c, depth, typ)?
-                typ = invoke_callback(mut c, typ, more, row, col, l.tokens[l.pos - 1].row)
+                typ = invoke_callback(mut c, typ, more, row, col, l.tokens[l.pos - 1].row)?
             }
             void_call = typ == "None"
         } else {

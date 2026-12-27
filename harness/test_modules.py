@@ -83,6 +83,169 @@ reveal_type(g.read(1))
                      'impl.py:2:46: error: Incompatible return value type (got "str", expected "int")  [return-value]\n',
                      oracle=True)
 
+    def test_protocol_reexport(self):
+        self.project({
+            "contract.py": """from typing import Protocol as Shape
+class Reader(Shape):
+    label: str
+    def read(self, size: int) -> int: ...
+""",
+            "bridge.py": """from contract import Reader as Port
+""",
+            "impl.pyi": """class Base:
+    label: str
+    def read(self, size: object) -> bool: ...
+class Side: ...
+class Stream(Side, Base): ...
+""",
+            "main.py": """from bridge import Port
+from impl import Stream
+def supply() -> Port: return Stream()
+def consume(p: Port) -> int:
+    p.label = "input"
+    return p.read(1)
+p: Port = Stream()
+consume(Stream())
+reveal_type(p.read(1))
+reveal_type(p.label)
+""",
+        }, """main.py:9:13: note: Revealed type is "int"
+main.py:10:13: note: Revealed type is "str"
+""", oracle=True)
+
+    def test_protocol_variance(self):
+        self.project({
+            "contract.pyi": """import typing as t
+class P(t.Protocol):
+    x: int
+    def read(self, size: int) -> int: ...
+""",
+            "impl.py": """class Good:
+    x: int
+    def read(self, size: object) -> bool: return True
+class Narrow:
+    x: bool
+    def read(self, size: bool) -> int: return 1
+class Wide:
+    x: int
+    def read(self, size: int) -> object: return size
+class Missing:
+    x: int
+class Empty: pass
+""",
+            "main.py": """from contract import P
+from impl import Good, Narrow, Wide, Missing, Empty
+a: P = Good()
+b: P = Narrow()
+def take(p: P) -> None: pass
+take(Wide())
+def create() -> P: return Missing()
+e: P = Empty()
+""",
+        }, """main.py:4:8: error: Incompatible types in assignment (expression has type "Narrow", variable has type "P")  [assignment]
+main.py:4:8: note: Following member(s) of "Narrow" have conflicts:
+main.py:4:8: note:     Expected:
+main.py:4:8: note:         def read(self, size: int) -> int
+main.py:4:8: note:     Got:
+main.py:4:8: note:         def read(self, size: bool) -> int
+main.py:4:8: note:     x: expected "int", got "bool"
+main.py:6:6: error: Argument 1 to "take" has incompatible type "Wide"; expected "P"  [arg-type]
+main.py:6:6: note: Following member(s) of "Wide" have conflicts:
+main.py:6:6: note:     Expected:
+main.py:6:6: note:         def read(self, size: int) -> int
+main.py:6:6: note:     Got:
+main.py:6:6: note:         def read(self, size: int) -> object
+main.py:7:27: error: Incompatible return value type (got "Missing", expected "P")  [return-value]
+main.py:7:27: note: "Missing" is missing following "P" protocol member:
+main.py:7:27: note:     read
+main.py:8:8: error: Incompatible types in assignment (expression has type "Empty", variable has type "P")  [assignment]
+""", oracle=True)
+
+    def test_protocol_fields(self):
+        self.project({
+            "impl.pyi": """from typing import ClassVar
+class Shared:
+    x: ClassVar[int]
+class Frozen:
+    @property
+    def x(self) -> int: ...
+""",
+            "main.py": """from typing import Protocol, Final
+from impl import Shared, Frozen
+class P(Protocol):
+    x: int
+class Fixed:
+    def __init__(self) -> None:
+        self.x: Final[int] = 1
+a: P = Shared()
+b: P = Frozen()
+c: P = Fixed()
+""",
+        }, """main.py:8:8: error: Incompatible types in assignment (expression has type "Shared", variable has type "P")  [assignment]
+main.py:8:8: note: Protocol member P.x expected instance variable, got class variable
+main.py:9:8: error: Incompatible types in assignment (expression has type "Frozen", variable has type "P")  [assignment]
+main.py:9:8: note: Protocol member P.x expected settable variable, got read-only attribute
+main.py:10:8: error: Incompatible types in assignment (expression has type "Fixed", variable has type "P")  [assignment]
+main.py:10:8: note: Protocol member P.x expected settable variable, got read-only attribute
+""", oracle=True)
+
+    def test_protocol_parameters(self):
+        self.project({
+            "contract.py": """from typing import Protocol
+class P(Protocol):
+    def convert(self, item: int) -> str: ...
+class Q(Protocol):
+    def convert(self, item: int, /) -> str: ...
+""",
+            "main.py": """from contract import P, Q
+class Format:
+    def convert(self, n: int) -> str: return "x"
+class Position:
+    def convert(self, n: int, /) -> str: return "x"
+a: P = Format()
+b: Q = Format()
+c: P = Position()
+d: Q = Position()
+""",
+        }, oracle=True)
+
+    def test_protocol_runtime_is_not_structural(self):
+        self.project({
+            "api.py": """from typing import Protocol
+class P(Protocol):
+    x: int
+""",
+            "main.py": """from api import P
+bad: str = 1
+def f(value: object) -> bool:
+    if isinstance(value, P):
+        return True
+    return False
+""",
+        }, unsupported=True, oracle=True, reference="""main.py:2:12: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:4:8: error: Only @runtime_checkable protocols can be used with instance and class checks  [misc]
+""")
+
+    def test_protocol_atomic_boundaries(self):
+        contract = "from typing import Protocol\nclass P(Protocol):\n    x: int\n"
+        for api, use in (
+            (contract, "p = P()"),
+            (contract.replace("x: int", "def upper(self) -> str: ..."), 'item: P = "text"'),
+            (contract, "class Child(P): pass"),
+            (contract, "def test(p: P) -> None:\n    if isinstance(p, int):\n        pass"),
+            (contract.replace("x: int", "x: P"), "pass"),
+            (contract.replace("x: int", "def read(self) -> int: return 1"), "pass"),
+            (contract.replace("x: int", "def read(self, *, x: int) -> int: ..."), "pass"),
+            (contract.replace("class P", "@runtime_checkable\nclass P").replace(
+                "import Protocol", "import Protocol, runtime_checkable"), "pass"),
+            ("from typing import Protocol, TypeVar\nT = TypeVar('T')\n"
+             "class P(Protocol[T]):\n    x: T\n", "pass"),
+        ):
+            with self.subTest(api=api, use=use):
+                self.project({"first.py": "bad: str = 1\n", "api.py": api,
+                              "main.py": "from api import P\n" + use + "\n"},
+                             "", "first.py", "main.py", unsupported=True)
+
     def test_stub_truth(self):
         files = {
             "lib.pyi": """class Root:

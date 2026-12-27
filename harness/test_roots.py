@@ -931,6 +931,149 @@ Ticket()
         self.write("interfaces/typing_extensions.pyi", "class Self: ...")
         self.check(caller, unsupported=True)
 
+    def test_binary_dispatch(self):
+        self.write("interfaces/ops.pyi", """from typing import Self
+class Base:
+    def __add__(self, other: Base) -> object: ...
+    def __radd__(self, other: Base) -> str: ...
+    def __mul__(self, n: int) -> Self: ...
+    def __rmul__(self, n: int) -> Self: ...
+class Left(Base): ...
+class Right(Base): ...
+class Child(Left, Right):
+    def __radd__(self, other: Base) -> str: ...
+class Foreign:
+    def __radd__(self, other: Base) -> float: ...
+""")
+        self.check("""from ops import Base, Left, Child as C, Foreign
+def f(b: Base, x: Left, y: C, z: Foreign) -> None:
+    reveal_type(b + x)
+    reveal_type(b + y)
+    reveal_type(y + b)
+    reveal_type(y + y)
+    reveal_type(y + z)
+    reveal_type(y * 2)
+    reveal_type(2 * y)
+    reveal_type(y.__rmul__(2))
+    bad: int = y + b
+    y.__mul__()
+    y.__rmul__(1, 2)
+    y.__mul__("x")
+    y.__rmul__("x")
+    reveal_type(y * "x")
+    reveal_type(1.5 * y)
+""", """main.py:3:17: note: Revealed type is "object"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "object"
+main.py:6:17: note: Revealed type is "object"
+main.py:7:17: note: Revealed type is "float"
+main.py:8:17: note: Revealed type is "ops.Child"
+main.py:9:17: note: Revealed type is "ops.Child"
+main.py:10:17: note: Revealed type is "ops.Child"
+main.py:11:16: error: Incompatible types in assignment (expression has type "object", variable has type "int")  [assignment]
+main.py:12:5: error: Too few arguments for "__mul__" of "Base"  [call-arg]
+main.py:13:5: error: Too many arguments for "__rmul__" of "Base"  [call-arg]
+main.py:14:15: error: Unsupported operand types for * ("Child" and "str")  [operator]
+main.py:15:16: error: Unsupported operand types for * ("str" and "Child")  [operator]
+main.py:16:17: note: Revealed type is "Any"
+main.py:16:21: error: Unsupported operand types for * ("Child" and "str")  [operator]
+main.py:17:17: note: Revealed type is "Any"
+main.py:17:23: error: Unsupported operand types for * ("float" and "Child")  [operator]
+""")
+        self.check("""from ops import Base, Foreign
+def f(z: Foreign, b: Base) -> None:
+    reveal_type(z + z)
+    reveal_type(b + "x")
+    reveal_type("x" + b)
+    reveal_type(b + 1)
+    reveal_type(1 + b)
+""", """main.py:3:17: error: Unsupported left operand type for + ("Foreign")  [operator]
+main.py:3:17: note: Revealed type is "Any"
+main.py:4:17: note: Revealed type is "object"
+main.py:4:21: error: Unsupported operand types for + ("Base" and "str")  [operator]
+main.py:5:17: note: Revealed type is "Any"
+main.py:5:23: error: Unsupported operand types for + ("str" and "Base")  [operator]
+main.py:6:17: note: Revealed type is "Any"
+main.py:6:21: error: Unsupported operand types for + ("Base" and "int")  [operator]
+main.py:7:17: note: Revealed type is "Any"
+main.py:7:21: error: Unsupported operand types for + ("int" and "Base")  [operator]
+""")
+
+    def test_binary_inherited_across_modules(self):
+        self.write("interfaces/base.pyi", """from typing import Self
+class Amount:
+    def __add__(self, n: int, /) -> Self: ...
+    def __radd__(self, n: int, /) -> Amount: ...
+""")
+        self.write("interfaces/child.pyi", """from base import Amount
+class Price(Amount): ...
+""")
+        self.check("""from child import Price
+from base import Amount
+def f(p: Price) -> Price:
+    a: Amount = 1 + p
+    b: Price = p.__add__(2)
+    return p + 3
+""")
+        self.write("interfaces/child.pyi", """from base import Amount
+class Price(Amount):
+    def __add__(self, n: str, /) -> int: ...
+""")
+        self.check("""from child import Price
+bad: int = "x"
+def f(p: Price) -> Price: return p + 1
+""", unsupported=True)
+
+    def test_binary_rejection(self):
+        prefix = 'bad: int = "x"\nreveal_type(1)\n'
+        for method in ("__add__(self) -> int", "__radd__(self, n: int = 1) -> int",
+                       "__mul__(self, *, n: int) -> int", "__rmul__(self, n: int) -> None",
+                       "__add__(self, n: Missing) -> int", "__add__(self, n: Any) -> int",
+                       "__mul__(self, n: int) -> Any", "__sub__(self, n: int) -> int"):
+            with self.subTest(method=method):
+                self.write("interfaces/ops.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check("from ops import X\n" + prefix, unsupported=True)
+        self.write("interfaces/ops.pyi", """class X:
+    def __add__(self, n: int) -> int: ...
+""")
+        for expression in ("x + n", "x + [1]", "x.__add__(n=1)", "x - 1"):
+            with self.subTest(expression=expression):
+                self.check("from ops import X\n" + prefix +
+                           f"def f(x: X, n: int | str) -> int: return {expression}\n",
+                           unsupported=True)
+        self.check(prefix + "class X:\n    def __add__(self, n: int) -> int: return n\n",
+                   unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_binary_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        alias = next(line for line in lines if line.startswith("_Decimal:"))
+        methods = [line for line in lines if line.startswith(
+            ("    def __add__(", "    def __radd__(", "    def __mul__(", "    def __rmul__("))]
+        self.assertEqual(len(methods), 4)
+        self.write("interfaces/shape.pyi", "\n".join([
+            "from typing import TypeAlias", alias, "class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Decimal, Price
+def f(p: Price, d: Decimal) -> None:
+    reveal_type(p + d)
+    reveal_type(d + p)
+    reveal_type(1 + p * 2)
+    reveal_type(2 * p + 1)
+    bad: Price = p + 1
+    v: Decimal = p + "x"
+    w: Decimal = 1.0 + p
+    p.__radd__("x")
+""", """main.py:3:17: note: Revealed type is "shape.Decimal"
+main.py:4:17: note: Revealed type is "shape.Decimal"
+main.py:5:17: note: Revealed type is "shape.Decimal"
+main.py:6:17: note: Revealed type is "shape.Decimal"
+main.py:7:18: error: Incompatible types in assignment (expression has type "Decimal", variable has type "Price")  [assignment]
+main.py:8:22: error: Unsupported operand types for + ("Price" and "str")  [operator]
+main.py:9:24: error: Unsupported operand types for + ("float" and "Price")  [operator]
+main.py:10:16: error: Unsupported operand types for + ("str" and "Price")  [operator]
+""")
+
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self
 class Quantity:

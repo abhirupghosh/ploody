@@ -1166,9 +1166,46 @@ main.py:12:17: error: Exception must be derived from BaseException  [misc]
 main.py:14:24: error: Name "missing" is not defined  [name-defined]
 ''')
 
+    def test_method_guard_fallthrough(self):
+        lines = ["class Base:", "    def ready(self, n: int) -> bool: return True",
+                 "class Child(Base): pass"]
+        expected = []
+        actions = ("return 1", "raise ValueError", "pass")
+        for i, (first, second, last) in enumerate(product(actions, actions, (*actions, None))):
+            lines.append(f"def choose{i}(x: Child) -> int:")
+            if last is None or "pass" in (first, second, last):
+                expected.append(f"main.py:{len(lines)}:1: error: Missing return statement  [return]\n")
+            lines.extend(("    if x.ready(1):", f"        {first}",
+                          "    elif not x.ready(2):", f"        {second}"))
+            if last is not None:
+                lines.extend(("    else:", f"        {last}"))
+        self.check("\n".join(lines) + "\n", "".join(expected))
+
+    def test_nested_method_returns(self):
+        prefix = """class Probe:
+    def ready(self, n: int) -> bool: return True
+def choose(x: Probe) -> int:
+    if x.ready(1):
+        if x.ready(2):
+            return 2
+    else:
+        raise ValueError
+"""
+        missing = "main.py:3:1: error: Missing return statement  [return]\n"
+        self.check(prefix, missing)
+        self.check(prefix + "    return 0\n")
+        bad = prefix.replace("ready(2)", 'ready("bad")').replace("return 2", 'return "bad"')
+        self.check(bad, missing + """main.py:5:20: error: Argument 1 to "ready" of "Probe" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""")
+        for tail in ("    int(1)", "    elif x.ready(3):\n        pass",
+                     "def later() -> int:\n    int(1)"):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", None)
+
     def test_reachability_boundaries(self):
         guard = "def f(n: int) -> int:\n    if n < 0:\n        raise ValueError\n"
-        self.check(guard, None, reference="main.py:1:1: error: Missing return statement  [return]\n")
+        self.check(guard, "main.py:1:1: error: Missing return statement  [return]\n")
         self.check(guard + '    else:\n        return n\n    return "dead"\n', None, reference="")
 
     def test_uncertain_or_dead_paths_discard_errors(self):
@@ -1180,7 +1217,6 @@ main.py:14:24: error: Name "missing" is not defined  [name-defined]
             "class ValueError: pass\ndef f() -> None: raise ValueError()",
             "def f() -> None: raise ValueError(unknown())",
             "def f() -> int:\n    raise ValueError\n    return 1",
-            "def f(n: int) -> int:\n    if n < 0:\n        raise ValueError",
             "def f(n: int) -> int:\n    if n < 0:\n        raise ValueError\n        pass",
             "def f(n: int) -> int:\n    if n < 0:\n        raise ValueError\n"
             "    else:\n        return n\n    return 0",

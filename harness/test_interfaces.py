@@ -398,6 +398,10 @@ class Detail(Row):
 r = Row({"row-id": 1})
 reveal_type(r)
 reveal_type(r["row-id"])
+reveal_type(r.get("row-id", None))
+reveal_type(r.get("name"))
+reveal_type(r.get("name", 42))
+reveal_type(r.get("", "missing"))
 r["name"] = 42
 bad: Detail = {}
 """
@@ -420,12 +424,55 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            prefix + """from typing import Literal
+reveal_type(u.get("uid"))
+reveal_type(u.get("uid", "fallback"))
+reveal_type(u.get("nick"))
+reveal_type(u.get("nick", None))
+reveal_type(u.get("nick", "guest"))
+reveal_type(u.get("label", 0))
+reveal_type(u.get("absent"))
+reveal_type(u.get("absent", True))
+class Other: pass
+alternative: Other
+choice = u.get("nick", alternative)
+reveal_type(choice)
+key: Literal["label", "version"]
+text: str
+reveal_type(u.get(key, text))
+def lookup(row: Revision, key: Literal["version", "label"], other: Literal["uid", "nope"]) -> int:
+    reveal_type(row.get(key))
+    reveal_type(row.get(key, 0))
+    reveal_type(row.get(other))
+    return row.get("nick")
+wrong: int = u.get("nick")
+bad_default: str = u.get("nick", 5)
+unknown: int = u.get("absent", 1)
+""",
             functional,
-            """from typing import TypedDict
+            """from typing import TypedDict, Literal
 Entry = TypedDict("Entry", {"": int}, total=False)
 entry = Entry()
 entry[""] = "bad"
 reveal_type(entry[""])
+reveal_type(entry.get(""))
+empty: Literal[""]
+reveal_type(entry.get(empty, 0))
+reveal_type(entry.get("", True))
+reveal_type(entry.get("", 1.5))
+reveal_type(entry.get("", ""))
+saved = entry.get("", "other")
+reveal_type(saved)
+""",
+            """from typing import TypedDict, NotRequired
+class Record(TypedDict):
+    key: NotRequired[int]
+class Box(TypedDict):
+    item: Record
+box = Box(item=Record())
+reveal_type(box.get("item").get("key", 1))
+reveal_type(box["item"].get("key"))
+reveal_type(Record().get("key", None,))
 """,
             """import typing as t
 Point = t.TypedDict("Point", {"x": int, "y": t.NotRequired[str]}, total=True)
@@ -441,8 +488,11 @@ Point(x=1, extra=1)
 def make() -> Message:
     return {"event-id": 3}
 msg = make()
+reveal_type(make().get("event-id"))
 reveal_type(msg)
 reveal_type(msg["event-id"])
+reveal_type(msg.get("event-id", 0))
+reveal_type(msg.get("label", 1))
 msg["label"] = 3
 """,
             """from typing import TypedDict
@@ -497,6 +547,25 @@ reveal_type(p["data"])
         union = functional + 'Bad = Record("Bad", {"x": int | str})\n'
         self.assertIn("Use dict literal for nested TypedDict", "\n".join(self.oracle(union, stub)))
         self.check(union, unknown=True)
+        dynamic = functional + 'key: str = ""\nreveal_type(r.get(key))\n'
+        self.assertIn('Revealed type is "builtins.object"', self.oracle(dynamic, stub)[-1])
+        self.check(dynamic, unknown=True)
+        dynamic = """from typing import TypedDict
+Row = TypedDict("Row", {"": int})
+r: Row
+key: str = ""
+reveal_type(r.get(""))
+reveal_type(r.get(key))
+"""
+        self.assertEqual(self.oracle(dynamic, stub), [
+            'main:5: note: Revealed type is "builtins.int"',
+            'main:6: note: Revealed type is "builtins.object"',
+        ])
+        self.check(dynamic, unknown=True)
+        for call in ("r.get()", "r.get(1)", "r.get(key='name')"):
+            program = functional + call + "\n"
+            self.assertIn('of "get" of "Mapping"', "\n".join(self.oracle(program, stub)))
+            self.check(program, unknown=True)
         self.write("tmp/typing.pyi", stub)
 
         for path, old, new in (
@@ -549,12 +618,29 @@ reveal_type(p["data"])
                 self.check(prefix, unknown=True)
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
-        for tail in ('u.get("uid")', 'u.pop("uid")', 'u.update(u)', 'len(u)',
+        for tail in ('u.get("uid", {})', 'u.pop("uid")', 'u.update(u)', 'len(u)',
                      'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
             with self.subTest(tail=tail):
                 self.check(prefix + errors + tail, unknown=True)
+
+    def test_get_atomic(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        prefix = """from typing import TypedDict
+Row = TypedDict("Row", {"": int, "id": str})
+r: Row
+reveal_type(r.get(""))
+bad: int = r.get("id")
+"""
+        for tail in (
+            'key: str = ""\nr.get(key)', 'r.get(0)', 'r.get()', 'r.get("id", 1, 2)',
+            'r.get(key="id")', 'r.get("id", default=0)', 'r.get(*args)', 'r.get(**kwargs)',
+            'r.get("id", unknown())', 'r.get("missing", {})', 'r.get("id", [])',
+            'method = r.get', 'r.pop("id")', 'r.get("id").get("id")',
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail, unknown=True)
 
     def test_functional_dict_atomic(self):
         (self.cwd / "stubs/typing.pyi").unlink()

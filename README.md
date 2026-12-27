@@ -194,8 +194,15 @@ checks. The literal name must match the binding, keys must be unique string
 literals without quotes or escapes that need rendering, and fields take
 known simple type names or `None`, optionally wrapped in `Required` or
 `NotRequired`. Computed fields or totality, imported record bases,
-dictionary unpacking, deletion and methods such as `get` are outside this subset.
+dictionary unpacking, deletion and mutating methods are outside this subset.
 A supplied replacement for `typing` still blocks intrinsic resolution.
+
+For either declaration form, `entry.get("name")` returns the required field
+type. An optional field includes the positional default (or `None` when
+omitted). An undeclared key returns `object` because a more specific record
+may supply that field. Keys can be string literals or string `Literal` unions;
+an ordinary `str` variable is unsupported. Defaults are limited to simple
+nominal values and `None`; keyword arguments and unpacking are unsupported.
 
 Import `Mapping` directly from `collections.abc` or `typing` for a read-only
 view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:

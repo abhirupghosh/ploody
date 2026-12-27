@@ -200,6 +200,30 @@ def area(c: Circle) -> float: ...
                 self.write("interfaces/shapes.pyi", declaration)
                 self.check("from shapes import Point\nPoint()", unsupported=True)
 
+    def test_versioned_stub_members_in_generator_and_loop(self):
+        self.write("interfaces/values.pyi", """import sys
+from typing import ClassVar, final
+if sys.version_info >= (3, 12):
+    @final
+    class Limits:
+        count: ClassVar[int]
+        @property
+        def label(self) -> str: ...
+""")
+        caller = """from typing import Generator, Mapping
+from values import Limits
+def chunks(x: Limits, opts: Mapping[str, int]) -> Generator[str, None, None]:
+    yield x.label * x.count
+def consume(x: Limits) -> None:
+    for item in chunks(x, {"width": 1}):
+        bad: int = item
+        x.count = 3
+"""
+        self.check(caller,
+                   'main.py:7:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+                   'main.py:8:9: error: Cannot assign to class variable "count" via instance  [misc]\n')
+        self.check(caller + "        unknown()\n", unsupported=True)
+
     def test_final_stub_and_property(self):
         self.write("interfaces/records.pyi", """from typing import final
 @final

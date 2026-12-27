@@ -63,14 +63,14 @@ fn Context.revealed(c: Context, v: Value) -> str {
         }
         return t
     }
-    if t == "None" || t == "Literal[True]" || t == "Literal[False]" { return t }
+    if t == "None" || (t.starts_with("Literal[") && !t.contains(" | ")) { return decode_literals(t) }
     if t.contains(" | ") {
-        if c.diagnostics.cli { return t }
+        if c.diagnostics.cli { return decode_literals(t) }
         let result = ""
         for arm in t.split(" | ") {
             if !result.is_empty() { result.push(" | ") }
-            if arm != "None" { result.push("builtins.") }
-            result.push(arm)
+            if arm != "None" && !arm.starts_with("Literal[") { result.push("builtins.") }
+            result.push(decode_literals(arm))
         }
         return result
     }
@@ -154,7 +154,8 @@ fn Context.keyword_error(mut c: Context, row: u64, col: u64, end_row: u64, msg: 
     if !first || c.diagnostics.entries.len() == before { return }
     let parts = target.split(":")
     if parts.len() == 2 {
-        c.diagnostics.add(Diagnostic { row, col, msg: "\"${parts[1]}\" defined in \"${parts[0]}\"" })
+        let names = parts[1].split("@")
+        c.diagnostics.add(Diagnostic { row, col, msg: "\"${names[names.len() - 1]}\" defined in \"${parts[0]}\"" })
     }
 }
 
@@ -197,7 +198,6 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let bound_method = target.contains("@") && !target.starts_with("@")
     let op = ""
     if bound_method {
-        require(!named)?
         let parts = name.split("@")
         op = ordering_operator(parts[1])
         name = "${parts[1]}\" of \"${parts[0]}"
@@ -232,6 +232,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
     }
     let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
+    require(!bound_method || !named || sig.class_method)?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
@@ -266,6 +267,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if !check_types || !op.is_empty() { continue }
         let v = args[i].value.clone()
         let expected = sig.params[index].typ.clone()
+        v.contextualize(expected)
         if !c.module.subtype(v.typ, expected) {
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
@@ -308,6 +310,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\" for \"$name\"", target, i == 0)
     }
+    if sig.returns_self { return receiver.clone() }
     if constructor { target.clone() } else { sig.result.clone() }
 }
 
@@ -343,7 +346,7 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     }
     let start = l.pos
     let atom = l.peek()
-    if quoted(atom) { return string_value(mut l, mut c, false, true)? }
+    if quoted(atom) { return string_value(mut l, mut c, true)? }
     // A contextual top type needs no inference or buffer conversions.
     let top = expected == "Any" || expected == "object"
     if top && atom == "bytearray" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
@@ -429,7 +432,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
 fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
     let sig = m.functions.get(target) ?? { fail Unsupported {} }
     if keyword.is_empty() {
-        let index = if m.bases.contains(target) { position + 1 } else { position }
+        let index = if m.bases.contains(target) || target.contains("@") { position + 1 } else { position }
         require(index < sig.params.len() && !sig.params[index].keyword_only)?
         return sig.params[index].typ.clone()
     }
@@ -440,13 +443,36 @@ fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fa
 }
 
 priv fn tuple_shape(m: Module, typ: str) -> str {
-    if typ.starts_with("tuple[") && !sequence_union(typ) { return typ.clone() }
+    if typ.starts_with("tuple[") && !typ.contains(" | ") { return typ.clone() }
     m.tuple_bases.get(typ) ?? ""
 }
 
 priv fn uniform_field(fields: Vec<str>) -> str fails { Unsupported } {
+    require(!fields.is_empty())?
     for field in fields { require(field == fields[0])? }
+    if fields[0] == "Any" { return "*" }
     fields[0].clone()
+}
+
+priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let shape = tuple_shape(c.module, typ)
+    require(!shape.is_empty())?
+    let fields = tuple_fields(shape)
+    let _ = l.take()?
+    let index = expression(mut l, mut c, depth + 1)?
+    require((index.typ == "int" || (repeated_tuple(shape) && index.typ == "bool")) && l.accept("]"))?
+    let end_row = l.tokens[l.pos - 1].row
+    if repeated_tuple(shape) || index.literal.is_empty() {
+        return Value { typ: uniform_field(fields)?, row, col, end_row }
+    }
+    for i in 0..fields.len() {
+        let reverse = fields.len() - i
+        if index.literal == "$i" || index.literal == "-$reverse" {
+            return Value { typ: fields[i].clone(), row, col, end_row }
+        }
+    }
+    c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
+    return Value { typ: "<error>", row, col, end_row }
 }
 
 fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
@@ -510,6 +536,7 @@ priv fn generator_clause(l: Line) -> GeneratorClause {
 }
 
 fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> str fails { Unsupported } {
+    let variable_width = (sequence_union(expected) || expected.starts_with("tuple[")) && tuple_literal(l)
     if !l.accept("(") {
         let v = expression(mut l, mut c, depth, expected)?
         require(!v.void_call)?
@@ -517,7 +544,6 @@ fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> s
         require(!v.typ.contains(":") && !v.typ.contains(" | "))?
         return v.typ.clone()
     }
-    let variable_width = sequence_union(expected)
     if variable_width && l.accept(")") { return "tuple[()]" }
     let fields = Vec.new<str>()
     loop {
@@ -525,7 +551,8 @@ fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> s
         require(!v.void_call)?
         if c.module.is_dynamic(v.typ) { fields.push("Any") }
         else {
-            require(v.typ == "Mapping[Any, Any]" || " bool int float str None object ".contains(" ${v.typ} "))?
+            require(v.typ == "Mapping[Any, Any]" || " bool int float str bytes None object ".contains(" ${v.typ} ") ||
+                (variable_width && c.module.bases.contains(v.typ)))?
             fields.push(v.typ.clone())
         }
         if l.accept(")") { break }
@@ -626,6 +653,19 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     expression(mut l, mut c, depth, expected)?
 }
 
+// Literal precision is contextual: unannotated bindings still infer str/int/bool.
+priv fn Value.contextualize(mut v: Value, expected: str) {
+    if !expected.contains("Literal[") { return }
+    if !v.literal.is_empty() { v.typ = literal_type(v.literal) }
+    if !v.alternatives.is_empty() {
+        let arms = Vec.new<str>()
+        for arm in v.alternatives {
+            arms.push(if arm.literal.is_empty() { arm.typ.clone() } else { literal_type(arm.literal) })
+        }
+        v.typ = std.text.join(arms, " | ")
+    }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
         if sequence_union(expected) || expected.starts_with("tuple[") {
@@ -642,29 +682,12 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             require(container_type(expected) || (expected.is_empty() && l.peek() == "{"))?
             return container_literal(mut l, mut c, depth, expected)?
         }
-        parse_value(mut l, mut c, depth, diagnose)?
+        let value = parse_value(mut l, mut c, depth, diagnose)?
+        value.contextualize(expected)
+        value
     } catch {
         e => fail l.problem(e, "unsupported expression")
     }
-}
-
-priv fn string_repr(content: str) -> str {
-    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
-    let result = quote.clone()
-    for c in content.chars() {
-        if c == 9 { result.push("\\t") }
-        else if c == 10 { result.push("\\n") }
-        else if c == 13 { result.push("\\r") }
-        else if c < 32 || c == 127 {
-            result.push("\\x")
-            std.text.push_hex_u64(mut result, c.to_u64(), 2)
-        } else {
-            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
-            result.push_scalar(c)
-        }
-    }
-    result.push(quote)
-    result
 }
 
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
@@ -902,8 +925,13 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
             if runtime_subclass(c.module, arm, item) {
                 covered = true
                 if !candidates.contains(arm) { candidates.push(arm.clone()) }
-            } else if runtime_subclass(c.module, item, arm) && !candidates.contains(item) {
-                candidates.push(item.clone())
+            } else if runtime_subclass(c.module, item, arm) {
+                if !candidates.contains(item) { candidates.push(item.clone()) }
+            } else if arm.contains(":") && item.contains(":") &&
+                (!c.module.disjoint_base(arm).is_empty() || !c.module.disjoint_base(item).is_empty()) {
+                // A shared layout or an unmarked mixin may require an intersection.
+                require(c.module.final_classes.contains(arm) || c.module.final_classes.contains(item) ||
+                    c.module.incompatible_bases(arm, item))?
             }
         }
         if !covered { no.push(arm.clone()) }
@@ -1054,7 +1082,7 @@ priv fn starts_string(l: Line) -> bool {
     l.pos < l.tokens.len() && (quoted(l.tokens[l.pos].value) || !l.tokens[l.pos].fields.is_empty())
 }
 
-priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: bool = false) -> Value fails { Unsupported } {
+priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> Value fails { Unsupported } {
     let row = l.tokens[l.pos].row
     let col = l.column()?
     let decoded = ""
@@ -1066,7 +1094,7 @@ priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: 
             require(!static_only)?
             formatted = true
         }
-        if revealing && !formatted { decoded.push(l.tokens[l.pos].decoded) }
+        if !formatted { decoded.push(l.tokens[l.pos].decoded) }
         for field in l.tokens[l.pos].fields {
             // Mypy anchors the root expression at '{', but operands at their own spans.
             let subtract = !field.length.is_empty()
@@ -1108,7 +1136,7 @@ priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: 
         }
         l.pos = l.pos + 1
     }
-    let literal = if revealing && !formatted { string_repr(decoded) } else { "" }
+    let literal = if !formatted { string_repr(decoded) } else { "" }
     Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
 }
 
@@ -1153,6 +1181,47 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
     }
 }
 
+priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool = false, name: str = "") -> Vec<Argument> fails { Unsupported } {
+    let args = Vec.new<Argument>()
+    let keywords = Set.new<str>()
+    if !l.accept(")") {
+        loop {
+            let keyword = ""
+            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+                keyword = l.name()?
+                require(keywords.insert(keyword.clone()) && l.accept("="))?
+            } else { require(keywords.len() == 0)? }
+            // Like reveal_type, type can diagnose an undefined operand without a parameter type.
+            let v = if name == "type" && target == name && !c.module.functions.contains(name) {
+                parse_value(mut l, mut c, depth + 1, true)?
+            } else { argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword)? }
+            require(!v.void_call)?
+            args.push(Argument { keyword, value: v })
+            if l.accept(")") { break }
+            require(l.accept(","))?
+            if l.accept(")") { break }
+        }
+    }
+    args
+}
+
+priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
+    let owner = receiver.clone()
+    while !owner.is_empty() {
+        if m.functions.contains("$owner@$member") { return "$owner@$member" }
+        owner = m.bases.get(owner) ?? { fail Unsupported {} }
+    }
+    ""
+}
+
+priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, target: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let args = call_arguments(mut l, mut c, depth, target)?
+    let end_row = l.tokens[l.pos - 1].row
+    let typ = c.call(target, args, row, col, end_row, true, receiver)?
+    if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
+    Value { void_call: typ == "None", typ, row, col, end_row }
+}
+
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let value = atom_value(mut l, mut c, depth, revealing)?
@@ -1166,7 +1235,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
-        let text = string_value(mut l, mut c, revealing)?
+        let text = string_value(mut l, mut c)?
         if !l.accept(".") { return text }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?
@@ -1214,26 +1283,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                     return string_join(mut l, mut c, depth, row, col)?
                 }
                 if c.module.bases.contains(receiver) && (!parts[1].starts_with("__") || comparison_method(parts[1])) {
-                    let owner = receiver.clone()
-                    while !owner.is_empty() && !c.module.functions.contains("$owner@${parts[1]}") {
-                        owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
-                    }
-                    if !owner.is_empty() {
-                        let args = Vec.new<Argument>()
-                        if !l.accept(")") {
-                            loop {
-                                let value = expression(mut l, mut c, depth + 1)?
-                                require(!value.void_call)?
-                                args.push(Argument { keyword: "", value })
-                                if l.accept(")") { break }
-                                require(l.accept(","))?
-                                if l.accept(")") { break }
-                            }
-                        }
-                        let end_row = l.tokens[l.pos - 1].row
-                        typ = c.call("$owner@${parts[1]}", args, row, col, end_row, true, receiver)?
-                        return Value { void_call: typ == "None", typ, row, col, end_row }
-                    }
+                    let method = method_target(c.module, receiver, parts[1])?
+                    if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }
                 if parts[1] == "encode" {
                     require(l.accept(")"))?
@@ -1253,6 +1304,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 return Value { typ, row, col, end_row }
             }
             typ = attribute_type(c, receiver, parts[1])?
+            if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         if name != atom && !c.scope.is_empty() && !dynamic_member {
@@ -1264,6 +1316,19 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+        }
+        if name != atom && target == name && l.peek() == "(" {
+            let parts = name.split(".")
+            let member = parts[parts.len() - 1].clone()
+            let prefix = std.text.join(parts.slice(0, parts.len() - 1), ".")
+            let receiver = c.module.resolve_name(prefix)
+            if c.module.bases.contains(receiver) {
+                require(!c.module.private_members.contains(prefix) && l.accept("("))?
+                let method = method_target(c.module, receiver, member)?
+                let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
+                require(sig.class_method)?
+                return method_call(mut l, mut c, depth, receiver, method, row, col)?
+            }
         }
         if name != atom && target == name && c.module.bases.contains(c.module.resolve_name(atom)) {
             let parts = name.split(".")
@@ -1299,26 +1364,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
                 return Value { typ: v.typ.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
-            let args = Vec.new<Argument>()
-            let keywords = Set.new<str>()
-            if !l.accept(")") {
-                loop {
-                    let keyword = ""
-                    if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
-                        keyword = l.name()?
-                        require(keywords.insert(keyword.clone()) && l.accept("="))?
-                    } else { require(keywords.len() == 0)? }
-                    // Like reveal_type, type can diagnose an undefined operand without a parameter type.
-                    let v = if name == "type" && target == name && !c.module.functions.contains(name) {
-                        parse_value(mut l, mut c, depth + 1, true)?
-                    } else { argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword)? }
-                    require(!v.void_call)?
-                    args.push(Argument { keyword, value: v })
-                    if l.accept(")") { break }
-                    require(l.accept(","))?
-                    if l.accept(")") { break }
-                }
-            }
+            let args = call_arguments(mut l, mut c, depth, target, dynamic_member, name)?
             if l.accept(".") {
                 typ = call_member(c, name, args, l.name()?)?
             } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
@@ -1335,22 +1381,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
     if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
-        let fields = tuple_fields(tuple_shape(c.module, typ))
-        let _ = l.take()?
-        let index = expression(mut l, mut c, depth + 1)?
-        require(index.typ == "int" && l.accept("]"))?
-        let end_row = l.tokens[l.pos - 1].row
-        if index.literal.is_empty() {
-            return Value { typ: uniform_field(fields)?, row, col, end_row }
-        }
-        for i in 0..fields.len() {
-            let reverse = fields.len() - i
-            if index.literal == "$i" || index.literal == "-$reverse" {
-                return Value { typ: fields[i].clone(), row, col, end_row }
-            }
-        }
-        c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
-        return Value { typ: "<error>", row, col, end_row }
+        return tuple_index(mut l, mut c, depth, typ, row, col)?
     }
     if (typ == "dict[Any, Any]" || sequence_union(typ)) && l.accept("[") {
         let index = expression(mut l, mut c, depth + 1)?

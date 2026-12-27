@@ -1,5 +1,16 @@
 namespace checker
 
+test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
+    let m = new_module()
+    assert m.subtype("tuple[()]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, int, bool]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, ...]", "tuple[int, ...]")
+    assert !m.subtype("tuple[int, ...]", "tuple[int, int]")
+    assert !m.subtype("tuple[int, ...]", "tuple[bool, ...]")
+    assert !m.subtype("tuple[int, str]", "tuple[int, ...]")
+    assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
+}
+
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
@@ -37,6 +48,27 @@ test "tuple classinfo leaves only unmatched arms after an exit" {
     assert render_source(src, "m.py", true, false)? == "m.py:3:21: note: Revealed type is \"str | int\"\nm.py:5:17: note: Revealed type is \"None\"\n"
     let late = try render_source("$src    if isinstance(x, (int, missing)):\n        pass\n", "m.py", true, false)
     assert late.is_err()
+}
+
+test "nearest marked bases conflict only across incomparable branches" {
+    let m = new_module()
+    for root in ["Left", "Right"] {
+        m.bases.insert(root.clone(), "Common")
+        let _ = m.disjoint_classes.insert(root.clone())
+        m.bases.insert("${root}Child", root.clone())
+    }
+    m.bases.insert("Common", "object")
+    let _ = m.disjoint_classes.insert("Common")
+    m.bases.insert("Mixin", "object")
+    m.bases.insert("Sibling", "Left")
+    let names = ["Left", "Right", "LeftChild", "RightChild", "Common", "Mixin", "Sibling"]
+    for a in names {
+        for b in names {
+            let conflict = ((a.starts_with("Left") || a == "Sibling") && b.starts_with("Right")) ||
+                ((b.starts_with("Left") || b == "Sibling") && a.starts_with("Right"))
+            assert m.incompatible_bases(a, b) == conflict
+        }
+    }
 }
 
 test "isinstance removes only the terminated path" {

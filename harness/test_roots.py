@@ -65,11 +65,161 @@ class Roots(unittest.TestCase):
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:53:27: unsupported declaration"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:60:40: unsupported declaration"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_real_types_lookup(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.write("main.py", "from types import FunctionType\n")
+        run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                              "--dependency-root", stdlib, "main.py"], cwd=self.cwd,
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (3, "", f"UNSUPPORTED\n{stdlib}/types.pyi:76:13: unsupported declaration\n"))
+
+    def test_repeated_tuples(self):
+        self.write("interfaces/api.pyi", """from typing import Any
+class Parts:
+    digits: tuple[int, ...]
+    @property
+    def cells(self) -> tuple[Cell, ...] | None: ...
+class Cell: ...
+def cells() -> tuple[Cell, ...]: ...
+def any_items() -> tuple[Any, ...]: ...
+def take(xs: tuple[int, ...]) -> tuple[int, ...]: ...
+def pair(xs: tuple[int, int]) -> None: ...
+""")
+        self.check("""from api import Parts, Cell, cells, any_items, take, pair
+def f(p: Parts, i: int, xs: tuple[bool, ...], mixed: tuple[int, str]) -> tuple[int, ...]:
+    take(())
+    take((1,))
+    take((1, True, 2))
+    take(xs)
+    take(mixed)
+    take((1, "bad"))
+    pair(p.digits)
+    reveal_type(p.digits)
+    reveal_type(p.cells)
+    reveal_type(take(xs)[-999])
+    reveal_type(len(xs))
+    for n in xs:
+        reveal_type(n)
+    items = cells()
+    reveal_type(items)
+    reveal_type(items[i])
+    reveal_type(any_items()[i])
+    pair(any_items())
+    return mixed
+def forward(x: tuple[Cell, ...]) -> tuple[Cell, ...]:
+    take(x)
+    take((x[0],))
+    return cells()
+def short(x: tuple[int], empty: tuple[()], y: tuple[int, ...]) -> tuple[int, ...]:
+    take(x)
+    take(empty)
+    a: tuple[int] = y
+    reveal_type(y[True])
+    return (3,)
+""", """main.py:7:10: error: Argument 1 to "take" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:8:10: error: Argument 1 to "take" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:9:10: error: Argument 1 to "pair" has incompatible type "tuple[int, ...]"; expected "tuple[int, int]"  [arg-type]
+main.py:10:17: note: Revealed type is "tuple[int, ...]"
+main.py:11:17: note: Revealed type is "tuple[api.Cell, ...] | None"
+main.py:12:17: note: Revealed type is "int"
+main.py:13:17: note: Revealed type is "int"
+main.py:15:21: note: Revealed type is "bool"
+main.py:17:17: note: Revealed type is "tuple[api.Cell, ...]"
+main.py:18:17: note: Revealed type is "api.Cell"
+main.py:19:17: note: Revealed type is "Any"
+main.py:21:12: error: Incompatible return value type (got "tuple[int, str]", expected "tuple[int, ...]")  [return-value]
+main.py:23:10: error: Argument 1 to "take" has incompatible type "tuple[Cell, ...]"; expected "tuple[int, ...]"  [arg-type]
+main.py:24:10: error: Argument 1 to "take" has incompatible type "tuple[Cell]"; expected "tuple[int, ...]"  [arg-type]
+main.py:29:21: error: Incompatible types in assignment (expression has type "tuple[int, ...]", variable has type "tuple[int]")  [assignment]
+main.py:30:17: note: Revealed type is "int"
+""")
+
+    def test_repeated_tuple_metadata_and_factories(self):
+        self.write("interfaces/records.pyi", """from typing import Self
+class Record:
+    @property
+    def __closure__(self) -> tuple[Cell, ...] | None: ...
+    @classmethod
+    def make(cls, values: tuple[int, ...]) -> Self: ...
+    @classmethod
+    def fixed(cls) -> Record: ...
+    @classmethod
+    def cells(cls) -> tuple[Cell, ...]: ...
+class Cell: ...
+""")
+        self.write("interfaces/api.pyi", "from records import Record\nclass Child(Record): ...\n")
+        self.check("""from api import Child
+x = Child.make((1, 2))
+reveal_type(x)
+reveal_type(x.__closure__)
+reveal_type(Child.fixed())
+reveal_type(Child.cells()[0])
+""", """main.py:3:13: note: Revealed type is "api.Child"
+main.py:4:13: note: Revealed type is "tuple[records.Cell, ...] | None"
+main.py:5:13: note: Revealed type is "records.Record"
+main.py:6:13: note: Revealed type is "records.Cell"
+""")
+
+    def test_repeated_tuple_source_dependency(self):
+        self.write("src/source.py", """def identity(nums: tuple[int, ...]) -> tuple[int, ...]:
+    return nums
+def bad(nums: tuple[int, ...]) -> str:
+    return nums[0]
+""")
+        self.check("""from source import identity
+output = identity((1, 2, 3))
+reveal_type(output)
+""", """src/source.py:4:12: error: Incompatible return value type (got "int", expected "str")  [return-value]
+main.py:3:13: note: Revealed type is "tuple[int, ...]"
+""")
+
+    def test_repeated_tuple_operations(self):
+        self.write("interfaces/api.pyi", """from abc import ABC, abstractmethod
+class Parts(ABC):
+    digits: tuple[int, ...]
+    @abstractmethod
+    def convert(self, xs: tuple[int, ...]) -> tuple[str, ...]: ...
+""")
+        self.check("""from typing import Any
+from api import Parts
+def f(p: Parts, xs: tuple[Any, ...], nums: tuple[int, ...], item: Any) -> None:
+    reveal_type(p.digits[99])
+    reveal_type(p.convert((1, 2))[-1])
+    nums = xs
+    reveal_type(nums)
+    nums = (item, 1)
+    reveal_type(nums)
+""", """main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "str"
+main.py:7:17: note: Revealed type is "tuple[int, ...]"
+main.py:9:17: note: Revealed type is "tuple[int, int]"
+""")
+
+    def test_repeated_tuple_boundaries(self):
+        caller = "from api import items\nreveal_type(items())\n"
+        for typ in ("tuple[Missing, ...]", "tuple[Any, ...]", "tuple[int, ..., str]",
+                    "tuple[int, str, ...]", "tuple[..., int]", "tuple[list[int], ...]"):
+            with self.subTest(typ=typ):
+                self.write("interfaces/api.pyi", f"def items() -> {typ}: ...")
+                self.check(caller, unsupported=True)
+        stub = "def items() -> tuple[int, ...]: ...\n"
+        self.write("interfaces/api.pyi", stub)
+        self.check(caller, 'main.py:2:13: note: Revealed type is "tuple[int, ...]"\n')
+        self.check(caller + "bad: str = items()[0]\nitems()[1:]\n", unsupported=True)
+        self.write("interfaces/api.pyi", "tuple: int\n" + stub)
+        self.check(caller, unsupported=True)
+        self.write("interfaces/api.pyi", stub)
+        self.write("interfaces/builtins.pyi", "class tuple: ...")
+        self.check(caller, unsupported=True)
 
     def test_instance_owners_across_imports(self):
         self.write("src/labels.py", "class Item:\n    value: str\n")
@@ -533,7 +683,25 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:54:1: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:90:19: unsupported function signature\n"))
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_isolated_date_factories(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/datetime.pyi").read_text().splitlines()
+        # Only the five factory declarations, not the datetime dependency graph.
+        self.write("interfaces/calendar_shape.pyi", "\n".join([
+            "from typing_extensions import disjoint_base, Self", *lines[53:55], *lines[59:69],
+            "class Day(date): ...",
+        ]))
+        self.check("""from calendar_shape import Day
+reveal_type(Day.today())
+d: Day = Day.fromtimestamp(1.0)
+d = Day.fromisoformat("2026-01-01")
+d = Day.fromisocalendar(year=2026, week=1, day=4)
+Day.fromordinal("bad")
+""", 'main.py:2:13: note: Revealed type is "calendar_shape.Day"\n'
+     'main.py:6:17: error: Argument 1 to "fromordinal" of "date" has incompatible type "str"; expected "int"  [arg-type]\n')
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_typeshed_calendar_class(self):
@@ -698,6 +866,33 @@ bad: int = s.value
      'main.py:5:13: note: Revealed type is "str"\n'
      'main.py:6:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
 
+    def test_metadata_properties(self):
+        self.write("interfaces/records.pyi", """class Record:
+    @property
+    def __closure__(self, /) -> int: ...
+    @property
+    def __name__(self) -> str: ...
+""")
+        caller = "from records import Record\nclass Child(Record): pass\nx = Child()\n"
+        self.check(caller + "n: int = x.__closure__\ns: str = x.__name__")
+        self.check(caller + "s: str = x.__closure__\nx.__name__ = 'new'",
+                   'main.py:4:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+                   'main.py:5:1: error: Property "__name__" defined in "Record" is read-only  [misc]\n')
+        self.check(caller + "x.__closure__()", unsupported=True, oracle_code="operator")
+        self.check(caller + "bad: str = 1\nx.__closure__()", unsupported=True)
+        self.check(caller + "v = Child.__name__", unsupported=True, oracle_clean=True)
+        self.write("interfaces/builtins.pyi", "property: int\n")
+        self.check("bad: str = 1\n" + caller + "n: int = x.__closure__", unsupported=True)
+
+    def test_unsupported_special_properties(self):
+        for name in ("__init__", "__new__", "__call__", "__len__", "__iter__", "__getitem__",
+                     "__enter__", "__exit__", "__eq__", "__hash__", "__lt__", "__getattr__",
+                     "__dict__", "__class__", "__module__", "__doc__", "__private", "__unknown__"):
+            with self.subTest(name=name):
+                self.write("interfaces/records.pyi",
+                           f"class Record:\n    @property\n    def {name}(self) -> int: ...\n")
+                self.check("bad: str = 1\nimport records", unsupported=True)
+
     def test_inherited_property_interface_edit(self):
         caller = """from readings import Sample
 class Child(Sample): pass
@@ -739,6 +934,104 @@ class Theme:
             self.check(caller, 'main.py:3:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
                        if typ == "int" else "")
 
+    def test_literal_dependency_values(self):
+        # Reduced interface, not a replacement for the real decimal lookup above.
+        self.write("interfaces/api.pyi", '''from typing import Literal as L
+class Row:
+    exponent: int | L["n", "N", "F"]
+mode: L["n"]
+def read(key: L["n", "N", "F"], *, sign: L[-1, 1]) -> L[False]: ...
+def code(value: int | L["a", "b"]) -> L[1, 2]: ...
+''')
+        caller = '''from api import Row, read, mode, code
+import typing as t
+from typing import Literal
+x: Literal["n"] = mode
+ok: bool = read("N", sign=-1)
+p: int = code(2)
+v: t.Literal[False] = read(mode, sign=1)
+q: Literal[-1, 1] = 1
+'''
+        self.check(caller + '''row = Row()
+reveal_type(row.exponent)
+reveal_type(v)
+''', '''main.py:10:13: note: Revealed type is "int | Literal['n'] | Literal['N'] | Literal['F']"
+main.py:11:13: note: Revealed type is "Literal[False]"
+''')
+        self.check(caller + '''s: str = "n"
+read(s, sign=True)
+read("f", sign=0)
+code("z")
+bad: Literal[0] = False
+wrong: Literal["N"] = mode
+def ret() -> Literal[True]:
+    return False
+''', '''main.py:10:6: error: Argument 1 to "read" has incompatible type "str"; expected "Literal['n', 'N', 'F']"  [arg-type]
+main.py:10:14: error: Argument "sign" to "read" has incompatible type "Literal[True]"; expected "Literal[-1, 1]"  [arg-type]
+main.py:11:6: error: Argument 1 to "read" has incompatible type "Literal['f']"; expected "Literal['n', 'N', 'F']"  [arg-type]
+main.py:11:16: error: Argument "sign" to "read" has incompatible type "Literal[0]"; expected "Literal[-1, 1]"  [arg-type]
+main.py:12:6: error: Argument 1 to "code" has incompatible type "Literal['z']"; expected "Literal['a', 'b'] | int"  [arg-type]
+main.py:13:19: error: Incompatible types in assignment (expression has type "Literal[False]", variable has type "Literal[0]")  [assignment]
+main.py:14:23: error: Incompatible types in assignment (expression has type "Literal['n']", variable has type "Literal['N']")  [assignment]
+main.py:16:12: error: Incompatible return value type (got "Literal[False]", expected "Literal[True]")  [return-value]
+''')
+
+    def test_literal_and_repeated_tuple_arguments(self):
+        self.write("interfaces/api.pyi", """from typing import Literal
+class Row:
+    digits: tuple[int, ...]
+    exponent: int | Literal["n", "N", "F"]
+def encode(digits: tuple[int, ...], exponent: int | Literal["n", "N", "F"]) -> Literal["ok"]: ...
+""")
+        self.check("""from api import Row, encode
+def check(row: Row) -> None:
+    encode(row.digits, row.exponent)
+    reveal_type(encode((1, 2), "F"))
+    encode((1, "x"), "f")
+""", """main.py:4:17: note: Revealed type is "Literal['ok']"
+main.py:5:12: error: Argument 1 to "encode" has incompatible type "tuple[int, str]"; expected "tuple[int, ...]"  [arg-type]
+main.py:5:22: error: Argument 2 to "encode" has incompatible type "Literal['f']"; expected "Literal['n', 'N', 'F'] | int"  [arg-type]
+""")
+
+    def test_literal_source_and_reexport(self):
+        self.write("src/choices.py", '''from typing import Literal
+def choose(x: Literal["yes", "no"] = "yes") -> Literal["yes", "no"]:
+    return x
+''')
+        self.write("src/api.py", "from choices import choose as choose\n")
+        self.check(r'''from typing import Literal
+from api import choose
+answer: Literal["yes", "no", None] = choose()
+answer = None
+both: Literal[True, False] = True
+flag: bool = both
+both = flag
+text: Literal["a | b:%7C"] = 'a | b:%7C'
+quoted: Literal["a\nb"] = 'a\nb'
+zero: Literal[0] = -0
+reveal_type(text)
+''', '''main.py:11:13: note: Revealed type is "Literal['a | b:%7C']"
+''')
+        self.check('''from typing import Literal
+from api import choose
+answer: Literal["yes"] = choose()
+answer = "no"
+''', '''main.py:3:26: error: Incompatible types in assignment (expression has type "Literal['yes', 'no']", variable has type "Literal['yes']")  [assignment]
+main.py:4:10: error: Incompatible types in assignment (expression has type "Literal['no']", variable has type "Literal['yes']")  [assignment]
+''')
+
+    def test_literal_rejections_are_atomic(self):
+        prefix = "from typing import Literal\nbad: str = 1\n"
+        for value in ("1.5", "1 + 2", "int", "()"):
+            with self.subTest(value=value):
+                self.check(prefix + f"x: Literal[{value}]\n", unsupported=True, oracle_code="valid-type")
+        self.check("from typing import Literal\nx: Literal[b'x'] = b'x'", unsupported=True, oracle_clean=True)
+        self.check("bad: str = 1\nx: Literal[1] = 1", unsupported=True, oracle_code="name-defined")
+        self.check(prefix + "Literal = int\nx: Literal[1]", unsupported=True)
+        self.write("interfaces/typing.pyi", "class Literal: ...")
+        self.check(prefix + "x: Literal[1] = 1", unsupported=True)
+        self.check("import typing as t\nx: t.Literal[1] = 1", unsupported=True)
+
     def test_stub_typing_binding_failures_are_atomic(self):
         prefix = "from typing import ClassVar, TypeVar, overload, Literal\n"
         field = "class Row:\n    count: ClassVar[int]\n"
@@ -757,7 +1050,7 @@ class Theme:
             prefix + field.replace("int", "Literal"),
             prefix + field.replace("int", "int, str"),
             prefix + field + "def unused(x: ClassVar[str]) -> None: ...",
-            prefix + field + "def unused() -> Literal[1]: ...",
+            prefix + field + "def unused() -> Literal[1.5]: ...",
             prefix + field + "def unused() -> TypeVar: ...",
             prefix + field + '@overload\ndef unused() -> str: ...',
             prefix + field + 'T = TypeVar("T")',
@@ -789,6 +1082,8 @@ class Theme:
     def test_invalid_typing_declarations(self):
         # Ask mypy about the stub itself; it may silence dependency errors.
         for declaration, code in (
+            ("class Data:\n    @property\n    def __dict__(self) -> int: ...", "override"),
+            ("class Data:\n    @property\n    def __closure__(self) -> Missing: ...", "name-defined"),
             ("from typing import NotThere", "attr-defined"),
             ("from typing import final, type_check_only\n@final\n@type_check_only\n"
              "class Pair(tuple[int, Missing]): ...", "name-defined"),
@@ -844,7 +1139,8 @@ class Theme:
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
         for module, owner, member, typ in (("datetime", "date", "year", "int"),
-                                           ("_bz2", "BZ2Decompressor", "eof", "bool")):
+                                           ("_bz2", "BZ2Decompressor", "eof", "bool"),
+                                           ("types", "MethodType", "__self__", "object")):
             lines = (stdlib / f"{module}.pyi").read_text().splitlines()
             start = lines.index(f"class {owner}:")
             end = lines.index(f"    def {member}(self) -> {typ}: ...", start)

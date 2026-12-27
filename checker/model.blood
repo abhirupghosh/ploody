@@ -18,14 +18,16 @@ struct Param {
 }
 struct Signature {
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
-    abstract_method: bool = false, allocator: bool = false
+    abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }
 struct Module {
+    uses_tuple: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,
-    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
+    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
+    uses_classmethod: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
@@ -38,7 +40,7 @@ fn new_module() -> Module {
     let m = Module {
         obligations: Map.new<str, Vec<str>>(),
         tuple_bases: Map.new<str, str>(),
-        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
+        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
@@ -78,8 +80,14 @@ fn container_args(t: str) -> Vec<str> {
     [t[start..end].clone()]
 }
 
-// Split only at field boundaries: narrowed values can themselves be generic.
+fn repeated_tuple(t: str) -> bool { t.starts_with("tuple[") && t.ends_with(", ...]") }
+
+fn repeated_item(t: str) -> str { t[6..t.len() - 6].clone() }
+
+// Ellipsis describes cardinality, not a second field.
 fn tuple_fields(t: str) -> Vec<str> {
+    if repeated_tuple(t) { return [repeated_item(t)] }
+    if t == "tuple[()]" { return [] }
     let fields = Vec.new<str>()
     let depth: u64 = 0
     let start: u64 = 6
@@ -103,12 +111,12 @@ fn Module.known(m: Module, t: str) -> bool {
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
-            if arm != "None" && !m.bases.contains(arm) { return false }
+            if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
         return true
     }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
-    m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
+    t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
 // Any remains gradual even under an invariant mutable container.
 priv fn invariant_match(a: str, b: str) -> bool {
@@ -141,7 +149,9 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         return true
     }
     if expected.contains(" | ") {
-        for arm in expected.split(" | ") {
+        let arms = expected.split(" | ")
+        if actual == "bool" && arms.contains("Literal[True]") && arms.contains("Literal[False]") { return true }
+        for arm in arms {
             if m.subtype(actual, arm) { return true }
         }
         return false
@@ -149,9 +159,16 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if expected.starts_with("tuple[") {
         if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }
         if !actual.starts_with("tuple[") { return false }
-        if expected == "tuple[Any, ...]" { return true }
-        if actual == "tuple[Any, ...]" { return false }
+        if expected == "tuple[Any, ...]" || actual == "tuple[Any, ...]" { return true }
         let got = tuple_fields(actual)
+        if repeated_tuple(expected) {
+            let item = repeated_item(expected)
+            for field in got {
+                if field != "Any" && !m.subtype(field, item) { return false }
+            }
+            return true
+        }
+        if repeated_tuple(actual) { return false }
         let want = tuple_fields(expected)
         if got.len() != want.len() { return false }
         for i in 0..got.len() {
@@ -173,7 +190,13 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if !invariant_match(got[0], want[0]) { return false }
         return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
     }
-    let t = if actual == "Literal[True]" || actual == "Literal[False]" { "bool" } else { actual.clone() }
+    if actual == expected { return true }
+    let t = actual.clone()
+    if actual.starts_with("Literal[") {
+        if actual == "Literal[True]" || actual == "Literal[False]" { t = "bool" }
+        else if actual.byte(8) == 39 || actual.byte(8) == 34 { t = "str" }
+        else { t = "int" }
+    }
     loop {
         if t == expected || (t == "int" && expected == "float") { return true }
         if t.is_empty() { return false }
@@ -181,15 +204,45 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     }
 }
 
+// A marked subclass supersedes its marked parent. Unmarked descendants
+// inherit the closest marker, not a new, mutually exclusive identity.
+fn Module.disjoint_base(m: Module, name: str) -> str {
+    let current = name.clone()
+    while !current.is_empty() {
+        if m.disjoint_classes.contains(current) { return current }
+        current = m.bases.get(current) ?? ""
+    }
+    ""
+}
+
+fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
+    let a = m.disjoint_base(left)
+    let b = m.disjoint_base(right)
+    !a.is_empty() && !b.is_empty() && !m.subtype(a, b) && !m.subtype(b, a)
+}
+
 fn Module.resolve_name(m: Module, name: str) -> str {
     if sequence_union(name) { return name.clone() }
+    if repeated_tuple(name) {
+        let item = repeated_item(name)
+        if item == "Any" && m.dynamic { return name.clone() }
+        if m.private_members.contains(item) { return "" }
+        let resolved = m.aliases.get(item) ?? item.clone()
+        if resolved != "None" && !m.bases.contains(resolved) { return "" }
+        return "tuple[$resolved, ...]"
+    }
+    if name.starts_with("tuple[") && name.ends_with(" | None") {
+        let shape = m.resolve_name(name[0..name.len() - 7].clone())
+        if !repeated_tuple(shape) { return "" }
+        return "$shape | None"
+    }
     if name == "tuple | list" { return "tuple[Any, ...] | list[Any]" }
     if name == "list | tuple" { return "list[Any] | tuple[Any, ...]" }
     if name.contains(" | ") {
         let arms = Vec.new<str>()
         for part in name.split(" | ") {
             let arm = m.resolve_name(part)
-            if !(" bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+            if !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
                 (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
                 m.private_members.contains(part) || arms.contains(arm) { return "" }
             arms.push(arm.clone())

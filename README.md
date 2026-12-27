@@ -1379,7 +1379,16 @@ or `.startswith("prefix")`. No platform is inferred from the host. A
 platform condition without a target is unsupported. The reduced shared
 component additionally requires a checked `platform: str` declaration
 and supports only equality: its builtins prove neither `__ne__` nor
-`str.startswith`.
+`str.startswith`. Target facts must be unconditional: neither a selected
+nor an inactive arm can supply them. The provider can itself import
+`sys` and guard other fields. Additional fields require annotations
+without initializers, using checked scalar builtins, lists, dictionaries,
+pairs, or explicit imports resolving to verified `typing` declarations
+(`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`). These
+fields do not authorize new consumer operations. The bundled mypy 1.20.2
+provider fails the initial fact check at `platform: LiteralString` (row 48);
+its `version_info: _version_info` is also not a checked pair.
+
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
 and shadowed `sys` are unsupported. Only the closed component above can

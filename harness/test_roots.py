@@ -34,9 +34,10 @@ class Roots(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False):
+    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False, platform=None):
         self.write("main.py", source)
-        result = subprocess.run([ROOT.parent / "check", "--cli", *self.args, "main.py"],
+        target = ["--platform", platform] if platform is not None else []
+        result = subprocess.run([ROOT.parent / "check", "--cli", *self.args, *target, "main.py"],
                                 cwd=self.cwd, capture_output=True, text=True, timeout=10)
         code = int(": error: " in output)
         self.assertEqual((result.returncode, result.stderr, result.stdout),
@@ -44,7 +45,7 @@ class Roots(unittest.TestCase):
         if COMPARE and (not unsupported or oracle_code or oracle_clean):
             # A trailing path separator would treat the project as a site package.
             env = dict(os.environ, MYPYPATH="src:interfaces", PYTHONPATH=str(self.cwd / "site"))
-            ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, "--no-incremental", "main.py"],
+            ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, *target, "--no-incremental", "main.py"],
                                  cwd=self.cwd, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(ref.stderr, "")
             if oracle_code:
@@ -1631,6 +1632,12 @@ from typing import TypeAlias as TypeAlias
                                          capture_output=True, text=True, timeout=30)
                     self.assertEqual((ref.returncode, ref.stdout, ref.stderr), (1, extra + expected, ""))
 
+        self.write("site/typing_extensions.pyi",
+                   guarded.replace("sys.version_info >= (3, 12)", 'sys.platform == "win32"'))
+        self.check(source, expected, platform="win32")
+        self.check(source, unsupported=True, platform="linux")
+        self.check(source, unsupported=True)
+
     def test_version_facade_boundaries(self):
         caller = "bad: str = 1\nfrom api import Ticket\nreveal_type(Ticket(1))\n"
         self.write("interfaces/api.pyi", """from typing_extensions import Self
@@ -2108,6 +2115,56 @@ def run() -> None:
         self.check(prefix + "TYPE_CHECKING = 1", unsupported=True, oracle_code="assignment")
         self.check(prefix + "reveal_type(Record())\nbad: str = 1\nint(1)",
                    unsupported=True, oracle_code="assignment")
+
+    def test_platform_selection(self):
+        self.write("interfaces/transport.pyi", """import sys
+if sys.version_info < (3, 12):
+    from unavailable import Old
+elif sys.platform == "win32":
+    def send(value: str) -> None: ...
+elif sys.platform.startswith('lin'):
+    def send(value: int) -> None: ...
+else:
+    def send(value: bytes) -> None: ...
+class Packet:
+    if sys.platform != "win32":
+        size: int
+    else:
+        size: str
+""")
+        source = "from transport import send as emit, Packet as P\nemit(1)\np = P()\nreveal_type(p.size)"
+        self.check(source, unsupported=True)
+        for platform, argument, field in (("win32", "str", "str"), ("linux", "int", "int"),
+                                          ("darwin", "bytes", "int")):
+            with self.subTest(platform=platform):
+                error = ('main.py:2:6: error: Argument 1 to "send" has incompatible type '
+                         f'"int"; expected "{argument}"  [arg-type]\n') if argument != "int" else ""
+                self.check(source, error + f'main.py:4:13: note: Revealed type is "{field}"\n',
+                           platform=platform)
+
+    def test_platform_refusals(self):
+        source = "from transport import value\nreveal_type(value)"
+        guard = 'if sys.platform == "linux":\n    value: int\n'
+        valid = "import sys\n" + guard
+        for stub in (guard, "import other as sys\n" + guard, "import sys\nsys = 1\n" + guard,
+                     valid.replace("sys", "runtime").replace("import runtime", "import sys as runtime"),
+                     valid.replace('"linux"', "runtime"), valid.replace("==", ">="),
+                     valid.replace(' == "linux"', '.startswith(prefix)'),
+                     valid + "elif sys.platform == unknown:\n    value: str\n",
+                     valid + "    unrelated: Unknown\n",
+                     "import sys\nvalue: int\nclass C:\n    sys: str\n    if sys.platform == 'linux':\n        x: int\n",
+                     "import sys\nvalue: int\nclass C:\n    def sys(self) -> str: ...\n    if sys.platform == 'linux':\n        x: int\n"):
+            with self.subTest(stub=stub):
+                self.write("interfaces/transport.pyi", stub)
+                self.check(source, unsupported=True, platform="linux")
+        self.write("interfaces/transport.pyi", valid)
+        for root in ("interfaces", "src", "site"):
+            self.write(f"{root}/sys.pyi", "platform: str\n")
+            self.check(source, unsupported=True, platform="linux")
+            (self.cwd / root / "sys.pyi").unlink()
+        self.check(source, 'main.py:2:13: note: Revealed type is "int"\n', platform="linux")
+        self.args.extend(["--platform", "linux"])
+        self.check(source, unsupported=True, platform="win32")
 
     def test_version_comparisons(self):
         for condition, active in ((">= (3, 12)", True), ("> (3, 12)", False),
@@ -5539,6 +5596,10 @@ class Precise(Stamp): ..."""
         expected = """main.py:2:13: note: Revealed type is "clock.Precise"
 main.py:3:26: error: Argument 1 to "utcfromtimestamp" of "Stamp" has incompatible type "str"; expected "float"  [arg-type]
 """
+        self.write(path, contract.replace("sys.version_info >= (3, 13)", 'sys.platform == "win32"'))
+        self.check(caller, expected, platform="linux")
+        self.check(caller, unsupported=True, platform="win32")
+        self.check(caller, unsupported=True)
         self.write(path, contract)
         self.check(clean)
         self.check(caller, expected)

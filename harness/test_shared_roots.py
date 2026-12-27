@@ -182,15 +182,16 @@ class SharedRoots(unittest.TestCase):
         proc = subprocess.run(args, env=ENV, cwd=self.cwd, text=True, capture_output=True, timeout=15)
         return proc.returncode, proc.stdout, proc.stderr
 
-    def check(self, expected="", *, reverse=False, extra=()):
+    def check(self, expected="", *, reverse=False, extra=(), platform=None):
         clients = ["main.py", "other.py"]
         if reverse:
             clients.reverse()
         if expected is None:
             self.write("earlier.py", 'bad: int = "wrong"\nreveal_type(bad)\n')
             clients.insert(0, "earlier.py")
+        target = ["--platform", platform] if platform is not None else []
         native = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
-                               *extra, *clients)
+                               *extra, *target, *clients)
         if expected is None:
             self.assertEqual(native, (3, "", "UNSUPPORTED\n"))
             return
@@ -198,7 +199,7 @@ class SharedRoots(unittest.TestCase):
         self.assertEqual(native, (status, expected, "SUPPORTED\n"))
         if os.getenv("VERIFY_MYPY") == "1":
             self.assertEqual(version("mypy"), "1.20.2")
-            oracle = self.run_tool(MYPY, *FLAGS, "--custom-typeshed-dir", "reduced",
+            oracle = self.run_tool(MYPY, *FLAGS, *target, "--custom-typeshed-dir", "reduced",
                                    "--no-silence-site-packages", "--no-incremental",
                                    "--cache-dir=/dev/null", *clients)
             self.assertEqual(oracle, (status, expected, ""))
@@ -227,6 +228,26 @@ else:
 """)
         self.write("left.pyi", '__all__ = ["Left", "fetch"]\n' + CLIENTS["left.pyi"])
         self.check()
+
+    def test_platform_requires_proved_member_and_target(self):
+        guard = "sys.version_info >= (3, 12)"
+        left = CLIENTS["left.pyi"].replace(guard, 'sys.platform == "linux"')
+        self.write("left.pyi", left)
+        self.check(None, platform="linux")
+        system = LIBRARY["sys.pyi"] + "platform: str\n"
+        self.write(self.lib / "sys.pyi", system)
+        self.write(self.lib / "collections/abc.pyi", LIBRARY["collections/abc.pyi"].replace(
+            "sys.version_info >= (3, 13)", 'sys.platform == "win32"'))
+        self.check(None)
+        self.check(None, platform="win32")
+        self.check(platform="linux")
+        for condition in ('sys.platform != "win32"', 'sys.platform.startswith("lin")'):
+            self.write("left.pyi", CLIENTS["left.pyi"].replace(guard, condition))
+            self.check(None, platform="linux")
+        self.write("left.pyi", left)
+        for invalid in (system.replace("str", "int"), system + "platform: str\n"):
+            self.write(self.lib / "sys.pyi", invalid)
+            self.check(None, platform="linux")
 
     def test_complete_contract_and_restore(self):
         for name, old, new in (

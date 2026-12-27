@@ -1279,6 +1279,13 @@ At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with
 a literal pair of nonnegative integers. Like pinned mypy it compares the
 **3.12** target pair, not the host version or a five-field runtime tuple.
+With an explicit CLI target (e.g. `--cli --platform win32`), the same
+suites can compare `sys.platform` to a string literal using `==`, `!=`
+or `.startswith("prefix")`. No platform is inferred from the host. A
+platform condition without a target is unsupported. The reduced shared
+component additionally requires a checked `platform: str` declaration
+and supports only equality: its builtins prove neither `__ne__` nor
+`str.startswith`.
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
 and shadowed `sys` are unsupported. Only the closed component above can

@@ -1,7 +1,7 @@
 namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
-    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final") && m.aliases.contains(name))
+    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping") && m.aliases.contains(name))
 }
 
 fn require_builtin(c: Context, name: str) fails { Unsupported } {
@@ -12,10 +12,15 @@ fn require_builtin(c: Context, name: str) fails { Unsupported } {
 
 fn validate_container(c: Context, typ: str) fails { Unsupported } {
     if !container_type(typ) { return }
-    let kind = typ[0..4].clone()
-    require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
-    require_builtin(c, kind)?
+    if typ.starts_with("Mapping[") {
+        require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
+    } else {
+        let kind = typ[0..4].clone()
+        require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
+        require_builtin(c, kind)?
+    }
     for arg in container_args(typ) {
+        if arg == "Any" { require(c.module.dynamic)? }
         require_builtin(c, arg)?
     }
 }

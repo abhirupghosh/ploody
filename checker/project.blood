@@ -125,6 +125,14 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
+    if target == "collections.abc" && edge.member == "Mapping" {
+        for root in p.roots { require(locate(root, "collections")?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
+        require(edge.alias == "Mapping" && !m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
+        require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias))?
+        m.aliases.insert(edge.alias.clone(), "@Mapping")
+        return
+    }
     if target == "sys" {
         for root in p.roots {
             if !p.dependencies.contains(root) { require(locate(root, target)?.is_empty())? }
@@ -239,10 +247,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let body = try { declarations(src, mut m, mut diagnostics)? } catch {
         e => fail e.context("unsupported declaration")
     }
-    if m.guarded_imports {
-        // A project-local typing module cannot authorize a static-only suite.
+    if m.guarded_imports || m.dynamic {
+        // A project-local typing module cannot authorize Any or static imports.
         for root in p.roots { require(locate(root, "typing")?.is_empty())? }
-        if !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
+        if m.guarded_imports && !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
     }
     let edges = Vec.new<Import>()
     for stmt in body {

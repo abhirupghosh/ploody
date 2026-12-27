@@ -9,7 +9,7 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
 
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(alias != "__all__" && !(m.dynamic && alias == "Any"))?
-    require(alias.contains(".") || (key != "@IO" && key != "@Final"))?
+    require(alias.contains(".") || (key != "@IO" && key != "@Final" && key != "@Mapping"))?
     require(!m.bases.contains(alias) && !m.functions.contains(alias))?
     require((m.aliases.get(alias) ?? key.clone()) == key)?
     m.aliases.insert(alias.clone(), key.clone())

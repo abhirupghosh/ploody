@@ -34,6 +34,7 @@ fn Context.revealed(c: Context, v: Value) -> str {
         return t.replace("IO[", "typing.IO[builtins.")
     }
     if container_type(t) {
+        if t.starts_with("Mapping[") { t = "typing.$t" }
         if c.diagnostics.cli { return t }
         for name in ["list", "dict", "int", "str", "bool", "float", "object"] {
             t = t.replace(name, "builtins.$name")
@@ -140,6 +141,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
     let actual = v.typ.clone()
     if before == c.diagnostics.entries.len() || !container_type(actual) || !container_type(expected) { return }
+    if actual.starts_with("Mapping[") || expected.starts_with("Mapping[") { return }
     let got = container_args(actual)
     let want = container_args(expected)
     if got.len() != want.len() || (got.len() == 2 && got[0] != want[0]) { return }
@@ -264,7 +266,7 @@ fn scalar_literal(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
 }
 
 fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsupported } {
-    let mapping = expected.starts_with("dict[")
+    let mapping = !expected.starts_with("list[")
     let open = if mapping { "{" } else { "[" }
     let close = if mapping { "}" } else { "]" }
     require(l.accept(open))?
@@ -277,7 +279,7 @@ fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsuppo
         if mapping {
             require(l.accept(":"))?
             let value = scalar_literal(mut l, mut c)?
-            if !valid || !c.module.subtype(value.typ, args[1]) {
+            if !valid || (args[1] != "Any" && !c.module.subtype(value.typ, args[1])) {
                 let msg = "Dict entry $index has incompatible type \"${item.typ}\": \"${value.typ}\"; expected \"${args[0]}\": \"${args[1]}\""
                 c.diagnostics.range_error(item.row, item.col, value.end_row, msg, "dict-item")
             }
@@ -339,7 +341,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             let col = l.column()?
             let row = l.tokens[l.pos].row
             container_literal(mut l, mut c, expected)?
-            return Value { typ: expected.clone(), row, col, end_row: l.tokens[l.pos - 1].row }
+            return Value { typ: expected.replace("Mapping[", "dict["), row, col, end_row: l.tokens[l.pos - 1].row }
         }
         parse_value(mut l, mut c, depth, diagnose)?
     } catch {

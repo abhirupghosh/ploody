@@ -428,11 +428,11 @@ fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
         require((item == "str" || item == "bytes") && l.accept("]"))?
         return "IO[$item]"
     }
-    require((kind == "list" || kind == "dict") && l.accept("["))?
+    require((kind == "list" || kind == "dict" || kind == "Mapping") && l.accept("["))?
     let args = scalar_parameter(mut l)?
-    if kind == "dict" {
+    if kind != "list" {
         require(l.accept(","))?
-        let value = scalar_parameter(mut l)?
+        let value = if l.accept("Any") { "Any" } else { scalar_parameter(mut l)? }
         args.push(", $value")
     }
     require(l.accept("]"))?

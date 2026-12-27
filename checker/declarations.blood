@@ -16,7 +16,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "IO" || name == "Final") {
+        } else if from && (name == "IO" || name == "Final" || name == "Mapping") {
             m.guarded_imports = true
             require(!m.aliases.contains(name))?
             m.aliases.insert(name.clone(), "@$name")

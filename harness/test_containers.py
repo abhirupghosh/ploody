@@ -108,14 +108,17 @@ class Containers(unittest.TestCase):
         )
 
     def test_imported_round_trips(self):
-        api, caller, notes = [], ["import api"], []
+        api = ["from typing import Any, Mapping"]
+        caller, notes = ["import api"], []
         types = [f"list[{t}]" for t in TYPES]
         types.extend(f"dict[{k}, {v}]" for k, v in product(TYPES, repeat=2))
+        types.extend(f"Mapping[{k}, {v}]" for k, v in product(TYPES, (*TYPES, "Any")))
         for i, typ in enumerate(types):
             api.append(f"def echo{i}(items: {typ}) -> {typ}:\n    return items")
             empty = "[]" if typ.startswith("list") else "{}"
             caller.append(f"reveal_type(api.echo{i}(items={empty}))")
-            notes.append(f'main.py:{len(caller)}:13: note: Revealed type is "{typ}"\n')
+            shown = "typing." + typ if typ.startswith("Mapping") else typ
+            notes.append(f'main.py:{len(caller)}:13: note: Revealed type is "{shown}"\n')
         self.check("\n".join(caller), "".join(notes), "\n".join(api))
 
     def test_imported_keyword_rename_and_repair(self):
@@ -187,6 +190,76 @@ class Containers(unittest.TestCase):
             'main.py:4:14: note: "dict" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance\n'
             'main.py:4:14: note: Consider using "Mapping" instead, which is covariant in the value type\n',
         )
+
+    def test_imported_mapping(self):
+        self.check(
+            "from api import read, count\n"
+            "good: dict[str, int] = {'a': 1}\n"
+            "wrong: dict[int, int] = {}\n"
+            "bad: dict[str, str] = {}\n"
+            "reveal_type(read(good))\n"
+            "read(wrong)\n"
+            "read({1: 'a'})\n"
+            "read({'a': None}, indent='x')\n"
+            "count(data=bad)\n"
+            "count({'a': 's'})\n"
+            "count(read({}))\n"
+            "read(False)\n"
+            "count(good)\n",
+            'main.py:5:13: note: Revealed type is "typing.Mapping[str, Any]"\n'
+            'main.py:6:6: error: Argument 1 to "read" has incompatible type "dict[int, int]"; expected "Mapping[str, Any]"  [arg-type]\n'
+            'main.py:7:7: error: Dict entry 0 has incompatible type "int": "str"; expected "str": "Any"  [dict-item]\n'
+            'main.py:8:26: error: Argument "indent" to "read" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:9:12: error: Argument "data" to "count" has incompatible type "dict[str, str]"; expected "Mapping[str, float]"  [arg-type]\n'
+            'main.py:10:8: error: Dict entry 0 has incompatible type "str": "str"; expected "str": "float"  [dict-item]\n'
+            'main.py:12:6: error: Argument 1 to "read" has incompatible type "bool"; expected "Mapping[str, Any]"  [arg-type]\n',
+            dependency=(
+                "from __future__ import annotations\n"
+                "from collections.abc import Mapping\n"
+                "TYPE_CHECKING = False\n"
+                "if TYPE_CHECKING:\n"
+                "    from typing import Any\n"
+                "def read(obj: Mapping[str, Any], /, *, indent: int = 4) -> Mapping[str, Any]:\n"
+                "    return obj\n"
+                "def count(data: Mapping[str, float]) -> int:\n"
+                "    return len(data)\n"
+            ),
+        )
+
+    def test_mapping_variance_and_body(self):
+        self.check(
+            "from typing import Any, Mapping\n"
+            "def wide(data: Mapping[str, object]) -> None: pass\n"
+            "def check(data: Mapping[str, int]) -> dict[str, int]:\n"
+            "    wide(data)\n"
+            "    return data\n"
+            "keys: dict[bool, int] = {}\n"
+            "def use(data: Mapping[int, int]) -> None: pass\n"
+            "use(keys)\n"
+            "dynamic: dict[str, Any] = {'x': None}\n"
+            "check(dynamic)\n"
+            "wide({})\n",
+            'main.py:5:12: error: Incompatible return value type (got "Mapping[str, int]", expected "dict[str, int]")  [return-value]\n'
+            'main.py:8:5: error: Argument 1 to "use" has incompatible type "dict[bool, int]"; expected "Mapping[int, int]"  [arg-type]\n',
+        )
+
+    def test_unsupported_mapping(self):
+        prefix = "from collections.abc import Mapping\n"
+        for source in (
+            "def f(x: Mapping[str, int]) -> None: pass",
+            prefix + "def f(x: Mapping[str, Any]) -> None: pass",
+            prefix + "def f(x: Mapping[str, Unknown]) -> None: pass",
+            prefix + "def f(x: Mapping[str, list[int]]) -> None: pass",
+            prefix + "def f(x: Mapping[str]) -> None: pass",
+            prefix + "def f(x: Mapping) -> None: pass",
+            prefix + "def f(x: Mapping[str, int]) -> None:\n    x.clear()",
+            prefix + "def f(x: Mapping[str, int]) -> int:\n    return x['key']",
+            prefix + "def f(x: Mapping[str, int]) -> None:\n    x['key'] = 1",
+            prefix + "def f(x: Mapping[str, int]) -> None: pass\nf({'a': unknown()})",
+            prefix + "Mapping = 1",
+        ):
+            with self.subTest(source=source):
+                self.check("bad: int = 's'\n" + source, None)
 
     def test_unsupported_discards_pending_errors(self):
         for tail in (

@@ -590,6 +590,16 @@ def run(probe) -> None:
                     oracle=True,
                 )
 
+    def test_mapping_requires_standard_imports(self):
+        source = (
+            "from collections.abc import Mapping\n"
+            "from typing import Any\n"
+            "def view(data: Mapping[str, Any]) -> int:\n    return len(data)\n"
+        )
+        for path in ("collections.py", "collections/__init__.pyi", "typing.py"):
+            with self.subTest(path=path):
+                self.project({"main.py": source, path: "pass"}, unsupported=True)
+
     def test_guard_alias_shadowed_by_parameter(self):
         self.project(
             {

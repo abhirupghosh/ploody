@@ -107,8 +107,15 @@ zero-based list item or dictionary entry (at its key).
 
 The same flat annotations work for parameters and return values, including
 calls to imported functions. A matching parameter or return annotation supplies
-the type for a literal. Already typed containers are invariant: `[1]` can be
+the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
+
+Import `Mapping` directly from `collections.abc` or `typing` for a read-only
+view. A `dict[str, int]` fits `Mapping[str, float]` but not `Mapping[object, int]`:
+values are covariant, keys invariant. Both `dict` and `Mapping` also accept
+`Any` imported from `typing` as the value type. In `Mapping[str, Any]` the key
+still has to be a string. Passing, returning and taking the length of a mapping
+are supported; mapping methods and subscripting are not.
 
 ```python
 def scores(items: list[int], *, labels: dict[str, int]) -> dict[str, int]:

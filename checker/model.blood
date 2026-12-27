@@ -31,13 +31,14 @@ fn new_module() -> Module {
     m
 }
 
-// Only flat, builtin-only specializations have a canonical bracketed name.
+// Only flat specializations have a canonical bracketed name.
 fn container_type(t: str) -> bool {
-    t.starts_with("list[") || t.starts_with("dict[")
+    t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping[")
 }
 
 fn container_args(t: str) -> Vec<str> {
-    t[5..t.len() - 1].clone().split(", ")
+    let start: u64 = if t.starts_with("Mapping[") { 8 } else { 5 }
+    t[start..t.len() - 1].clone().split(", ")
 }
 
 fn Module.is_dynamic(m: Module, t: str) -> bool {
@@ -56,6 +57,17 @@ fn Module.known(m: Module, t: str) -> bool {
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    // Keys are invariant. Only the read-only view permits value covariance.
+    // Any inside an exported signature belongs to the defining module.
+    if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
+        let readonly = expected.starts_with("Mapping[")
+        if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
+        let got = container_args(actual)
+        let want = container_args(expected)
+        if got[0] != want[0] { return false }
+        if got[1] == "Any" || want[1] == "Any" { return true }
+        return got[1] == want[1] || (readonly && m.subtype(got[1], want[1]))
+    }
     // Distribute the source first: different arms can match different targets.
     if actual.contains(" | ") {
         for arm in actual.split(" | ") {

@@ -223,6 +223,15 @@ priv fn scoped_type(m: Module, module_name: str, scope: str, name: str) -> str f
 priv fn assigned_type(declared: str, actual: str) -> str {
     if declared.starts_with("tuple[") && !declared.contains(" | ") {
         if actual == "tuple[Any, ...]" { return declared.clone() }
+        if !repeated_tuple(declared) && actual.starts_with("tuple[") && actual.contains("tuple[Any, ...]") {
+            let want = tuple_fields(declared)
+            let got = tuple_fields(actual)
+            if got.len() != want.len() { return declared.clone() }
+            for i in 0..got.len() {
+                if got[i] == "tuple[Any, ...]" && want[i].starts_with("tuple[") { got[i] = want[i].clone() }
+            }
+            return applied("tuple", got)
+        }
         if repeated_tuple(declared) && actual.starts_with("tuple[") && !repeated_tuple(actual) && actual.contains("Any") {
             let fields = tuple_fields(actual)
             for field in mut fields {

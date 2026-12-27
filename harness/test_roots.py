@@ -916,7 +916,7 @@ main.py:5:1: error: String argument 1 "Other" to TypeVar(...) does not match var
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:203:58: expected identifier"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:209:13: unsupported declaration"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -3194,7 +3194,9 @@ class X:
         prefix = 'from build import X\nbad: int = "s"\nreveal_type(1)\n'
         for result in ("str", "Any", "tuple[type[Self]]", "tuple[Self, tuple[int]]",
                        "tuple[type[Unknown], tuple[int]]", "tuple[type[Self], tuple[Unknown]]",
-                       "tuple[type[Self], tuple[int, ...]]", "tuple[type[Self], tuple[Any]]",
+                       "tuple[type[Self], tuple[Unknown, ...]]", "tuple[type[Self], tuple[Any]]",
+                       "tuple[type[Self], tuple[int, ..., str]]", "tuple[type[Self], tuple[int, ...] | None]",
+                       "tuple[type[Self], tuple[list[int], ...]]", "tuple[type[Self], tuple[tuple[int], ...]]",
                        "tuple[type[Self], tuple[tuple[int]]]", "tuple[type[Self], str]"):
             with self.subTest(result=result):
                 self.write("interfaces/build.pyi", f"""from typing import Self, Any
@@ -3264,6 +3266,138 @@ main.py:16:26: error: Incompatible types in assignment (expression has type "typ
 main.py:17:23: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Child")  [assignment]
 main.py:18:5: error: Too many arguments for "__reduce__" of "Base"  [call-arg]
 main.py:19:21: error: Argument 2 to "accept" has incompatible type "tuple[int, str]"; expected "tuple[str]"  [arg-type]
+""")
+
+    def test_reconstruction_variadic_atomic(self):
+        caller = 'from build import X\nbad: str = 1\nreveal_type(1)\n'
+        method = "    def __reduce__(self) -> tuple[type[Self], tuple[Any, ...]]: ...\n"
+        for header in ("from typing import Self\nclass X:\n",
+                       "from typing import Self, Any\nclass X:\n    Any: int\n",
+                       "from typing import Self, Any\nclass X:\n    tuple: int\n"):
+            with self.subTest(header=header):
+                self.write("interfaces/build.pyi", header + method)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/build.pyi", "from typing import Self, Any\nclass X:\n" + method)
+        self.check(caller + """def f(x: X) -> None:
+    pair = x.__reduce__()
+    pair[0](*pair[1])
+""", unsupported=True)
+
+    def test_reconstruction_variadic(self):
+        self.write("interfaces/build.pyi", """from typing import Self, Any
+class Base:
+    def __init__(self, label: str) -> None: ...
+    def __reduce__(self) -> tuple[type[Self], tuple[Any, ...]]: ...
+    def fixed(self) -> tuple[type[Base], tuple[int, ...]]: ...
+    def recipe(self) -> tuple[type[Self], tuple[Token, ...]]: ...
+class Token: ...
+""")
+        self.write("interfaces/items.pyi", """from build import Base
+class Child(Base): ...
+""")
+        self.check("""from build import Base, Token
+from items import Child
+def accept(values: tuple[str, ...]) -> None: pass
+def f(x: Child, y: Base, i: int) -> None:
+    reveal_type(y.__reduce__())
+    pair = x.__reduce__()
+    reveal_type(pair)
+    reveal_type(pair[0])
+    args = pair[1]
+    reveal_type(args)
+    reveal_type(args[i])
+    reveal_type(x.__reduce__()[1][42])
+    accept(args)
+    ctor = pair[0]
+    reveal_type(ctor(args[0]))
+    ctor(1)
+    x.__reduce__(1)
+    wrong: type[Child] = y.__reduce__()[0]
+    bad: int = args
+    reveal_type(x.fixed())
+    reveal_type(x.fixed()[1][-1])
+    accept(x.fixed()[1])
+    reveal_type(x.recipe())
+    good: Token = x.recipe()[1][i]
+    invalid: str = x.recipe()[1][0]
+    invalid_pair: tuple[type[Child], tuple[int, ...]] = y.__reduce__()
+    x.__reduce__()[0](x.fixed()[1][0])
+""", """main.py:5:17: note: Revealed type is "tuple[type[build.Base], tuple[Any, ...]]"
+main.py:7:17: note: Revealed type is "tuple[type[items.Child], tuple[Any, ...]]"
+main.py:8:17: note: Revealed type is "type[items.Child]"
+main.py:10:17: note: Revealed type is "tuple[Any, ...]"
+main.py:11:17: note: Revealed type is "Any"
+main.py:12:17: note: Revealed type is "Any"
+main.py:15:17: note: Revealed type is "items.Child"
+main.py:16:10: error: Argument 1 to "Child" has incompatible type "int"; expected "str"  [arg-type]
+main.py:17:5: error: Too many arguments for "__reduce__" of "Base"  [call-arg]
+main.py:18:26: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "type[Child]")  [assignment]
+main.py:19:16: error: Incompatible types in assignment (expression has type "tuple[Any, ...]", variable has type "int")  [assignment]
+main.py:20:17: note: Revealed type is "tuple[type[build.Base], tuple[int, ...]]"
+main.py:21:17: note: Revealed type is "int"
+main.py:22:12: error: Argument 1 to "accept" has incompatible type "tuple[int, ...]"; expected "tuple[str, ...]"  [arg-type]
+main.py:23:17: note: Revealed type is "tuple[type[items.Child], tuple[build.Token, ...]]"
+main.py:25:20: error: Incompatible types in assignment (expression has type "Token", variable has type "str")  [assignment]
+main.py:26:57: error: Incompatible types in assignment (expression has type "tuple[type[Base], tuple[Any, ...]]", variable has type "tuple[type[Child], tuple[int, ...]]")  [assignment]
+main.py:27:23: error: Argument 1 to "Child" has incompatible type "int"; expected "str"  [arg-type]
+""")
+
+        self.check("""from build import Base
+from items import Child
+def f(x: Child) -> None:
+    pair: tuple[type[Base], tuple[int, ...]] = x.__reduce__()
+    pair = x.__reduce__()
+    reveal_type(pair)
+    wrong: str = pair[1][0]
+    q: tuple[type[Child], tuple[int, str]] = x.__reduce__()
+    q = x.__reduce__()
+    reveal_type(q)
+    wrong2: str = q[1][0]
+    reveal_type(q[1][5])
+""", """main.py:6:17: note: Revealed type is "tuple[type[items.Child], tuple[int, ...]]"
+main.py:7:18: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:10:17: note: Revealed type is "tuple[type[items.Child], tuple[int, str]]"
+main.py:11:19: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:12:17: error: Tuple index out of range  [misc]
+main.py:12:17: note: Revealed type is "Any"
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_reconstruction_context_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        start = lines.index("    def __init__(", lines.index("class Context:"))
+        stop = lines.index("    ) -> None: ...", start)
+        methods = "\n".join(lines[start:stop + 2])
+        alias, = (line for line in lines if line.startswith("_TrapType:"))
+        self.write("interfaces/shape.pyi", f"""from collections.abc import Container
+from typing import Any, Self, TypeAlias
+{alias}
+class DecimalException: ...
+class Context:
+{methods}
+class Local(Context): ...
+""")
+        self.check("""from shape import Context, Local, DecimalException
+def f(c: Context, local: Local) -> None:
+    reveal_type(c.__reduce__())
+    reveal_type(local.__reduce__())
+    args = local.__reduce__()[1]
+    factory = local.__reduce__()[0]
+    reveal_type(factory(args[0], flags=[DecimalException]))
+    reveal_type(args[1])
+    factory(prec="x")
+    factory(traps=[DecimalException()])
+    invalid: Local = c.__reduce__()[0]()
+    local.__reduce__(0)
+""", """main.py:3:17: note: Revealed type is "tuple[type[shape.Context], tuple[Any, ...]]"
+main.py:4:17: note: Revealed type is "tuple[type[shape.Local], tuple[Any, ...]]"
+main.py:7:17: note: Revealed type is "shape.Local"
+main.py:8:17: note: Revealed type is "Any"
+main.py:9:18: error: Argument "prec" to "Local" has incompatible type "str"; expected "int | None"  [arg-type]
+main.py:10:20: error: List item 0 has incompatible type "DecimalException"; expected "type[DecimalException]"  [list-item]
+main.py:11:22: error: Incompatible types in assignment (expression has type "Context", variable has type "Local")  [assignment]
+main.py:12:5: error: Too many arguments for "__reduce__" of "Context"  [call-arg]
 """)
 
     def test_reconstruction_constructor(self):

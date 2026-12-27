@@ -83,6 +83,31 @@ class InterfaceGraph(unittest.TestCase):
             peer.write_text(original)
             self.assertEqual(self.native("client.py", "other.py"), (0, "", "SUPPORTED\n"))
 
+    def test_missing_peer(self):
+        self.ring(5)
+        for i in range(5):
+            entry = (i + 1) % 5
+            (self.cwd / "client.py").write_text(f"from part{entry} import Node{entry}\nx: Node{entry}\n")
+            peer = self.lib / f"part{i}.pyi"
+            source = peer.read_text()
+            peer.unlink()
+            for order in permutations(("early.py", "client.py")):
+                self.assertEqual(self.native(*order), REFUSAL)
+            peer.write_text(source)
+            self.assertEqual(self.native("client.py"), (0, "", "SUPPORTED\n"))
+
+    def test_static_exports_do_not_exempt_other_lists(self):
+        (self.lib / "builtins.pyi").write_text("class object: ...\n")
+        (self.cwd / "client.py").write_text("from api import version\ns: str = version()\n")
+        api = self.lib / "api.pyi"
+        for guard in ("", "import sys\nif sys.version_info >= (3, 12):\n    "):
+            base = guard + '__all__ = ["version"]\ndef version() -> str: ...\n'
+            api.write_text(base)
+            self.assertEqual(self.native("client.py"), (0, "", "SUPPORTED\n"))
+            for extra in ("items: list[int]", "def items() -> list[str]: ...", "items = [1]"):
+                api.write_text(base + extra + "\n")
+                self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
+
     def test_origins(self):
         self.ring(3)
         (self.cwd / "client.py").write_text("from part0 import Node0\n")
@@ -165,7 +190,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("unsupported typing import", err)
-            self.assertIn(f"interfaces, {slot} -> {origin}]", err)
+            self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         peer = changed / "_decimal.pyi"
         original = peer.read_text()

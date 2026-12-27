@@ -571,19 +571,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
             }
         }
-        // A static stub export table is metadata, not a list operation.
-        let export_table = m.stub && l.indent == 0 && l.peek() == "__all__" &&
-            l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "["
-        if !m.uses_list && !export_table {
-            for i in 1..l.tokens.len() {
-                if l.tokens[i].value != "[" { continue }
-                if m.stub && i == 2 && l.peek() == "__all__" && l.tokens[1].value == "=" { continue }
-                let head = l.tokens[i - 1].value
-                if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
-                    m.uses_list = true
-                }
-            }
-        }
         if !m.uses_tuple {
             for i in 1..l.tokens.len() {
                 if l.tokens[i].value != "[" { continue }
@@ -668,6 +655,18 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             require(!context.terminated)?
             require(l.indent == context.indent)?
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
+            // A static stub export table is metadata, not a list operation.
+            let export_table = m.stub && root && l.peek() == "__all__" &&
+                l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "["
+            if !m.uses_list && !export_table {
+                for i in 1..l.tokens.len() {
+                    if l.tokens[i].value != "[" { continue }
+                    let head = l.tokens[i - 1].value
+                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
+                        m.uses_list = true
+                    }
+                }
+            }
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             if head != "def" && head != "@" { group = "" }
             if context.conflict {

@@ -77,6 +77,15 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
         }
         return
     }
+    let element = abstract_set_item(typ)
+    if !element.is_empty() {
+        require_builtin(c, element)?
+        require(!c.module.excluded.contains(element) && (element == "object" || !c.module.functions.contains(element)))?
+        if !owner.is_empty() {
+            require(!c.module.attributes.contains("$owner@$element") && !c.module.functions.contains("$owner@$element"))?
+        }
+        return
+    }
     if !container_type(typ) { return }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
@@ -237,7 +246,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
-        if declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
+        if !abstract_set_item(declared).is_empty() || declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if type_variable(declared) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             let owner = c.scope.split("@")[0].clone()

@@ -92,7 +92,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     loop {
         let name = l.name()?
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
-        if from && (name == "TextIO" || name == "BinaryIO" || name == "IO") {
+        if from && (name == "TextIO" || name == "BinaryIO" || name == "IO" || name == "AbstractSet") {
             let renamed = l.accept("as")
             let alias = if renamed { l.name()? } else { name.clone() }
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?

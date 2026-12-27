@@ -560,7 +560,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 return unary_result(mut c, arg, "abs", row, col, end_row)?
             }
             if target == "float" && orderable(arg) { return "float" }
-            if target == "len" && !constructor && (arg == "str" || container_type(arg) || c.module.typed_dicts.contains(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty()) { return "int" }
+            if target == "len" && !constructor && known_length(c.module, arg) { return "int" }
         }
     }
     if target == "str" && args.len() == 1 && !named {
@@ -902,6 +902,8 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -
     if container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" { return "str" }
     if typ == "bytes" { return "int" }
+    let element = abstract_set_item(typ)
+    if !element.is_empty() { return element }
     let item = stream_item(typ)
     if !item.is_empty() { return item }
     if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
@@ -1338,7 +1340,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             }
         }
         if l.peek() == "[" || l.peek() == "{" {
-            require(container_type(expected) || (expected.is_empty() && l.peek() == "{"))?
+            require(container_type(expected) || !abstract_set_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
             return container_literal(mut l, mut c, depth, expected)?
         }
         let value = if expected.contains("Literal[") && whole_call(l) {
@@ -1452,9 +1454,14 @@ priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> 
     "str"
 }
 
+priv fn known_length(m: Module, arg: str) -> bool {
+    arg == "str" || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
+        !tuple_shape(m, arg).is_empty() || !abstract_set_item(arg).is_empty()
+}
+
 priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
     check_builtin(c, "len")?
-    if arg == "str" || container_type(arg) || c.module.typed_dicts.contains(arg) || sequence_union(arg) || !tuple_shape(c.module, arg).is_empty() || arg == "<error>" || c.module.is_dynamic(arg) { return }
+    if known_length(c.module, arg) || arg == "<error>" || c.module.is_dynamic(arg) { return }
     require(" int float bool object None ".contains(" $arg "))?
     field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
 }

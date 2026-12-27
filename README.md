@@ -680,6 +680,11 @@ stream type. Iteration yields `str` or `bytes` respectively. A named stream's `w
 argument, checks concrete scalar types and returns `int`. Other stream methods,
 unknown buffer types and dynamic write arguments are unsupported.
 
+`typing.AbstractSet[T]` accepts one builtin element type (`bool`, `int`,
+`float`, `str`, `bytes` or `object`). Aliased imports and explicit stub
+re-exports retain the same covariant type. Calls, returns, iteration and
+`len` are checked; set literals, set operators and methods are unsupported.
+
 Use `Final[T]` on initialized names and constructor fields. A constructor
 field can also use bare `Final` when copying a typed parameter. The checker
 validates initializers and reports reassignment, including writes to imported

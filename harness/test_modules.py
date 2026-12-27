@@ -885,6 +885,25 @@ def run(probe) -> None:
         )
         self.project(files)
 
+    def test_local_import_edges_order_reports(self):
+        files = {
+            "api.py": "def send(*, width: int = 0) -> None: pass\n",
+            "red.py": "def run() -> None:\n    from api import send as emit\n    emit(old=1)\n",
+            "blue.py": "def run() -> None:\n    from api import send\n    send(old=2)\n",
+        }
+
+        def block(path):
+            return (
+                f'{path}:3:5: error: Unexpected keyword argument "old" for "send"  [call-arg]\n'
+                f'{path}:3:5: note: "send" defined in "api"\n'
+            )
+
+        files["api.py"] += "x: str = 1\n"
+        dependency = 'api.py:2:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+        for first, second in (("red.py", "blue.py"), ("blue.py", "red.py")):
+            self.project(files, dependency + block(second) + block(first),
+                         "api.py", first, second, oracle=True)
+
     def test_shared_caller_reports_keep_definition_notes(self):
         files = {
             "api.py": "def send(*, width: int = 0) -> None: pass\n",

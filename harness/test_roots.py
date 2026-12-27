@@ -1353,7 +1353,7 @@ main.py:6:5: error: Argument 1 to "Kid" has incompatible type "str"; expected "C
         self.check(source, expected)
         # A MYPYPATH replacement of a library module is a shadow, not a
         # dependency. Compare the actual forwarding stub as a typeshed overlay.
-        facade = "from typing import (Self as Self, TypeAlias as TypeAlias,)\n"
+        facade = "from typing import (Self as Self, TypeAlias as TypeAlias, Text as Text,)\n"
         self.write("site/typing_extensions.pyi", facade)
         self.check("from api import Ticket, Code, save\nsave(Ticket(Code()))\n")
         self.check(source, expected)
@@ -1386,6 +1386,9 @@ class Ticket:
                      "from typing_extensions import Self as Self", "from other import Self as Self",
                      valid + "class Extra: ...", valid + "Self: str", valid + "from typing import Unknown",
                      valid + "from typing import TypeAlias as Other", valid + "# type: ignore\n",
+                     valid + "from typing import Text", valid + "from typing import Any as Text",
+                     "import sys\nif sys.version_info >= (3, 8):\n    " + valid,
+                     valid + "if False:\n    class Extra: ...",
                      valid + "from unknown import name", valid + valid):
             with self.subTest(stub=stub):
                 self.write(path, stub)

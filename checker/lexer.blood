@@ -754,9 +754,31 @@ priv fn version_number(value: str) -> u64 fails { Unsupported } {
     n
 }
 
-// Match mypy's two-component Python target, not the host interpreter.
-fn version_condition(mut l: Line) -> bool fails { Unsupported } {
-    require(l.accept("sys") && l.accept(".") && l.accept("version_info"))?
+// Targets belong to the check, never to the machine running it.
+struct Target {
+    platform: str = "", equality_only: bool = false
+}
+
+fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
+    require(l.accept("sys") && l.accept("."))?
+    if l.accept("platform") {
+        if target.platform.is_empty() { fail Unsupported { reason: "platform guard requires --platform and a proven sys.platform" } }
+        let prefix = l.accept(".")
+        let op = l.take()?
+        // The reduced builtins contract proves object.__eq__, not __ne__ or str.startswith.
+        require(!target.equality_only || (!prefix && op == "=="))?
+        if prefix { require(op == "startswith" && l.accept("("))? }
+        else { require(op == "==" || op == "!=")? }
+        require(quoted(l.take()?))?
+        let value = l.tokens[l.pos - 1].decoded.clone()
+        if prefix {
+            let _ = l.accept(",")
+            require(l.accept(")"))?
+            return target.platform.starts_with(value)
+        }
+        return (target.platform == value) == (op == "==")
+    }
+    require(l.accept("version_info"))?
     let op = l.take()?
     require(l.accept("("))?
     let major = version_number(l.take()?)?

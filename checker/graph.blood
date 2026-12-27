@@ -58,30 +58,22 @@ struct InterfaceIndex {
     imported_sys: bool = false, explicit: bool = false, listed: Set<str> = Set.new<str>()
 }
 
-priv fn condition_atom(mut l: Line, depth: u64) -> bool fails { Unsupported } {
+priv fn condition_atom(mut l: Line, target: Target, depth: u64) -> bool fails { Unsupported } {
     if l.accept("(") {
-        let result = interface_condition(mut l, depth + 1)?
+        let result = interface_condition(mut l, target, depth + 1)?
         require(l.accept(")"))?
         return result
     }
-    if l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 2].value == "platform" {
-        require(l.accept("sys") && l.accept(".") && l.accept("platform"))?
-        let op = l.take()?
-        require((op == "==" || op == "!=") && quoted(l.peek()))?
-        let linux = l.tokens[l.pos].decoded == "linux"
-        let _ = l.take()?
-        return linux == (op == "==")
-    }
-    version_condition(mut l)?
+    target_condition(mut l, target)?
 }
 
-priv fn interface_condition(mut l: Line, depth: u64 = 0) -> bool fails { Unsupported } {
+priv fn interface_condition(mut l: Line, target: Target, depth: u64 = 0) -> bool fails { Unsupported } {
     require(depth < 64)?
     let result = false
     loop {
-        let term = condition_atom(mut l, depth)?
+        let term = condition_atom(mut l, target, depth)?
         while l.accept("and") {
-            let next = condition_atom(mut l, depth)?
+            let next = condition_atom(mut l, target, depth)?
             term = term && next
         }
         result = result || term
@@ -144,7 +136,7 @@ priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name
     require(idx.locals.insert(name.clone()))?
 }
 
-priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos: u64, package_name: str, depth: u64 = 0) fails { Unsupported } {
+priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos: u64, package_name: str, target: Target, depth: u64 = 0) fails { Unsupported } {
     require(depth < 64)?
     let indent = lines[pos].indent
     let matched = false
@@ -157,9 +149,9 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
             let head = l.take()?
             if head == "if" { matched = false } else { require(chain)? }
             chain = head != "else"
-            let selected = !chain || interface_condition(mut l)?
+            let selected = !chain || interface_condition(mut l, target)?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
-            if selected && !matched { idx.suite(lines, mut pos, package_name, depth + 1)? }
+            if selected && !matched { idx.suite(lines, mut pos, package_name, target, depth + 1)? }
             matched = matched || selected
         } else {
             chain = false
@@ -171,14 +163,14 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
     }
 }
 
-fn index_interface(path: str, source: str, package_name: str) -> InterfaceIndex fails { Unsupported } {
+fn index_interface(path: str, source: str, package_name: str, target: Target) -> InterfaceIndex fails { Unsupported } {
     let idx = InterfaceIndex { path: path.clone(), source: source.clone() }
     let diagnostics = new_diagnostics(path, package_name, true)
     let lines = logical_lines(source, mut diagnostics, true)?
     if !lines.is_empty() {
         require(lines[0].indent == 0)?
         let pos: u64 = 0
-        idx.suite(lines, mut pos, package_name)?
+        idx.suite(lines, mut pos, package_name, target)?
         require(pos == lines.len())?
     }
     idx

@@ -925,8 +925,8 @@ a cyclic module binding. Import depth and pending stub groups are bounded at 64.
 
 With `--dependency-root`, a separate native header pass follows supplied
 stub imports (including regular package parents) and supplied builtins
-before binding the caller's imports. It selects module-level Python 3.12 /
-Linux guards, collects declarations, and propagates explicit imports,
+before binding the caller's imports. It selects module-level Python 3.12 and
+explicit platform guards, collects declarations, and propagates explicit imports,
 simple aliases and star names to a fixed point across the reachable graph.
 It rejects competing dependency roots, ambiguous identities and ungrounded
 forwarding cycles. External references still need the ordinary resolver.
@@ -948,7 +948,7 @@ comparison with the pinned mypy wheel after harness setup:
 VERIFY_MYPY=1 TOMLI_W_ROOT=/path/to/tomli-w harness/.venv/bin/python harness/test_interface_graph.py
 ```
 
-The writer reaches 63 supplied headers, not mypy's semantic graph.
+With `--platform linux`, the writer reaches 63 supplied headers, not mypy's semantic graph.
 `_decimal:Decimal` resolves to `decimal:Decimal`, `decimal:MAX_PREC` to
 `_decimal:MAX_PREC`, and `collections.abc:Mapping` through a star to
 `typing:Mapping`. Native checking still declines at the `typing._Alias`
@@ -1311,6 +1311,13 @@ At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with
 a literal pair of nonnegative integers. Like pinned mypy it compares the
 **3.12** target pair, not the host version or a five-field runtime tuple.
+With an explicit CLI target (e.g. `--cli --platform win32`), the same
+suites can compare `sys.platform` to a string literal using `==`, `!=`
+or `.startswith("prefix")`. No platform is inferred from the host. A
+platform condition without a target is unsupported. The reduced shared
+component additionally requires a checked `platform: str` declaration
+and supports only equality: its builtins prove neither `__ne__` nor
+`str.startswith`.
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
 and shadowed `sys` are unsupported. Only the closed component above can

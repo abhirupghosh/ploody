@@ -4,7 +4,7 @@ struct Block {
     conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     iteration: bool = false, ordered: bool = false, allows_else: bool = false,
-    version_arm: bool = false, matched: bool = false, inactive: bool = false,
+    target_arm: bool = false, matched: bool = false, inactive: bool = false,
     protected: bool = false, handler: bool = false, terminated: bool = false, prior_terminated: bool = false
 }
 
@@ -536,7 +536,7 @@ priv fn reserve_extension_decorators(mut l: Line, mut m: Module) fails { Unsuppo
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
-fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
+fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
@@ -555,7 +555,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d)?
-    // Only the version selector may accompany explicit typing re-exports.
+    // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
         if !m.uses_sets || !m.uses_builtin_protocol {
@@ -606,7 +606,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let allows_else = false
             let all_terminated = false
             let needs_handler = false
-            let version_arm = false
+            let target_arm = false
             let matched = false
             loop {
                 if l.indent >= stack[stack.len() - 1].indent { break }
@@ -618,16 +618,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
                 if closed.handler && !closed.ordered { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
-                version_arm = closed.version_arm
+                target_arm = closed.target_arm
                 matched = closed.matched
                 all_terminated = closed.terminated && (closed.prior_terminated || closed.protected)
             }
             let context = stack[stack.len() - 1].clone()
             // Only the arm itself may consume a following elif/else, never its children.
-            context.version_arm = false
+            context.target_arm = false
             let head = l.peek()
-            let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
-            let continuation = version_arm && (head == "elif" || head == "else")
+            let target_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
+            let continuation = target_arm && (head == "elif" || head == "else")
             let sys_import = head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys"
             if m.typing_facade {
                 let forwarding = head == "from" && l.tokens.len() >= 4 && l.tokens[1].value == "typing" && l.tokens[2].value == "import"
@@ -640,7 +640,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     }
                 } else {
                     m.typing_facade = forwarding || (sys_import && !imported_sys && l.indent == 0) ||
-                        (l.indent == 0 && (version_if || continuation))
+                        (l.indent == 0 && (target_if || continuation))
                 }
             }
             if context.inactive { continue }
@@ -770,16 +770,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             pending_disjoint = false
             pending_final = false
             pending_type_only = false
-            if (version_if && (root || in_class)) || continuation {
-                require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
+            if (target_if && (root || in_class)) || continuation {
+                let key = "${context.owner}@sys"
+                require(l.annotation.is_empty() && !m.attributes.contains(key) && !m.functions.contains(key))?
                 let _ = l.take()?
-                let selected = head == "else" || version_condition(mut l)?
+                let selected = head == "else" || target_condition(mut l, target)?
                 require(l.accept(":") && l.peek().is_empty())?
-                m.version_guard = true
-                let prior = !version_if && matched
+                m.target_guard = true
+                let prior = !target_if && matched
                 stack.push(Block {
                     indent: 0, owner: context.owner.clone(), scope: "", conditional: false,
-                    version_arm: head != "else", matched: prior || selected, inactive: prior || !selected
+                    target_arm: head != "else", matched: prior || selected, inactive: prior || !selected
                 })
                 pending = true
                 continue

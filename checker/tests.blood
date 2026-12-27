@@ -1,5 +1,18 @@
 namespace checker
 
+test "the target selects a single declaration, independent of the host" {
+    let src = "import sys\nif sys.platform == 'win32':\n    def f() -> str: ...\nelif sys.version_info >= (3, 12):\n    def f() -> int: ...\n"
+    for platform in ["linux", "win32"] {
+        let m = new_module()
+        m.stub = true
+        let d = new_diagnostics("m.pyi", "m", true)
+        let _ = declarations(src, mut m, mut d, Target { platform: platform.clone() })?
+        let f = m.functions.get("f") ?? { fail Unsupported {} }
+        let expected = if platform == "win32" { "str" } else { "int" }
+        assert f.result == expected && m.target_guard
+    }
+}
+
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
     let m = new_module()
     assert m.subtype("tuple[()]", "tuple[int, ...]")

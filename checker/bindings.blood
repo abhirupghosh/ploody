@@ -167,7 +167,7 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
         e.constraints.insert(key.clone(), move values)
     }
     e.typing_names = m.typing_names.clone()
-    e.typing_facade = m.typing_facade && (!m.aliases.contains("sys") || m.version_guard)
+    e.typing_facade = m.typing_facade && (!m.aliases.contains("sys") || m.target_guard)
     if m.dynamic { e.names.insert("Any", "@typing.Any") }
     for alias in m.aliases.keys_view() {
         if direct && alias.contains(".") { continue }

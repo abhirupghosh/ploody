@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
     identities: Map<str, str> = Map.new<str, str>(),
@@ -93,7 +94,7 @@ priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64)
         }
         let package_name = if path.ends_with("/__init__.pyi") { name.clone() } else { parent.clone() }
         let source = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-        let idx = try { index_interface(path, source, package_name)? } catch {
+        let idx = try { index_interface(path, source, package_name, p.target)? } catch {
             e => fail Unsupported { reason: e.context("unsupported interface index").reason, path, row: e.row, col: e.col }
         }
         let packages = Map.new<str, bool>()
@@ -196,7 +197,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     if standard && !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     if !p.shared.is_empty() {
         if target == "sys" {
-            require(m.version_guard && edge.member.is_empty() && edge.alias == "sys")?
+            require(m.target_guard && edge.member.is_empty() && edge.alias == "sys")?
             m.bind_name("sys", "@sys")?
             if m.stub { let _ = m.hidden.insert("sys") }
             return
@@ -436,7 +437,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         let idx = p.interfaces.get(name) ?? { fail Unsupported {} }
         sources.insert(name.clone(), idx.source.clone())
     }
-    p.shared = shared_interfaces(sources) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
+    p.shared = shared_interfaces(sources, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -491,7 +492,7 @@ priv fn Project.verify_extension(mut p: Project, edge: Import, mut loaded: Vec<u
     if path.is_empty() { return }
     require(!p.opening.contains(target))?
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-    let contract = try { deprecated_contract(src)? } catch {
+    let contract = try { deprecated_contract(src, p.target)? } catch {
         Unsupported {} => Set.new<str>()
     }
     if !contract.is_empty() {
@@ -596,7 +597,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let module_name = if id.is_empty() { "__main__" } else { id.clone() }
     let diagnostics = new_diagnostics(display, module_name, p.cli)
-    let body = try { declarations(src, mut m, mut diagnostics)? } catch {
+    let body = try { declarations(src, mut m, mut diagnostics, p.target)? } catch {
         e => fail e.context("unsupported declaration")
     }
     let edges = Vec.new<Import>()
@@ -705,7 +706,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
     }
     // A dependency named sys is not the checker's intrinsic module.
-    if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
+    if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let _ = p.active.remove(id)
     p.reports[index].imports = move children
     if !deferred.is_empty() {
@@ -908,7 +909,7 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>, query: str) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>, query: str, platform: str) -> Project needs { std.sys.Fs } fails { Unsupported } {
     if !query.is_empty() {
         let parts = query.split(":")
         require(parts.len() == 2 && identifier(parts[1]))?
@@ -936,7 +937,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         }
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
     // Apply the same restrictions to every consumer, independent of DFS
     // order. Preserve the first explicit dependency error for callers that
     // never reach a supplied binding.

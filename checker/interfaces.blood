@@ -903,7 +903,7 @@ priv fn deprecated_member(mut l: Line, variable: str) -> str fails { Unsupported
 
 // Closed alternative to a pure forwarding stub. No other dependencies,
 // assignments or declarations may contribute bindings to this proof.
-fn deprecated_contract(src: str) -> Set<str> fails { Unsupported } {
+fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -942,7 +942,7 @@ fn deprecated_contract(src: str) -> Set<str> fails { Unsupported } {
                 system = true
             } else if !branch && l.accept("if") {
                 require(system)?
-                selected = version_condition(mut l)?
+                selected = target_condition(mut l, target)?
                 require(l.accept(":"))?
                 branch = true
                 suite = 0
@@ -989,7 +989,7 @@ fn deprecated_contract(src: str) -> Set<str> fails { Unsupported } {
 
 // The package may only forward proved typing declarations. Parse both arms
 // for syntax, but only the target arm contributes names and obligations.
-priv fn collection_exports(lines: Vec<Line>, typing: Set<str>) fails { Unsupported } {
+priv fn collection_exports(lines: Vec<Line>, typing: Set<str>, target: Target) fails { Unsupported } {
     let exports = Set.new<str>()
     let system = false
     let branch = false
@@ -1004,7 +1004,7 @@ priv fn collection_exports(lines: Vec<Line>, typing: Set<str>) fails { Unsupport
             if l.peek() == "else" || l.peek() == "elif" {
                 require(branch && !alternate)?
                 alternate = l.take()? == "else"
-                let active = alternate || version_condition(mut l)?
+                let active = alternate || target_condition(mut l, target)?
                 require(l.accept(":") && l.peek().is_empty())?
                 selected = active && !matched
                 matched = matched || active
@@ -1020,7 +1020,7 @@ priv fn collection_exports(lines: Vec<Line>, typing: Set<str>) fails { Unsupport
             }
             if l.accept("if") {
                 require(system)?
-                selected = version_condition(mut l)?
+                selected = target_condition(mut l, target)?
                 matched = selected
                 require(l.accept(":") && l.peek().is_empty())?
                 branch = true
@@ -1065,7 +1065,7 @@ priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
 // abc.ABCMeta, abc needs typing.Type/Any/TypeVar, and their scalar and
 // tuple annotations need builtins, which itself imports typing. Nothing
 // escapes this function until every provider and reverse edge is checked.
-fn shared_interfaces(sources: Map<str, str>) -> Set<str> fails { Unsupported } {
+fn shared_interfaces(sources: Map<str, str>, mut target: Target) -> Set<str> fails { Unsupported } {
     let typing = contract_module("typing", sources.get("typing") ?? "",
         "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true)?
     let _ = contract_module("abc", sources.get("abc") ?? "",
@@ -1076,13 +1076,27 @@ fn shared_interfaces(sources: Map<str, str>) -> Set<str> fails { Unsupported } {
         "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis", false, true)?
     if builtins.contains("Self") { require(typing.contains("Self"))? }
     let system = root_lines(sources.get("sys") ?? "")?
-    require(system.len() == 1 && system[0].indent == 0)?
-    for token in ["version_info", ":", "tuple", "[", "int", ",", "int", "]"] {
-        require(system[0].accept(token))?
+    let version = false
+    let has_platform = false
+    for l in move system {
+        require(l.indent == 0)?
+        if l.accept("platform") {
+            require(!has_platform && l.accept(":") && l.accept("str"))?
+            has_platform = true
+        } else {
+            require(!version)?
+            for token in ["version_info", ":", "tuple", "[", "int", ",", "int", "]"] {
+                require(l.accept(token))?
+            }
+            version = true
+        }
+        require(l.peek().is_empty())?
     }
-    require(system[0].peek().is_empty())?
+    require(version)?
+    let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
     require(root_lines(sources.get("collections") ?? { fail Unsupported {} })?.is_empty())?
-    collection_exports(root_lines(sources.get("collections.abc") ?? "")?, typing)?
+    collection_exports(root_lines(sources.get("collections.abc") ?? "")?, typing, proved)?
+    target = move proved
     // Imports and internal helpers are not public annotation capabilities.
     let forms = Set.new<str>()
     for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple"] {

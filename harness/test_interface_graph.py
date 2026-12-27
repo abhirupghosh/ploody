@@ -30,8 +30,10 @@ class InterfaceGraph(unittest.TestCase):
         run = subprocess.run(args, text=True, capture_output=True, timeout=30, cwd=cwd or self.cwd, env=env)
         return run.returncode, run.stdout, run.stderr
 
-    def native(self, *paths, roots=("interfaces",), query=None):
+    def native(self, *paths, roots=("interfaces",), query=None, platform=None):
         options = [opt for root in roots for opt in ("--dependency-root", root)]
+        if platform:
+            options.extend(["--platform", platform])
         if query:
             options.extend(["--explain-interface", query])
         return self.run_tool(CHECK, "--cli", *options, *paths)
@@ -151,9 +153,12 @@ else:
 def unrelated() -> Unknown: ...
 """)
         self.assertEqual(self.native("early.py", "client.py"), REFUSAL)
-        self.assertIn("bridge:Selected -> part2:Node2", self.native("client.py", query="bridge:Selected")[2])
+        self.assertIn("bridge:Selected -> part2:Node2", self.native("client.py", query="bridge:Selected", platform="linux")[2])
+        self.assertIn("bridge:Selected -> external:absent:Selected",
+                      self.native("client.py", query="bridge:Selected", platform="win32")[2])
+        self.assertIn("platform guard requires --platform", self.native("client.py", query="bridge:Selected")[2])
         bridge.write_text(bridge.read_text().replace("3, 12", "3, 13"))
-        self.assertIn("bridge:Selected -> bridge:Selected", self.native("client.py", query="bridge:Selected")[2])
+        self.assertIn("bridge:Selected -> bridge:Selected", self.native("client.py", query="bridge:Selected", platform="linux")[2])
 
     def test_chain(self):
         (self.cwd / "client.py").write_text("from alpha import Leaf\nx: Leaf\nreveal_type(x)\n")
@@ -179,7 +184,7 @@ def unrelated() -> Unknown: ...
 
         def probe(root, *options):
             return self.run_tool(CHECK, "--cli", "--check-untyped-defs", "--source-root", "src",
-                                 "--dependency-root", root, *options, writer, cwd=WRITER)
+                                 "--dependency-root", root, "--platform", "linux", *options, writer, cwd=WRITER)
 
         self.assertEqual(probe(stdlib), REFUSAL)
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),

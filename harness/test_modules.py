@@ -1493,6 +1493,99 @@ def run(probe) -> None:
             oracle=True,
         )
 
+    def test_variadic_binding(self):
+        self.project({"main.py": """def f(x:int, /,*a: int, flag:bool, **k:str)->None:
+    reveal_type(a)
+    reveal_type(k)
+f(1,2,"x",flag=1,x=2,a=3,k=4)
+f(1)
+f(x=1,flag=True)
+def g(**k:str)->None: pass
+g(1)
+def h(*a:int)->None: pass
+h(a=1)
+f(1, flag=True)
+f(1, 2, 3, flag=True, a="ok", x="ok")
+"""}, """main.py:2:17: note: Revealed type is "tuple[int, ...]"
+main.py:3:17: note: Revealed type is "dict[str, str]"
+main.py:4:7: error: Argument 3 to "f" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:16: error: Argument "flag" to "f" has incompatible type "int"; expected "bool"  [arg-type]
+main.py:4:20: error: Argument "x" to "f" has incompatible type "int"; expected "str"  [arg-type]
+main.py:4:24: error: Argument "a" to "f" has incompatible type "int"; expected "str"  [arg-type]
+main.py:4:28: error: Argument "k" to "f" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:1: error: Missing named argument "flag" for "f"  [call-arg]
+main.py:6:1: error: Too few arguments for "f"  [call-arg]
+main.py:6:5: error: Argument "x" to "f" has incompatible type "int"; expected "str"  [arg-type]
+main.py:8:1: error: Too many arguments for "g"  [call-arg]
+main.py:10:1: error: Unexpected keyword argument "a" for "h"  [call-arg]
+""", oracle=True)
+
+    def test_variadic_exports(self):
+        caller = """from api import fun as send, A
+send()
+send(2, x=3)
+send(2, "bad", y=3)
+v = A()
+v.f(2,3,label=4)
+reveal_type(v.f(1, label="ok"))
+"""
+        for ext, body in (("py", "return a[0]"), ("pyi", "...")):
+            api = f"""def fun(x: int = 0, *a: int, **k: str) -> int: {body}
+class A:
+    def f(self, *a: int, **kw: str) -> int: {body}
+"""
+            with self.subTest(ext=ext):
+                self.project({"main.py": caller, f"api.{ext}": api}, """main.py:3:1: error: "fun" gets multiple values for keyword argument "x"  [misc]
+main.py:4:9: error: Argument 2 to "fun" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:18: error: Argument "y" to "fun" has incompatible type "int"; expected "str"  [arg-type]
+main.py:6:15: error: Argument "label" to "f" of "A" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:13: note: Revealed type is "int"
+""", oracle=True)
+
+    def test_variadic_body_and_context(self):
+        self.project({"main.py": """def get(**kw: str) -> int:
+    return kw["id"]
+def take(*xs: list[int], **opts: list[str]) -> None: pass
+take([], [1], a=[], b=["s"])
+"""}, 'main.py:2:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n', oracle=True)
+
+    def test_variadic_constructor(self):
+        self.project({"main.py": """class A:
+    def __init__(self, *xs: int, **kw: str) -> None:
+        self.xs = xs
+        self.kw = kw
+v = A(1, 2, a="ok")
+reveal_type(v.xs)
+reveal_type(v.kw)
+A("bad", b=2)
+"""}, """main.py:6:13: note: Revealed type is "tuple[int, ...]"
+main.py:7:13: note: Revealed type is "dict[str, str]"
+main.py:8:3: error: Argument 1 to "A" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:12: error: Argument "b" to "A" has incompatible type "int"; expected "str"  [arg-type]
+""", oracle=True)
+
+    def test_variadic_atomic_failure(self):
+        prefix = """def f(*xs: int, **kw: str) -> None: pass
+reveal_type(1)
+f("bad")
+"""
+        for tail in ("def forward(*xs: int) -> None: f(*xs)",
+                     "def forward(**kw: str) -> None: f(**kw)",
+                     "f(*(1, 2))", 'f(**{"k": "v"})', "f(a=1, a=2)",
+                     "def g(*a, *b): pass", "def g(**kw, x): pass",
+                     "def g(*, **kw): pass", "def g(*a=1): pass",
+                     "def g(* *kw): pass", "def g(**kw: Missing): pass",
+                     "from typing import Callable\ncb: Callable[[int], None] = f"):
+            with self.subTest(tail=tail):
+                self.project({"main.py": prefix + tail}, unsupported=True)
+
+        for expansion in ("*xs", "**kw"):
+            self.project({
+                "first.py": prefix,
+                "api.pyi": "def f(*xs: int, **kw: str) -> None: ...",
+                "main.py": f"from api import f\ndef forward(*xs: int, **kw: str) -> None: f({expansion})",
+            }, "", "first.py", "main.py", unsupported=True)
+
     def test_unsupported_after_keyword_error_discards_notes(self):
         for call in ("f(**opts)", "f(*args)", "f(x=1, x=2)", "f(x=1, 2)", "f(x=unknown())"):
             with self.subTest(call=call):

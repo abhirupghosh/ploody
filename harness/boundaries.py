@@ -20,7 +20,7 @@ API = {
     ),
     "model": (
         "typing_key Module.unshadowed_typing_name Param.local_type Signature.variadic "
-        "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_head applied Binding Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type chain_map abstract_set_item stream_item generator_item generator_type "
+        "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_head applied Binding Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head abstract_set_item stream_item generator_item generator_type "
         "new_module binary_operator conversion_result numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
         "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.protocol_member Module.subtype"
     ),

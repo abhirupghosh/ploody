@@ -78,8 +78,8 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
         return
     }
     let element = abstract_set_item(typ)
-    if chain_map(typ) || !element.is_empty() {
-        let args = if chain_map(typ) { container_args(typ) } else { Vec.new<str>() }
+    if special_map(typ) || !element.is_empty() {
+        let args = if special_map(typ) { container_args(typ) } else { Vec.new<str>() }
         if !element.is_empty() { args.push(element) }
         for arg in args {
             require_builtin(c, arg)?
@@ -250,7 +250,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = scoped_type(c.module, c.diagnostics.module_name, c.scope, declared)? }
-        if chain_map(declared) || !abstract_set_item(declared).is_empty() || declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
+        if special_map(declared) || !abstract_set_item(declared).is_empty() || declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if type_variable(declared) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             let owner = c.scope.split("@")[0].clone()
@@ -1801,7 +1801,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.annotation.is_empty())?
             let name = l.peek()
             let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? Binding { declared: "", current: "" }
-            if c.module.typed_dicts.contains(binding.current) {
+            if special_map(binding.current) || c.module.typed_dicts.contains(binding.current) {
                 require(l.accept(name) && l.accept("["))?
                 dict_statement(mut l, mut c, name, name)?
             } else {

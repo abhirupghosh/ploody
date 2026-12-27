@@ -1,5 +1,13 @@
 namespace checker
 
+test "loop append fixes the partial element type without requiring a trip" {
+    let src = "def f(items: list[int]) -> list[int]:\n    out = []\n    for item in items:\n        out.append(item)\n    out.append('bad')\n"
+    let bad = "m.py:5:16: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    assert render_source("$src    return out\n", "m.py", true, false)? == bad
+    let late = try render_source("$src    out.append(*items)\n    return out\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "string joins check the item type and return str" {
     let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"

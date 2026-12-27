@@ -47,6 +47,131 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_append_inference_and_zero_iterations(self):
+        self.check('''def collect(xs: list[int]) -> list[int]:
+    out = []
+    for x in xs:
+        out.append(x)
+    reveal_type(out)
+    out.append("bad")
+    return out
+def record(xs: list[str]) -> None:
+    out: list[tuple[str, bool]] = []
+    for x in xs:
+        out.append((x, False))
+    for key, flag in out:
+        reveal_type(key)
+        reveal_type(flag)
+    out.append((1, False))
+collect([])
+record([])
+''', '''main.py:5:17: note: Revealed type is "list[int]"
+main.py:6:16: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:13:21: note: Revealed type is "str"
+main.py:14:21: note: Revealed type is "bool"
+main.py:15:16: error: Argument 1 to "append" of "list" has incompatible type "tuple[int, bool]"; expected "tuple[str, bool]"  [arg-type]
+''')
+        self.check('''def build() -> list[int]:
+    source: list[int] = []
+    result: list[int] = []
+    for x in source:
+        result.append(x,)
+        result.append("bad")
+    return result
+''', '''main.py:6:23: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+''')
+        self.check('''def update(xs: list[int]) -> None:
+    for x in xs:
+        y = x
+        xs.append(y)
+x: list[int] = [1]
+x.append('s')
+''', '''main.py:6:10: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_append_dynamic_and_generator_scope(self):
+        self.check('''from typing import Any
+def f(xs: list[int], a: Any) -> None:
+    out = []
+    for x in xs:
+        out.append(x)
+        out.append("bad")
+    reveal_type(out)
+    obj = []
+    obj.append(a)
+    reveal_type(obj)
+    words: list[str] = []
+    t = "outer"
+    words.extend(t for t in xs)
+    reveal_type(t)
+    reveal_type(words)
+''', '''main.py:6:20: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:17: note: Revealed type is "list[int]"
+main.py:10:17: note: Revealed type is "list[Any]"
+main.py:13:18: error: Generator has incompatible item type "int"; expected "str"  [misc]
+main.py:14:17: note: Revealed type is "str"
+main.py:15:17: note: Revealed type is "list[str]"
+''')
+
+    def test_append_matrix(self):
+        lines, errors = [], []
+        for i, expected in enumerate(TYPES):
+            lines.append(f"xs{i}: list[{expected}] = []")
+            for actual, literal in LITERALS.items():
+                lines.append(f"xs{i}.append({literal})")
+                if not compatible(actual, expected):
+                    errors.append(f'main.py:{len(lines)}:12: error: Argument 1 to "append" of "list" '
+                                  f'has incompatible type "{actual}"; expected "{expected}"  [arg-type]\n')
+        self.check("\n".join(lines) + "\n", "".join(errors))
+
+    def test_append_writer_producer(self):
+        # Tomli-W a8f8017, _writer.py:71-79 in a typed harness, not a project result.
+        source = '''from collections.abc import Mapping
+from typing import Any
+class Context: pass
+def is_aot(obj: Any) -> bool:
+    return True
+def is_suitable_inline_table(obj: Mapping[str, Any], ctx: Context) -> bool:
+    return True
+def f(table: Mapping[str, Any], ctx: Context) -> None:
+    literals = []
+    tables: list[tuple[str, Any, bool]] = []  # => [(key, value, inside_aot)]
+    for k, v in table.items():
+        if isinstance(v, Mapping):
+            tables.append((k, v, False))
+        elif is_aot(v) and not all(is_suitable_inline_table(t, ctx) for t in v):
+            tables.extend((k, t, True) for t in v)
+        else:
+            literals.append((k, v))
+    reveal_type(literals)
+    reveal_type(tables)
+'''
+        notes = '''main.py:18:17: note: Revealed type is "list[tuple[str, Any]]"
+main.py:19:17: note: Revealed type is "list[tuple[str, Any, bool]]"
+'''
+        self.check(source, notes)
+        self.check(source.replace("k, v, False", "1, v, False"),
+                   'main.py:13:27: error: Argument 1 to "append" of "list" has incompatible type "tuple[int, Mapping[Any, Any], bool]"; expected "tuple[str, Any, bool]"  [arg-type]\n' + notes)
+        self.check(source.replace("(t, ctx)", "(t, 1)"),
+                   'main.py:14:64: error: Argument 2 to "is_suitable_inline_table" has incompatible type "int"; expected "Context"  [arg-type]\n' + notes)
+        self.check(source.replace("t, True", "t, 1"),
+                   'main.py:15:27: error: Generator has incompatible item type "tuple[str, Any, int]"; expected "tuple[str, Any, bool]"  [misc]\n' + notes)
+        self.check(source.replace("literals = []", "literals: list[tuple[int, Any]] = []"),
+                   'main.py:17:29: error: Argument 1 to "append" of "list" has incompatible type "tuple[str, Any]"; expected "tuple[int, Any]"  [arg-type]\n' + notes.replace("str, Any]", "int, Any]"))
+        self.check(source.replace("k, v, False", "1, v, False").replace("for t in v)", "for t in v if t)"), None)
+
+    def test_append_atomic_fallback(self):
+        for tail in (
+            "xs.append()", "xs.append(1, 2)", "xs.append(value=1)",
+            "xs.append(*xs)", "xs.append(unknown())", "y = xs.append(1)",
+            "xs.extend(t for t in xs if t)", "ys = []", "ys = []\n    reveal_type(ys)",
+            "ys = []\n    ys.append(None)", "xs.append(1)\n    xs.clear()",
+            "for x in xs:\n        y = x\n        xs.append(y, y)",
+        ):
+            with self.subTest(tail=tail):
+                self.check("def f(xs: list[int]) -> None:\n    xs.append('bad')\n"
+                           f"    reveal_type(xs)\n    {tail}\n", None)
+
     def test_join_lists(self):
         self.check('''def render(sep: str, words: list[str], nums: list[int]) -> str:
     "".join(nums)
@@ -453,7 +578,6 @@ main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expec
             "for x in xs:\n        return\n        int(1)",
             "for x in xs:\n        pass\n    else:\n        int(1)",
             "for x in unknown():\n        pass", "for x in x:\n        pass",
-            "for x in xs:\n        y = x\n        xs.append(y)",
             "for x in xs:\n        pass\n    int(1)",
         ):
             with self.subTest(tail=tail):
@@ -763,7 +887,7 @@ main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expec
             "def f(x: list[int]) -> None: pass\nf([1, 'bad', *xs])",
             "def f(x: list[int]) -> None: pass\nf(other=[])",
             "def f(x: list[int]) -> None: pass\nf({})",
-            "x: list[int] = [1]\nx.append('s')", "class list: pass\nx: list[int] = []",
+            "class list: pass\nx: list[int] = []",
             "dict = 1\nx: dict[str, int] = {}", "def f(int: str) -> None:\n    x: list[int] = []",
             "x: list[int] = [1, 'bad', *xs]  # type: ignore",
         ):

@@ -134,10 +134,21 @@ annotations can contain mappings. An imported `Mapping[str, Any]` still
 checks outer keys and parses every nested item. In unannotated functions
 use `--check-untyped-defs` to check the body.
 
-Uncontextualized empty containers, standalone list inference, mixed joins
+A named list supports standalone positional `append(value)`. In a checked
+function, a fresh local `out = []` can infer its element type from a first
+append, including one in a loop that may run zero times. Later appends
+check that type rather than widening it. An unresolved empty list or a
+read before inference rejects the check. Fixed-width tuple elements with
+scalar or imported `Any` fields support append and flat loop unpacking.
+`extend(expr for name in source)` checks a single generator over a list
+or dynamic source; the name does not escape. In a loop, a dynamic
+`isinstance(value, Mapping)` test can precede a boolean `elif` including
+`and not all(predicate(x) for x in source)`.
+
+Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, unpacking, indexing and mutation are unsupported.
+comprehensions, literal unpacking, indexing and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -163,7 +174,7 @@ iterable types are unsupported here.
 For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
 checks both targets against the ordered pair K, V. The receiver can also
 be a checked call. Flat tuple and list targets work, including arity
-diagnostics. Other unpacking sources, starred, repeated and nested
+diagnostics. Apart from named lists of tuples, other unpacking sources, starred, repeated and nested
 targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked

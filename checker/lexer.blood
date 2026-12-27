@@ -444,7 +444,18 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
         args.push("$key, ")
     }
     let nested = l.peek() == "dict" || l.peek() == "Mapping" || (kind != "list" && l.peek() == "list")
-    if nested {
+    if kind == "list" && l.accept("tuple") {
+        require(l.accept("["))?
+        let fields = Vec.new<str>()
+        loop {
+            fields.push(if l.accept("Any") { "Any" } else { scalar_parameter(mut l)? })
+            if l.accept("]") { break }
+            require(l.accept(","))?
+        }
+        require(fields.len() >= 2)?
+        let record = std.text.join(fields, ", ")
+        args.push("tuple[$record]")
+    } else if nested {
         let value = l.annotation_type(depth + 1)?
         require(value.contains("["))?
         args.push(value)

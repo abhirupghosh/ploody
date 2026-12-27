@@ -154,7 +154,8 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary reads and other mutations are unsupported.
+comprehensions, literal unpacking, indexing other than bare dictionary and
+sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -520,6 +521,12 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+The two-arm built-in union `tuple | list` (either order) means
+`tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
+fixed tuples, including contextual literals. Truth tests, `len`, iteration
+and integer reads work; elements are dynamic, but a string or integer
+is still an invalid argument. Mutating the union or adding a third arm
+is unsupported.
 Other unions (including class names, quoted members and type comments),
 union aliases and runtime bitwise OR remain unsupported.
 

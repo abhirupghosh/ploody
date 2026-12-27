@@ -1501,10 +1501,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         for v in sig.variants { validate_container(c, v.result, owner)? }
         validate_container(c, sig.result, owner)?
-        if scope.ends_with("@__bool__") {
-            require_builtin(c, "bool")?
-            require(sig.result == "bool" && !c.module.excluded.contains("bool") && !c.module.functions.contains("bool"))?
-            require(!c.module.attributes.contains("$owner@bool") && !c.module.functions.contains("$owner@bool"))?
+        let parts = scope.split("@")
+        if parts.len() == 2 {
+            let kind = if parts[1] == "__bool__" { "bool" } else { conversion_result(parts[1]) }
+            if !kind.is_empty() {
+                require_builtin(c, kind)?
+                require(sig.result == kind && !c.module.excluded.contains(kind) && !c.module.functions.contains(kind))?
+                require(!c.module.attributes.contains("$owner@$kind") && !c.module.functions.contains("$owner@$kind"))?
+            }
         }
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }

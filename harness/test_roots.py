@@ -651,7 +651,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:110:18: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:118:20: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -1971,6 +1971,159 @@ class Y(X):
     def __rsub__(self, n: X) -> str: ...
 """)
         self.check("from ops import X\n", unsupported=True, oracle_code="misc")
+
+    def test_conversion_inheritance(self):
+        self.write("interfaces/number.pyi", """class Base:
+    def __index__(self, /) -> int: ...
+class Floating:
+    def __float__(self) -> float: ...
+class Integral:
+    def __int__(self) -> int: ...
+class Truncated:
+    def __trunc__(self) -> int: ...
+""")
+        self.write("interfaces/child.pyi", """from number import Base, Floating, Integral
+class Indexed(Base): ...
+class Both(Floating, Integral): ...
+""")
+        self.check("""from child import Indexed, Both
+from number import Truncated
+import operator as op
+from operator import index as idx
+def f(i: Indexed, x: Both, t: Truncated) -> None:
+    reveal_type(float(i))
+    reveal_type(int(i))
+    reveal_type(op.index(i))
+    reveal_type(idx(i))
+    reveal_type(i.__index__())
+    reveal_type(x.__int__())
+    reveal_type(x.__float__())
+    reveal_type(t.__trunc__())
+    reveal_type(int(t))
+    reveal_type(float(x))
+    reveal_type(int(x))
+    wrong: str = int(i)
+    bad: int = float(x)
+    i.__index__(1)
+    x.__float__(1)
+    x.__int__(1)
+""", """main.py:6:17: note: Revealed type is "float"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "int"
+main.py:9:17: note: Revealed type is "int"
+main.py:10:17: note: Revealed type is "int"
+main.py:11:17: note: Revealed type is "int"
+main.py:12:17: note: Revealed type is "float"
+main.py:13:17: note: Revealed type is "int"
+main.py:14:17: note: Revealed type is "int"
+main.py:15:17: note: Revealed type is "float"
+main.py:16:17: note: Revealed type is "int"
+main.py:17:18: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:18:16: error: Incompatible types in assignment (expression has type "float", variable has type "int")  [assignment]
+main.py:19:5: error: Too many arguments for "__index__" of "Base"  [call-arg]
+main.py:20:5: error: Too many arguments for "__float__" of "Floating"  [call-arg]
+main.py:21:5: error: Too many arguments for "__int__" of "Integral"  [call-arg]
+""")
+
+    def test_conversion_missing(self):
+        self.write("interfaces/kinds.pyi", """class Floating:
+    def __float__(self) -> float: ...
+class Integral:
+    def __int__(self) -> int: ...
+class Plain: ...
+""")
+        self.check("""from kinds import Floating, Integral, Plain
+from operator import index as idx
+def f(x: Floating, y: Integral, z: Plain) -> None:
+    reveal_type(int(x))
+    reveal_type(float(y))
+    reveal_type(idx(y))
+    int(z)
+    float(z)
+    idx(z)
+""", """main.py:4:17: error: No overload variant of "int" matches argument type "Floating"  [call-overload]
+main.py:4:17: note: Possible overload variants:
+main.py:4:17: note:     def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int
+main.py:4:17: note:     def int(str | bytes | bytearray, /, base: SupportsIndex) -> int
+main.py:4:17: note: Revealed type is "Any"
+main.py:5:17: note: Revealed type is "float"
+main.py:5:23: error: Argument 1 to "float" has incompatible type "Integral"; expected "str | Buffer | SupportsFloat | SupportsIndex"  [arg-type]
+main.py:6:17: note: Revealed type is "int"
+main.py:6:21: error: Argument 1 to "index" has incompatible type "Integral"; expected "SupportsIndex"  [arg-type]
+main.py:7:5: error: No overload variant of "int" matches argument type "Plain"  [call-overload]
+main.py:7:5: note: Possible overload variants:
+main.py:7:5: note:     def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int
+main.py:7:5: note:     def int(str | bytes | bytearray, /, base: SupportsIndex) -> int
+main.py:8:11: error: Argument 1 to "float" has incompatible type "Plain"; expected "str | Buffer | SupportsFloat | SupportsIndex"  [arg-type]
+main.py:9:9: error: Argument 1 to "index" has incompatible type "Plain"; expected "SupportsIndex"  [arg-type]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_conversion_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        methods = [line for line in lines if line.startswith(("    def __float__(", "    def __int__(", "    def __trunc__("))]
+        self.assertEqual(len(methods), 3)
+        self.write("interfaces/shape.pyi", "\n".join(["class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Price
+def f(x: Price) -> None:
+    reveal_type(int(x))
+    reveal_type(float(x))
+    reveal_type(x.__trunc__())
+    bad: str = float(x)
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "float"
+main.py:5:17: note: Revealed type is "int"
+main.py:6:16: error: Incompatible types in assignment (expression has type "float", variable has type "str")  [assignment]
+""")
+
+    def test_conversion_shadow(self):
+        self.write("interfaces/custom.pyi", """class X:
+    def __index__(self) -> int: ...
+""")
+        self.check("""from custom import X
+from typing import Callable
+def f(x: X, float: Callable[[X], str], int: Callable[[X], str]) -> None:
+    a: str = float(x)
+    b: str = int(x)
+""")
+        self.check("""from custom import X
+def f(float: int, x: X) -> None:
+    float(x)
+""", unsupported=True, oracle_code="operator")
+        self.check("""from custom import X
+def f(x: X) -> None:
+    int(x)
+    int = 1
+""", unsupported=True, oracle_code="used-before-def")
+        self.write("interfaces/operator.pyi", "from custom import X\ndef index(x: X) -> str: ...\n")
+        self.check("""from custom import X
+import operator
+def f(x: X) -> str:
+    return operator.index(x)
+""")
+
+        self.write("interfaces/custom.pyi", """class X:
+    def int(self) -> str: ...
+    def __index__(self) -> int: ...
+""")
+        self.check("from custom import X\n", unsupported=True, oracle_code="valid-type")
+
+    def test_conversion_boundaries(self):
+        prefix = 'from custom import X\nbad: int = "x"\nreveal_type(1)\n'
+        for method in ("__int__(self)", "__float__(self) -> int", "__index__(self) -> bool",
+                       "__int__(self) -> Any", "__trunc__(self) -> None",
+                       "__index__(self, n: int = 1) -> int", "__float__(self, *args: int) -> float",
+                       "__int__(self, *, base: int) -> int", "__float__() -> float"):
+            with self.subTest(method=method):
+                self.write("interfaces/custom.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/custom.pyi", "class X:\n    def __index__(self) -> int: ...\n")
+        for expr in ("int(x, 2)", "int(x=x)", "float(x, x)", "float(x=x)", "index(x, x)",
+                     "index(x=x)", "int(u)", "float(u)", "index(u)"):
+            with self.subTest(expr=expr):
+                self.check(prefix + "from operator import index\ndef f(x: X, u: X | None) -> None:\n"
+                           + f"    reveal_type(int(x))\n    {expr}\n", unsupported=True)
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

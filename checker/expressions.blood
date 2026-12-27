@@ -592,7 +592,13 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 require(!c.module.excluded.contains(target))?
                 return unary_result(mut c, arg, "abs", row, col, end_row)?
             }
-            if target == "float" && orderable(arg) { return "float" }
+            if target == "@index" || target == "float" || target == "int" {
+                if target != "@index" { require_builtin(c, target)? }
+                if target == "float" && orderable(arg) { return "float" }
+                if arg.contains(":") && c.module.bases.contains(arg) {
+                    return numeric_conversion(mut c, target, args[0].value, row, col, end_row)?
+                }
+            }
             if target == "len" && !constructor && known_length(c.module, arg) { return "int" }
         }
     }
@@ -2091,6 +2097,32 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     let typ = c.call(target, args, row, col, end_row, true, receiver)?
     if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
+}
+
+// For linked nominal classes the conversion protocols reduce to validated
+// receiver-only methods. An index suffices for both numeric constructors.
+priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let typ = arg.typ.clone()
+    require(tuple_shape(c.module, typ).is_empty() && c.module.parameters(typ).is_empty())?
+    let name = if target == "@index" { "index" } else { target.clone() }
+    let result = if name == "float" { "float" } else { "int" }
+    if !method_target(c.module, typ, "__index__")?.is_empty() { return result }
+    if name != "index" && !method_target(c.module, typ, "__${name}__")?.is_empty() { return result }
+    let display = c.diagnostics.display(typ)
+    if target == "int" {
+        if !method_target(c.module, typ, "__trunc__")?.is_empty() { return "int" }
+        require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+        c.diagnostics.error(row, col, "No overload variant of \"int\" matches argument type \"$display\"", "call-overload")
+        for msg in ["Possible overload variants:", "    def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int",
+            "    def int(str | bytes | bytearray, /, base: SupportsIndex) -> int"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+        }
+        return "<error>"
+    }
+    let expected = if target == "float" { "str | Buffer | SupportsFloat | SupportsIndex" } else { "SupportsIndex" }
+    let msg = "Argument 1 to \"$name\" has incompatible type \"$display\"; expected \"$expected\""
+    c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+    result
 }
 
 priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {

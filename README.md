@@ -242,6 +242,10 @@ One manager per indented `with` is supported, optionally binding a fresh
 simple name. A local or imported class must directly derive from `object`
 and define both `__enter__(self) -> T` (known, non-dynamic T) and
 `__exit__(self, kind: object, value: object, tb: object) -> None`.
+An inline ellipsis stub may instead declare `kind: type[BaseException] | None`
+and/or `value: BaseException | None` with unshadowed builtins. Each of the
+three slots also accepts `object | None` in such stubs. This is a check
+of implicit exit arguments, not general `type[T]` or explicit method calls.
 The checker checks the manager expression and the suite in the enclosing
 scope; `as` binds T, not the manager. Suites use the conservative guard
 rules (no returns or new inferred assignments). Use `--check-untyped-defs`
@@ -625,7 +629,15 @@ initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `ensurepip.version` and `this.d` work. Complete `datetime`, `decimal`,
 `collections` and `types` interfaces pass their `from typing import` lines but
-still stop at later decorators or signatures. None is supported as a whole.
+still stop at later declarations. None is supported as a whole.
+
+Explicit imports resolve before checking for supplied replacements of
+intrinsic typing, abc and builtin bindings. Replacements still stop the
+check before body analysis. With `--explain-unsupported`, a local
+`from decimal import Decimal` without a search root stops at the import;
+with the above stdlib root it reaches `decimal.pyi:53:27` (variadic tuple).
+Parsing the earlier exit signature does not validate it: the narrower
+nullable traceback slot is still unsupported at signature checking.
 
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an

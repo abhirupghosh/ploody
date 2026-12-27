@@ -2,7 +2,7 @@ namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
     let binding = m.aliases.get(name) ?? ""
-    binding == "@typing" || binding.starts_with("@typing.") || binding == "@collections.OrderedDict" ||
+    binding == "@Final" || binding == "@typing" || binding.starts_with("@typing.") || binding == "@collections.OrderedDict" ||
         (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
@@ -325,7 +325,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         type_col = l.column()?
         type_row = l.tokens[l.pos].row
         let start = l.pos
-        if (c.module.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
+        if (c.module.aliases.get(l.peek()) ?? "") == "@Final" {
+            let _ = l.take()?
             final_name = name.clone()
             require(!conditional && !parens && name != "_" && !c.module.stub && l.accept("["))?
         }

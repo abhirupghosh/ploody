@@ -67,6 +67,13 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
 
 fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsupported } {
     let key = e.names.get(name) ?? { fail Unsupported {} }
+    if m.special.lookup(key) is .Some(form) {
+        require(e.typing_names.contains(form) && !m.aliases.contains(alias) && m.unshadowed_typing_name(alias))?
+        require(!alias.starts_with("__") && !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
+        m.aliases.insert(alias.clone(), key.clone())
+        let _ = m.typing_names.insert(form.clone())
+        return
+    }
     // Only a verified typing import can carry an intrinsic through a facade.
     // The ordinary name binder still rejects arbitrary typing markers.
     if alias == name && e.typing_names.contains(name) && key == typing_key(name, true) {

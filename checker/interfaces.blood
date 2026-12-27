@@ -819,6 +819,7 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, i
 struct PrivateParam { name: str, typ: str }
 struct PrivateMethod { params: Vec<PrivateParam>, result: str }
 struct PrivateClass {
+    slots: Set<str> = Set.new<str>(),
     base: str = "", methods: Map<str, PrivateMethod> = Map.new<str, PrivateMethod>()
 }
 struct PrivateClasses {
@@ -913,6 +914,7 @@ priv fn private_body(lines: Vec<Line>, start: u64, end: u64, owner: str, base: s
         if i == start && !base.is_empty() {
             slots = slot_names(mut l)?
             require(!slots.contains("__weakref__"))?
+            cls.slots = slots.clone()
         } else { cls.member(mut l, owner, slots)? }
     }
     require(cls.methods.len() > 0)?
@@ -1072,7 +1074,34 @@ fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fa
     candidates.classes
 }
 
-priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false, cast: CastContract = CastContract {}) -> Set<str> fails { Unsupported } {
+priv fn special_name(name: str) -> bool {
+    " Union Protocol Callable Type NoReturn ClassVar Optional Tuple Final Literal TypedDict Self Never Unpack Required NotRequired LiteralString Concatenate TypeAlias TypeGuard Annotated ".contains(" $name ")
+}
+
+// A common implementation class proves no operations on its products.
+// Bind only selected, uninitialized declarations from the typing provider.
+fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, str> fails { Unsupported } {
+    require(cls.base == "_Final" && cls.methods.len() == 3 && cls.slots.len() == 3)?
+    for slot in ["_name", "__doc__", "_getitem"] { require(cls.slots.contains(slot))? }
+    for name in ["__getitem__", "__or__", "__ror__"] {
+        let method = cls.methods.get(name) ?? { fail Unsupported {} }
+        require(method.params[0].name == (if name == "__getitem__" { "parameters" } else { "other" }))?
+    }
+    let rows = Map.new<u64, str>()
+    let d = new_diagnostics("", "", false)
+    for l in logical_lines(src, mut d)? {
+        if !selected.contains(l.row) || !matches_line(l, "${l.peek()} : _SpecialForm") { continue }
+        let name = l.peek()
+        require(special_name(name))?
+        require(!d.ignores.contains(l.row))?
+        rows.insert(l.row, name)
+    }
+    rows
+}
+
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false,
+    cast: CastContract = CastContract {}, products: Map<u64, str> = Map.new<u64, str>(),
+    selected: Set<u64> = Set.new<u64>()) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -1081,13 +1110,44 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
     }
     require(!d.has_errors && (!generics || d.ignores.len() == 0))?
     let m = StubContract { module_name: module_name.clone(), generics, shared }
-    let private = if shared && module_name == "typing" { private_classes(lines, Set.new<u64>()) }
+    let private = if shared && module_name == "typing" { private_classes(lines, selected) }
         else { PrivateClasses {} }
     let indent: u64 = 0
     let decorated = false
+    let guarded = false
+    let arm_indent: u64 = 0
     for l in move lines {
         require(l.annotation.is_empty())?
         for token in l.tokens { require(token.annotation.is_empty())? }
+        if !products.is_empty() {
+            if l.indent == 0 {
+                guarded = l.accept("if") || l.accept("elif")
+                let otherwise = !guarded && l.accept("else")
+                if guarded || otherwise {
+                    require(!decorated && m.signatures.is_empty() && m.symbols.contains("sys"))?
+                    if guarded { let _ = target_condition(mut l, Target {})? }
+                    require(l.accept(":") && l.peek().is_empty())?
+                    guarded = true
+                    arm_indent = 0
+                    m.owner = ""
+                    continue
+                }
+            } else if guarded {
+                // This route handles flat version arms of declarations only.
+                if arm_indent == 0 { arm_indent = l.indent }
+                require(l.indent == arm_indent)?
+                if !selected.contains(l.row) { continue }
+                require(products.contains(l.row))?
+            }
+            if products.lookup(l.row) is .Some(name) {
+                require(!decorated && m.signatures.is_empty() && m.symbols.contains("_SpecialForm"))?
+                require(m.symbols.insert(name.clone()))?
+                m.owner = ""
+                continue
+            }
+            // Never substitute a reduced fixture marker for a missing product.
+            require(l.indent != 0 || !special_name(l.peek()))?
+        }
         if cast.rows.lookup(l.row) is .Some(symbol) {
             require(!decorated && m.signatures.len() == 0)?
             if symbol == "cast" {
@@ -1354,9 +1414,9 @@ priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
 // abc.ABCMeta, abc needs typing.Type/Any/TypeVar, and their scalar and
 // tuple annotations need builtins, which itself imports typing. Nothing
 // escapes this function until every provider and reverse edge is checked.
-fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
+fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContract, products: Map<u64, str>, selected: Set<u64>, mut target: Target) -> Set<str> fails { Unsupported } {
     let typing = contract_module("typing", sources.get("typing") ?? "",
-        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true, cast)?
+        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true, cast, products, selected)?
     let _ = contract_module("abc", sources.get("abc") ?? "",
         "Type Any TypeVar ABCMeta ABC", false, true)?
     let _ = contract_module("_typeshed", sources.get("_typeshed") ?? "",
@@ -1388,6 +1448,11 @@ fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContra
     target = move proved
     // Imports and internal helpers are not public annotation capabilities.
     let forms = Set.new<str>()
+    for row in products.keys_view() {
+        let name = products.get(row) ?? { fail Unsupported {} }
+        require(typing.contains(name))?
+        let _ = forms.insert(name)
+    }
     for name in private.items_view() {
         require(typing.contains(name))?
         let _ = forms.insert(name.clone())

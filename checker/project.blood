@@ -11,6 +11,7 @@ struct PendingStub {
 struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
+    special: Map<str, str> = Map.new<str, str>(),
     contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
@@ -453,9 +454,23 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         cast_contract(provider.source, provider.selected) ?? CastContract {}
     } else { CastContract {} }
     p.verified_cast = !cast.variable.is_empty()
-    try { p.shared = shared_interfaces(sources, p.private_typing, cast, mut p.target)? } catch {
+    let products = Map.new<u64, str>()
+    if p.private_typing.contains("_SpecialForm") && provider.classes.contains("_Final") &&
+        provider.functions.contains("final") && (p.identities.get("typing:_Final") ?? "") == "typing:_Final" &&
+        (p.identities.get("typing:final") ?? "") == "typing:final" {
+        let cls = p.contracts.get("_SpecialForm") ?? { fail Unsupported {} }
+        products = special_forms(provider.source, provider.selected, cls) ?? Map.new<u64, str>()
+    }
+    let special = Map.new<str, str>()
+    for row in products.keys_view() {
+        let name = products.get(row) ?? { fail Unsupported {} }
+        require((p.identities.get("typing:$name") ?? "") == "typing:$name")?
+        special.insert(if name == "Final" { "@Final" } else { "@typing.$name" }, name)
+    }
+    try { p.shared = shared_interfaces(sources, p.private_typing, cast, products, provider.selected, mut p.target)? } catch {
         e => fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
     }
+    p.special = move special
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -609,6 +624,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let m = new_module()
     m.stub = path.ends_with(".pyi")
     m.resolved = true
+    m.special = p.special.clone()
     m.verified_cast = p.verified_cast
     m.private_typing = p.private_typing.clone()
     let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
@@ -727,7 +743,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?
     }
-    if m.typing_names.contains("Type") || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
+    if (m.typing_names.contains("Type") && !p.special.contains("@typing.Type")) || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
         m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty()) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
@@ -811,6 +827,10 @@ priv fn Project.verify_identities(p: Project, exports: Exports) fails { Unsuppor
     for name in exports.names.keys_view() {
         if name.contains(".") { continue }
         let key = exports.names.get(name) ?? { fail Unsupported {} }
+        if p.special.lookup(key) is .Some(form) {
+            require((p.identities.get("${exports.id}:$name") ?? "") == "typing:$form")?
+            continue
+        }
         if key == "@typing.cast" {
             require(p.shared.contains("cast") && (p.identities.get("${exports.id}:$name") ?? "") == "typing:cast")?
             continue

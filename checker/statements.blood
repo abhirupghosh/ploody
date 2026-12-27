@@ -112,20 +112,24 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
 priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
     let owner = ""
-    for base in c.module.bases.get(receiver) ?? Vec.new<str>() {
+    for base in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
         if c.module.attributes.contains("$base@$member") {
             owner = base.clone()
             break
         }
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+    let generic = type_variable(expected)
+    if generic {
+        expected = c.module.specialize(receiver, owner, expected)
+        require(!expected.is_empty())?
+    }
     if c.module.class_vars.contains("$owner@$member") {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
-    } else {
-        require(c.module.properties.contains("$owner@$member"))?
+    } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    }
+    } else { require(generic)? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
@@ -141,6 +145,8 @@ priv fn scoped_type(m: Module, module_name: str, scope: str, name: str) -> str f
     let key = m.resolve_name(name)
     if !type_variable(key) { return key }
     require(!m.private_members.contains(name))?
+    let owner = scope.split("@")[0].clone()
+    if m.parameters(owner).contains(key) { return key }
     return "%$module_name.$scope:$name"
 }
 
@@ -177,6 +183,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let parts = name.split(".")
         require(!parens && parts.len() == 2)?
         let receiver = c.vars.get("${c.scope}:$first") ?? { fail Unsupported {} }
+        require(!receiver.class_receiver)?
         restricted_write(mut l, mut c, receiver.current, parts[1])?
         return
     }
@@ -233,7 +240,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         if declared.starts_with("Callable[") || sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if type_variable(declared) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            require(binding.current.is_empty() && sig.variables.contains(declared))?
+            let owner = c.scope.split("@")[0].clone()
+            require(binding.current.is_empty() && (sig.variables.contains(declared) || c.module.parameters(owner).contains(declared)))?
         } else if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -512,12 +520,34 @@ priv fn covers(m: Module, broad: Vec<Param>, narrow: Vec<Param>, offset: u64) ->
     true
 }
 
-priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
-    if a.len() > b.len() { return intersect(m, b, a, offset)? }
-    for i in a.len()..b.len() {
+// Literal overlap uses Python value equality (bool is an int), then
+// compares fallback classes. Assignment still distinguishes the literals.
+priv fn overlap_key(t: str) -> str {
+    if t == "Literal[True]" { return "Literal[1]" }
+    if t == "Literal[False]" { return "Literal[0]" }
+    t.clone()
+}
+
+priv fn arms_overlap(m: Module, x: str, y: str) -> bool {
+    if x == "None" || y == "None" { return x == y }
+    if x.starts_with("Literal[") && y.starts_with("Literal[") && overlap_key(x) != overlap_key(y) { return false }
+    let left = literal_fallback(x)
+    let right = literal_fallback(y)
+    m.subtype(left, right, true) || m.subtype(right, left, true)
+}
+
+// A common call is unsafe only if the later signature widens some
+// argument. Two optional parameters can both be omitted.
+priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    let shared = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in shared..a.len() {
+        if !a[i].has_default { return false }
+    }
+    for i in shared..b.len() {
         if !b[i].has_default { return false }
     }
-    for i in offset..a.len() {
+    let wider = false
+    for i in offset..shared {
         let p = a[i].clone()
         let q = b[i].clone()
         if p.has_default && q.has_default { continue }
@@ -527,15 +557,37 @@ priv fn intersect(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool 
         let common = false
         for x in p.typ.split(" | ") {
             for y in q.typ.split(" | ") {
-                if m.subtype(x, y) || m.subtype(y, x) { common = true }
+                if arms_overlap(m, x, y) { common = true }
             }
         }
         if !common { return false }
+        if !m.subtype(q.typ, p.typ, true) { wider = true }
     }
-    true
+    wider
 }
 
-priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool) fails { Unsupported } {
+priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupported } {
+    let actual = p.default_type.clone()
+    if actual.is_empty() { return }
+    require(p.typ != "*")?
+    if m.subtype(actual, p.typ) || d.ignored(p.default_row, "assignment") { return }
+    if actual.starts_with("Literal[") && !p.typ.contains("Literal[") {
+        for base in ["bool", "int", "str"] {
+            if m.subtype(actual, base) {
+                actual = base.clone()
+                break
+            }
+        }
+    }
+    let msg = "Incompatible default for parameter \"${p.name}\" (default has type \"${d.display(actual)}\", parameter has type \"${d.display(p.typ)}\")"
+    d.error(p.default_row, p.default_col, msg, "assignment")
+    if actual == "None" {
+        d.add(Diagnostic { row: p.default_row, col: p.default_col, msg: "PEP 484 prohibits implicit Optional. Accordingly, mypy has changed its default to no_implicit_optional=True" })
+        d.add(Diagnostic { row: p.default_row, col: p.default_col, msg: "Use https://github.com/hauntsaninja/no_implicit_optional to automatically upgrade your codebase" })
+    }
+}
+
+priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
@@ -553,6 +605,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
         for p in mut v.params {
             p.typ = m.resolve_name(p.typ)
             require(m.known(p.typ) && !m.is_dynamic(p.typ))?
+            check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
         }
     }
@@ -564,12 +617,26 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
             let k = j + 1
             if covers(m, a.params, b.params, offset)? {
                 d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
-            } else if !m.subtype(a.result, b.result) && intersect(m, a.params, b.params, offset)? {
-                require(covers(m, b.params, a.params, offset)?)?
+            } else if !m.subtype(a.result, b.result, true) && widens_on_overlap(m, a.params, b.params, offset)? {
+                let nested = covers(m, b.params, a.params, offset)?
+                if !nested {
+                    // Partial intersections need unambiguous argument alignment.
+                    require(a.params.len() == b.params.len())?
+                    for pos in offset..a.params.len() {
+                        let p = a.params[pos].clone()
+                        let q = b.params[pos].clone()
+                        require(p.keyword_only == q.keyword_only && p.positional_only == q.positional_only &&
+                            (p.positional_only || p.name == q.name))?
+                    }
+                }
                 d.error(a.row, a.col, "Overloaded function signatures $n and $k overlap with incompatible return types", "overload-overlap")
+                if !nested && j == n && !d.ignored(a.row, "overload-overlap") &&
+                    (m.subtype(b.result, a.result, true) || !widens_on_overlap(m, b.params, a.params, offset)?) {
+                    d.add(Diagnostic { row: a.row, col: a.col, msg: "Flipping the order of overloads will fix this error" })
+                }
             }
         }
-        if !sig.declaration_only && !m.stub {
+        if !sig.declaration_only && !m.stub && !untyped {
             if !covers(m, sig.params, a.params, offset)? {
                 d.error(sig.row, sig.col, "Overloaded function implementation does not accept all possible parameters of signature $n", "misc")
             }
@@ -601,6 +668,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
         if !key.contains("@") || key.contains("@#") { continue }
         let parts = key.split("@")
         let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if m.classes.contains(parts[0]) { require(!type_variable(m.resolve_name(parts[1])))? }
         if comparison_method(parts[1]) {
             if parts[1] == "__hash__" {
                 require(sig.params.len() == 1 && sig.result == "int")?
@@ -642,6 +710,8 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     require(!m.attributes.contains(first) && !m.attributes.contains(key))?
                     let child = m.functions.get(first) ?? { fail Unsupported {} }
                     let parent = m.functions.get(key) ?? { fail Unsupported {} }
+                    let receiver = applied(owner, m.parameters(owner))
+                    require(m.specialize_signature(receiver, current, mut parent))?
                     compatible_override(m, child, parent)?
                     let _ = overridden.insert(name.clone())
                 } else {
@@ -656,7 +726,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require(overridden.contains(name) || !sig.variants.is_empty())?
+                    require(m.classes.contains(owner) || sig.class_method || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
@@ -977,6 +1047,53 @@ priv fn clear_imports(mut c: Context, mut active: Vec<str>) {
     active = []
 }
 
+// Resolve in declaration order, after imports but before any signatures.
+// A parameterized base binds free variables by first occurrence unless
+// an explicit Generic list supplies the order.
+priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, mut d: Diagnostics) fails { Unsupported } {
+    for stmt in body {
+        let l = stmt.line
+        if l.tokens[0].value != "class" || !stmt.conflicting_bases.is_empty() { continue }
+        let owner = l.tokens[1].value.clone()
+        let order = m.bases.get(owner) ?? { fail Unsupported {} }
+        let base = order[1].clone()
+        let parent = m.parameters(base)
+        let spec = m.classes.get(owner) ?? ClassSpec {}
+        require(parent.len() == spec.arguments.len())?
+        if !m.classes.contains(owner) { continue }
+        require(!parent.is_empty() || base == "object")?
+        require(!" tuple list dict Mapping Callable Literal Generator IO ".contains(" $owner "))?
+        let explicit = !spec.params.is_empty()
+        let params = Vec.new<str>()
+        for name in spec.params {
+            let key = m.resolve_name(name)
+            require(type_variable(key) && !m.private_members.contains(name) && !params.contains(key))?
+            params.push(key.clone())
+        }
+        for i in 0..spec.arguments.len() {
+            let name = spec.arguments[i].clone()
+            let arg = m.resolve_name(name)
+            require(!m.private_members.contains(name))?
+            if type_variable(arg) {
+                if !params.contains(arg) {
+                    require(!explicit)?
+                    params.push(arg.clone())
+                }
+                let direction = m.variance.get(arg) ?? ""
+                if !direction.is_empty() && direction != (m.variance.get(parent[i]) ?? "") {
+                    require(!d.ignored(l.row, "type-var"))?
+                    let label = d.display(arg)
+                    d.error(l.row, l.tokens[0].col, "Variance of TypeVar \"$label\" incompatible with variance in parent type", "type-var")
+                }
+            } else { require(m.class_argument(arg))? }
+            spec.arguments[i] = arg.clone()
+        }
+        for key in params { let _ = bound.insert(key.clone()) }
+        spec.params = params
+        m.classes.insert(owner.clone(), move spec)
+    }
+}
+
 // Merge parent orders and the local precedence list. A head is eligible
 // exactly when it occurs in no remaining tail. Each step consumes a head
 // or fails (inconsistent precedence); shared ancestors are consumed once.
@@ -1031,6 +1148,7 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
         let direct = m.bases.get(owner) ?? { fail Unsupported {} }
         let parents = Vec.new<Vec<str>>()
         let unique = Set.new<str>()
+        let multiple = direct.len() > 1
         for base in mut direct {
             require(!m.private_members.contains(base))?
             base = m.aliases.get(base) ?? base.clone()
@@ -1038,6 +1156,11 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
             require(!m.typed_dicts.contains(base))?
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
             let order = m.bases.get(base) ?? { fail Unsupported {} }
+            // Generic projection supports only a single inheritance path.
+            if multiple {
+                require(!m.classes.contains(owner))?
+                for ancestor in order { require(!m.classes.contains(ancestor))? }
+            }
             for earlier in parents { require(!m.incompatible_bases(earlier[0], base))? }
             parents.push(move order)
         }
@@ -1048,8 +1171,41 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
     }
 }
 
+// Stub aliases are type declarations, not runtime assignments. Resolve them
+// after imports but before signatures, without accepting opaque union arms.
+priv fn stub_aliases(mut m: Module, body: Vec<Statement>) -> Vec<Statement> fails { Unsupported } {
+    let remaining = Vec.new<Statement>()
+    for stmt in body {
+        let l = stmt.line.clone()
+        if !stmt.scope.is_empty() || l.tokens.len() < 5 || l.tokens[1].value != ":" ||
+            (m.aliases.get(l.tokens[2].value) ?? "") != "@typing.TypeAlias" {
+            remaining.push(stmt.clone())
+            continue
+        }
+        let name = l.name()?
+        require(!stmt.conditional && l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
+        require(!m.bases.contains(name) && !m.functions.contains(name) && !m.values.contains(name) && !typing_binding(m, name))?
+        l.pos = 3
+        require(l.accept("="))?
+        let typ = l.annotation_type(m.aliases)?
+        require(l.peek().is_empty())?
+        let arms = Vec.new<str>()
+        for part in typ.split(" | ") {
+            require(!m.private_members.contains(part))?
+            for arm in m.resolve_name(part).split(" | ") {
+                require(arm == "None" || arm.starts_with("Literal[") || m.bases.contains(arm))?
+                require(!arms.contains(arm))?
+                arms.push(arm.clone())
+            }
+        }
+        m.aliases.insert(name, std.text.join(arms, " | "))
+    }
+    remaining
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     linearize(mut m)?
+    if m.stub { body = stub_aliases(mut m, body)? }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {
         if name.starts_with("#") { continue }
@@ -1059,10 +1215,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
     let bound_variables = Set.new<str>()
+    bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        let class_owner = scope.split("@")[0].clone()
+        let class_params = m.parameters(class_owner)
+        if !class_params.is_empty() {
+            require(!sig.class_method && !sig.allocator && sig.variants.is_empty() && !sig.params.is_empty())?
+            sig.params[0].typ = applied(class_owner, class_params)
+        }
         // Check overrides against the declaring class, but bind Self at call time.
         let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
         require(!sig.allocator || self_result)?
@@ -1074,6 +1237,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
+        let untyped = false
         if sig.result == "*" {
             let constructor = m.bases.contains(scope)
             let annotated = false
@@ -1081,10 +1245,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if (!constructor || i != 0) && sig.params[i].typ != "*" { annotated = true }
             }
             if constructor && annotated { sig.result = "None" }
+            untyped = !annotated
             if !annotated && (constructor || !check_untyped) {
                 let _ = unchecked.insert(scope.clone())
             }
         }
+        let result_key = m.resolve_name(sig.result)
         sig.result = scoped_type(m, diagnostics.module_name, scope, sig.result)?
         if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
@@ -1108,7 +1274,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
             let p = sig.params[i].clone()
             if type_variable(p.typ) {
-                require(!scope.contains("@") && !m.bases.contains(scope) && !p.has_default)?
+                require(!p.has_default)?
+                let direction = m.variance.get(m.resolve_name(annotation)) ?? ""
+                if direction == "covariant" && !m.bases.contains(scope) {
+                    require(!diagnostics.ignored(sig.row, "misc"))?
+                    diagnostics.error(sig.row, p.type_col, "Cannot use a covariant type variable as a parameter", "misc")
+                }
+                if !class_params.contains(p.typ) {
+                    require(!scope.contains("@") && !m.bases.contains(scope))?
+                }
                 if !sig.variables.contains(p.typ) {
                     let key = m.resolve_name(annotation)
                     require(declarations_seen.insert(key.clone()))?
@@ -1122,11 +1296,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 p.typ = "*"
                 sig.params[i].typ = "*"
             }
+            check_default(m, p, mut diagnostics)?
             require(!typing_binding(m, p.name))?
-            vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
+            vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone(), class_receiver: sig.class_method && i == 0 })
         }
-        if type_variable(sig.result) { require(sig.variables.contains(sig.result))? }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"))? }
+        if type_variable(sig.result) {
+            require(class_params.contains(sig.result) || sig.variables.contains(sig.result))?
+            if (m.variance.get(result_key) ?? "") == "contravariant" {
+                require(!diagnostics.ignored(sig.row, "misc"))?
+                diagnostics.error(sig.row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
+            }
+        }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Standalone TypeVar exports in stubs are outside the function subset.
@@ -1188,6 +1369,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
         if sig.class_method {
+            let key = "$scope:${sig.params[0].name}"
+            require(!c.assignments.contains(key) && !imports.contains(key))?
             require(!c.module.attributes.contains("$owner@classmethod") && !c.module.functions.contains("$owner@classmethod"))?
         }
         for v in sig.variants { validate_container(c, v.result, owner)? }
@@ -1203,10 +1386,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }
         let parts = key.split("@")
+        if c.module.classes.contains(parts[0]) { require(!type_variable(c.module.resolve_name(parts[1])))? }
         let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
         require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
         typ = c.module.resolve_name(typ)
-        require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))?
+        if type_variable(typ) {
+            require(c.module.parameters(parts[0]).contains(typ) && !c.module.class_vars.contains(key))?
+            let direction = c.module.variance.get(typ) ?? ""
+            require(direction.is_empty() || (direction == "covariant" && c.module.properties.contains(key)))?
+        } else { require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))? }
         validate_container(c, typ, parts[0])?
         c.module.attributes.insert(key.clone(), typ)
     }
@@ -1431,11 +1619,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
                 }
                 let compatible = c.module.subtype(v.typ, sig.result)
+                if sig.returns_self {
+                    // A concrete Base() is not Self. Local aliases lose provenance.
+                    require(!c.module.is_dynamic(v.typ) && v.typ != "<error>")?
+                    require(!compatible || v.self_instance || v.name.is_empty())?
+                    compatible = v.self_instance
+                }
                 if !compatible && sig.result == "None" {
                     c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "No return value expected", "return-value")
                 } else if !compatible {
-                    let got = c.diagnostics.contrast(v.typ, sig.result)
-                    let want = c.diagnostics.contrast(sig.result, v.typ)
+                    let expected = if sig.returns_self { "Self" } else { sig.result.clone() }
+                    let got = c.diagnostics.contrast(v.typ, expected)
+                    let want = c.diagnostics.contrast(expected, v.typ)
                     c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")
                 } else if c.warn && (c.module.is_dynamic(v.typ) || v.typ == "<error>") {
                     if sig.result != "object" && !c.module.is_dynamic(sig.result) {
@@ -1597,6 +1792,10 @@ fn is_call(l: Line) -> bool {
     let i = l.pos + 1
     loop {
         if i >= l.tokens.len() { return false }
+        if l.tokens[i].value == "[" {
+            while i < l.tokens.len() && l.tokens[i].value != "]" { i = i + 1 }
+            return i + 1 < l.tokens.len() && l.tokens[i + 1].value == "("
+        }
         if l.tokens[i].value != "." { return l.tokens[i].value == "(" }
         i = i + 2
     }

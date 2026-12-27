@@ -2900,6 +2900,25 @@ priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, 
     "<error>"
 }
 
+priv fn case_suffix(l: Line) -> bool {
+    l.peek() == "." && l.pos + 1 < l.tokens.len() &&
+        " lower upper casefold capitalize swapcase title ".contains(" ${l.tokens[l.pos + 1].value} ")
+}
+
+priv fn string_case(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    require(!c.module.supplied_builtins && l.accept("."))?
+    let method = l.name()?
+    require(l.accept("("))?
+    let args = call_arguments(mut l, mut c, depth, "")?
+    let end_row = l.tokens[l.pos - 1].row
+    for arg in args {
+        let problem = if arg.keyword.is_empty() { "Too many arguments" }
+            else { "Unexpected keyword argument \"${arg.keyword}\"" }
+        c.diagnostics.range_error(row, col, end_row, "$problem for \"$method\" of \"str\"", "call-arg", true)
+    }
+    Value { typ: "str", row, col, end_row, method_result: true }
+}
+
 priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str = "") -> Value fails { Unsupported } {
     let start = l.pos
     let op = l.peek()
@@ -2937,7 +2956,12 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let typ = dict_index(mut l, mut c, value.typ, depth, false)?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
-    while value.typ == "str" && l.accept("[") {
+    while value.typ == "str" {
+        if case_suffix(l) {
+            value = string_case(mut l, mut c, depth, l.tokens[start].row, l.tokens[start].col)?
+            continue
+        }
+        if !l.accept("[") { break }
         require(!c.module.supplied_mapping)?
         string_subscript(mut l, mut c, depth + 1)?
         value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
@@ -2956,7 +2980,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     require(depth < 64)?
     if starts_string(l) {
         let text = string_value(mut l, mut c)?
-        if !l.accept(".") { return text }
+        if case_suffix(l) || !l.accept(".") { return text }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?
     }
@@ -2996,10 +3020,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         literal = atom.clone()
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
-        // Keep record operations in the postfix parser, including chained reads.
+        // Leave chainable operations to the postfix parser.
         if l.peek() == "." {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if c.module.typed_dicts.contains(binding.current) {
+            if c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && case_suffix(l)) {
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
                 return Value { typ: receiver, row, col, end_row: row }
             }

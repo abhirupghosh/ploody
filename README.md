@@ -143,6 +143,14 @@ and checks each body statement. Lists yield elements, dictionaries and
 mapping views yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
 
+Import `Generator` directly from `typing` or `collections.abc`. A checked
+`Generator[T, None, None]` producer must have a standalone `yield`. Each
+yielded value is checked against T (a scalar builtin, `object` or `None`),
+and loops over its result bind T even when the producer is imported.
+Falling through or returning without a value is valid. Other send or
+return types, `yield from`, consuming a yield expression, generator
+methods and async generators are unsupported.
+
 Nested loops, calls, stable local assignments, assertions and terminal
 returns or raises are supported. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside

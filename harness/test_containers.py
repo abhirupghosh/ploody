@@ -47,6 +47,77 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_generator_producer_and_consumer(self):
+        self.check(
+            "from collections.abc import Generator\n"
+            "def parts(limit: int) -> Generator[str, None, None]:\n"
+            "    yield 1\n    yield\n    yield 'a'\n    return 1\n"
+            "def consume() -> None:\n"
+            "    reveal_type(parts(1))\n"
+            "    for item in parts('bad'):\n"
+            "        bad: int = item\n",
+            'main.py:3:5: error: Incompatible types in "yield" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:4:5: error: Yield value expected  [misc]\n'
+            'main.py:6:5: error: No return value expected  [return-value]\n'
+            'main.py:8:17: note: Revealed type is "typing.Generator[str, None, None]"\n'
+            'main.py:9:23: error: Argument 1 to "parts" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:10:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_generator_flow(self):
+        self.check(
+            "from typing import Generator\n"
+            "def empty() -> Generator[None, None, None]: yield\n"
+            "def numbers(xs: list[int]) -> Generator[int, None, None]:\n"
+            "    for x in xs:\n        yield x\n    return\n"
+            "def convert(xs: Generator[float, None, None]) -> Generator[str, None, None]:\n"
+            "    for x in xs:\n        yield str(x)\n"
+            "def use(xs: list[int]) -> None:\n"
+            "    values = convert(numbers(xs))\n"
+            "    for text in values:\n        buf: bytes = text.encode()\n"
+        )
+
+    def test_guarded_generator(self):
+        self.check(
+            "from __future__ import annotations\n"
+            "TYPE_CHECKING = False\nif TYPE_CHECKING:\n"
+            "    from collections.abc import Generator\n"
+            "def parts() -> Generator[str, None, None]:\n"
+            "    yield 1  # type: ignore[misc]\n"
+            "    yield missing\n",
+            'main.py:7:11: error: Name "missing" is not defined  [name-defined]\n',
+        )
+
+    def test_imported_generator(self):
+        for item, value in (("str", "'abc'"), ("int", "1")):
+            with self.subTest(item=item):
+                self.check(
+                    "from typing import IO\nfrom api import parts\n"
+                    "def emit(out: IO[bytes]) -> None:\n"
+                    "    for chunk in parts(limit=1):\n"
+                    "        out.write(chunk.encode())\n",
+                    "" if item == "str" else
+                    'main.py:5:19: error: "int" has no attribute "encode"  [attr-defined]\n',
+                    "from typing import Generator\n"
+                    f"def parts(*, limit: int) -> Generator[{item}, None, None]:\n"
+                    f"    yield {value}\n",
+                )
+
+    def test_generator_fallback(self):
+        header = "def f() -> Generator[int, None, None]:\n"
+        for source in (
+            header + "    yield 1\n",
+            "from typing import Generator\n" + header + "    pass\n",
+            "yield 1\n", "def f() -> int:\n    yield 1\n",
+            *("from typing import Generator\n" + header.replace("int, None, None", args)
+              + "    yield 1\n" for args in ("int, str, None", "int, None, str", "list[int], None, None")),
+            *("from typing import Generator\n" + header + "    yield 'bad'\n    " + tail + "\n"
+              for tail in ("yield from f()", "x = yield 2", "yield 1, 2",
+                           "it = f()\n    it.send(None)", "yield [1]")),
+        ):
+            with self.subTest(source=source):
+                self.check("error: int = 'bad'\n" + source, None)
+
     def test_iteration_types(self):
         lines = ["from typing import IO, Mapping, Any"]
         errors = []

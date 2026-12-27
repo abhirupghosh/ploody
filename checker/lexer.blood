@@ -422,6 +422,12 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
 fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
     if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
     let kind = l.name()?
+    if kind == "Generator" {
+        require(l.accept("["))?
+        let item = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
+        require(l.accept(",") && l.accept("None") && l.accept(",") && l.accept("None") && l.accept("]"))?
+        return "Generator[$item, None, None]"
+    }
     if kind == "IO" {
         require(l.accept("["))?
         let item = l.name()?

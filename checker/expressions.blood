@@ -33,10 +33,10 @@ fn Context.revealed(c: Context, v: Value) -> str {
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
     }
-    if container_type(t) {
-        if t.starts_with("Mapping[") { t = "typing.$t" }
+    if container_type(t) || generator_type(t) {
+        if t.starts_with("Mapping[") || generator_type(t) { t = "typing.$t" }
         if c.diagnostics.cli { return t }
-        for name in ["list", "dict", "int", "str", "bool", "float", "object"] {
+        for name in ["list", "dict", "int", "str", "bool", "float", "object", "bytes"] {
             t = t.replace(name, "builtins.$name")
         }
         return t

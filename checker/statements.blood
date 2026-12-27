@@ -1,7 +1,7 @@
 namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
-    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping") && m.aliases.contains(name))
+    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
 fn require_builtin(c: Context, name: str) fails { Unsupported } {
@@ -11,6 +11,11 @@ fn require_builtin(c: Context, name: str) fails { Unsupported } {
 }
 
 fn validate_container(c: Context, typ: str) fails { Unsupported } {
+    if generator_type(typ) {
+        require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
+        require_builtin(c, generator_item(typ))?
+        return
+    }
     if !container_type(typ) { return }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
@@ -67,7 +72,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
         if !final_name.is_empty() { require(l.accept("]") && l.peek() == "=")? }
         if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
         if declared == "IO[str]" { require_builtin(c, "str")? }
-        if container_type(declared) {
+        if container_type(declared) || generator_type(declared) {
             require((!conditional || iteration) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
             require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
@@ -133,10 +138,29 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
 
 struct Iteration { scope: str, indent: u64, key: str, after: Binding }
 
+priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty() && l.peek() != "from")?
+    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+    require(generator_type(sig.result))?
+    let item = generator_item(sig.result)
+    let col = l.tokens[0].col
+    if l.peek().is_empty() {
+        if item != "None" { c.diagnostics.error(l.row, col, "Yield value expected", "misc") }
+        return
+    }
+    let v = expression(mut l, mut c, 0, item, true)?
+    require(!v.void_call)?
+    if !c.module.subtype(v.typ, item) {
+        let got = c.diagnostics.display(v.typ)
+        c.diagnostics.range_error(l.row, col, v.end_row, "Incompatible types in \"yield\" (actual type \"$got\", expected type \"$item\")", "misc")
+    }
+}
+
 priv fn iteration_item(mut l: Line, mut c: Context) -> str fails { Unsupported } {
     let source = expression(mut l, mut c, 0, "", true)?
     require(!source.void_call && l.accept(":"))?
     let typ = source.typ.clone()
+    if generator_type(typ) { return generator_item(typ) }
     if container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" || typ == "IO[str]" { return "str" }
     if typ == "bytes" { return "int" }
@@ -230,6 +254,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         vars.insert(":$name", m.values.get(name) ?? { fail Unsupported {} })
     }
     let required = Set.new<str>()
+    let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
     let scopes = m.functions.keys()
     for scope in scopes {
@@ -252,7 +277,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
-        if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
+        if generator_type(sig.result) {
+            if !m.stub { let _ = needs_yield.insert(scope.clone()) }
+        } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
         for param in mut sig.params {
@@ -421,8 +448,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on pass") }
         } else if l.accept("raise") {
             raised_value(mut l, mut c)?
+        } else if l.accept("yield") {
+            check_yield(mut l, mut c)?
+            let _ = needs_yield.remove(c.scope)
         } else if l.accept("return") {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            // The call returns an iterator, but the producer returns its third argument.
+            if generator_type(sig.result) { sig.result = "None" }
             if l.peek().is_empty() {
                 if sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
@@ -464,6 +496,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }
         }
     }
+    require(needs_yield.len() == 0)?
     if required.len() != 0 {
         for scope in scopes {
             if required.contains(scope) {

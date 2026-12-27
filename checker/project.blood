@@ -125,12 +125,12 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
-    if target == "collections.abc" && edge.member == "Mapping" {
+    if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator") {
         for root in p.roots { require(locate(root, "collections")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
-        require(edge.alias == "Mapping" && !m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
+        require(edge.alias == edge.member && !m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias))?
-        m.aliases.insert(edge.alias.clone(), "@Mapping")
+        m.aliases.insert(edge.alias.clone(), "@${edge.member}")
         return
     }
     if target == "sys" {

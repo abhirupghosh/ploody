@@ -32,6 +32,10 @@ fn new_module() -> Module {
 }
 
 // Only flat specializations have a canonical bracketed name.
+fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
+
+fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
+
 fn container_type(t: str) -> bool {
     t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping[")
 }
@@ -52,11 +56,14 @@ fn Module.known(m: Module, t: str) -> bool {
         return true
     }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
-    m.is_dynamic(t) || container_type(t) || t == "None" || m.bases.contains(t)
+    m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    if generator_type(expected) {
+        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected))
+    }
     // Keys are invariant. Only the read-only view permits value covariance.
     // Any inside an exported signature belongs to the defining module.
     if expected.starts_with("Mapping[") || expected.starts_with("dict[") {

@@ -611,6 +611,18 @@ packet["token"] = Token()
 main.py:5:19: error: Value of "token" has incompatible type "main.Token"; expected "api.Token"  [typeddict-item]
 """, **{"api.py": api})
 
+    def test_functional_typed_dict(self):
+        self.typed_project("""from typing import TypedDict
+Item = TypedDict('Item', {'id': int})
+x = Item(id=2)
+reveal_type(x)
+reveal_type(x['id'])
+x['id'] = 'bad'
+""", """main.py:4:13: note: Revealed type is "TypedDict(main.Item, {'id': int})"
+main.py:5:13: note: Revealed type is "int"
+main.py:6:11: error: Value of "id" has incompatible type "str"; expected "int"  [typeddict-item]
+""")
+
     def test_typed_dict_unsupported(self):
         for tail in ["y = x.get('id')", "y = {**x}", "del x['opt']"]:
             with self.subTest(tail=tail):
@@ -619,9 +631,6 @@ x: Entry = {}
 reveal_type(x['id'])
 """ + tail + "\n", """main.py:2:12: error: Missing keys ("id", "name") for TypedDict "Entry"  [typeddict-item]
 main.py:3:13: note: Revealed type is "int"
-""", unsupported=True)
-        self.typed_project("""from typing import TypedDict
-Item = TypedDict('Item', {'id': int})
 """, unsupported=True)
         self.project({"typing.pyi": "class TypedDict: ...\n", "main.py":
                       "from typing import TypedDict\nclass Row(TypedDict):\n    n: int\n"},

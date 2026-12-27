@@ -384,6 +384,23 @@ reveal_type(Row())
             self.write(dest, (unit / name).read_text())
         stub = (self.cwd / "tmp/typing.pyi").read_text()
         self.write("tmp/rows.py", "from typing import TypedDict\nclass Payload(TypedDict):\n    id: int\n")
+        self.write("tmp/events.py", """from typing import TypedDict
+Event = TypedDict("Event", {"event-id": int, "label": str}, total=False)
+""")
+        functional = """from typing import TypedDict as Record, Required, NotRequired
+Row = Record("Row", {
+    "row-id": Required[int],
+    "name": str,
+}, total=False,)
+class Detail(Row):
+    note: NotRequired[str]
+    active: bool
+r = Row({"row-id": 1})
+reveal_type(r)
+reveal_type(r["row-id"])
+r["name"] = 42
+bad: Detail = {}
+"""
         prefix = """from typing import TypedDict as Record, Required, NotRequired, Mapping
 class User(Record, total=False):
     uid: Required[int]
@@ -403,6 +420,29 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            functional,
+            """import typing as t
+Point = t.TypedDict("Point", {"x": int, "y": t.NotRequired[str]}, total=True)
+Pair = t.TypedDict("Pair", {"p": Point})
+p = Point(x=1)
+reveal_type(Pair(p=p))
+reveal_type(p["unknown"])
+p["other"] = 3
+Point(x="bad")
+Point(x=1, extra=1)
+""",
+            """from events import Event as Message
+def make() -> Message:
+    return {"event-id": 3}
+msg = make()
+reveal_type(msg)
+reveal_type(msg["event-id"])
+msg["label"] = 3
+""",
+            """from typing import TypedDict
+Empty = TypedDict("Empty", {})
+reveal_type(Empty())
+""",
             """from rows import Payload as P
 x = P(id=2)
 reveal_type(x)
@@ -447,6 +487,10 @@ reveal_type(p["data"])
         missing = self.oracle(prefix, stub.replace("TypedDict = 0", ""))
         self.assertIn('has no attribute "TypedDict"', "\n".join(missing))
         self.check(prefix, unknown=True)
+        self.check(functional, unknown=True)
+        union = functional + 'Bad = Record("Bad", {"x": int | str})\n'
+        self.assertIn("Use dict literal for nested TypedDict", "\n".join(self.oracle(union, stub)))
+        self.check(union, unknown=True)
         self.write("tmp/typing.pyi", stub)
 
         for path, old, new in (
@@ -484,24 +528,48 @@ reveal_type(p["data"])
                 self.assertIn(old, original)
                 self.write(dest, original.replace(old, new))
                 self.check(prefix + errors, unknown=True)
+                self.check(functional, unknown=True)
                 self.write(dest, original)
 
         for name in ("abc", "_typeshed"):
             shadow = self.cwd / "tmp" / (name + ".pyi")
             shadow.write_text("class Replacement: pass")
             self.check(prefix, unknown=True)
+            self.check(functional, unknown=True)
             shadow.unlink()
         for dest in files:
             with self.subTest(missing=dest):
                 (self.cwd / dest).unlink()
                 self.check(prefix, unknown=True)
+                self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
         for tail in ('u.get("uid")', 'u.pop("uid")', 'u.update(u)', 'len(u)',
-                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Other", {})',
+                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
             with self.subTest(tail=tail):
                 self.check(prefix + errors + tail, unknown=True)
+
+    def test_functional_dict_atomic(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        prefix = """from typing import TypedDict as Record
+Row = Record("Row", {"id": int})
+reveal_type(Row(id=1))
+bad: Row = {}
+"""
+        for tail in (
+            'Other = Record("Wrong", {})', 'Other = Record(name, {})',
+            'Other = Record("Other", fields)', 'Other = Record("Other", dict(x=int))',
+            'Other = Record("Other", {key: str})', 'Other = Record("Other", {1: str})',
+            'Other = Record("Other", {"x": str, "x": int})',
+            'Other = Record("Other", {"x": Other})', 'Other = Record("Other", {"x": Unknown})',
+            'Other = Record("Other", {"x": int()})', 'Other = Record("Other", {**fields})',
+            'Other = Record("Other", {}, total=1)', 'Other = Record("Other", {}, closed=True)',
+            'Other = Record("Other", {}, total=False, total=True)',
+            'Row = Record("Row", {})', 'Record = 1', 'Row = 1',
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail, unknown=True)
 
 
 if __name__ == "__main__":

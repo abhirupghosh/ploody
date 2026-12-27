@@ -51,10 +51,12 @@ fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsuppo
     m.values.insert(alias.clone(), move binding)
 }
 
-fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported } {
+fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = false) fails { Unsupported } {
     m.link(e)?
     m.bind_name(alias, "@module")?
     for name in e.names.keys_view() {
+        // A cyclic namespace must not recursively expand a.b.a.b...
+        if direct && name.contains(".") { continue }
         let qualified = dotted(alias, name)
         if e.hidden.contains(name.split(".")[0]) {
             m.private_members.insert(qualified.clone(), e.id.clone())
@@ -95,14 +97,50 @@ fn Module.external(m: Module, id: str, name: str) -> str {
     "$id:$name"
 }
 
-fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
-    let e = Exports {
+priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
+    Exports {
         tuple_bases: Map.new<str, str>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
-        explicit: c.module.explicit, public_names: c.module.public_names.clone(),
-        id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, Vec<str>>(),
+        explicit: m.explicit, public_names: m.public_names.clone(),
+        id: id.clone(), hidden: m.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, Vec<str>>(),
         attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, Binding>()
     }
+}
+
+priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) fails { Unsupported } {
+    for alias in m.aliases.keys_view() {
+        if direct && alias.contains(".") { continue }
+        let key = m.aliases.get(alias) ?? { fail Unsupported {} }
+        if key.starts_with("@abc") || key == "abc:ABC" { continue }
+        if key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
+        e.names.insert(alias.clone(), key.clone())
+    }
+}
+
+// A name is not a proof of its bases. Empty orders permit annotations
+// during component indexing, never inheritance or publication.
+fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports fails { Unsupported } {
+    let e = m.empty_exports(id, path)
+    for name in m.class_order {
+        e.names.insert(name.clone(), "$id:$name")
+        let order = Vec.new<str>()
+        if ready.contains(name) {
+            order = m.bases.get(name) ?? { fail Unsupported {} }
+            for base in mut order { base = m.external(id, base) }
+        }
+        e.bases.insert("$id:$name", move order)
+    }
+    for name in m.functions.keys_view() {
+        if name != "object" && !name.contains("@") && !name.contains(":") {
+            e.names.insert(name.clone(), "$id:$name")
+        }
+    }
+    m.export_aliases(id, mut e, true)?
+    e
+}
+
+fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
+    let e = c.module.empty_exports(id, path)
     e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
@@ -124,6 +162,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         if !key.contains(":") { continue }
         if key != name { e.names.insert(name.clone(), key.clone()) }
         let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+        require(!order.is_empty())?
         for base in mut order { base = c.module.external(id, base) }
         e.bases.insert(key.clone(), move order)
     }
@@ -150,12 +189,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         }
         e.functions.insert(key.clone(), move sig)
     }
-    for alias in c.module.aliases.keys_view() {
-        let key = c.module.aliases.get(alias) ?? { fail Unsupported {} }
-        if key.starts_with("@abc") || key == "abc:ABC" { continue }
-        if key.contains(" | ") || c.module.bases.contains(key) { key = c.module.external(id, key) }
-        e.names.insert(alias.clone(), key.clone())
-    }
+    c.module.export_aliases(id, mut e, false)?
     for k in c.vars.keys_view() {
         if !k.starts_with(":") { continue }
         let name = k[1..k.len()].clone()

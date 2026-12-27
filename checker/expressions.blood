@@ -28,6 +28,11 @@ fn builtin_name(name: str) -> bool {
     false
 }
 
+fn builtin_exception(name: str) -> bool {
+    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
+    exceptions.contains(" $name ")
+}
+
 fn Context.revealed(c: Context, v: Value) -> str {
     if !v.alternatives.is_empty() {
         let names = Vec.new<str>()
@@ -320,10 +325,21 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     let start = l.pos
     let atom = l.peek()
     if quoted(atom) { return string_value(mut l, mut c, false, true)? }
+    // A contextual top type needs no inference or buffer conversions.
+    let top = expected == "Any" || expected == "object"
+    if top && atom == "bytearray" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
+        check_builtin(c, atom)?
+        require(!c.module.excluded.contains(atom))?
+        let row = l.tokens[start].row
+        let col = l.column()?
+        require(l.accept(atom) && l.accept("(") && l.accept(")"))?
+        return Value { typ: atom, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     let signed = atom == "-" || atom == "+"
     let v = expression(mut l, mut c, depth)?
     if !expected.is_empty() && c.module.is_dynamic(v.typ) && (v.dynamic_item || l.pos == start + 1) { return v }
     require(l.pos == start + (if signed { 2 } else { 1 }))?
+    if top && c.module.bases.contains(v.typ) { return v }
     require(container_type(v.typ) || " bool int float str None object ".contains(" ${v.typ} "))?
     v
 }
@@ -363,7 +379,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
             } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
                 (value != "Any" && !c.module.subtype(v.typ, value)) {
                 let got_key = if item.typ == "*" { "Any" } else { item.typ.clone() }
-                let got_value = if v.typ == "*" { "Any" } else { v.typ.clone() }
+                let got_value = if v.typ == "*" { "Any" } else { c.diagnostics.display(v.typ) }
                 let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$key\": \"$value\""
                 c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
             }
@@ -540,6 +556,17 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         require(!c.vars.contains("${c.scope}:${l.peek()}") && !c.assignments.contains("${c.scope}:${l.peek()}"))?
         let _ = l.take()?
         return Value { typ: "*", row, col, end_row: row }
+    }
+    // A bare exception class is an object, not an exception instance.
+    // Do not erase its callable type where the parameter needs more.
+    let atom = l.peek()
+    if builtin_exception(atom) && l.pos + 1 < l.tokens.len() &&
+        (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")") &&
+        !c.vars.contains(":$atom") && !c.vars.contains("${c.scope}:$atom") {
+        check_builtin(c, atom)?
+        require(!c.module.excluded.contains(atom) && parameter_type(c.module, target, position, keyword)? == "object")?
+        let _ = l.take()?
+        return Value { typ: "object", row, col, end_row: row }
     }
     let clause = generator_clause(l)
     if clause.index < l.tokens.len() {

@@ -29,7 +29,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "Context.type_error expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin",
+    "expressions": "Context.type_error expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin builtin_exception",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

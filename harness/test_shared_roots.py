@@ -270,6 +270,8 @@ else:
                 self.write(name, CLIENTS[name])
 
     def test_no_implicit_string_methods(self):
+        self.write("main.py", CLIENTS["main.py"] + 's = "X" in "XYZ"\n')
+        self.check(None)
         self.write("main.py", CLIENTS["main.py"] + 's = "X".lower()\n')
         self.check(None)
 

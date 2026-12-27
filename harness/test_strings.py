@@ -38,6 +38,49 @@ class Strings(unittest.TestCase):
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_substring_joins(self):
+        self.check('''def pick(s: str, t: str, n: int) -> str:
+    reveal_type(t in s and not ("a" in t or "x" not in s))
+    reveal_type(s if t not in s else n)
+    reveal_type("yes" if t in s or s in t else "no")
+    if t not in s and not s in t:
+        return s
+    return s if t in s else n
+''', 'main.py:2:17: note: Revealed type is "bool"\n'
+            'main.py:3:17: note: Revealed type is "str | int"\n'
+            'main.py:4:17: note: Revealed type is "Literal[\'yes\']? | Literal[\'no\']?"\n'
+            'main.py:7:12: error: Incompatible return value type (got "str | int", expected "str")  [return-value]\n')
+
+    def test_substring_errors(self):
+        self.check('''def bad(s: str, n: int) -> str:
+    reveal_type(n not in s)
+    reveal_type(not n in s)
+    return 1 if n in s or s not in n else s
+''', 'main.py:2:17: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:2:17: note: Revealed type is "bool"\n'
+            'main.py:3:17: note: Revealed type is "bool"\n'
+            'main.py:3:21: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:4:12: error: Incompatible return value type (got "int | str", expected "str")  [return-value]\n'
+            'main.py:4:17: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:4:27: error: Unsupported right operand type for in ("int")  [operator]\n')
+
+    def test_substring_branch_sites(self):
+        self.check('''def f(s: str, n: int) -> str:
+    if n in s and s not in n:
+        return 4
+    return s.lower(1) if not ("a" in s or s not in "xyz") else s.upper(2)
+''', 'main.py:2:8: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:2:19: error: Unsupported right operand type for in ("int")  [operator]\n'
+            'main.py:3:16: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
+            'main.py:4:12: error: Too many arguments for "lower" of "str"  [call-arg]\n'
+            'main.py:4:64: error: Too many arguments for "upper" of "str"  [call-arg]\n')
+
+    def test_substring_refusal(self):
+        for expr in ('s in [s]', 's in s in s', 's in s or s'):
+            with self.subTest(expr=expr):
+                self.check(f'def f(s: str) -> None:\n    reveal_type(s in s)\n    {expr}\n',
+                           'main.py:2:17: note: Revealed type is "bool"\n', unsupported=True)
+
     def test_case_chain(self):
         self.check('''def fold(s: str) -> str:
     reveal_type("MiX".lower())

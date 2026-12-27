@@ -150,6 +150,13 @@ test "an unmatched method guard leaves a return obligation" {
     assert late.is_err()
 }
 
+test "substring predicates check both operands and join both arms" {
+    let src = "def pick(s: str, n: int) -> str:\n    return s if 'x' not in s or n in s else n\n"
+    let want = "m.py:2:12: error: Incompatible return value type (got \"str | int\", expected \"str\")  [return-value]\n"
+    want.push("m.py:2:33: error: Unsupported operand types for in (\"int\" and \"str\")  [operator]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "string case calls retain the result type after argument errors" {
     let src = "def bad(s: str) -> int:\n    return s.lower().upper(1)\n"
     let want = "m.py:2:12: error: Too many arguments for \"upper\" of \"str\"  [call-arg]\n"

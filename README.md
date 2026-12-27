@@ -642,6 +642,12 @@ and local class targets remain unsupported. The reduced Tomli-W writer
 line 103 test uses a two-class stub to exercise inheritance; it does not
 resolve the real `datetime` dependency or check the writer.
 
+String containment (`needle in text`, `needle not in text`) returns `bool`
+without narrowing. Boolean predicates can combine with `and`, `or` and
+`not`, including in a conditional expression. Invalid scalar operands
+report an operator error. Container and bytes haystacks, chained comparisons
+and arbitrary truthy operands are outside this subset.
+
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional
 `not`. Both arms are checked under their own refinements; neither changes

@@ -128,6 +128,25 @@ main.py:12:12: error: Incompatible return value type (got "str", expected "int")
 main.py:24:17: note: Revealed type is "int | str"
 """)
 
+    def test_while_narrowing_with_handler_exits(self):
+        self.check("""def f(x: int | str) -> None:
+    while isinstance(x, int):
+        try:
+            continue
+        except ValueError:
+            break
+    reveal_type(x)
+def g(x: int | str) -> None:
+    while isinstance(x, int):
+        try:
+            return
+        except ValueError:
+            continue
+    reveal_type(x)
+""", """main.py:7:17: note: Revealed type is "int | str"
+main.py:14:17: note: Revealed type is "str"
+""")
+
     def test_while_handler_exits(self):
         self.check("""def zero(flag: bool) -> int:
     while flag:

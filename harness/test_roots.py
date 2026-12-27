@@ -348,6 +348,168 @@ class Device:
         self.write("interfaces/abc.pyi", "abstractmethod: int\n")
         self.check(caller, unsupported=True)
 
+    def test_inherited_allocator_after_handler(self):
+        self.write("interfaces/tickets.pyi", """from typing import Self
+class Ticket:
+    def __new__(cls, code: int) -> Self: ...
+""")
+        self.check("""from tickets import Ticket
+class Priority(Ticket): pass
+def issue(code: int) -> Priority:
+    try:
+        item = Priority(code)
+    except ValueError:
+        item = Priority(0)
+    reveal_type(item)
+    return item
+""", 'main.py:8:17: note: Revealed type is "main.Priority"\n')
+
+    def test_stub_allocator(self):
+        stub = """from typing_extensions import Self
+class Ticket:
+    def __new__(cls, code: Code, label: str = ...) -> Self: ...
+class Code: ...
+"""
+        for module in ("typing", "typing_extensions"):
+            with self.subTest(module=module):
+                self.write("interfaces/tickets.pyi", stub.replace("typing_extensions", module))
+                self.check("""from tickets import Ticket, Code
+class Priority(Ticket): pass
+reveal_type(Ticket(Code()))
+reveal_type(Priority(code=Code(), label="hot"))
+Ticket(1)
+Ticket(Code(), label=1)
+Ticket()
+""", 'main.py:3:13: note: Revealed type is "tickets.Ticket"\n'
+     'main.py:4:13: note: Revealed type is "main.Priority"\n'
+     'main.py:5:8: error: Argument 1 to "Ticket" has incompatible type "int"; expected "Code"  [arg-type]\n'
+     'main.py:6:22: error: Argument "label" to "Ticket" has incompatible type "int"; expected "str"  [arg-type]\n'
+     'main.py:7:1: error: Missing positional argument "code" in call to "Ticket"  [call-arg]\n')
+        caller = "from tickets import Ticket\nTicket(1)"
+        for invalid in (
+            stub.replace("-> Self", "-> Code"),
+            stub.replace("from typing_extensions import Self", "class Self: ..."),
+            stub.replace("code: Code", "code"),
+            stub.replace("cls, ", ""),
+            stub.replace("Self: ...", "Self: pass"),
+            stub.replace("class Code:", "    def __init__(self) -> None: ...\nclass Code:"),
+        ):
+            with self.subTest(invalid=invalid):
+                self.write("interfaces/tickets.pyi", invalid)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/tickets.pyi", stub)
+        self.write("interfaces/typing_extensions.pyi", "class Self: ...")
+        self.check(caller, unsupported=True)
+
+    def test_inherited_comparison_in_loop_handler(self):
+        self.write("interfaces/keys.pyi", """class Key:
+    def __lt__(self, other: Key, /) -> bool: ...
+""")
+        source = """from keys import Key
+class Child(Key): pass
+def compare(k: Child, other: Key) -> bool:
+    while True:
+        try:
+            return k.__lt__(other)
+        except ValueError:
+            break
+    return k.__lt__(1)
+"""
+        self.check(source, 'main.py:9:21: error: Unsupported operand types for < ("Child" and "int")  [operator]\n')
+        self.check("bad: int = 'x'\n" + source.replace("k.__lt__(other)", "k < other"), unsupported=True)
+
+    def test_stub_comparisons(self):
+        self.write("interfaces/keys.pyi", """class Key:
+    def __hash__(self) -> int: ...
+    def __eq__(self, value: object, /) -> bool: ...
+    def __ne__(self, value: object, /) -> bool: ...
+    def __lt__(self, value: Key, /) -> bool: ...
+    def __le__(self, value: Key, /) -> bool: ...
+    def __gt__(self, value: Key, /) -> bool: ...
+    def __ge__(self, value: Key, /) -> bool: ...
+""")
+        caller = """from keys import Key
+class Child(Key): pass
+def check(k: Child, other: Key) -> None:
+    reveal_type(k.__hash__())
+"""
+        self.check(caller + """    reveal_type(k.__eq__(1))
+    reveal_type(k.__ne__(other))
+    reveal_type(k.__lt__(other))
+    reveal_type(k.__le__(other))
+    reveal_type(k.__gt__(other))
+    reveal_type(k.__ge__(other))
+    k.__lt__(1)
+    k.__gt__(None)
+    k.__le__("x")
+    k.__ge__(True)
+    k.__eq__()
+    k.__hash__(1)
+""", 'main.py:4:17: note: Revealed type is "int"\n'
+     + ''.join(f'main.py:{row}:17: note: Revealed type is "bool"\n' for row in range(5, 11))
+     + 'main.py:11:14: error: Unsupported operand types for < ("Child" and "int")  [operator]\n'
+       'main.py:12:14: error: Unsupported operand types for > ("Child" and "None")  [operator]\n'
+       'main.py:13:14: error: Unsupported operand types for <= ("Child" and "str")  [operator]\n'
+       'main.py:14:14: error: Unsupported operand types for >= ("Child" and "bool")  [operator]\n'
+       'main.py:15:5: error: Too few arguments for "__eq__" of "Key"  [call-arg]\n'
+       'main.py:16:5: error: Too many arguments for "__hash__" of "Key"  [call-arg]\n')
+        for operation in ("hash(k)", "k == other", "k != other", "k < other", "k <= other",
+                          "k > other", "k >= other", "assert k == other",
+                          "d: dict[object, int] = {k: 1}", "k.__hash__", "Key.__hash__(k)"):
+            with self.subTest(operation=operation):
+                self.check(caller + "    " + operation, unsupported=True)
+
+    def test_stub_comparison_positional_convention(self):
+        self.write("interfaces/keys.pyi", """class Key:
+    def __lt__(self, value: int) -> bool: ...
+    def __eq__(self, value: object) -> bool: ...
+""")
+        self.check("""from keys import Key
+def check(k: Key) -> None:
+    k.__lt__()
+    k.__eq__()
+    k.__lt__(k, 1)
+""", 'main.py:3:5: error: Too few arguments for "__lt__" of "Key"  [call-arg]\n'
+     'main.py:4:5: error: Too few arguments for "__eq__" of "Key"  [call-arg]\n'
+     'main.py:5:5: error: Too many arguments for "__lt__" of "Key"  [call-arg]\n'
+     'main.py:5:14: error: Unsupported operand types for < ("Key" and "Key")  [operator]\n')
+
+    def test_stub_comparison_boundaries(self):
+        caller = "from keys import Key\n"
+        for method in ("__hash__(self)", "__hash__(self) -> str", "__hash__(self, x: int) -> int",
+                       "__eq__(self, x: Key) -> bool", "__ne__(self, x: object) -> int",
+                       "__lt__(self, x) -> bool", "__le__(self, x: Unknown) -> bool",
+                       "__ge__(self, *, x: int) -> bool", "__gt__(self, x: int = ...) -> bool",
+                       "__missing__(self) -> int"):
+            with self.subTest(method=method):
+                self.write("interfaces/keys.pyi", f"class Key:\n    def {method}: ...\n")
+                self.check(caller, unsupported=True)
+        stub = "class Key:\n    def __lt__(self, x: Key, /) -> bool: ...\n"
+        for invalid in (stub.replace("...", "pass"), stub + stub.splitlines(True)[1],
+                        stub + "class Child(Key):\n    def __lt__(self, x: Child, /) -> bool: ...\n"):
+            with self.subTest(invalid=invalid):
+                self.write("interfaces/keys.pyi", invalid)
+                self.check(caller, unsupported=True)
+        self.check(stub.replace("...", "return True"), unsupported=True, oracle_clean=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_datetime_dependency_boundary(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.args.extend(["--dependency-root", stdlib])
+        self.check("""from datetime import date, datetime, time
+def matches(value: object) -> bool:
+    if isinstance(value, date):
+        if isinstance(value, datetime):
+            return True
+    return isinstance(value, time)
+""", unsupported=True, oracle_clean=True)
+        result = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                 *self.args, "main.py"], cwd=self.cwd, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:45:1: unsupported declaration\n"))
+
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed_abstract_interface(self):
         import mypy

@@ -129,6 +129,16 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
+    if m.stub && target == "typing_extensions" && edge.member == "Self" {
+        for root in p.roots { require(locate(root, target)?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
+        require(!edge.reexport && !m.public_names.contains(edge.alias) && !m.aliases.contains(edge.alias))?
+        require(!" list dict IO Any ".contains(" ${edge.alias} "))?
+        require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias) && !edge.alias.starts_with("__"))?
+        m.aliases.insert(edge.alias.clone(), "@typing.Self")
+        let _ = m.hidden.insert(edge.alias.clone())
+        return
+    }
     if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator") {
         for root in p.roots { require(locate(root, "collections")?.is_empty())? }
         if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }

@@ -393,10 +393,34 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 }
 
 // Only one active narrowing guard is modeled across nested suites.
-struct Paths { entry: str, yes: str, no: str }
+struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    loop_depth: u64 = 0, alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
+    loop_depth: u64 = 0, exited: bool = false
+}
+
+// Join continuing arms in declared union order, not test order.
+priv fn joined(p: Paths) -> str fails { Unsupported } {
+    let members = Vec.new<str>()
+    for path in p.live {
+        if path == p.entry { return p.entry.clone() }
+        for arm in path.split(" | ") {
+            if !members.contains(arm) { members.push(arm.clone()) }
+        }
+    }
+    if members.is_empty() { return p.entry.clone() }
+    if members.len() == 1 { return members[0].clone() }
+    if p.entry == "bool" { return "bool" }
+    if p.entry == "object" {
+        require(!(members.contains("bool") && members.contains("int")))?
+        return std.text.join(members, " | ")
+    }
+    let ordered = Vec.new<str>()
+    for arm in p.entry.split(" | ") {
+        if members.contains(arm) { ordered.push(arm.clone()) }
+    }
+    require(ordered.len() == members.len())?
+    std.text.join(ordered, " | ")
 }
 
 // Join only alternatives representable inside the original domain. Preserve
@@ -418,7 +442,7 @@ priv fn guard_join(entry: str, a: str, b: str) -> str fails { Unsupported } {
     std.text.join(arms, " | ")
 }
 
-priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false) -> Map<str, Paths> fails { Unsupported } {
+priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false) -> Map<str, Paths> fails { Unsupported } {
     let n = l.tokens.len()
     require(n > 0 && depth < 64)?
     let nesting: u64 = 0
@@ -485,14 +509,14 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false) -
     let atom = l.clone()
     let paths = Map.new<str, Paths>()
     if l.peek() == "isinstance" {
-        let test_result = instance_guard(mut atom, c)?
+        let test_result = instance_guard(mut atom, c, elif_arm)?
         require(atom.peek().is_empty())?
         paths.insert(test_result.key, Paths { entry: test_result.entry, yes: test_result.yes, no: test_result.no })
     } else {
         let value = expression(mut atom, mut c, depth)?
         require(atom.peek().is_empty())?
         if !value.ordered {
-            require(compound && identifier(l.peek()))?
+            require((compound || elif_arm || l.peek() == "all") && identifier(l.peek()))?
             if n == 1 {
                 let key = "${c.scope}:${l.peek()}"
                 let binding = c.vars.get(key) ?? { fail Unsupported {} }
@@ -501,7 +525,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false) -
                     paths.insert(key, Paths { entry: "bool", yes: "Literal[True]", no: "Literal[False]" })
                 } else { require(value.typ == "str" || container_type(value.typ))? }
             } else {
-                require(value.typ == "bool" && l.tokens[1].value == "(" && c.module.functions.contains(l.peek()))?
+                require(value.typ == "bool" && l.tokens[1].value == "(" && (c.module.functions.contains(l.peek()) || l.peek() == "all"))?
             }
         }
     }
@@ -620,39 +644,41 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
-        let alternate = l.peek() == "else" && flow.scope == c.scope && flow.indent == l.indent
-        if flow.paths.len() != 0 {
-            if !alternate && (flow.scope != c.scope || l.indent <= flow.indent) {
-                for key in flow.paths.keys_view() {
+        let alternate = (stmt.elif_arm || l.peek() == "else") && flow.scope == c.scope && flow.indent == l.indent
+        // Restore nested targets first, then join before the enclosing loop's zero-trip edge.
+        loop {
+            if flow.paths.len() != 0 && iterations.len() == flow.loop_depth &&
+                (flow.scope != c.scope || l.indent <= flow.indent) {
+                for key in flow.paths.keys() {
                     let p = flow.paths.get(key) ?? { fail Unsupported {} }
-                    let after = if flow.yes_exit { p.no.clone() }
-                        else if flow.no_exit { p.yes.clone() }
-                        else { p.entry.clone() }
-                    refine(mut c, key, after)?
+                    if !flow.exited { p.live.push(p.yes.clone()) }
+                    if alternate {
+                        if p.no.is_empty() { fail l.problem(Unsupported {}, "unreachable branch") }
+                        refine(mut c, key, p.no)?
+                        p.yes = p.no.clone()
+                        if !stmt.elif_arm { p.no = "" }
+                        flow.paths.insert(key.clone(), move p)
+                    } else {
+                        if !p.no.is_empty() { p.live.push(p.no.clone()) }
+                        if p.live.is_empty() && flow.scope == c.scope && l.indent == flow.indent {
+                            fail l.problem(Unsupported {}, "statement after terminating branch")
+                        }
+                        refine(mut c, key, joined(p)?)?
+                    }
                 }
-                flow = GuardFlow {}
+                if alternate { flow.exited = false }
+                else { flow = GuardFlow {} }
             }
-        }
-        while !iterations.is_empty() {
+            if iterations.is_empty() { break }
             let top = iterations.len() - 1
             if iterations[top].scope == c.scope && l.indent > iterations[top].indent { break }
             let frame = iterations.pop() ?? { fail Unsupported {} }
             c.vars.insert(frame.key, frame.after)
         }
         if stmt.branch_exit && flow.paths.len() != 0 && iterations.len() == flow.loop_depth {
-            if flow.alternate { flow.no_exit = true }
-            else { flow.yes_exit = true }
+            flow.exited = true
         }
-        if l.peek() == "else" {
-            if alternate && flow.paths.len() != 0 {
-                flow.alternate = true
-                for key in flow.paths.keys_view() {
-                    let p = flow.paths.get(key) ?? { fail Unsupported {} }
-                    refine(mut c, key, p.no)?
-                }
-            }
-            continue
-        }
+        if l.peek() == "else" { continue }
         if l.peek() == "class" {
             let owner = l.tokens[1].value.clone()
             if c.module.stub && c.module.obligations.lookup(owner) is .Some(missing) {
@@ -753,22 +779,33 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered {
-            let paths = try { guard(l, mut c)? } catch {
+            let paths = try { guard(l, mut c, 0, false, stmt.elif_arm)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
             if paths.len() != 0 {
-                require(flow.paths.len() == 0)?
+                let continuing = flow.paths.len() != 0
+                require(!continuing || alternate)?
                 for key in paths.keys_view() {
                     let p = paths.get(key) ?? { fail Unsupported {} }
-                    if !iterations.is_empty() {
-                        // A loop may run zero times, even for non-target locals.
-                        let after = c.vars.get(key) ?? { fail Unsupported {} }
-                        let indent = iterations[iterations.len() - 1].indent
-                        iterations.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
+                    if continuing {
+                        let prior = flow.paths.get(key) ?? { fail Unsupported {} }
+                        prior.yes = p.yes.clone()
+                        prior.no = p.no.clone()
+                        flow.paths.insert(key.clone(), move prior)
+                    } else {
+                        if !iterations.is_empty() {
+                            let after = c.vars.get(key) ?? { fail Unsupported {} }
+                            let indent = iterations[iterations.len() - 1].indent
+                            iterations.push(Iteration { scope: c.scope.clone(), indent, key: key.clone(), after })
+                        }
+                        if stmt.prior_live { p.live.push(p.entry.clone()) }
+                        flow.paths.insert(key.clone(), p.clone())
                     }
                     refine(mut c, key, p.yes)?
                 }
-                flow = GuardFlow { paths, scope: c.scope.clone(), indent: l.indent, loop_depth: iterations.len() }
+                flow.scope = c.scope.clone()
+                flow.indent = l.indent
+                flow.loop_depth = iterations.len()
             }
             continue
         } else if stmt.guard {

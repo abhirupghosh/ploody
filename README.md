@@ -199,12 +199,16 @@ Falling through or returning without a value is valid. Other send or
 return types, `yield from`, consuming a yield expression, generator
 methods and async generators are unsupported.
 
-Loops can contain scalar comparison `if`/`else` statements and appear in
-either arm. Inside a loop, both arms allow the same stable local writes,
-calls, assertions, yields and terminal exits as the loop body. If both
-arms return or raise, no further statement in that iteration is supported.
-Nested loops are also supported. A single active `isinstance` guard can enclose
-a loop or narrow inside one. A loop can run zero times: narrowing an
+Loops can contain `if`/`elif` chains with an optional `else`. Each guard
+can use a compound condition, scalar comparison or test the same local with `isinstance`.
+Each `elif` sees the unmatched path. Only arms that continue contribute
+to the type after the chain, including the unmatched path without an
+`else`. Each arm allows stable local writes, calls, assertions, yields,
+nested loops and terminal exits. If every path returns or raises, further
+statements in that iteration are unsupported.
+
+Only one narrowing chain can be active at a time. A scalar guard may
+enclose a loop. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, loop `else`, `break`, `continue`,
@@ -405,17 +409,17 @@ order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
 non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements and `elif` remain unsupported.
+directly nested `if` statements and `elif` outside loops remain unsupported.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
 Within a compound guard, typed local booleans, strings and containers
-can be tested for truth, as can direct calls to local boolean functions.
+can be tested for truth, as can direct calls to local boolean functions and builtin `all`.
 The right operand sees the left operand's true path for `and`, false path
 for `or`. Alternate paths merge per local; `not` exchanges the two paths.
 Boolean locals can narrow to `Literal[True]` or `Literal[False]`. Joins
 requiring new unions outside the input type, constant truth operands,
-generator predicates and value-producing boolean expressions are unsupported.
+and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,

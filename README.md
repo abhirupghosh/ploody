@@ -154,7 +154,8 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary reads and other mutations are unsupported.
+comprehensions, literal unpacking, indexing other than bare dictionary and
+sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -456,14 +457,18 @@ and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The second argument can also be a flat,
-nonempty tuple of distinct scalar classes, as in `isinstance(x, (int, float))`.
-The test and all classes (`bool`, `int`, `float`, `str`, `bytes`) must be
-unshadowed builtins. An `object` narrows to the matching classes in tuple
-order; scalar unions keep their original order on each path. An integer is
+nonempty tuple of distinct classes, as in `isinstance(x, (int, models.Item))`.
+The test must be the unshadowed builtin. Targets can be unshadowed scalars
+(`bool`, `int`, `float`, `str`, `bytes`) or resolved imported classes, including
+aliases and qualified names. An `object` narrows in tuple order, omitting
+subclasses already covered by a base. Unions keep input order. Testing a
+base against a subclass leaves the base on the negative path. An integer is
 not a runtime float. Only continuing paths contribute to the joined type,
 in declaration order for unions. Dynamic values,
 statically impossible arms, some overlapping numeric unions, nested tuples
-and user-defined or imported class targets remain unsupported.
+and local class targets remain unsupported. The reduced Tomli-W writer
+line 103 test uses a two-class stub to exercise inheritance; it does not
+resolve the real `datetime` dependency or check the writer.
 
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional
@@ -516,6 +521,12 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+The two-arm built-in union `tuple | list` (either order) means
+`tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
+fixed tuples, including contextual literals. Truth tests, `len`, iteration
+and integer reads work; elements are dynamic, but a string or integer
+is still an invalid argument. Mutating the union or adding a third arm
+is unsupported.
 Other unions (including class names, quoted members and type comments),
 union aliases and runtime bitwise OR remain unsupported.
 
@@ -657,6 +668,14 @@ Computed or mutated lists, reading the sequence as a value, wildcard imports
 without a static list or tuple, and wildcard imports of module objects are
 unsupported. Missing direct imports with possible spelling hints may also
 return unsupported.
+
+Checked function and method bodies can import a single module or member
+directly in the function suite, including with `as`. Resolution uses the same
+project roots and signatures as top-level imports. Names become available
+at the import statement and are not re-exported. A local import may repeat
+a module-level import of the same nominal class. Other conflicts, possible
+uses before import, conditional imports, star imports and multi-name local
+imports return unsupported. This does not add standard library models.
 
 This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
 full stub export rules. Missing simple modules produce

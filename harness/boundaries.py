@@ -15,7 +15,7 @@ API = {
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted case_method Target target_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (

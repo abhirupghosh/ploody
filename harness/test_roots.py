@@ -1791,6 +1791,8 @@ class Ticket:
         self.write("interfaces/api.pyi", api)
         path = "interfaces/typing_extensions.pyi"
         valid = "from typing import Self as Self\n"
+        self.write(path, valid + "#" * (256 * 1024))
+        self.check(caller, unsupported=True)
         for stub in ("", "Self: int", "class Self: ...", "from typing import Self",
                      "from typing import Any as Self", "from typing import TypeAlias as TypeAlias",
                      "from typing_extensions import Self as Self", "from other import Self as Self",

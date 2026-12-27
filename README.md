@@ -569,7 +569,9 @@ Unconstrained type variables, simple generic classes, covariant protocols
 and identity signatures can be checked within that stub but do not authorize
 class operations, decorators or factories in consumers. Unverified imports,
 rebinding, explicit exports, conditional definitions and larger
-interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
+interfaces return unsupported. Each contract, including each shared root,
+is limited to 256 KiB of UTF-8 source and 4,096 logical lines. Exceeding
+either limit refuses the contract rather than checking a prefix. This is
 not validation of the Python runtime or the complete builtins environment.
 For both forms of TypedDict, the fixture checker also resolves the closed
 `typing`, `abc`, `builtins` and `_typeshed` stub graph. It checks the

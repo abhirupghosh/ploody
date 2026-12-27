@@ -165,10 +165,10 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
     }
 }
 
-fn index_interface(path: str, source: str, package_name: str, target: Target) -> InterfaceIndex fails { Unsupported } {
+fn index_interface(path: str, source: str, package_name: str, target: Target, contract: bool) -> InterfaceIndex fails { Unsupported } {
     let idx = InterfaceIndex { path: path.clone(), source: source.clone() }
     let diagnostics = new_diagnostics(path, package_name, true)
-    let lines = logical_lines(source, mut diagnostics, true)?
+    let lines = logical_lines(source, mut diagnostics, LineOptions { headers: true, contract })?
     if !lines.is_empty() {
         require(lines[0].indent == 0)?
         let pos: u64 = 0

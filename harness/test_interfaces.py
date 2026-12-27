@@ -259,6 +259,15 @@ reveal_type(box.size)
         self.write("tmp/typing.pyi", API.replace("Optional = 0", ""))
         self.check(program, unknown=True)
 
+    def test_large_fixture_contract(self):
+        stub = API + "".join(f"class Extra{i}: ...\n" for i in range(1024))
+        self.write("stubs/typing.pyi", stub)
+        self.check(PROGRAM, ERROR)
+        for tail in ("class Invalid(Missing): ...\n", "#" * (256 * 1024),
+                     "".join(f"class More{i}: ...\n" for i in range(3072))):
+            self.write("stubs/typing.pyi", stub + tail)
+            self.check(PROGRAM, unknown=True)
+
     def test_resolution_and_cli_shadow(self):
         self.write("tmp/typing.pyi", "Literal = 0")
         self.write("stubs/typing.pyi", "invalid")

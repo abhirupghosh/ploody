@@ -976,20 +976,26 @@ on Linux and win32 the record pass handles `_flags` and `_thread_info`.
 On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
 then pass the private union alias, inline string Literals and early exception
-annotations. Both stop at `sys/__init__.pyi:70:1` (`stdlib_module_names`,
-a `frozenset[str]`).
+annotations and the `frozenset[str]` field at row 70. Both stop at
+`sys/__init__.pyi:272:1` (the forward annotation for `implementation`).
 This is not validation of the later `exit` signature or of the full root.
 Reduced providers check up to 32 distinct inline string choices. A cycle
 requires core warmup; a provisional relative child cannot establish it.
 Class-object arguments require unshadowed, unconditional class declarations.
-A package can import its own checked child privately, not assign it as a
-value. Only a projection reaches the import at 513 and refuses the binding
-at 515. None of this grants client access to these declarations.
+An assignment can alias an earlier checked function or a package's own
+checked child. The alias depends on the source and its signature or module
+dependencies. Only a projection reaches the variadic function and alias
+at 438/440 and the child and alias at 513/515; it still fails component
+validation. None of this grants client access to these declarations.
 
 Reduced providers check private union aliases of up to eight distinct
 scalar, None or earlier private union operands. The marker, operands
 and UnionType must all be grounded. An explicit None parameter default
 is checked against the alias's nullability, not a nested element's.
+Selected signatures can end in annotated `*args`, `**kwargs`, or both,
+including after positional-only parameters. Packs share the ordinary
+name and annotation checks; defaults on packs and intervening keyword-only
+parameters are unsupported. This checks declarations, not calls.
 Private result variables require a direct unconditional TypeVar factory;
 a positional callback signature can return the same variable as its
 `Callable[..., T]` parameter. This does not expose a callable to clients.

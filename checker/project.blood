@@ -630,7 +630,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
         if id == "sys" {
             let builtin = p.interfaces.get("builtins") ?? { fail Unsupported {} }
-            for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException"] {
+            for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException", "frozenset"] {
                 let key = "builtins:$name"
                 if builtin.classes.contains(name) && builtin.stable.contains(name) &&
                     (p.identities.get(key) ?? "") == key && !p.identities.contains("sys:$name") {

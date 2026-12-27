@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-ROOT_FAILURE = "sys/__init__.pyi:70:1: unsupported sys annotation stdlib_module_names"
+ROOT_FAILURE = "sys/__init__.pyi:272:1: unsupported sys annotation implementation"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")

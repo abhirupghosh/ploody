@@ -2048,9 +2048,60 @@ if sys.version_info >= (3, 12):
                     self.write(init, source.replace("from . import", "from .. import"))
                     refuse()
                     self.write(init, source + f"monitoring = {name}\n")
-                    refuse()
+                    self.check(platform=target, reverse=reverse)
                     self.write(init, source)
                     self.check(platform=target, reverse=reverse)
+
+    def test_selected_value_aliases(self):
+        (self.cwd / self.lib / "sys.pyi").unlink()
+        package = self.lib / "sys"
+        init = package / "__init__.pyi"
+        child = package / "_events.pyi"
+        peer = "import sys\nfrom typing import Sequence as Sequence\n"
+        head = "import sys\nversion_info: tuple[int, int]\nplatform: str\n"
+        callback = "def notify(value: int, /) -> str: ...\n"
+        hook = "__original__ = notify\n"
+        module = "if sys.version_info >= (3, 12):\n    from . import _events\n    events = _events\n"
+        good = head + callback + hook + module
+        self.write("bad_client.py", 'bad: int = "wrong"\nreveal_type(bad)\n')
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(expected=""):
+                    self.check(expected, platform=target, reverse=reverse)
+
+                self.write(init, good)
+                self.write(child, peer)
+                check()
+                for changed in (
+                    head + hook + callback, head + "notify: int\n" + hook,
+                    good.replace("value: int", "value: Unknown"),
+                    good.replace("from . import", "from typing import"),
+                    good.replace("from . import _events", "from typing import Any as _events"),
+                    good.replace("from . import _events", "from typing import Sequence as _events"),
+                    good.replace("events = _events", "events = sys"),
+                    good + "field: events\n", good + "field: __original__\n",
+                    good + "copy = notify(1)\n", good + "copy = events.Sequence\n",
+                    good + "__getattr__ = notify\n", good + "late: Missing\n",
+                ):
+                    with self.subTest(changed=changed, platform=target, reverse=reverse):
+                        self.write(init, changed)
+                        check(None)
+                self.write(init, good)
+                for broken in (peer + "bad: Unknown\n", "from typing import Missing as Missing\n",
+                               "from sys._events import Sequence as Sequence\n"):
+                    self.write(child, broken)
+                    check(None)
+                self.write(child, peer)
+                for name, origin in (("__original__", "sys:notify"), ("events", "module:sys._events")):
+                    self.write("use.py", f"from sys import {name}\n")
+                    args = (ROOT.parent / "check", "--cli", "--platform", target,
+                            "--dependency-root", self.lib)
+                    self.assertEqual(self.run_tool(*args, "bad_client.py", "use.py"), (3, "", "UNSUPPORTED\n"))
+                    slot = f"sys:{name}"
+                    code, out, err = self.run_tool(*args, "--explain-interface", slot, "use.py")
+                    self.assertEqual((code, out), (3, ""))
+                    self.assertIn(f"{slot} -> {origin}", err)
+                check()
 
     def test_platform_inequality(self):
         system = '''import sys
@@ -2733,6 +2784,53 @@ def snapshot() -> _Metrics: ...
             self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", "=="))
             self.check(reverse=True)
 
+    def test_optional_immutable_set_annotations(self):
+        system = self.lib / "sys.pyi"
+        builtins = self.lib / "builtins.pyi"
+        base = LIBRARY["builtins.pyi"]
+        provider = base + 'Item = TypeVar("Item", covariant=True)\nclass frozenset(Generic[Item]): ...\n'
+        prefix = "import sys\nplatform: str\nversion_info: tuple[int, int]\n"
+        source = prefix + "if sys.version_info >= (3, 10):\n    names: frozenset[str]\n"
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(stub, expected=None):
+                    self.write(system, stub)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                self.write(builtins, provider)
+                check(source, "")
+                check(source.replace("names: frozenset[str]", "codes: frozenset[tuple[int, bytes]]"), "")
+                check(prefix + "def copy(items: frozenset[int]) -> list[frozenset[int]]: ...\n", "")
+                for arg in ("", "Missing", "str, int", "list[Missing]", "dict[str]"):
+                    check(source.replace("[str]", f"[{arg}]"))
+                check(source.replace("[str]", ""))
+                check(source.replace("[str]", "[str] = 0"))
+                check(source + "late: Missing\n")
+                check(prefix + "from typing import Any as frozenset\nvalues: frozenset[str]\n")
+                check(source + "frozenset: int\n")
+                for invalid in (base, base + 'frozenset = TypeVar("frozenset")\n',
+                                "import sys\n" + provider.replace("class frozenset",
+                                    "if sys.version_info >= (3, 13):\n    class frozenset"),
+                                provider.replace("Generic[Item]", "Generic[V]"),
+                                provider.replace("Generic[Item]", "Generic[Item, V]")):
+                    self.write(builtins, invalid)
+                    check(source)
+                self.write(builtins, base)
+                check(source.replace("3, 10", "3, 13"), "")
+                self.write(builtins, provider)
+                for client in ("from sys import names\nreveal_type(names)\n",
+                               "import sys\nsys.names.add('x')\n", "items = frozenset('abc')\n"):
+                    self.write("main.py", client)
+                    check(source)
+                self.write("main.py", CLIENTS["main.py"])
+                check(source, "")
+                self.assertEqual(self.run_tool(
+                    ROOT.parent / "check", "--cli", "--dependency-root", self.lib, "--platform", target,
+                    "earlier.py", "main.py", "other.py"), (
+                    1, 'earlier.py:1:12: error: Incompatible types in assignment (expression has type "str", '
+                    'variable has type "int")  [assignment]\nearlier.py:2:13: note: Revealed type is "int"\n',
+                    "SUPPORTED\n"))
+
     def test_private_union_declarations(self):
         typing = self.special_library()
         types = "class FrameType: ...\nclass UnionType: ...\n"
@@ -2864,6 +2962,69 @@ if sys.version_info >= (3, 11):
                 self.write("main.py", "import sys\nsys.exception()\n")
                 check(source, None)
                 self.write("main.py", CLIENTS["main.py"])
+
+    def test_provider_variadic_signatures(self):
+        typing = self.special_library()
+        system = self.lib / "sys.pyi"
+        prefix = """import sys
+from typing import Any
+platform: str
+version_info: tuple[int, int]
+"""
+        hook = "def breakpointhook(*args: Any, **kwargs: Any) -> Any: ...\n"
+        audit = "def audit(event: str, /, *args: Any) -> None: ...\n"
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(source, expected=None):
+                    self.write(system, source)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(prefix + hook, "")
+                check(prefix + audit, "")
+                check(prefix.replace("import Any", "import Any as Value") +
+                      "def send(*items: Value) -> int: ...\n"
+                      "def receive(**options: bytes,) -> None: ...\n"
+                      "def log(key: str = ..., /, *xs: int, **ys: Value) -> str: ...\n", "")
+                for params in ("*", "*args", "**kwargs", "*args:", "**: int", "***x: str",
+                               "*x: int, *y: str", "**x: int, **y: str", "**x: int, *y: str",
+                               "*x: int, **x: str", "x: str, /, *x: int", "*x: int, /",
+                               "/, *x: int", "x: int, /, /, *y: int", "*x: int = ...",
+                               "**x: int = ...", "*x: Missing", "**x: list[Missing]",
+                               "*__debug__: int", "**x: int, y: int", "*x: int, y: int"):
+                    with self.subTest(params=params):
+                        check(prefix + f"def send({params}) -> None: ...\n")
+                source = prefix + hook + "__breakpointhook__ = breakpointhook\n" + audit
+                check(source, "")
+                for change in ("*args: Any", "**kwargs: Any", "-> Any"):
+                    check(source.replace(change, change.replace("Any", "Missing")))
+                    check(source, "")
+                check(source.replace("breakpointhook", "other").replace("Any", "Value")
+                      .replace("import Value", "import Any as Value"), "")
+                check(source.replace("__breakpointhook__ = breakpointhook", "copy = __breakpointhook__"))
+                check(source.replace(hook, "") + hook)
+                # Both the nested annotation and the return require UnionType,
+                # not just a successfully parsed signature.
+                for declaration in ("def f(*items: list[str | None]) -> int: ...",
+                                    "def f(**items: int) -> bytes | None: ..."):
+                    alias = prefix + "from types import FrameType\n" + declaration + "\noriginal = f\n"
+                    self.write(self.lib / "types.pyi", "class FrameType: ...\n")
+                    check(alias)
+                    self.write(self.lib / "types.pyi", "class FrameType: ...\nclass UnionType: ...\n")
+                    check(alias, "")
+                self.write(self.lib / "types.pyi", "")
+                for bad in (source.replace("from typing import Any", ""),
+                            source.replace("from typing import Any", "from typing import TypeVar as Any"),
+                            source + "Any: int\n", source + "str: int\n", source + "late: Missing\n",
+                            source + "__breakpointhook__ = breakpointhook\n"):
+                    check(bad)
+                self.write(self.lib / "typing.pyi", typing.replace("Any = object()", "Any = 0"))
+                check(source)
+                self.write(self.lib / "typing.pyi", typing)
+                check(source, "")
+                self.write("main.py", 'import sys\nsys.audit("event")\n')
+                check(source)
+                self.write("main.py", CLIENTS["main.py"])
+                check(source, "")
 
     def test_private_callback_result(self):
         typing = self.special_library()

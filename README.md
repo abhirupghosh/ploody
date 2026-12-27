@@ -192,11 +192,15 @@ diagnostics. Apart from named lists of tuples, other unpacking sources, starred,
 targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
-`Generator[T, None, None]` producer must have a standalone `yield`. Each
-yielded value is checked against T (a scalar builtin, `object` or `None`),
-and loops over its result bind T even when the producer is imported.
+`Generator[T, None, None]` producer must have a standalone `yield` or
+`yield from`. Both work in supported loops and `if`/`else` arms, including
+named boolean guards in generators (reading the tested flag in either
+arm is unsupported). Each value or delegated iterable item
+is checked against T (a scalar builtin, `object` or `None`). Delegation
+uses the same item types as single-target loops and checks call arguments
+even for recursive producers. Loops over imported producers also bind T.
 Falling through or returning without a value is valid. Other send or
-return types, `yield from`, consuming a yield expression, generator
+return types, consuming a yield expression, generator
 methods and async generators are unsupported.
 
 Loops can contain scalar comparison `if`/`else` statements and appear in

@@ -195,7 +195,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
 struct Iteration { scope: str, indent: u64, key: str, after: Binding }
 
 priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
-    require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty() && l.peek() != "from")?
+    require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty())?
     let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
     require(generator_type(sig.result))?
     let item = generator_item(sig.result)
@@ -204,11 +204,18 @@ priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
         if item != "None" { c.diagnostics.error(l.row, col, "Yield value expected", "misc") }
         return
     }
-    let v = expression(mut l, mut c, 0, item, true)?
-    require(!v.void_call)?
-    if !c.module.subtype(v.typ, item) {
-        let got = c.diagnostics.display(v.typ)
-        c.diagnostics.range_error(l.row, col, v.end_row, "Incompatible types in \"yield\" (actual type \"$got\", expected type \"$item\")", "misc")
+    let delegated = l.accept("from")
+    let actual = if delegated {
+        iteration_item(mut l, mut c, 0, col)?
+    } else {
+        let v = expression(mut l, mut c, 0, item, true)?
+        require(!v.void_call)?
+        v.typ.clone()
+    }
+    if !c.module.subtype(actual, item) {
+        let kind = if delegated { "yield from" } else { "yield" }
+        let got = c.diagnostics.display(actual)
+        c.diagnostics.range_error(l.row, col, l.tokens[l.pos - 1].end_row, "Incompatible types in \"$kind\" (actual type \"$got\", expected type \"$item\")", "misc")
     }
 }
 
@@ -499,6 +506,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         c.module.attributes.insert(key.clone(), typ)
     }
     let iterations = Vec.new<Iteration>()
+    let flag_indents = Vec.new<u64>()
     let partial = Set.new<str>()
     let looping = Set.new<str>()
     let ended = Set.new<str>()
@@ -508,8 +516,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let handler = false
     let flow = InstanceFlow { guard: InstanceTest {}, scope: "", indent: 0 }
     for stmt in move body {
-        c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        // Keep tested flags unavailable in both arms, just as in a conditional expression.
+        while !flag_indents.is_empty() {
+            let indent = flag_indents[flag_indents.len() - 1]
+            let sibling = l.indent == indent && (l.peek() == "else" || l.peek() == "elif")
+            if c.scope == stmt.scope && (l.indent > indent || sibling) { break }
+            let _ = flag_indents.pop() ?? { fail Unsupported {} }
+            let _ = c.truth_guards.pop() ?? { fail Unsupported {} }
+        }
+        c.scope = stmt.scope.clone()
         if l.peek() == "elif" {
             // An elif can start from the entry state only without negative refinement.
             require(flow.guard.key.is_empty() || (flow.scope == c.scope && flow.indent == l.indent && flow.guard.no == flow.guard.entry))?
@@ -563,7 +579,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             continue
         }
-        if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
+        if stmt.ordered && !stmt.guard && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             fail l.problem(Unsupported {}, "unsupported ordering suite statement")
         }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
@@ -661,7 +677,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if stmt.guard {
             let chained = l.accept("elif")
             let condition = expression(mut l, mut c, 0)?
-            require(!stmt.ordered || condition.ordered || (chained && condition.typ == "bool"))?
+            if stmt.ordered && !condition.ordered {
+                require(condition.typ == "bool")?
+                if !chained {
+                    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+                    require(generator_type(sig.result) && !condition.name.is_empty() && l.peek().is_empty())?
+                    flag_indents.push(l.indent)
+                    c.truth_guards.push(condition.name.clone())
+                }
+            }
             while l.accept("and") {
                 let _ = l.accept("not")
                 let next = expression(mut l, mut c, 0)?

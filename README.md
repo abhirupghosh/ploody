@@ -654,6 +654,17 @@ one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
 
+A direct stub import of `typing_extensions.disjoint_base` (also under an
+alias) marks a class, not its spelling. Ordinary subclasses inherit the
+nearest marker across module boundaries and re-exports. Two unrelated
+markers rule out a common subclass. The checker uses this when narrowing
+imported unions with `isinstance` and diagnoses incompatible two-base
+classes with only `pass` in Python callers. It does not construct a multiple
+inheritance hierarchy: compatible pairs, intersections requiring a shared
+subclass, wholly unreachable tests, and uses of the invalid class still
+decline. This does not infer markers from slots or support the full
+`datetime` dependency.
+
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The
 marker preserves static class behavior; it makes no runtime guarantee.
@@ -688,8 +699,8 @@ one required positional operand (`object` for equality and inequality).
 Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. With the unmodified
-mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` but
-stops at `@disjoint_base` on line 54 of `datetime.pyi`, before resolving
+mypy 1.20.2 stdlib root, parsing passes `_IsoCalendarDate` and the first
+`@disjoint_base` but stops at `@classmethod` on line 60 of `datetime.pyi`, before resolving
 imports or checking those signatures. The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects

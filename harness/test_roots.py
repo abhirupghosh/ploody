@@ -533,7 +533,7 @@ def matches(value: object) -> bool:
                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:54:1: unsupported declaration\n"))
+                         (3, "", f"UNSUPPORTED\n{stdlib}/datetime.pyi:60:5: unsupported declaration\n"))
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_isolated_typeshed_calendar_class(self):

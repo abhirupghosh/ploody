@@ -25,7 +25,7 @@ struct Module {
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,
-    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
+    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
@@ -38,7 +38,7 @@ fn new_module() -> Module {
     let m = Module {
         obligations: Map.new<str, Vec<str>>(),
         tuple_bases: Map.new<str, str>(),
-        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
+        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
@@ -179,6 +179,23 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if t.is_empty() { return false }
         t = m.bases.get(t) ?? ""
     }
+}
+
+// A marked subclass supersedes its marked parent. Unmarked descendants
+// inherit the closest marker, not a new, mutually exclusive identity.
+fn Module.disjoint_base(m: Module, name: str) -> str {
+    let current = name.clone()
+    while !current.is_empty() {
+        if m.disjoint_classes.contains(current) { return current }
+        current = m.bases.get(current) ?? ""
+    }
+    ""
+}
+
+fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
+    let a = m.disjoint_base(left)
+    let b = m.disjoint_base(right)
+    !a.is_empty() && !b.is_empty() && !m.subtype(a, b) && !m.subtype(b, a)
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {

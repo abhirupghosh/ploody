@@ -86,7 +86,7 @@ struct Module {
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     supplied_mapping: bool = false, supplied_generic: bool = false,
-    uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
+    uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
@@ -140,21 +140,23 @@ fn membership_item(t: str) -> str {
     t[prefix.len()..t.len() - 1].clone()
 }
 
-priv fn abstract_set_item(t: str) -> str {
-    let prefix = "typing:AbstractSet["
-    if !t.starts_with(prefix) || !t.ends_with("]") { return "" }
-    t[prefix.len()..t.len() - 1].clone()
+priv fn set_item(t: str) -> str {
+    if !t.ends_with("]") { return "" }
+    for prefix in ["typing:AbstractSet[", "frozenset[", "set["] {
+        if t.starts_with(prefix) { return t[prefix.len()..t.len() - 1].clone() }
+    }
+    ""
 }
 
 fn scalar_iterable_item(t: str) -> str {
     let prefix = "collections:deque["
     if t.starts_with(prefix) && t.ends_with("]") { return t[prefix.len()..t.len() - 1].clone() }
-    abstract_set_item(t)
+    set_item(t)
 }
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter Deque ForwardRef DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -510,10 +512,12 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     }
     // Mutable slots are invariant; only a read-only projection can widen them.
     if special_map(expected) || expected.starts_with("collections:deque[") { return actual == expected }
-    // Read-only sets are covariant, unlike mutable list and dict.
-    let item = abstract_set_item(expected)
+    // Both concrete sets expose a covariant read-only AbstractSet view.
+    let item = set_item(expected)
     if !item.is_empty() {
-        let got = abstract_set_item(actual)
+        if expected.starts_with("set[") { return actual == expected }
+        if expected.starts_with("frozenset[") && !actual.starts_with("frozenset[") { return false }
+        let got = set_item(actual)
         return !got.is_empty() && m.subtype(got, item, overload)
     }
     // Overload safety compares possible results, not mutable assignments.
@@ -612,11 +616,16 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             }
             return applied(mapping, args)
         }
-        if head == "@typing.Deque" || head == "@typing.AbstractSet" || (parts.len() == 2 && parts[1] == "AbstractSet" && (m.aliases.get(parts[0]) ?? "") == "@typing") {
+        let builtin_set = (head == "frozenset" || head == "set") && spelling == head
+        if builtin_set || head == "@typing.FrozenSet" || head == "@typing.Set" ||
+            head == "@typing.Deque" || head == "@typing.AbstractSet" {
+            if builtin_set && (!m.unshadowed_typing_name(head) || m.aliases.contains(head)) { return "" }
             if args.len() != 1 { return "" }
             let item = args[0].clone()
             if !" bool int float complex str bytes object ".contains(" $item ") || m.aliases.contains(item) || !m.bases.contains(item) { return "" }
             if head == "@typing.Deque" { return "collections:deque[$item]" }
+            if head == "@typing.FrozenSet" || head == "frozenset" { return "frozenset[$item]" }
+            if head == "@typing.Set" || head == "set" { return "set[$item]" }
             return "typing:AbstractSet[$item]"
         }
         if args.len() != m.parameters(head).len() { return "" }
@@ -726,6 +735,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if key == "@typing.ForwardRef" {
             return if m.typing_names.contains("ForwardRef") { "typing:ForwardRef" } else { "" }
         }
+        if key == "@typing.FrozenSet" || key == "@typing.Set" || key == "@typing.AbstractSet" { return key }
         if key == "@typing.Deque" || key == "@typing.AnyStr" || !special_map_head(key).is_empty() { return key }
     }
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }

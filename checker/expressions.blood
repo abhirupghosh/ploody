@@ -119,6 +119,10 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if c.diagnostics.cli { return "typing.$t" }
         return t.replace("IO[", "typing.IO[builtins.")
     }
+    if t.starts_with("frozenset[") || t.starts_with("set[") {
+        if c.diagnostics.cli { return t }
+        return "builtins.${class_head(t)}[builtins.${scalar_iterable_item(t)}]"
+    }
     if mapping || t == "Sequence[object]" || sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
@@ -1429,7 +1433,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         if c.module.functions.lookup(target) is .Some(sig) {
             let index = if target.contains("@") { position + 1 } else { position }
             let param = sig.argument_type(index, keyword, index - position)
-            if param.contains("Literal[") { expected = param.clone() }
+            if param.contains("Literal[") || param.starts_with("frozenset[") || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
             else if type_variable(param) && sig.result == param { expected = context.clone() }
         }
     }
@@ -1636,6 +1640,29 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
     "<error>"
 }
 
+priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str) -> str fails { Unsupported } {
+    let want = scalar_iterable_item(context)
+    if l.accept(")") {
+        require(!want.is_empty())?
+        return "frozenset[$want]"
+    }
+    let source = if l.peek() == "[" {
+        container_literal(mut l, mut c, depth + 1, if want.is_empty() { "" } else { "list[$want]" })?
+    } else { expression(mut l, mut c, depth + 1)? }
+    let _ = l.accept(",")
+    require(!source.void_call && l.accept(")"))?
+    let item = if source.typ.starts_with("list[") { container_args(source.typ)[0].clone() }
+        else { scalar_iterable_item(source.typ) }
+    require(" bool int float complex str bytes object ".contains(" $item "))?
+    if want.is_empty() { return "frozenset[$item]" }
+    if !c.module.subtype(item, want) {
+        let got = c.diagnostics.display(source.typ)
+        c.diagnostics.range_error(source.row, source.col, source.end_row,
+            "Argument 1 to \"frozenset\" has incompatible type \"$got\"; expected \"Iterable[$want]\"", "arg-type")
+    }
+    "frozenset[$want]"
+}
+
 priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) -> str fails { Unsupported } {
     let factory = ""
     if head == "typing:defaultdict" {
@@ -1761,6 +1788,14 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        if (expected.starts_with("frozenset[") || expected.starts_with("typing:AbstractSet[")) && identifier(l.peek()) {
+            let probe = l.clone()
+            let root = probe.name()?
+            let target = c.module.resolve_name(probe.qualified(root)?)
+            if probe.peek() == "(" && (target == "frozenset" || target == "@typing.FrozenSet") {
+                return atom_value(mut l, mut c, depth, diagnose, expected)?
+            }
+        }
         // A direct constructor can receive its parameters from the annotation.
         if expected.contains("[") && !c.module.parameters(class_head(expected)).is_empty() && identifier(l.peek()) {
             let probe = l.clone()
@@ -2836,6 +2871,22 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
             if l.accept("(") {
+                if parts[1] == "add" && (receiver.starts_with("set[") || receiver.starts_with("frozenset[")) {
+                    let arg = expression(mut l, mut c, depth + 1)?
+                    let _ = l.accept(",")
+                    require(!arg.void_call && l.accept(")"))?
+                    let end_row = l.tokens[l.pos - 1].row
+                    if receiver.starts_with("frozenset[") {
+                        c.diagnostics.range_error(row, col, end_row, "\"$receiver\" has no attribute \"add\"", "attr-defined")
+                        return Value { typ: "<error>", row, col, end_row }
+                    }
+                    let item = scalar_iterable_item(receiver)
+                    if !c.module.subtype(arg.typ, item) {
+                        let got = c.diagnostics.display(arg.typ)
+                        c.type_error(arg, item, "Argument 1 to \"add\" of \"set\" has incompatible type \"$got\"; expected \"$item\"", "arg-type")?
+                    }
+                    return Value { typ: "None", row, col, end_row, void_call: true }
+                }
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
@@ -2880,6 +2931,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+        }
+        if target == "@typing.FrozenSet" || (target == "frozenset" && !c.module.functions.contains(target) && !c.module.bases.contains(target)) {
+            if target == "frozenset" { check_builtin(c, target)? }
+            require(owner.is_empty() && !c.module.excluded.contains(atom) && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
+            typ = frozen_constructor(mut l, mut c, depth, context)?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         let mapping = if !c.scope.is_empty() && !local.current.is_empty() { "" } else { special_map_head(target) }
         if !mapping.is_empty() {

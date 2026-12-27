@@ -737,6 +737,15 @@ unknown buffer types and dynamic write arguments are unsupported.
 re-exports retain the same covariant type. Calls, returns, iteration and
 `len` are checked; set literals, set operators and methods are unsupported.
 
+`typing.FrozenSet[T]` and `typing.Set[T]` retain their builtin identities
+through qualified imports, aliases and explicit re-exports. For builtin
+scalar elements, `frozenset` is covariant and `set` is invariant; both
+satisfy covariant `AbstractSet` views. Iteration and `len` preserve this
+distinction, and only mutable sets accept a positional `add`. Frozen
+construction accepts typed lists, scalar set views, deques and list
+literals, or no arguments with an element context. Set literals, algebra
+and other mutation methods remain unsupported.
+
 `typing.ForwardRef` is a nominal value type through direct and qualified
 imports, aliases and explicit stub re-exports. Its constructor checks one
 `str` argument (positional or `arg=`) without parsing or evaluating the
@@ -1159,7 +1168,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.FrozenSet` import (48:15). The datetime caller is still unsupported.
+at the `typing.Text` import (54:10). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

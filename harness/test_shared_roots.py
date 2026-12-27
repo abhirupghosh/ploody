@@ -303,6 +303,44 @@ class SharedRoots(unittest.TestCase):
                 self.check(platform="linux")
             path.write_text(original)
 
+    def test_private_slot_declarations(self):
+        path = self.lib / "typing.pyi"
+        base = LIBRARY["typing.pyi"]
+        layout = 'class _Cell:\n    __slots__ = ("__weakref__",)\n'
+        for target in ("linux", "win32"):
+            for valid in (layout, layout.replace('("__weakref__",)', '("_first", "_last",)')):
+                self.write(path, valid + base)
+                self.check(platform=target)
+            for value in ('("_x", "_x")', '("_bad-name",)',
+                          '("__dict__",)', '("_field")', '(missing,)', '(42,)',
+                          '["_field"]', '("_x",) + fields', '("_x",)  # type: ignore'):
+                with self.subTest(target=target, value=value):
+                    self.write(path, layout.replace('("__weakref__",)', value) + base)
+                    self.check(None, platform=target)
+                    if value == '(missing,)' and os.getenv("VERIFY_MYPY") == "1":
+                        oracle = self.run_tool(MYPY, *FLAGS, "--platform", target,
+                                               "--custom-typeshed-dir", "reduced",
+                                               "--no-silence-site-packages", "--no-incremental",
+                                               "--cache-dir=/dev/null", "main.py", "other.py")
+                        self.assertEqual(oracle, (1, f'{path}:2:18: error: Name "missing" '
+                                                  'is not defined  [name-defined]\n', ""))
+            for broken in (layout * 2, layout + "    extra: Missing\n", "@final\n" + layout,
+                           layout.replace("_Cell", "Public"), layout.replace("_Cell", "_Cell(object)"),
+                           layout + '__all__ = ["_Cell"]\n', layout + 'class _Child(_Cell): ...\n'):
+                with self.subTest(target=target, broken=broken):
+                    self.write(path, broken + base)
+                    self.check(None, platform=target)
+            self.write(path, layout + base)
+            for use in ("", "x: _Cell", "_Cell()", "class Child(_Cell): pass", "reveal_type(_Cell.__slots__)"):
+                with self.subTest(target=target, use=use):
+                    self.write("main.py", "from typing import _Cell\n" + use + "\n")
+                    self.check(None, platform=target)
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(self.lib / "abc.pyi", layout + LIBRARY["abc.pyi"])
+            self.check(None, platform=target)
+            self.write(self.lib / "abc.pyi", LIBRARY["abc.pyi"])
+            self.check(platform=target, reverse=True)
+
     def test_class_declared_any(self):
         path = self.lib / "typing.pyi"
         provider = LIBRARY["typing.pyi"].replace("Any = object()", "class Any: ...")
@@ -352,6 +390,99 @@ class SharedRoots(unittest.TestCase):
             self.check(None, platform=target)
             self.write(abc, LIBRARY["abc.pyi"])
             self.check(note, platform=target, reverse=True)
+
+    def test_private_declarations_do_not_enable_supplied_calls(self):
+        path = self.lib / "typing.pyi"
+        provider = LIBRARY["typing.pyi"].replace("TypeVar = 0", """class _Layout:
+    __slots__ = ("__weakref__",)
+def final(f: _T) -> _T: ...
+@final
+class _Seal: ...
+TypeVar = 0
+_T = TypeVar("_T")""")
+        for target in ("linux", "win32"):
+            self.write(path, provider)
+            self.write("main.py", "count: int = 1\ncount()\n")
+            self.check(None, platform=target)
+            self.write("main.py", "count: int = 1\n")
+            self.check(platform=target)
+            for invalid in (provider.replace("__weakref__", "__dict__"),
+                            provider.replace("-> _T", "-> Any")):
+                self.write(path, invalid)
+                self.check(None, platform=target)
+
+    def test_supplied_final_identity(self):
+        path = self.lib / "typing.pyi"
+        signature = "def final(f: _T) -> _T: ..."
+        variable = '_T = TypeVar("_T")'
+        application = "@final\nclass _Seal: ..."
+        provider = LIBRARY["typing.pyi"].replace(
+            "TypeVar = 0", f"{signature}\n{application}\nTypeVar = 0\n{variable}")
+        self.write(self.lib / "leaf.pyi", "class final: ...\nclass TypeVar: ...\nclass _T: ...\n")
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "leaf: 3.0-\n")
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            for src in (provider, provider.replace(application + "\n", ""),
+                        provider.replace("_T", "_Slot").replace("f:", "value:")):
+                self.write(path, src)
+                self.check(platform=target)
+            self.write(path, provider)
+            self.write("main.py", 'x: int = "bad"\n')
+            self.check('main.py:1:10: error: Incompatible types in assignment '
+                       '(expression has type "str", variable has type "int")  [assignment]\n', platform=target)
+            self.write("main.py", "x: int = 1\n")
+            self.check(platform=target)
+            for old, new in (
+                (signature, "from leaf import final as final"),
+                (signature, "from leaf import TypeVar as final"),
+                (signature, signature + "\nfrom leaf import final as final"),
+                (signature, ""), ("-> _T", "-> Any"), ("f: _T", "f: Other"),
+                ("f: _T", "f: _T, /"), ("f: _T", "f: _T = ..."),
+                (signature, signature + "  # type: ignore[misc]"),
+                (variable, ""), (variable, "from leaf import _T as _T"),
+                (variable, '_T = TypeVar("_Other")'),
+                (variable, '_T = TypeVar("_T", covariant=True)'),
+                (variable, '_T = TypeVar("_T", bound=int)'),
+                ("TypeVar = 0", "from leaf import TypeVar as TypeVar"),
+                ("@final", "@final()"), ("@final", "@final\n@final"),
+                ("@final", "@unknown"), ("class _Seal: ...", "def unused() -> int: ..."),
+                ("class _Seal: ...", "class _Seal(object): ..."),
+                ("class _Seal: ...\nTypeVar = 0", "class TypeVar: ..."),
+                (signature + "\n" + application, application + "\n" + signature),
+            ):
+                with self.subTest(target=target, change=(old, new)):
+                    self.write(path, provider.replace(old, new, 1))
+                    self.check(None, platform=target)
+            # The reduced builtin guard still needs the exact factory marker.
+            self.write(path, provider.replace("class _Seal: ...\nTypeVar = 0",
+                                              "class TypeVar:\n    @property\n    def __name__(self) -> str: ..."))
+            self.check(None, platform=target)
+            # The decorator passes; the unproved class itself must still fail.
+            self.write(path, provider.replace("class _Seal: ...", "class _Seal:\n    x: Missing"))
+            self.check(None, platform=target)
+            self.assertEqual(self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                                           "--platform", target, "--explain-unsupported", "other.py"),
+                             (3, "", f"UNSUPPORTED\n{path}:6:1: unsupported typing declaration\n"))
+            self.write(path, provider)
+            self.check(platform=target, reverse=True)
+            for client in ("from typing import final\n@final\nclass A: pass",
+                           "from typing import _Seal\nx = _Seal()",
+                           "from typing import _Seal\nclass Bad(_Seal): pass"):
+                self.write("main.py", client + "\n")
+                self.check(None, platform=target)
+            if os.getenv("VERIFY_MYPY") == "1":
+                # Oracle only: accepting the provider does not enable client inheritance.
+                self.write("main.py", "from typing import _Seal\nclass Bad(_Seal): pass\n")
+                for source, expected in (
+                    (provider, 'main.py:2:1: error: Cannot inherit from final class "_Seal"  [misc]\n'),
+                    (provider.replace("@final\n", ""), ""),
+                ):
+                    self.write(path, source)
+                    self.assertEqual(self.run_tool(
+                        MYPY, *FLAGS, "--platform", target, "--custom-typeshed-dir", "reduced",
+                        "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
+                        "main.py", "other.py"), (int(bool(expected)), expected, ""))
 
     def special_library(self):
         source = LIBRARY["typing.pyi"]

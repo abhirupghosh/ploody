@@ -568,19 +568,19 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
     }
     let provider = p.interfaces.get("typing") ?? { fail Unsupported {} }
-    p.contracts = private_candidates(provider.source, provider.selected) ?? Map.new<str, PrivateClass>()
+    let canonical = Set.new<str>()
+    for name in provider.locals.items_view() {
+        let key = "typing:$name"
+        if (p.identities.get(key) ?? "") == key { let _ = canonical.insert(name.clone()) }
+    }
+    p.contracts = private_candidates(provider.source, provider.selected, canonical) ?? Map.new<str, PrivateClass>()
     for name in p.contracts.keys_view() {
         let key = "typing:$name"
         if provider.classes.contains(name) && (p.identities.get(key) ?? "") == key {
             let _ = p.private_typing.insert(name.clone())
         }
     }
-    let canonical = Set.new<str>()
-    for name in provider.locals.items_view() {
-        let key = "typing:$name"
-        if name == "_SpecialForm" && !p.private_typing.contains(name) { continue }
-        if (p.identities.get(key) ?? "") == key { let _ = canonical.insert(name.clone()) }
-    }
+    if !p.private_typing.contains("_SpecialForm") { let _ = canonical.remove("_SpecialForm") }
     let factories = Set.new<str>()
     if p.interfaces.lookup("typing_extensions") is .Some(extension) {
         for edge in provider.edges {
@@ -650,6 +650,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             if p.identities.contains("$id:Warning") { let _ = unit.shadows.insert("Warning") }
         }
         if id == "typing" {
+            unit.canonical = canonical.clone()
             unit.products = products.clone()
             unit.decorators = decorators.clone()
         }

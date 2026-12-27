@@ -311,6 +311,11 @@ result variable. Direct and stored calls check each signature independently.
 This does not implement general decorators, variadic forwarding or overloaded
 function values. Lambdas and narrowing by reassignment remain unsupported.
 
+Calling an ordinary variable holding a `bool`, `int`, `float`, `str`, `bytes`,
+list, tuple or dictionary can report `"..." not callable` after checking
+its arguments. This does not extend to unions or starred arguments.
+An unsupported argument still discards all pending diagnostics.
+
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield` or
 `yield from`. Both work in supported loops and `if`/`else` arms, including
@@ -979,8 +984,12 @@ then pass the private union alias, inline string Literals and early exception
 annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
-and direct callback alias parameters. Both targets then stop at
-`typing.pyi:148:1` (`class _Final`), before grounding the shared component.
+and direct callback alias parameters. A private class with only a nonempty
+literal tuple of distinct private slot names (or `__weakref__`, `__doc__`)
+can be checked without TypeVar or Any. This declaration alone provides no
+class, slot access or inheritance contract. Both targets pass the local
+identity declaration and bare decorator, then stop at
+`typing.pyi:153:1` (`class TypeVar`), before grounding the shared component.
 Neither root validates. Recording dependencies at rows 8 and 10 does not
 prove `ReadableBuffer`, the real `re` provider or any annotation uses.
 Reduced same-name class re-exports require a stable origin and checked
@@ -999,6 +1008,10 @@ that would short-circuit. Reduced checks do not establish full `os` support.
 
 The exact empty class declaration in supplied `typing` can establish the
 `Any` marker, not a runtime class or a marker from any other module.
+A local `def final(f: _T) -> _T: ...` requires the same invariant private
+TypeVar on both sides, even when declared later. A bare `@final` can mark
+an empty private class without granting client access. Other class bodies
+still need independent validation, including the real `TypeVar` body.
 Selected static `__all__` lists require grounded list and string classes
 and a checked binding for every distinct entry. List extension also
 requires the checked list addition method; in-place overrides are refused.

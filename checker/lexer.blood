@@ -86,7 +86,7 @@ fn triple_at(s: str, i: u64, quote: u8) -> bool {
     i + 3 <= s.len() && s.byte(i) == quote && s.byte(i + 1) == quote && s.byte(i + 2) == quote
 }
 
-priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
+priv fn escape(s: str, at: u64, mut decoded: str, headers: bool = false) -> u64 fails { Unsupported } {
     require(at + 1 < s.len())?
     let b = s.byte(at + 1)
     let end = at + 2
@@ -100,7 +100,7 @@ priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
             let digit = std.enc.hex_nibble(s.byte(i)) ?? { fail Unsupported {} }
             code = code * 16 + digit.to_u32()
         }
-        require(code <= 127)?
+        require(code <= 127 || (headers && code <= 255))?
         decoded.push_scalar(code)
         end = end + width
     } else {
@@ -120,7 +120,7 @@ priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
 }
 
 // The last token owns even comment and delimiter bytes until its closing quote.
-priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line) -> u64 fails { Unsupported } {
+priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line, headers: bool = false) -> u64 fails { Unsupported } {
     let last = line.tokens.len() - 1
     let quote = line.open_quote
     let formatted = !quoted(line.tokens[last].value)
@@ -159,7 +159,7 @@ priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line) 
                 i = i + 1
                 break
             }
-            i = escape(s, i, mut line.tokens[last].decoded) ?? {
+            i = escape(s, i, mut line.tokens[last].decoded, headers) ?? {
                 fail Unsupported { reason: "unsupported string escape", row, col: i + 1 }
             }
             run = i
@@ -269,12 +269,12 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
     i + 1
 }
 
-fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Unsupported } {
+fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = false) -> bool fails { Unsupported } {
     let i: u64 = 0
     if line.open_quote != 0 {
         let last = line.tokens.len() - 1
         line.tokens[last].value.push("\n")
-        i = scan_string(s, i, row, true, mut line)?
+        i = scan_string(s, i, row, true, mut line, headers)?
     }
     loop {
         if i == s.len() { break }
@@ -283,6 +283,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             i = i + 1
             continue
         }
+        if b == 35 && headers { break }
         if b == 35 {
             let comment = s[i + 1..s.len()].trim()
             if comment.starts_with("type:") {
@@ -324,7 +325,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             let triple = triple_at(s, at, line.open_quote)
             i = at + if triple { 3 } else { 1 }
             line.tokens.push(Token { value: s[start..i].clone(), row, col: start + 1, end_row: row, end_col: i + 1 })
-            i = scan_string(s, i, row, triple, mut line)?
+            i = scan_string(s, i, row, triple, mut line, headers)?
             continue
         } else if letter(b) {
             loop {
@@ -365,13 +366,13 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
     if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
-fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
+fn logical_lines(src: str, mut d: Diagnostics, headers: bool = false) -> Vec<Line> fails { Unsupported } {
     let lines = Vec.new<Line>()
     let row: u64 = 0
     let l = Line { row: 1, indent: 0, tokens: [] }
     for s in src.lines() {
         row = row + 1
-        if scan(s, row, mut l, mut d)? { continue }
+        if scan(s, row, mut l, mut d, headers)? { continue }
         if !l.tokens.is_empty() {
             lines.push(move l)
         } else if !l.annotation.is_empty() {

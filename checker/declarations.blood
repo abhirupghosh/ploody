@@ -577,6 +577,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
         if !m.uses_list && !export_table {
             for i in 1..l.tokens.len() {
                 if l.tokens[i].value != "[" { continue }
+                if m.stub && i == 2 && l.peek() == "__all__" && l.tokens[1].value == "=" { continue }
                 let head = l.tokens[i - 1].value
                 if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
                     m.uses_list = true

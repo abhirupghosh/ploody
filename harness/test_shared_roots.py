@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import subprocess
 import tempfile
+from textwrap import indent
 import unittest
 
 from common import ENV, FLAGS, MYPY, ROOT
@@ -2478,7 +2479,7 @@ def getdefaultencoding() -> Literal["utf-8"]: ...
                 self.write(child, missing)
                 self.check(platform=target, reverse=reverse)
 
-    def test_structseq_version_provider(self):
+    def structseq_library(self):
         typing = self.special_library()
         typing = typing[:typing.index("if sys.version_info >= (3, 11)")] + """Self: _SpecialForm
 TypeAlias: _SpecialForm
@@ -2516,7 +2517,77 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         for slot in slots:
             result = "_Level" if slot == "releaselevel" else "int"
             record += f"    @property\n    def {slot}(self) -> {result}: ...\n"
-        system = imports + record + "version_info: _Record\n"
+        return typing, builtins, protocols, facade, imports, record + "version_info: _Record\n"
+
+    def test_forward_type_only_namespace(self):
+        _, _, _, _, imports, suffix = self.structseq_library()
+        path = self.lib / "sys.pyi"
+        namespace = """runtime: _Runtime
+@type_check_only
+class _Runtime:
+    label: str
+    revision: _Record
+    count: int
+    def __getattr__(instance, key: str) -> Any: ...
+"""
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(source, expected=""):
+                    self.write(path, imports + source + suffix)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(namespace)
+                field, body = namespace.split("\n", 1)
+                guarded = field + "\nif sys.version_info >= (3, 12):\n" + indent(body, "    ")
+                check(guarded)
+                check(guarded.replace("3, 12", "3, 13"), None)
+                for old, new, code in (
+                    ("runtime: _Runtime", "runtime: _Missing", "name-defined"),
+                    ("revision: _Record", "revision: Missing", "name-defined"),
+                    ("@type_check_only", "@missing", "name-defined"),
+                    ("count: int", "label: int", "no-redef"),
+                    ("key: str", "key: Missing", "name-defined"),
+                    ("-> Any", "-> Missing", "name-defined"),
+                    ("key: str", "key: int", "misc"),
+                    ("key: str", "instance: str", None),
+                    ("key: str", "__debug__: str", None),
+                    ("instance, key", "__debug__, key", None),
+                    ("revision: _Record", "revision: _Runtime", None),
+                    ("-> Any", "-> int", None),
+                    ("__getattr__", "__getattribute__", None),
+                    ("...", "return 1", None),
+                    ("@type_check_only", "@final", None),
+                    ("@type_check_only", "", None),
+                    ("_Runtime:", "_Runtime(Protocol):", None),
+                    ("count: int", "str: int", None),
+                    ("...", "...\n    late: int", None),
+                    ("...", "...\nlate: Missing", "name-defined"),
+                ):
+                    with self.subTest(target=target, reverse=reverse, old=old, new=new):
+                        check(namespace.replace(old, new), None)
+                        if code and os.getenv("VERIFY_MYPY") == "1" and not reverse:
+                            oracle = self.run_tool(MYPY, *FLAGS, "--platform", target,
+                                                   "--custom-typeshed-dir", "reduced", "--no-silence-site-packages",
+                                                   "--no-incremental", "--cache-dir=/dev/null", "main.py", "other.py")
+                            self.assertEqual((oracle[0], oracle[2]), (1, ""))
+                            self.assertIn(f"  [{code}]\n", oracle[1])
+                check(namespace)
+                repaired = self.run_tool(ROOT.parent / "check", "--cli", "--dependency-root", self.lib,
+                                         "--platform", target, "earlier.py", "main.py", "other.py")
+                self.assertEqual(repaired, (1,
+                    'earlier.py:1:12: error: Incompatible types in assignment (expression has type "str", '
+                    'variable has type "int")  [assignment]\n'
+                    'earlier.py:2:13: note: Revealed type is "int"\n', "SUPPORTED\n"))
+                for symbol, use in (("runtime", "runtime.label"), ("runtime", "runtime.unknown"),
+                                    ("_Runtime", "_Runtime()")):
+                    self.write("main.py", f"from sys import {symbol}\nreveal_type({use})\n")
+                    check(namespace, None)
+                self.write("main.py", CLIENTS["main.py"])
+                check(namespace)
+
+    def test_structseq_version_provider(self):
+        typing, builtins, protocols, facade, imports, suffix = self.structseq_library()
+        system = imports + suffix
         path = self.lib / "sys.pyi"
         self.write(self.lib / "typing.pyi", self.independent_forms(typing))
         self.write(path, system + "mode: Literal['a', 'b']\ndef label() -> Literal['c']: ...\n")
@@ -2762,6 +2833,11 @@ def snapshot() -> _Metrics: ...
                 declarations.extend(rows[start.lineno - 1:node.end_lineno])
             self.write(path, imports + "".join(declarations))
             self.check()
+            namespace = rows[271] + "".join(rows[275:285])
+            self.assertIn("def __getattr__", namespace)
+            self.write(path, imports + namespace + "".join(declarations))
+            for target in ("linux", "win32"):
+                self.check(platform=target)
             # Exercise full secondary records and ordinary stubs from the
             # pinned wheel together, not just renamed synthetic controls.
             selected = []
@@ -2831,6 +2907,49 @@ def snapshot() -> _Metrics: ...
                     'variable has type "int")  [assignment]\nearlier.py:2:13: note: Revealed type is "int"\n',
                     "SUPPORTED\n"))
 
+    def test_special_provider_functions(self):
+        system = self.lib / "sys.pyi"
+        prefix = LIBRARY["sys.pyi"] + "platform: str\nfrom typing import Any\n"
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"] + "class BaseException: ...\n")
+        self.write(self.lib / "types.pyi", "class TracebackType: ...\nclass UnionType: ...\n")
+        prefix += "from types import TracebackType\n"
+        declarations = """def __displayhook__(object: object, /) -> None: ...
+def __excepthook__(exctype: type[BaseException], value: BaseException, traceback: TracebackType | None, /) -> None: ...
+"""
+        renamed = "def __snapshot__(data: bytes, /) -> int: ...\n"
+        reserved = (
+            "__debug__", "__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__dir__",
+            "__all__", "__class__", "__dict__", "__loader__", "__cached__", "__annotate__",
+            "__name__", "__doc__", "__package__", "__spec__", "__file__", "__builtins__",
+            "__annotations__", "__path__",
+        )
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(body, expected=None):
+                    self.write(system, prefix + body)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(declarations, "")
+                check(renamed, "")
+                for name in reserved:
+                    with self.subTest(target=target, reverse=reverse, name=name):
+                        check(renamed.replace("__snapshot__", name))
+                        check(f"{name}: int\n")
+                        check(f"from typing import Any as {name}\n")
+                for bad in (
+                    declarations.replace("-> None", "-> Missing", 1),
+                    declarations.replace("type[BaseException]", "type[Any]"),
+                    declarations + "def __unraisablehook__(unraisable: UnraisableHookArgs, /) -> Any: ...",
+                    declarations + "late: Unknown\n",
+                    declarations + "__displayhook__ = 1\n",
+                    declarations + declarations,
+                    renamed.replace("...", "pass"),
+                    renamed.replace("__snapshot__", "__snapshot"),
+                ):
+                    with self.subTest(target=target, reverse=reverse, body=bad):
+                        check(bad)
+                check(declarations, "")
+
     def test_private_union_declarations(self):
         typing = self.special_library()
         types = "class FrameType: ...\nclass UnionType: ...\n"
@@ -2865,7 +2984,8 @@ version_info: tuple[int, int]
                 for expr in ("int", "str | Missing | None", "_Choice | None", "str | str | None",
                              "str | None |", "str | None = 0", "FrameType | None", "NoReturn | None"):
                     check(source.replace("str | int | None", expr))
-                for bad in (source.replace(" | None", ""), source.replace(" = None,", " = 1,"),
+                check(source.replace(" = None,", " = 1,"), "")
+                for bad in (source.replace(" | None", ""), source.replace(" = None,", " = 1.5,"),
                             source.replace("status: _Choice", "status: list[_Choice]"),
                             source.replace("status: _Choice", "status: _Missing"),
                             source.replace("TypeAlias, NoReturn", "Any as TypeAlias, NoReturn"),
@@ -3122,6 +3242,48 @@ platform: str
             for reverse in (False, True):
                 self.check(platform=target, reverse=reverse)
 
+    def test_numeric_provider_defaults(self):
+        self.special_library()
+        self.write(self.lib / "types.pyi", "class FrameType: ...\nclass UnionType: ...\n")
+        path = self.lib / "sys.pyi"
+        source = """import sys
+from typing import TypeAlias
+from types import FrameType
+version_info: tuple[int, int]
+platform: str
+_Choice: TypeAlias = bytes | int | None
+_Nested: TypeAlias = str | _Choice
+def _getframe(depth: int = 0, /) -> FrameType: ...
+if sys.version_info >= (3, 12):
+    def _getframemodulename(depth: int = 0) -> str | None: ...
+def measure(level: _Nested = 17, fallback: _Choice = None) -> int: ...
+def widen(a: float = 2, b: complex = 2.5, c: object = 9) -> None: ...
+"""
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(stub, expected=""):
+                    self.write(path, stub)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(source)
+                check(source + "def pack(level: _Nested = 5, /, *args: int, **opts: float) -> None: ...\n")
+                for params in ("*args: int = 0", "**kwargs: float = 2.5", "x: _Nested = 1.5, *args: int",
+                               "x: list[int] = 1, **opts: int"):
+                    check(source + f"def pack({params}) -> None: ...\n", None)
+                for value in ("1e3", "0xFF", "0_1", "2..0", "1.0.1", "1j", "0b1", "1" * 641):
+                    check(source.replace("a: float = 2", "a: float = " + value), None)
+                for scalar in ("int", "float", "complex", "object"):
+                    check(source + f"from typing import Any as {scalar}\n", None)
+                check(source)
+                check(source.replace("_getframe", "sample").replace("depth: int = 0", "offset: int = 42"))
+                for replacement in ("str = 0", "bool = 1", "int = 1.5", "int = None", "list[_Choice] = 0",
+                                    "Missing = 0", "int = 01", "int = 2 + 3", "int = -1", "int = 0, y: int"):
+                    check(source.replace("depth: int = 0", "depth: " + replacement, 1), None)
+                check(source.replace("bytes | int", "bytes | bool"), None)
+                check(source.replace(" | None\n_Nested", "\n_Nested"), None)
+                check(source + "late: Missing\n", None)
+                check(source)
+
     def test_selected_provider_functions(self):
         path = self.lib / "sys.pyi"
         prefix = """import sys
@@ -3149,7 +3311,7 @@ else:
             for suffix in (
                 "def bad(arg: Unknown) -> int: ...", "def bad(arg: int) -> list[Missing]: ...",
                 "def bad(arg: int, arg: int) -> int: ...", "def bad(x: int = ..., y: int) -> int: ...",
-                "def bad(x: int = 0) -> int: ...", "def bad() -> int: return 1",
+                "def bad(x: int = 0.5) -> int: ...", "def bad() -> int: return 1",
                 "def bad() -> int: ...\n    hidden: Unknown", "def allocate() -> str: ...",
                 "def int() -> str: ...", "def __getattr__(name: str) -> Any: ...",
                 "def bad(x: int, /, /) -> int: ...", "def bad(x) -> int: ...",

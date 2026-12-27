@@ -2233,32 +2233,59 @@ priv fn callback_result(mut l: Line, first: str, imported: Map<str, str>, variab
     slot
 }
 
-// Plain ellipsis stubs only. The graph permits repeated function headers
-// for overloads, so uniqueness must also be proved here.
-// Earlier private aliases are the only non-builtin operands. Keep
-// nullability local to the exact declaration, not its enclosing type.
-priv fn provider_union(mut l: Line, aliases: Map<str, bool>, mut inputs: Vec<str>) -> bool fails { Unsupported } {
+@derive(Copy)
+struct ProviderDefaults { nullable: bool = false, integer: bool = false, floating: bool = false }
+
+priv fn scalar_defaults(name: str) -> ProviderDefaults {
+    let floating = name == "float" || name == "complex" || name == "object"
+    ProviderDefaults { integer: name == "int" || floating, floating }
+}
+
+// Combine only earlier, grounded operands. Nested elements never confer
+// default compatibility on the enclosing parameter.
+priv fn provider_union(mut l: Line, aliases: Map<str, ProviderDefaults>, classes: Map<str, str>, mut inputs: Vec<str>) -> ProviderDefaults fails { Unsupported } {
     require(l.accept("="))?
-    let nullable = false
+    let allowed = ProviderDefaults {}
     let seen = Set.new<str>()
     loop {
         require(seen.len() < 8 && seen.insert(l.peek()))?
         if l.accept("None") {
-            nullable = true
+            allowed.nullable = true
         } else {
             let name = l.name()?
-            if " str bytes int bool float complex object ".contains(" $name ") {
-                inputs.push("builtins:$name")
+            let arm = if " str bytes int bool float complex object ".contains(" $name ") {
+                inputs.push(classes.get(name) ?? { fail Unsupported {} })
+                scalar_defaults(name)
             } else {
-                let optional = aliases.get(name) ?? { fail Unsupported {} }
-                nullable = nullable || optional
                 inputs.push("sys:$name")
+                aliases.get(name) ?? { fail Unsupported {} }
             }
+            allowed.nullable = allowed.nullable || arm.nullable
+            allowed.integer = allowed.integer || arm.integer
+            allowed.floating = allowed.floating || arm.floating
         }
         if !l.accept("|") { break }
     }
     require(seen.len() >= 2 && l.peek().is_empty())?
-    nullable
+    allowed
+}
+
+priv fn provider_default(mut l: Line, allowed: ProviderDefaults, classes: Map<str, str>, mut inputs: Vec<str>) fails { Unsupported } {
+    if l.accept("...") || (allowed.nullable && l.accept("None")) { return }
+    let value = l.take()?
+    require(!value.is_empty() && value.len() <= 640 && digit(value.byte(0)))?
+    let point = false
+    for i in 1..value.len() {
+        if value.byte(i) == 46 {
+            require(!point && i + 1 < value.len())?
+            point = true
+        } else { require(digit(value.byte(i)))? }
+    }
+    let kind = if point { "float" } else { "int" }
+    inputs.push(classes.get(kind) ?? { fail Unsupported {} })
+    if point { return require(allowed.floating)? }
+    // Stay below Python's configurable decimal integer conversion limit.
+    require(allowed.integer && (value.len() == 1 || !value.starts_with("0")))?
 }
 
 priv fn provider_signature_type(mut l: Line, imported: Map<str, str>, classes: Map<str, str>, mut inputs: Vec<str>) fails { Unsupported } {
@@ -2274,7 +2301,7 @@ priv fn provider_signature_type(mut l: Line, imported: Map<str, str>, classes: M
     }
 }
 
-priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<str, u64>, aliases: Map<str, bool>, classes: Map<str, str>, mut inputs: Vec<str>) -> str fails { Unsupported } {
+priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<str, u64>, aliases: Map<str, ProviderDefaults>, classes: Map<str, str>, mut inputs: Vec<str>) -> str fails { Unsupported } {
     require(l.accept("("))?
     let params = Set.new<str>()
     let defaults = false
@@ -2289,7 +2316,7 @@ priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<s
                 l.tokens[l.pos + 1].value == "[" && l.tokens[l.pos + 2].value == "..." {
                 return callback_result(mut l, param, imported, variables)?
             }
-            let nullable = aliases.get(l.peek()) ?? false
+            let annotation = l.peek().clone()
             provider_signature_type(mut l, imported, classes, mut inputs)?
             if pack {
                 if l.accept(")") { break }
@@ -2299,7 +2326,8 @@ priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<s
                 continue
             }
             if l.accept("=") {
-                require(l.accept("...") || (nullable && l.accept("None")))?
+                let scalar = if classes.contains(annotation) { scalar_defaults(annotation) } else { ProviderDefaults {} }
+                provider_default(mut l, aliases.get(annotation) ?? scalar, classes, mut inputs)?
                 defaults = true
             } else { require(!defaults)? }
             if l.accept(")") { break }
@@ -2782,8 +2810,45 @@ priv fn provider_overloads(lines: Vec<Line>, unit: RootUnit, typing: RootUnit, m
 // Reject them for every annotation shape, including imported aliases.
 priv fn provider_binding(name: str) fails { Unsupported } {
     require(!" sys version_info platform object int str bool bytes float complex list dict tuple frozenset property ".contains(" $name "))?
-    require(!" __debug__ __getattr__ __getattribute__ __all__ ".contains(" $name "))?
+    require(!" __debug__ __getattr__ __getattribute__ __setattr__ __delattr__ __dir__ __all__ ".contains(" $name "))?
+    require(!" __class__ __dict__ __loader__ __cached__ __annotate__ ".contains(" $name "))?
     require(!" __name__ __doc__ __package__ __spec__ __file__ __builtins__ __annotations__ __path__ ".contains(" $name "))?
+}
+
+// Validate a private namespace as a whole. Its dynamic getter is not a
+// module hook, nor evidence for any client attribute or constructor.
+priv fn provider_namespace(lines: Vec<Line>, start: u64, version: str, mut facts: Set<u64>) -> str fails { Unsupported } {
+    require(start + 3 < lines.len())?
+    let head = lines[start + 1].clone()
+    require(head.indent == 0 && head.accept("class"))?
+    let name = head.name()?
+    require(private_name(name) && head.accept(":") && head.peek().is_empty())?
+    let fields = Set.new<str>()
+    let indent = lines[start + 2].indent
+    require(indent > 0)?
+    let i = start + 2
+    while i < lines.len() && lines[i].peek() != "def" {
+        let field = lines[i].clone()
+        require(field.indent == indent && fields.len() < 32)?
+        let key = field.name()?
+        provider_binding(key)?
+        require(!key.starts_with("__") && key != "Any" && key != version && fields.insert(key) && field.accept(":"))?
+        let annotation = field.name()?
+        require((annotation == version || " int str bool bytes float complex object ".contains(" $annotation ")) &&
+            field.peek().is_empty())?
+        i = i + 1
+    }
+    require(!fields.is_empty() && i < lines.len() && (i + 1 == lines.len() || lines[i + 1].indent == 0))?
+    let getter = lines[i].clone()
+    require(getter.indent == indent && getter.accept("def") && getter.accept("__getattr__") && getter.accept("("))?
+    let receiver = getter.name()?
+    require(receiver != "__debug__" && getter.accept(","))?
+    let key = getter.name()?
+    require(key != receiver && key != "__debug__")?
+    for token in [":", "str", ")", "->", "Any", ":", "..."] { require(getter.accept(token))? }
+    require(getter.peek().is_empty())?
+    for j in start..(i + 1) { require(facts.insert(lines[j].row))? }
+    name
 }
 
 priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool, mut rules: Map<str, Vec<str>>) -> Target fails { Unsupported } {
@@ -2796,6 +2861,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
     let has_platform = false
     let provider = units.get("typing") ?? { fail Unsupported {} }
     let constructor = ""
+    let version_class = ""
     let literal_import = false
     let literal_platform = false
     for l in lines {
@@ -2818,6 +2884,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
                     _ => fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
                 }
                 descriptors = true
+                version_class = l.tokens[2].value.clone()
                 try { constructor = version_mixin(unit, units)? } catch {
                     _ => fail Unsupported { reason: "unproven version mixin dependencies" }
                 }
@@ -2846,6 +2913,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
     let classes = unit.builtin_classes.clone()
     let imported = classes.clone()
     let _ = classes.remove("frozenset")
+    let namespaces = Set.new<str>()
     if descriptors {
         // The graph already checked unique bindings. Allow forward field
         // annotations only for fully checked records, not arbitrary classes.
@@ -2880,6 +2948,15 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
             if unit.imports.lookup(marker.row) is .Some(bindings) {
                 record_imports(bindings, mut deps)?
             }
+            if marker.indent == 0 && !facts.contains(marker.row) && matches_line(marker, "@ type_check_only") &&
+                i + 1 < selected.len() && selected[i + 1].peek() == "class" && selected[i + 1].tokens.len() == 3 {
+                try {
+                    require(deps.contains("typing:type_check_only") && deps.contains("typing:Any"))?
+                    require(namespaces.insert(provider_namespace(selected, i, version_class, mut facts)?))?
+                } catch {
+                    _ => fail Unsupported { reason: "unsupported sys type-only class", row: marker.row, col: 1 }
+                }
+            }
             if marker.indent == 0 && !facts.contains(marker.row) && matches_line(marker, "@ final") {
                 for identity in ["module:sys", "_typeshed:structseq", "typing:Any", "typing:Final", "typing:final", "typing:type_check_only"] {
                     if !deps.contains(identity) {
@@ -2904,7 +2981,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
     let factories = Set.new<str>()
     let variables = Map.new<str, u64>()
     let alias_markers = Set.new<str>()
-    let unions = Map.new<str, bool>()
+    let unions = Map.new<str, ProviderDefaults>()
     // The graph solves identity even for forward references. Assignment
     // additionally needs an earlier checked value, never an annotation.
     let values = Set.new<str>()
@@ -3027,7 +3104,9 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
         }
         provider_binding(name)?
         if function {
-            require(!name.starts_with("__") && functions.insert(name.clone()))?
+            // Paired underscores alone do not make a module function a hook.
+            require(!name.starts_with("__") || (name.len() > 4 && name.ends_with("__")))?
+            require(functions.insert(name.clone()))?
             let inputs: Vec<str> = ["builtins:function"]
             let slot = try { provider_function(mut l, imported, variables, unions, classes, mut inputs)? } catch {
                 _ => fail Unsupported { reason: "unsupported sys signature $name", row: l.row, col: 1 }
@@ -3039,17 +3118,22 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
             continue
         }
         require(l.accept(":"))?
+        if namespaces.contains(l.peek()) {
+            let _ = l.name()?
+            require(l.peek().is_empty())?
+            continue
+        }
         if alias_markers.contains(l.peek()) {
             let marker = l.name()?
             let inputs: Vec<str> = ["sys:$marker", "types:UnionType"]
-            let nullable = try {
+            let allowed = try {
                 require(private_name(name) && !unions.contains(name) && !imported.contains(name))?
-                provider_union(mut l, unions, mut inputs)?
+                provider_union(mut l, unions, classes, mut inputs)?
             } catch {
                 _ => fail Unsupported { reason: "unsupported sys alias $name", row: l.row, col: 1 }
             }
             rules.insert("sys:$name", move inputs)
-            unions.insert(name.clone(), nullable)
+            unions.insert(name.clone(), allowed)
             imported.insert(name.clone(), "sys:$name")
             continue
         }

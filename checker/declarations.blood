@@ -353,9 +353,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 sentinel_row = row
             }
             if context.imports_only { require(head == "from" || head == "import")? }
-            if suite_start && !context.conditional && quoted(head) && l.tokens.len() == 1 {
+            if suite_start && !context.conditional && quoted(head) {
                 require(l.annotation.is_empty())?
-                continue
+                let docstring = true
+                for token in l.tokens { if !quoted(token.value) { docstring = false } }
+                if docstring { continue }
             }
             allow_future = false
             let sealed = decorator == "final"

@@ -353,6 +353,38 @@ def gen_table_chunks(
         self.check("def first(xs: list[int]) -> int:\n"
                    "    for x in xs:\n        return x\n    return 0\n")
 
+    def test_guarded_mapping_items(self):
+        source = """from typing import Mapping
+def take(x: int) -> None: pass
+def run(data: Mapping[str, int], x: object, v: object) -> None:
+    if isinstance(x, int):
+        for k, v in data.items():
+            if v < 0:
+                take(x)
+                return
+            else:
+                take(k)
+    else:
+        take(v)
+    take(x)
+"""
+        self.check(source, """main.py:10:22: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:12:14: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+main.py:13:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+""")
+        self.check(source + "    unknown()\n", None)
+
+    def test_guard_in_mapping_loop_may_not_run(self):
+        self.check("""from typing import Mapping
+def take(x: int) -> None: pass
+def run(data: Mapping[str, int], x: object) -> None:
+    for k, v in data.items():
+        if not isinstance(x, int):
+            raise ValueError(k)
+        take(x)
+    take(x)
+""", 'main.py:8:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]\n')
+
     def test_branch_in_loop(self):
         self.check("""def take(n: int) -> None: pass
 def first(xs: list[int], x: object) -> int:

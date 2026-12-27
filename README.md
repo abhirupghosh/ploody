@@ -178,7 +178,8 @@ Loops can contain scalar comparison `if`/`else` statements and appear in
 either arm. Inside a loop, both arms allow the same stable local writes,
 calls, assertions, yields and terminal exits as the loop body. If both
 arms return or raise, no further statement in that iteration is supported.
-Nested loops are also supported. A loop can run zero times: narrowing an
+Nested loops are also supported. A single active `isinstance` guard can enclose
+a loop or narrow inside one. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, loop `else`, `break`, `continue`,

@@ -374,11 +374,11 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
     }
 }
 
-// Ordered suites cannot nest or assign. Only the tested local can differ.
+// Only one active narrowing guard is modeled across nested suites.
 struct InstanceFlow {
     key: str = "", scope: str = "", indent: u64 = 0,
     entry: str = "", yes: str = "", no: str = "",
-    alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
+    loop_depth: u64 = 0, alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
 }
 
 priv fn refine(mut c: Context, key: str, typ: str) fails { Unsupported } {
@@ -543,23 +543,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
-        if l.peek() == "else" {
-            if !flow.key.is_empty() {
-                flow.alternate = true
-                refine(mut c, flow.key, flow.no)?
-            }
-            continue
-        }
+        let alternate = l.peek() == "else" && flow.scope == c.scope && flow.indent == l.indent
         if !flow.key.is_empty() {
-            if flow.scope != c.scope || l.indent <= flow.indent {
+            if !alternate && (flow.scope != c.scope || l.indent <= flow.indent) {
                 let after = if flow.yes_exit { flow.no.clone() }
                     else if flow.no_exit { flow.yes.clone() }
                     else { flow.entry.clone() }
                 refine(mut c, flow.key, after)?
                 flow = InstanceFlow {}
-            } else if stmt.branch_exit {
-                if flow.alternate { flow.no_exit = true }
-                else { flow.yes_exit = true }
             }
         }
         while !iterations.is_empty() {
@@ -567,6 +558,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if iterations[top].scope == c.scope && l.indent > iterations[top].indent { break }
             let frame = iterations.pop() ?? { fail Unsupported {} }
             c.vars.insert(frame.key, frame.after)
+        }
+        if stmt.branch_exit && !flow.key.is_empty() && iterations.len() == flow.loop_depth {
+            if flow.alternate { flow.no_exit = true }
+            else { flow.yes_exit = true }
+        }
+        if l.peek() == "else" {
+            if alternate && !flow.key.is_empty() {
+                flow.alternate = true
+                refine(mut c, flow.key, flow.no)?
+            }
+            continue
         }
         if l.peek() == "class" {
             let owner = l.tokens[1].value.clone()
@@ -668,9 +670,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered && (l.peek() == "isinstance" || l.peek() == "not") {
+            require(flow.key.is_empty())?
             try { flow = instance_guard(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unsupported isinstance guard")
             }
+            if !iterations.is_empty() {
+                // Save the zero-trip type even when the guard tests a non-target.
+                let after = c.vars.get(flow.key) ?? { fail Unsupported {} }
+                after.current = flow.entry.clone()
+                let indent = iterations[iterations.len() - 1].indent
+                iterations.push(Iteration { scope: c.scope.clone(), indent, key: flow.key.clone(), after })
+            }
+            flow.loop_depth = iterations.len()
         } else if stmt.guard {
             let condition = expression(mut l, mut c, 0)?
             require(!stmt.ordered || condition.ordered)?

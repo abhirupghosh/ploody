@@ -114,6 +114,30 @@ def f(x: A, divmod: int) -> None:
 """})
         self.check(["main.py"], None, invalid=True)
 
+    def test_typing_reexports_preserve_static_checks(self):
+        self.write({"a.pyi": """from typing import Any as Any, Mapping as Mapping, List as List
+from b import B
+def dynamic(x: B) -> Any: ...
+""", "b.pyi": """from a import Any as Any, Mapping as Mapping, List as List
+class B: ...
+def read(x: Mapping[str, Any]) -> Any: ...
+""", "main.py": """from b import Any, List, Mapping, read
+def f(x: Mapping[str, Any]) -> int:
+    reveal_type(read(x))
+    return read(x)
+wrong: List[int] = ["s"]
+"""})
+        for roots in (["main.py"], ["a.pyi", "main.py"]):
+            self.check(roots, """main.py:3:17: note: Revealed type is "Any"
+main.py:5:21: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+""")
+        self.write({"main.py": """from b import Any
+class X:
+    Any: int
+    def f(self, x: Any) -> int: return x
+"""})
+        self.check(["main.py"], None, invalid=True)
+
     def test_abstract_set_and_stream_aliases(self):
         peer = """from typing import TextIO as TextIO
 from a import AbstractSet as S

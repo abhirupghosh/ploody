@@ -1515,10 +1515,104 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
                     self.check("bad: int = 'x'\n" + caller, unsupported=True)
                     (self.cwd / path).unlink()
 
+    def test_upper_bound_identity(self):
+        self.write("interfaces/models.pyi", "class Base: ...\nclass Derived(Base): ...\n")
+        self.write("interfaces/variables.pyi", """from typing import TypeVar
+from models import Base as Parent
+T = TypeVar("T", bound=Parent)
+""")
+        self.write("interfaces/api.pyi", """from variables import T as Alias
+def keep(x: Alias) -> Alias: ...
+""")
+        self.write("interfaces/front.pyi", "from api import keep as keep\n")
+        caller = """from models import Derived
+from front import keep
+class Base: pass
+reveal_type(keep(Derived()))
+keep(Base())
+"""
+        self.check(caller, """main.py:4:13: note: Revealed type is "models.Derived"
+main.py:5:1: error: Value of type variable "Alias" of "keep" cannot be "Base"  [type-var]
+""")
+        self.write("interfaces/models.pyi", "class Base: ...\nclass Derived: ...\n")
+        self.check(caller, """main.py:4:13: error: Value of type variable "Alias" of "keep" cannot be "Derived"  [type-var]
+main.py:4:13: note: Revealed type is "models.Derived"
+main.py:5:1: error: Value of type variable "Alias" of "keep" cannot be "Base"  [type-var]
+""")
+
+    def test_upper_bound_projections(self):
+        self.write("interfaces/api.pyi", """from collections.abc import Callable
+from typing import Any, TypeVar
+F = TypeVar("F", bound=Callable[..., Any])
+C = TypeVar("C", bound=type[Base])
+class Base: ...
+def wrap(x: F) -> F: ...
+def select(x: C, enabled: bool = False) -> C: ...
+""")
+        prefix = """from api import Base, wrap, select
+class Child(Base): pass
+class Other: pass
+def label(x: int) -> str: return "ok"
+"""
+        self.check(prefix + """a: type[Child] = select(Child)
+b: Child = select(Child)()
+c: str = wrap(label)(x=2)
+d: Child = wrap(Child)()
+e: Child = select(Child, enabled=True)()
+""")
+        self.check(prefix + """reveal_type(wrap(label))
+reveal_type(select(Child))
+f = wrap(label)
+k = select(Child)
+reveal_type(f(1))
+reveal_type(k())
+wrap(1)
+select(Other)
+select(Child())
+wrap(label)("bad")
+""", """main.py:5:13: note: Revealed type is "def (x: int) -> str"
+main.py:6:13: note: Revealed type is "def () -> main.Child"
+main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "main.Child"
+main.py:11:1: error: Value of type variable "F" of "wrap" cannot be "int"  [type-var]
+main.py:12:1: error: Value of type variable "C" of "select" cannot be "type[Other]"  [type-var]
+main.py:13:1: error: Value of type variable "C" of "select" cannot be "Child"  [type-var]
+main.py:14:13: error: Argument 1 to "label" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_upper_bound_refusal(self):
+        caller = "bad: str = 1\nfrom api import echo\necho(1)\n"
+        for bound, extra in (
+            ("Missing", ""), ("type[Missing]", ""), ("type[Base]", "type = 1"),
+            ("type[Base]", "class type: ..."), ("Base", "Base = 1"),
+            ("Callable[..., Any]", "class Callable: ..."), ("Callable[..., Any]", ""),
+            ("Base", "U = TypeVar('U', bound=Missing)"), ("T", ""),
+            ("Base, str", ""), ("Base, covariant=True", ""),
+        ):
+            with self.subTest(bound=bound, extra=extra):
+                self.write("interfaces/api.pyi", f"""from typing import TypeVar, Any
+class Base: ...
+T = TypeVar("T", bound={bound})
+def echo(x: T) -> T: ...
+{extra}
+""")
+                self.check(caller, unsupported=True)
+        self.write("interfaces/api.pyi", """from typing import TypeVar, Any
+from collections.abc import Callable
+T = TypeVar("T", bound=Callable[..., Any])
+def echo(x: T) -> T: ...
+""")
+        self.write("src/collections/__init__.pyi", "")
+        self.check(caller, unsupported=True)
+        (self.cwd / "src/collections/__init__.pyi").unlink()
+        self.check("from api import echo\necho(1)\n", """main.py:2:1: error: Value of type variable "T" of "echo" cannot be "int"  [type-var]
+""")
+
     def test_generic_atomic(self):
         prefix = "from typing import TypeVar\n"
-        self.check(prefix + "T = TypeVar('T', bound=int)\ndef f(x: T) -> T: return x\n",
-                   unsupported=True, oracle_clean=True)
+        self.check(prefix + "T = TypeVar('T', bound=int)\ndef f(x: T) -> T: return x\n")
+        self.check(prefix + "T = TypeVar('T', bound=Later)\nclass Later: pass\n",
+                   unsupported=True, oracle_code="used-before-def")
         self.check(prefix + """T = TypeVar('T', int, str)
 def echo(x: T) -> T: return x
 reveal_type(echo(True))

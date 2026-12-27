@@ -226,18 +226,18 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
         return
     }
-    if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator" || edge.member == "Container") {
+    if target == "collections.abc" && (edge.member == "Mapping" || edge.member == "Generator" || edge.member == "Container" || edge.member == "Callable") {
         if p.shared.is_empty() {
             for root in p.roots { require(locate(root, "collections")?.is_empty())? }
             if !p.cli { require(locate(p.stub_root, "collections")?.is_empty())? }
         } else if m.stub { let _ = m.hidden.insert(edge.alias.clone()) }
         require(!m.aliases.contains(edge.alias) && !m.public_names.contains(edge.alias))?
         require(!m.bases.contains(edge.alias) && !m.functions.contains(edge.alias))?
-        if edge.member == "Container" {
+        if edge.member == "Container" || edge.member == "Callable" {
             p.require_intrinsic("builtins")?
             p.require_intrinsic("collections.abc")?
             require(!edge.alias.starts_with("__") && !" dict list type tuple Any ".contains(" ${edge.alias} "))?
-            m.aliases.insert(edge.alias.clone(), "@typing.Container")
+            m.aliases.insert(edge.alias.clone(), "@typing.${edge.member}")
             if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
             return
         }
@@ -647,6 +647,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if m.uses_classmethod { require(!edge.alias.starts_with("classmethod."))? }
         if m.uses_property { require(!edge.alias.starts_with("property."))? }
         if m.uses_tuple { require(!edge.alias.starts_with("tuple."))? }
+        if !m.stub && m.bound_references.lookup(edge.alias) is .Some(row) { require(edge.row < row)? }
         let binding = m.aliases.get(edge.alias.split(".")[0]) ?? ""
         if binding == "@typing.disjoint_base" || binding == "@typing.deprecated" {
             require(edge.target == "typing_extensions" && binding == "@typing.${edge.member}")?

@@ -82,6 +82,9 @@ struct Module {
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     invalid_factories: Vec<u64> = [],
     constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    bound_references: Map<str, u64> = Map.new<str, u64>(),
+    pending_bounds: Map<str, str> = Map.new<str, str>(),
+    upper_bounds: Map<str, str> = Map.new<str, str>(),
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
@@ -798,7 +801,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     resolved
 }
 
-struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false }
+struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false, projected: str = "" }
 struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {

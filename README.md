@@ -834,8 +834,16 @@ bare variable annotation gets a diagnostic, not an inferred argument.
 A value constraint such as `TypeVar("T", int, str)` promotes a matching
 subtype to the declared choice. This path accepts two to eight unrelated
 nominal choices, with stub declarations, no-op bodies or direct parameter
-returns. Bounds, nested annotations such as `list[T]`, and joins requiring
+returns. Nested annotations such as `list[T]` and joins requiring
 structural protocols are outside this subset.
+
+An invariant function TypeVar may instead have a nominal upper bound,
+`type[Base]` or `Callable[..., Any]`. The bound resolves in its defining
+module (including forward classes in stubs), not the caller. Unlike a
+constraint it checks the inferred type without promoting subclasses.
+Simple function and class projections preserve their signatures. This
+does not cover bounded generic classes, cyclic bound declarations,
+arbitrary callable objects, or the complete abc and enum modules.
 
 In fixture mode the generic-function path also checks supplied `typing`,
 `builtins` and `_typeshed` declarations together. It verifies the generic

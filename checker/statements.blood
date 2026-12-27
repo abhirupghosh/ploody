@@ -380,6 +380,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             return
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
+        require(binding.projected.is_empty())?
         if v.typ == "@typing.NoReturn" && binding.declared.is_empty() {
             require(name != "_" && !conditional)?
             c.diagnostics.error(v.row, v.col, "Need type annotation for \"$name\"", "var-annotated")
@@ -401,6 +402,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         } else if binding.declared.is_empty() {
             // An initial None leaves the non-None component unresolved in this scope.
             require(!conditional || (stable_writes && v.typ != "None"))?
+            binding.projected = v.projected.clone()
             binding.current = v.typ.clone()
             if v.typ == "None" { binding.optional = true }
             else { binding.declared = v.typ.clone() }
@@ -1351,7 +1353,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let params = Vec.new<str>()
         for name in spec.params {
             let key = m.resolve_name(name)
-            require(type_variable(key) && !m.constraints.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
+            require(type_variable(key) && !m.constraints.contains(key) && !m.upper_bounds.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
             params.push(key.clone())
         }
         for i in 0..spec.arguments.len() {
@@ -1359,7 +1361,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
             let arg = m.resolve_name(name)
             require(!m.private_members.contains(name))?
             if type_variable(arg) {
-                require(!m.constraints.contains(arg))?
+                require(!m.constraints.contains(arg) && !m.upper_bounds.contains(arg))?
                 if !params.contains(arg) {
                     require(!explicit)?
                     params.push(arg.clone())
@@ -1529,6 +1531,29 @@ priv fn stub_aliases(mut m: Module, body: Vec<Statement>, indexing: bool = false
     remaining
 }
 
+// Resolve in the declaring namespace, after imports and forward stub classes.
+priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
+    for key in m.pending_bounds.keys_view() {
+        let raw = m.pending_bounds.get(key) ?? { fail Unsupported {} }
+        require(!m.supplied_generic)?
+        if raw.ends_with("[..., Any]") {
+            let head = class_head(raw)
+            require(!m.private_members.contains(head) && !m.excluded.contains(head))?
+            require((m.aliases.get(head) ?? "") == "@typing.Callable" && m.dynamic)?
+            m.upper_bounds.insert(key.clone(), "Callable[..., *]")
+            continue
+        }
+        let class_object = raw.starts_with("!type[")
+        let spelling = if class_object { raw[6..raw.len() - 1].clone() } else { raw.clone() }
+        if class_object { require(!m.aliases.contains("type") && m.unshadowed_typing_name("type"))? }
+        require(!m.private_members.contains(spelling) && !m.excluded.contains(spelling))?
+        let bound = m.resolve_name(raw)
+        if class_object { require(bound.starts_with("type[") && m.known(bound))? }
+        else { require(m.class_argument(bound) && !m.protocols.contains(bound) && !m.tuple_bases.contains(bound))? }
+        m.upper_bounds.insert(key.clone(), bound)
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     let _ = linearize(mut m)?
     if m.stub { body = stub_aliases(mut m, body)? }
@@ -1547,6 +1572,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for row in m.invalid_factories { diagnostics.error(row, 1, "\"int\" not callable", "operator") }
     }
     let bound_variables = Set.new<str>()
+    bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
     for scope in scopes {
@@ -1636,6 +1662,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     sig.text_variable = p.typ.clone()
                     let _ = text_functions.insert(scope.clone())
                 }
+                if m.upper_bounds.lookup(key) is .Some(upper) {
+                    require(!sig.variadic() && sig.variants.is_empty() && !scope.contains("@"))?
+                    m.upper_bounds.insert(p.typ.clone(), upper.clone())
+                    let _ = restricted.insert(scope.clone())
+                }
                 if m.constraints.lookup(key) is .Some(values) {
                     require(!sig.variadic() && sig.variants.is_empty() && !scope.contains("@"))?
                     for i in 0..values.len() {
@@ -1680,7 +1711,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if type_variable(sig.result) {
             if !class_params.contains(sig.result) && !sig.variables.contains(sig.result) {
-                require(!m.constraints.contains(result_key) && !scope.contains("@") && type_variable(result_key) && !declarations_seen.contains(result_key))?
+                require(!m.constraints.contains(result_key) && !m.upper_bounds.contains(result_key) && !scope.contains("@") && type_variable(result_key) && !declarations_seen.contains(result_key))?
                 require(sig.variants.is_empty() && !diagnostics.ignored(sig.row, "type-var"))?
                 diagnostics.error(sig.row, sig.result_col, "A function returning TypeVar should receive at least one argument containing the same TypeVar", "type-var")
                 let _ = bound_variables.insert(result_key.clone())
@@ -1712,11 +1743,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped, binary)? }
         m.functions.insert(scope.clone(), move sig)
     }
-    // Standalone TypeVar exports in stubs are outside the function subset.
+    // Only a validated upper bound can travel without a local signature.
     if m.stub {
         for alias in m.aliases.keys_view() {
             let key = m.resolve_name(alias)
-            if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key))? }
+            if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key) || m.upper_bounds.contains(key))? }
         }
     }
     check_methods(mut m)?
@@ -1750,6 +1781,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    for name in c.module.bound_references.keys_view() {
+        require(!c.assignments.contains(":$name"))?
+    }
     if c.module.supplied_mapping || c.module.supplied_generic {
         for name in ["str", "int", "float", "bool", "object", "bytes", "complex"] {
             require_builtin(c, name)?

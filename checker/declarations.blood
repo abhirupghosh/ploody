@@ -88,6 +88,24 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
+priv fn upper_bound(mut l: Line, mut m: Module) -> str fails { Unsupported } {
+    let root = l.name()?
+    let head = l.qualified(root)?
+    if !m.bound_references.contains(root) { m.bound_references.insert(root.clone(), l.row) }
+    if !l.accept("[") { return head }
+    if l.accept("...") {
+        require(l.accept(",") && l.accept("Any") && m.dynamic && l.accept("]"))?
+        m.bound_references.insert("Any", l.row)
+        return "$head[..., Any]"
+    }
+    require(head == "type")?
+    let item = l.name()?
+    let cls = l.qualified(item)?
+    require(l.accept("]"))?
+    if !m.bound_references.contains(item) { m.bound_references.insert(item.clone(), l.row) }
+    "!type[$cls]"
+}
+
 priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
     let name = l.name()?
     require(l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
@@ -106,8 +124,14 @@ priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails {
     if l.accept(",") && l.peek() != ")" {
         let first = l.name()?
         if l.accept("=") {
-            require((first == "covariant" || first == "contravariant") && l.accept("True"))?
-            m.variance.insert(key.clone(), first)
+            if first == "bound" {
+                require(name == label)?
+                let bound = upper_bound(mut l, mut m)?
+                m.pending_bounds.insert(key.clone(), bound)
+            } else {
+                require((first == "covariant" || first == "contravariant") && l.accept("True"))?
+                m.variance.insert(key.clone(), first)
+            }
             let _ = l.accept(",")
         } else {
             let values: Vec<str> = [first]
@@ -986,6 +1010,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     if !child.conflict {
                         if direct.is_empty() { direct.push("object") }
+                        require(m.stub || !m.bound_references.contains(name))?
                         m.class_order.push(name.clone())
                         m.bases.insert(name.clone(), move direct)
                     }

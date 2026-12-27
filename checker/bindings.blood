@@ -34,6 +34,9 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     for k in e.classes.keys_view() {
         m.classes.insert(k.clone(), e.classes.get(k) ?? { fail Unsupported {} })
     }
+    for k in e.upper_bounds.keys_view() {
+        m.upper_bounds.insert(k.clone(), e.upper_bounds.get(k) ?? { fail Unsupported {} })
+    }
     for k in e.constraints.keys_view() {
         m.constraints.insert(k.clone(), e.constraints.get(k) ?? { fail Unsupported {} })
     }
@@ -161,6 +164,10 @@ priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
 }
 
 priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) fails { Unsupported } {
+    for key in m.upper_bounds.keys_view() {
+        let bound = m.upper_bounds.get(key) ?? { fail Unsupported {} }
+        e.upper_bounds.insert(key.clone(), m.external(id, bound))
+    }
     for key in m.constraints.keys_view() {
         let values = m.constraints.get(key) ?? { fail Unsupported {} }
         for value in mut values { value = m.external(id, value) }
@@ -181,6 +188,7 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
 // A name is not a proof of its bases. Empty orders permit annotations
 // during component indexing, never inheritance or publication.
 fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports fails { Unsupported } {
+    require(m.pending_bounds.is_empty())?
     let e = m.empty_exports(id, path)
     for name in m.class_order {
         e.names.insert(name.clone(), "$id:$name")
@@ -263,7 +271,8 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         // A flow-narrowed value is not the type visible to another module.
         if !binding.optional && binding.declared != "<error>" {
             let typ = c.module.external(id, binding.declared)
-            e.values.insert(name.clone(), Binding { declared: typ.clone(), current: typ, final_name: binding.final_name.clone() })
+            let projected = if binding.projected.is_empty() { "" } else { c.module.external(id, binding.projected) }
+            e.values.insert(name.clone(), Binding { declared: typ.clone(), current: typ, final_name: binding.final_name.clone(), projected })
         }
     }
     e
@@ -275,6 +284,7 @@ struct Exports {
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    upper_bounds: Map<str, str> = Map.new<str, str>(),
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),

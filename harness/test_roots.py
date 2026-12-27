@@ -103,6 +103,9 @@ main.py:13:21: note: Revealed type is "str"
             "def f(x: C[str, list[int]]) -> None: pass",
             "def f(x: C[str, int]) -> None: x.new_child()",
             "def f(x: dict[str, int], y: dict[int, int]) -> None: C(x, y)",
+            "def f(x: C[str, int], y: dict[str, bool]) -> None: C(x, y)",
+            "def f(x: C[str, int]) -> None: C(x, {})",
+            "C({})",
             "def f(x: C[str, int]) -> None: x[1] = 's'\nC()",
         ):
             with self.subTest(source=source):

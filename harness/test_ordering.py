@@ -117,6 +117,141 @@ main.py:11:12: error: Incompatible return value type (got "str | int", expected 
 """, None, reference="""main.py:2:31: error: Argument 2 to "isinstance" has incompatible type "int"; expected "_ClassInfo"  [arg-type]
 """)
 
+    def test_nested_writer_probe(self):
+        # Reduced shape of Tomli-W a8f8017 _writer.py:105-108, not a project check.
+        source = "\n" * 103 + """def format_literal(obj: int | str, offset: bool) -> str:
+    if isinstance(obj, int):
+        if offset:
+            raise ValueError("TOML does not support offset times")
+        return str(obj)
+    return obj
+"""
+        self.check(source)
+        self.check(source.replace("return str(obj)", "return obj"),
+                   'main.py:108:16: error: Incompatible return value type (got "int", expected "str")  [return-value]\n')
+
+    def test_nested_arms(self):
+        self.check("""def take(n: int) -> None: pass
+def f(x: int | str, y: int | str) -> int:
+    if isinstance(x, str):
+        if isinstance(y, int):
+            take(x)
+            return x
+        else:
+            take(y)
+        reveal_type(y)
+        return y
+    else:
+        reveal_type(y)
+        if isinstance(y, str):
+            raise ValueError
+        else:
+            return "bad"
+""", """main.py:5:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:8:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:9:21: note: Revealed type is "str"
+main.py:10:16: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:21: note: Revealed type is "int | str"
+main.py:16:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""")
+
+    def test_nested_join(self):
+        self.check("""def f(x: int | str | None, n: int) -> None:
+    if not isinstance(x, int):
+        if isinstance(x, str):
+            return
+        reveal_type(x)
+    else:
+        reveal_type(x)
+    reveal_type(x)
+    if n > 0:
+        if isinstance(x, int):
+            return
+        else:
+            raise ValueError
+    else:
+        if not isinstance(x, int):
+            return
+    reveal_type(x)
+""", """main.py:5:21: note: Revealed type is "None"
+main.py:7:21: note: Revealed type is "int"
+main.py:8:17: note: Revealed type is "int | None"
+main.py:17:17: note: Revealed type is "int"
+""")
+
+    def test_nested_compound(self):
+        self.check("""def f(x: int | str, n: int, b: bool) -> None:
+    if isinstance(x, int) and b:
+        if x < "bad":
+            return
+        reveal_type(x)
+    else:
+        if n < "bad":
+            reveal_type(x)
+        else:
+            raise ValueError
+    reveal_type(x)
+""", """main.py:3:16: error: Unsupported operand types for < ("int" and "str")  [operator]
+main.py:5:21: note: Revealed type is "int"
+main.py:7:16: error: Unsupported operand types for < ("int" and "str")  [operator]
+main.py:8:25: note: Revealed type is "int | str"
+main.py:11:17: note: Revealed type is "int | str"
+""")
+
+    def test_nested_loop(self):
+        self.check("""def run(xs: list[int], x: int | str, y: int | str) -> None:
+    if isinstance(x, int):
+        for n in xs:
+            if isinstance(y, str):
+                if n < 1:
+                    return
+                else:
+                    raise ValueError
+            reveal_type(y)
+        reveal_type(y)
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:9:25: note: Revealed type is "int"
+main.py:10:21: note: Revealed type is "int | str"
+main.py:11:21: note: Revealed type is "int"
+main.py:12:17: note: Revealed type is "int | str"
+""")
+
+    def test_nested_continuations(self):
+        for exits in range(8):
+            with self.subTest(exits=exits):
+                source = f"""def run(x: int | str | None) -> None:
+    if isinstance(x, int):
+        {"return" if exits & 1 else "pass"}
+    else:
+        if isinstance(x, str):
+            {"raise ValueError" if exits & 2 else "pass"}
+        else:
+            {"return" if exits & 4 else "pass"}
+"""
+                live = " | ".join(t for i, t in enumerate(("int", "str", "None")) if not exits & (1 << i))
+                if live:
+                    self.check(source + "    reveal_type(x)\n", f'main.py:9:17: note: Revealed type is "{live}"\n')
+                else:
+                    self.check(source)
+                    self.check(source + "    reveal_type(x)\n", None, reference="")
+
+    def test_nested_atomic_fallback(self):
+        prefix = HEADER + "    if n < s:\n        take(s)\n"
+        self.check(prefix + "        if n > 2:\n            pass\n",
+                   'main.py:3:12: error: Unsupported operand types for < ("int" and "str")  [operator]\n'
+                   f"main.py:4:14: {ARG}")
+        for tail in (
+            "        if n > 2:\n            pass\n        else:\n            int(1)",
+            "        if n > 2:\n            return\n        else:\n            raise ValueError\n        pass",
+            "        if n > 2:\n            pass\n        else:\n            pass\n        else:\n            pass",
+            "        if n > 2:\n            pass\n    else:\n        if n is None:\n            pass",
+            "        if n > 2:\n            pass\n    else:\n        unknown()",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_short_circuit_refinements(self):
         self.check("""def positive(n: int) -> bool: return n > 0
 def text(s: str) -> bool: return s != ""
@@ -654,7 +789,7 @@ main.py:14:24: error: Name "missing" is not defined  [name-defined]
         for tail in (
             "    else:\n        n = 2", "    else:\n        raise ValueError(s) from None",
             "    else:\n        return unknown()", "    else:\n        pass\n    else:\n        pass",
-            "    elif n > 2:\n        pass", "        if n > 2:\n            pass",
+            "    elif n > 2:\n        pass",
             "    take(s)\n    else:\n        pass", "    else:", "    else:\n        int(1)",
         ):
             with self.subTest(tail=tail):

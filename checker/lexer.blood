@@ -510,7 +510,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 struct Statement {
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
     targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
-    elif_arm: bool = false, prior_live: bool = false,
+    elif_arm: bool = false,
     branch_exit: bool = false, attribute: str = "", reassign_final: bool = false, inferred: bool = false
 }
 

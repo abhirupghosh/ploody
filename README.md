@@ -211,8 +211,7 @@ to the type after the chain, including the unmatched path without an
 nested loops and terminal exits. If every path returns or raises, further
 statements in that iteration are unsupported.
 
-Only one narrowing chain can be active at a time. A scalar guard may
-enclose a loop. A loop can run zero times: narrowing an
+Guards may nest inside other arms and can enclose loops. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, loop `else`, `break`, `continue`,
@@ -412,12 +411,14 @@ indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
-non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements and `elif` outside loops remain unsupported.
+non-narrowing comparison. Nested `if` suites start with their enclosing
+arm's refinements. An inner return or raise ends only that path; an
+exhaustive pair of exits also ends the enclosing arm. Assignments directly
+in arms outside loops and `elif` outside loops remain unsupported.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
-Within a compound guard, typed local booleans, strings and containers
+Within a compound or nested guard, typed local booleans, strings and containers
 can be tested for truth, as can direct calls to local boolean functions and builtin `all`.
 The right operand sees the left operand's true path for `and`, false path
 for `or`. Alternate paths merge per local; `not` exchanges the two paths.
@@ -429,8 +430,8 @@ The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
 `str`, `bytes`) must be unshadowed builtins. An `object` narrows on a match;
 flat scalar unions lose matching members on the other path. An integer is
-not a runtime float. After the guard, both continuing paths restore the
-entry type; a return or raise leaves only the other path. Dynamic values,
+not a runtime float. After the guard, only continuing paths contribute
+to the joined type, in declaration order for unions. Dynamic values,
 statically impossible arms, some overlapping numeric unions, tuple tests
 and user-defined classes remain unsupported.
 

@@ -835,7 +835,8 @@ tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
 at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
 at `118:20`. Complex conversion reached the first `Decimal.__round__`
 overload at `120:18`. Rounding reached `Decimal.__reduce__` at `172:19`.
-Class-object tuple returns now reach `Decimal.__copy__` at `173:17`,
+Class-object tuple returns reached `Decimal.__copy__` at `173:17`.
+Copy protocols now reach `Decimal.__format__` at `175:19`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.
@@ -987,6 +988,14 @@ Simple imaginary literals (e.g. `2j`, `1.5J`), signs and numeric
 `+`, `-`, `*`, `/` and `**` with a complex operand yield `complex`.
 `abs` yields `float`. Keyword construction, ordering and remainder
 on complex numbers remain unsupported.
+
+Stub `__copy__` takes only a receiver; `__deepcopy__` also takes a required
+positional memo (`Any`, `object`, or `dict[int, Any]`). Direct calls retain
+their declared nominal result or bind `Self` to the receiver. In contrast,
+the standard `copy.copy` and `copy.deepcopy` preserve the input type even
+without a hook. The optional public memo accepts `dict[int, Any]` or `None`.
+A supplied copy module takes precedence. Private arguments, unpacking
+and uncertain memo unions are outside this subset.
 
 Stub `__round__` accepts a receiver and at most one positional integer
 precision, optionally defaulted or nullable in a single signature.

@@ -860,7 +860,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:173:17: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:175:19: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -2935,6 +2935,175 @@ def f(x: Price) -> None:
     bad: tuple[int] = x.__reduce__()[1]
 """, """main.py:3:17: note: Revealed type is "tuple[type[shape.Price], tuple[str]]"
 main.py:5:23: error: Incompatible types in assignment (expression has type "tuple[str]", variable has type "tuple[int]")  [assignment]
+""")
+
+    def test_copy_shadowing(self):
+        self.write("interfaces/api.pyi", "def custom(x: int) -> str: ...\n")
+        self.check("""from api import custom as deepcopy
+def copy(x: int) -> str: return "x"
+a: str = copy(1)
+b: str = deepcopy(1)
+""")
+        self.check("""from copy import copy
+def f(copy: int) -> None:
+    copy(1)
+""", unsupported=True, oracle_code="operator")
+        self.check("""import copy
+def f(copy: int) -> None:
+    copy.deepcopy(1)
+""", unsupported=True, oracle_code="attr-defined")
+        self.write("interfaces/copy.pyi", "def copy(x: int) -> str: ...\n")
+        self.check("import copy\ns: str = copy.copy(1)\n")
+        self.write("interfaces/copy.pyi", "def copy(x: int) -> str: ...\ndef broken() -> Missing: ...\n")
+        self.check('import copy\nbad: int = "s"\ncopy.copy(1)\n', unsupported=True)
+
+    def test_copy_boundaries(self):
+        prefix = 'from api import X\nbad: int = "s"\nreveal_type(1)\n'
+        for method in ("__copy__(self, arg: int) -> Self", "__copy__(self) -> Any",
+                       "__deepcopy__(self) -> Self", "__deepcopy__(self, n: int) -> Self",
+                       "__deepcopy__(self, n: Any) -> None", "__deepcopy__(self, n: Any = ...) -> Self",
+                       "__deepcopy__(self, *, memo: Any) -> Self", "__deepcopy__(self, memo) -> Self",
+                       "__deepcopy__(self, memo: dict[str, Any]) -> Self",
+                       "__deepcopy__(self, memo: Any, n: Any) -> Self"):
+            with self.subTest(method=method):
+                self.write("interfaces/api.pyi", f"""from typing import Self, Any
+class X:
+    def {method}: ...
+""")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/api.pyi", """from typing import Self
+class X:
+    def __copy__(self) -> Self: ...
+class Child(X):
+    def __copy__(self) -> X: ...
+""")
+        self.check(prefix, unsupported=True)
+        self.write("interfaces/api.pyi", "class X: ...\n")
+        for expr in ("copy.deepcopy(x, {}, [])", "copy.deepcopy(x, _nil=1)",
+                     "copy.copy()", "copy.deepcopy(x, memo=m)", "copy.copy(*args)"):
+            with self.subTest(expr=expr):
+                self.check(prefix + "import copy\ndef f(x: X, m: int | None, args: tuple[X]) -> None:\n"
+                           + f"    reveal_type(copy.copy(x))\n    {expr}\n", unsupported=True)
+
+    def test_copy_hooks(self):
+        self.write("interfaces/base.pyi", """from typing import Self as Current, Any
+class Base:
+    def __copy__(self) -> Current: ...
+    def __deepcopy__(self, memo: dict[int, Any], /) -> Current: ...
+class Fixed:
+    def __copy__(self) -> Base: ...
+    def __deepcopy__(self, memo: object) -> Base: ...
+""")
+        self.write("interfaces/items.pyi", """from base import Base, Fixed
+class Child(Base): ...
+class Other(Fixed): ...
+""")
+        self.check("""from items import Child, Other
+from base import Base
+from copy import copy, deepcopy
+def f(x: Child, y: Other, memo: dict[int, str], bad: dict[str, str]) -> None:
+    reveal_type(x.__copy__())
+    reveal_type(x.__deepcopy__(memo))
+    reveal_type(x.__deepcopy__({}))
+    reveal_type(y.__copy__())
+    reveal_type(y.__deepcopy__(memo=1))
+    reveal_type(copy(y))
+    reveal_type(deepcopy(y))
+    out: Other = x.__copy__()
+    x.__copy__(1)
+    x.__deepcopy__()
+    x.__deepcopy__(1)
+    x.__deepcopy__(None)
+    x.__deepcopy__(bad)
+    x.__deepcopy__({"s": 1})
+    x.__deepcopy__(memo=memo)
+    x.__deepcopy__(memo, memo)
+""", """main.py:5:17: note: Revealed type is "items.Child"
+main.py:6:17: note: Revealed type is "items.Child"
+main.py:7:17: note: Revealed type is "items.Child"
+main.py:8:17: note: Revealed type is "base.Base"
+main.py:9:17: note: Revealed type is "base.Base"
+main.py:10:17: note: Revealed type is "items.Other"
+main.py:11:17: note: Revealed type is "items.Other"
+main.py:12:18: error: Incompatible types in assignment (expression has type "Child", variable has type "Other")  [assignment]
+main.py:13:5: error: Too many arguments for "__copy__" of "Base"  [call-arg]
+main.py:14:5: error: Too few arguments for "__deepcopy__" of "Base"  [call-arg]
+main.py:15:20: error: Argument 1 to "__deepcopy__" of "Base" has incompatible type "int"; expected "dict[int, Any]"  [arg-type]
+main.py:16:20: error: Argument 1 to "__deepcopy__" of "Base" has incompatible type "None"; expected "dict[int, Any]"  [arg-type]
+main.py:17:20: error: Argument 1 to "__deepcopy__" of "Base" has incompatible type "dict[str, str]"; expected "dict[int, Any]"  [arg-type]
+main.py:18:21: error: Dict entry 0 has incompatible type "str": "int"; expected "int": "Any"  [dict-item]
+main.py:19:5: error: Unexpected keyword argument "memo" for "__deepcopy__" of "Base"  [call-arg]
+main.py:19:5: note: "__deepcopy__" defined in "base"
+main.py:20:5: error: Too many arguments for "__deepcopy__" of "Base"  [call-arg]
+""")
+
+    def test_copy_module(self):
+        self.write("interfaces/api.pyi", "class Plain: ...\n")
+        self.check("""import copy as c
+from copy import copy as shallow, deepcopy as deep
+from api import Plain
+def f(x: Plain, memo: dict[int, str], bad: dict[str, int]) -> None:
+    reveal_type(c.copy(x))
+    reveal_type(c.deepcopy(x))
+    reveal_type(deep(x, memo))
+    reveal_type(deep(x, memo=None))
+    reveal_type(c.deepcopy(x=x, memo={}))
+    reveal_type(shallow(x=x))
+    reveal_type(shallow(1))
+    reveal_type(deep(memo))
+    out: int = deep(x)
+    c.deepcopy(x, bad)
+    c.deepcopy(x, {"key": 1})
+    deep(x, memo="s")
+    reveal_type(c.deepcopy(x, 2))
+    shallow(x, 1)
+    deep(x, [])
+    deep(x, [1])
+""", """main.py:5:17: note: Revealed type is "api.Plain"
+main.py:6:17: note: Revealed type is "api.Plain"
+main.py:7:17: note: Revealed type is "api.Plain"
+main.py:8:17: note: Revealed type is "api.Plain"
+main.py:9:17: note: Revealed type is "api.Plain"
+main.py:10:17: note: Revealed type is "api.Plain"
+main.py:11:17: note: Revealed type is "int"
+main.py:12:17: note: Revealed type is "dict[int, str]"
+main.py:13:16: error: Incompatible types in assignment (expression has type "Plain", variable has type "int")  [assignment]
+main.py:14:19: error: Argument 2 to "deepcopy" has incompatible type "dict[str, int]"; expected "dict[int, Any] | None"  [arg-type]
+main.py:15:20: error: Dict entry 0 has incompatible type "str": "int"; expected "int": "Any"  [dict-item]
+main.py:16:18: error: Argument "memo" to "deepcopy" has incompatible type "str"; expected "dict[int, Any] | None"  [arg-type]
+main.py:17:17: note: Revealed type is "api.Plain"
+main.py:17:31: error: Argument 2 to "deepcopy" has incompatible type "int"; expected "dict[int, Any] | None"  [arg-type]
+main.py:18:5: error: Too many arguments for "copy"  [call-arg]
+main.py:19:13: error: Argument 2 to "deepcopy" has incompatible type "list[Never]"; expected "dict[int, Any] | None"  [arg-type]
+main.py:20:13: error: Argument 2 to "deepcopy" has incompatible type "list[int]"; expected "dict[int, Any] | None"  [arg-type]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_copy_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        methods = [next(line for line in lines if line.startswith(f"    def {name}("))
+                   for name in ("__copy__", "__deepcopy__")]
+        self.write("interfaces/shape.pyi", "\n".join(["from typing import Self, Any", "class Decimal:",
+                   *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Price
+from copy import deepcopy
+def f(x: Price) -> None:
+    reveal_type(x.__copy__())
+    reveal_type(x.__deepcopy__({}))
+    reveal_type(x.__deepcopy__(1))
+    x.__deepcopy__(memo=1)
+    deepcopy(x, 1)
+    x.__deepcopy__()
+    bad: int = x.__deepcopy__(None)
+""", """main.py:4:17: note: Revealed type is "shape.Price"
+main.py:5:17: note: Revealed type is "shape.Price"
+main.py:6:17: note: Revealed type is "shape.Price"
+main.py:7:5: error: Unexpected keyword argument "memo" for "__deepcopy__" of "Decimal"  [call-arg]
+main.py:7:5: note: "__deepcopy__" defined in "shape"
+main.py:8:17: error: Argument 2 to "deepcopy" has incompatible type "int"; expected "dict[int, Any] | None"  [arg-type]
+main.py:9:5: error: Too few arguments for "__deepcopy__" of "Decimal"  [call-arg]
+main.py:10:16: error: Incompatible types in assignment (expression has type "Price", variable has type "int")  [assignment]
 """)
 
     def test_stub_unary_numeric(self):

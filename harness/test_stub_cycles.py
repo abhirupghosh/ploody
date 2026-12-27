@@ -114,6 +114,35 @@ def f(x: A, divmod: int) -> None:
 """})
         self.check(["main.py"], None, invalid=True)
 
+    def test_anystr_reexport_and_dynamic_arguments(self):
+        peer = """from typing import AnyStr as AnyStr, Any as Any
+from b import B
+def choose(a: AnyStr, b: AnyStr) -> AnyStr: ...
+"""
+        self.write({"a.pyi": peer, "b.pyi": """from a import AnyStr as AnyStr, Any as Any, choose as choose
+class B: ...
+def identity(x: AnyStr) -> AnyStr: ...
+""", "main.py": """from b import Any, AnyStr as S, choose, identity
+def same(x: S) -> S: return x
+def f(x: Any) -> None:
+    reveal_type(choose(x, b"a"))
+    reveal_type(choose("a", x))
+reveal_type(same(b"a"))
+reveal_type(identity("a"))
+reveal_type(choose("a", b"b"))
+"""})
+        for roots in (["main.py"], ["a.pyi", "main.py"]):
+            self.write({"a.pyi": peer})
+            self.check(roots, """main.py:4:17: note: Revealed type is "Any"
+main.py:5:17: note: Revealed type is "Any"
+main.py:6:13: note: Revealed type is "bytes"
+main.py:7:13: note: Revealed type is "str"
+main.py:8:13: error: Value of type variable "AnyStr" of "choose" cannot be "Sequence[object]"  [type-var]
+main.py:8:13: note: Revealed type is "typing.Sequence[object]"
+""")
+            self.write({"a.pyi": peer.replace("AnyStr as AnyStr", "AnyStr")})
+            self.check(roots, None, compare=False)
+
     def test_typing_reexports_preserve_static_checks(self):
         self.write({"a.pyi": """from typing import Any as Any, Mapping as Mapping, List as List
 from b import B

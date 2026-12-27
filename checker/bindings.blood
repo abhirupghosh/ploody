@@ -98,6 +98,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
         sig.result = c.module.external(id, sig.result)
         for param in mut sig.params {
+            if name.ends_with("@__exit__") && param.typ.ends_with(" | None") { continue }
             param.typ = c.module.external(id, param.typ)
         }
         e.functions.insert(key.clone(), move sig)

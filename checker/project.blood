@@ -456,7 +456,14 @@ priv fn Project.reaches(p: Project, start: str, goal: str, unconditional: bool =
         if !seen.insert(id.clone()) { continue }
         if p.interfaces.lookup(id) is .Some(idx) {
             for edge in idx.edges {
-                if !unconditional || idx.unconditional.contains(edge.row) { queue.push(edge.target.clone()) }
+                if unconditional && !idx.unconditional.contains(edge.row) { continue }
+                queue.push(edge.target.clone())
+                // A child may close a cycle. Its provisional header cannot
+                // establish a positive core warmup path before verification.
+                if !unconditional && edge.relative && edge.target == id {
+                    let child = dotted(id, edge.member)
+                    if p.interfaces.contains(child) { queue.push(child) }
+                }
             }
         }
     }
@@ -475,6 +482,10 @@ priv fn Project.warmed_literal(p: Project, facade: str) -> bool {
             edge.reexport && peer.version_rows.contains(edge.row) { direct = true }
     }
     if !direct { return false }
+    p.core_warmup()
+}
+
+priv fn Project.core_warmup(p: Project) -> bool {
     for id in ["typing", "_collections_abc", "abc", "collections", "collections.abc", "sys"] {
         if !p.reaches("builtins", id, true) { return false }
     }
@@ -617,6 +628,21 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         for name in ["int", "str", "object", "type", "property", "tuple", "bool", "dict"] {
             if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
         }
+        if id == "sys" {
+            let builtin = p.interfaces.get("builtins") ?? { fail Unsupported {} }
+            for name in ["object", "int", "str", "bool", "bytes", "float", "complex", "type", "BaseException"] {
+                let key = "builtins:$name"
+                if builtin.classes.contains(name) && builtin.stable.contains(name) &&
+                    (p.identities.get(key) ?? "") == key && !p.identities.contains("sys:$name") {
+                    unit.builtin_classes.insert(name.clone(), key)
+                }
+            }
+            if p.interfaces.lookup("types") is .Some(types) {
+                unit.traceback_class = types.classes.contains("TracebackType") && types.stable.contains("TracebackType") &&
+                    (p.identities.get("types:TracebackType") ?? "") == "types:TracebackType"
+            }
+            unit.inline_strings = (!p.reaches("typing", id) && !p.reaches("builtins", id)) || p.core_warmup()
+        }
         if id == "typing_extensions" {
             unit.cyclic_forward = p.reaches(id, "sys")
             if p.identities.contains("$id:Warning") { let _ = unit.shadows.insert("Warning") }
@@ -651,6 +677,19 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                 continue
             }
             let identity = p.identities.get("$id:${edge.alias}") ?? ""
+            // A package importing its own child depends on the module, not
+            // on the very slot the import is about to bind.
+            let bindings = unit.imports.get(edge.row) ?? Map.new<str, str>()
+            if edge.relative && edge.target == id && idx.path.ends_with("/__init__.pyi") {
+                let child = dotted(id, edge.member)
+                if edge.alias == edge.member && !edge.reexport && !idx.listed.contains(edge.alias) &&
+                    identity == "module:$child" && p.interfaces.contains(child) {
+                    unit.sources.insert(edge.alias.clone(), "@$identity")
+                    bindings.insert(edge.alias.clone(), move identity)
+                    unit.imports.insert(edge.row, move bindings)
+                    continue
+                }
+            }
             if !identity.is_empty() && !edge.member.is_empty() && idx.version_rows.contains(edge.row) {
                 if idx.unconditional.contains(edge.row) && p.available_origin(id, edge.alias, false) == identity {
                     unit.fixed.insert(edge.alias.clone(), identity.clone())
@@ -659,7 +698,6 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                     unit.after_version.insert(edge.alias.clone(), identity.clone())
                 }
             }
-            let bindings = unit.imports.get(edge.row) ?? Map.new<str, str>()
             // The structural checker normally requires unrenamed, grounded slots.
             // The graph computes the selected public namespace to a fixed
             // point. A listed but missing slot still has no solved identity.

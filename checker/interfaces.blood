@@ -1387,10 +1387,13 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    traceback_class: bool = false,
+    builtin_classes: Map<str, str> = Map.new<str, str>(),
     path: str = "",
     wildcard: bool = false, invalid_forward: bool = false,
     fixed: Map<str, str> = Map.new<str, str>(), shadows: Set<str> = Set.new<str>(),
     after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
+    inline_strings: bool = false,
     blocked_forward: Set<str> = Set.new<str>(),
     sources: Map<str, str> = Map.new<str, str>(),
     decorators: DecoratorContracts = DecoratorContracts {},
@@ -1764,6 +1767,10 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
     exports
 }
 
+priv fn RootUnit.child(unit: RootUnit, id: str, local: str, identity: str) -> bool {
+    identity == "module:$id.$local" && (unit.sources.get(local) ?? "") == "@$identity"
+}
+
 // No ordinary declarations can hide in a forwarding peer. All paths must
 // terminate in a proved symbol, even when the import is unused.
 priv fn RootUnit.verify(unit: RootUnit, marker: MarkerProof, id: str, providers: Map<str, Set<str>>, target: Target, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
@@ -1808,7 +1815,7 @@ priv fn RootUnit.verify(unit: RootUnit, marker: MarkerProof, id: str, providers:
         let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
         for local in bindings.keys_view() {
             let identity = bindings.get(local) ?? { fail Unsupported {} }
-            if identity == "module:sys" { continue }
+            if identity == "module:sys" || unit.child(id, local, identity) { continue }
             let parts = identity.split(":")
             require(parts.len() == 2 && parts[0] != id && !parts[1].starts_with("_"))?
             if id == "sys" && identity == marker.identity { continue }
@@ -2153,46 +2160,58 @@ priv fn external_annotation(identity: str) -> bool {
 
 // The builtins root requires each primitive and container below. Imported
 // constructors must also resolve to the right provider, not just a spelling.
-priv fn provider_type(mut l: Line, imported: Map<str, str>, depth: u64 = 0) fails { Unsupported } {
+priv fn provider_type(mut l: Line, imported: Map<str, str>, classes: Map<str, str>, depth: u64 = 0) fails { Unsupported } {
     require(depth < 5)?
-    provider_atom(mut l, imported, depth)?
+    provider_atom(mut l, imported, classes, depth)?
     if l.accept("|") && !l.accept("None") {
         require((imported.get(l.name()?) ?? "") == "_typeshed:MaybeNone")?
     }
 }
 
-priv fn provider_atom(mut l: Line, imported: Map<str, str>, depth: u64) fails { Unsupported } {
+priv fn provider_atom(mut l: Line, imported: Map<str, str>, classes: Map<str, str>, depth: u64) fails { Unsupported } {
     let name = l.name()?
     if " object int str bool bytes float complex ".contains(" $name ") { return }
     let identity = imported.get(name) ?? ""
+    if identity == "builtins:BaseException" { return }
+    if identity == "builtins:type" {
+        require(l.accept("["))?
+        let item = l.name()?
+        let declaration = classes.get(item) ?? { fail Unsupported {} }
+        require((imported.get(item) ?? "") == declaration && l.accept("]"))?
+        return
+    }
     if name != "list" && name != "dict" && name != "tuple" {
         require(!identity.is_empty())?
         if identity == "typing:Any" || identity == "typing:LiteralString" || identity == "typing:NoReturn" ||
             identity == "builtins:object" || identity.starts_with("sys:") || external_annotation(identity) { return }
         require(identity != "typing:Final")?
+        if identity == "typing:Literal" {
+            string_choices(mut l)?
+            return
+        }
         if identity == "typing:Callable" {
             require(l.accept("[") && l.accept("["))?
             let count: u64 = 0
             if !l.accept("]") {
                 loop {
                     require(count < 8)?
-                    provider_type(mut l, imported, depth + 1)?
+                    provider_type(mut l, imported, classes, depth + 1)?
                     count = count + 1
                     if l.accept("]") { break }
                     require(l.accept(","))?
                 }
             }
             require(l.accept(","))?
-            if !l.accept("None") { provider_type(mut l, imported, depth + 1)? }
+            if !l.accept("None") { provider_type(mut l, imported, classes, depth + 1)? }
             require(l.accept("]"))?
             return
         }
     }
     require(l.accept("["))?
-    provider_type(mut l, imported, depth + 1)?
+    provider_type(mut l, imported, classes, depth + 1)?
     if identity == "typing:Mapping" || name == "dict" || name == "tuple" || identity == "typing:AsyncGenerator" {
         require(l.accept(","))?
-        provider_type(mut l, imported, depth + 1)?
+        provider_type(mut l, imported, classes, depth + 1)?
     }
     require(l.accept("]"))?
 }
@@ -2242,7 +2261,7 @@ priv fn provider_union(mut l: Line, aliases: Map<str, bool>, mut inputs: Vec<str
     nullable
 }
 
-priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<str, u64>, aliases: Map<str, bool>) -> str fails { Unsupported } {
+priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<str, u64>, aliases: Map<str, bool>, classes: Map<str, str>) -> str fails { Unsupported } {
     require(l.accept("("))?
     let params = Set.new<str>()
     let defaults = false
@@ -2255,7 +2274,7 @@ priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<s
                 return callback_result(mut l, param, imported, variables)?
             }
             let nullable = aliases.get(l.peek()) ?? false
-            provider_type(mut l, imported)?
+            provider_type(mut l, imported, classes)?
             if l.accept("=") {
                 require(l.accept("...") || (nullable && l.accept("None")))?
                 defaults = true
@@ -2269,7 +2288,7 @@ priv fn provider_function(mut l: Line, imported: Map<str, str>, variables: Map<s
         }
     }
     require(l.accept("->"))?
-    if !l.accept("None") { provider_type(mut l, imported)? }
+    if !l.accept("None") { provider_type(mut l, imported, classes)? }
     require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
     ""
 }
@@ -2279,16 +2298,21 @@ priv fn record_field(name: str, mut seen: Set<str>) fails { Unsupported } {
         seen.insert(name.clone()))?
 }
 
-priv fn record_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
-    let name = l.name()?
-    require(private_name(name) && deps.contains("typing:TypeAlias") && deps.contains("typing:Literal"))?
-    require(l.accept(":") && l.accept("TypeAlias") && l.accept("=") && l.accept("Literal") && l.accept("["))?
+priv fn string_choices(mut l: Line) fails { Unsupported } {
+    require(l.accept("["))?
     let values = Set.new<str>()
     loop {
         require(quoted(l.take()?) && values.len() < 32 && values.insert(l.tokens[l.pos - 1].decoded.clone()))?
         if !l.accept(",") { break }
     }
     require(l.accept("]"))?
+}
+
+priv fn record_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
+    let name = l.name()?
+    require(private_name(name) && deps.contains("typing:TypeAlias") && deps.contains("typing:Literal"))?
+    require(l.accept(":") && l.accept("TypeAlias") && l.accept("=") && l.accept("Literal"))?
+    string_choices(mut l)?
     let inputs: Vec<str> = ["typing:TypeAlias", "typing:Literal", "builtins:str"]
     if l.accept("|") {
         require(l.accept("None"))?
@@ -2300,11 +2324,11 @@ priv fn record_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>>)
 
 // Validate the annotation, not a callable value. Only the record checker
 // sees the alias; its dependencies still have to ground in supplied roots.
-priv fn callback_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
+priv fn callback_alias(mut l: Line, deps: Set<str>, classes: Map<str, str>, mut rules: Map<str, Vec<str>>) fails { Unsupported } {
     let name = l.name()?
     require(private_name(name) && deps.contains("typing:TypeAlias"))?
     require(l.accept(":") && l.accept("TypeAlias") && l.accept("=") && l.peek() == "Callable")?
-    let imported = Map.new<str, str>()
+    let imported = classes.clone()
     let inputs: Vec<str> = ["typing:TypeAlias"]
     for symbol in ["Callable", "AsyncGenerator", "Any"] {
         if deps.contains("typing:$symbol") {
@@ -2312,7 +2336,7 @@ priv fn callback_alias(mut l: Line, deps: Set<str>, mut rules: Map<str, Vec<str>
         }
     }
     let start = l.pos
-    provider_type(mut l, imported)?
+    provider_type(mut l, imported, classes)?
     for i in start..l.pos {
         let token = l.tokens[i].value
         if imported.lookup(token) is .Some(identity) {
@@ -2796,7 +2820,8 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
     let functions = provider_overloads(lines, unit, provider, mut d, mut facts)?
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
-    let imported = Map.new<str, str>()
+    let classes = unit.builtin_classes.clone()
+    let imported = classes.clone()
     if descriptors {
         // The graph already checked unique bindings. Allow forward field
         // annotations only for fully checked records, not arbitrary classes.
@@ -2813,7 +2838,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
                 let declaration = marker.clone()
                 try {
                     if marker.tokens[4].value == "Callable" {
-                        callback_alias(mut declaration, deps, mut rules)?
+                        callback_alias(mut declaration, deps, unit.builtin_classes, mut rules)?
                         require(callbacks.insert(alias.clone()))?
                     } else {
                         record_alias(mut declaration, deps, mut rules)?
@@ -2880,12 +2905,29 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
                 let identity = bindings.get(local) ?? { fail Unsupported {} }
                 if identity == "module:sys" { continue }
                 provider_binding(local)?
+                if unit.child("sys", local, identity) { continue }
+                if identity == "types:TracebackType" && unit.traceback_class &&
+                    (unit.fixed.get(local) ?? "") == identity && (unit.sources.get(local) ?? "") == identity {
+                    classes.insert(local.clone(), identity.clone())
+                }
+                if identity == "typing:Literal" {
+                    require(provider.product("Literal") && (unit.fixed.get(local) ?? "") == identity &&
+                        (unit.sources.get(local) ?? "") == identity)?
+                    // Record aliases have their own proof. Do not make the
+                    // constructor available to inline annotations in a cold cycle.
+                    if !unit.inline_strings { continue }
+                    let typing = foundation(provider)?
+                    typing.special_base()?
+                    rules.insert("@inline:$local", ["sys:$local", "builtins:str"])
+                    imported.insert(local.clone(), move identity)
+                    continue
+                }
                 if identity == "typing:TypeAlias" {
                     require(provider.product("TypeAlias") && (unit.after_version.get(local) ?? "") == identity)?
                     require(alias_markers.insert(local.clone()))?
                     continue
                 }
-                if descriptors && (identity == "_typeshed:structseq" || identity == "typing:Literal" ||
+                if descriptors && (identity == "_typeshed:structseq" ||
                     identity == "typing:final" ||
                     identity == "typing:type_check_only") { continue }
                 if identity == "typing:TypeVar" {
@@ -2943,7 +2985,7 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
         provider_binding(name)?
         if function {
             require(!name.starts_with("__") && functions.insert(name.clone()))?
-            let slot = try { provider_function(mut l, imported, variables, unions)? } catch {
+            let slot = try { provider_function(mut l, imported, variables, unions, classes)? } catch {
                 _ => fail Unsupported { reason: "unsupported sys signature $name", row: l.row, col: 1 }
             }
             if !slot.is_empty() {
@@ -2970,9 +3012,9 @@ priv fn guard_target(unit: RootUnit, target: Target, mut proof: MarkerProof, uni
             if (imported.get(l.peek()) ?? "") == "typing:Final" {
                 let _ = l.name()?
                 require(l.accept("["))?
-                provider_type(mut l, imported)?
+                provider_type(mut l, imported, classes)?
                 require(l.accept("]"))?
-            } else { provider_type(mut l, imported)? }
+            } else { provider_type(mut l, imported, classes)? }
             require(l.peek().is_empty())?
         } catch {
             _ => fail Unsupported { reason: "unsupported sys annotation $name", row: l.row, col: 1 }
@@ -3076,10 +3118,13 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         let _ = forms.insert("module:$id")
         let unit = units.get(id) ?? { fail Unsupported {} }
         unit.verify(proof, id, providers, proved, mut rules)?
+        let inputs = Vec.new<str>()
         for name in unit.sources.keys_view() {
             let source = unit.sources.get(name) ?? { fail Unsupported {} }
             rules.insert("$id:$name", [source])
+            inputs.push("$id:$name")
         }
+        rules.insert("@module:$id", move inputs)
         if !providers.contains(id) && id != "sys" && unit.exports.contains("LiteralString") {
             let _ = forms.insert("$id:LiteralString")
         }

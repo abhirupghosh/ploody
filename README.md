@@ -975,9 +975,17 @@ to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
 on Linux and win32 the record pass handles `_flags` and `_thread_info`.
 On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
-then accept the shape of the private union alias at row 14 and stop at
-`sys/__init__.pyi:22:1` (the inline string Literal for `byteorder`).
+then pass the private union alias, inline string Literals and early exception
+annotations. Both stop at `sys/__init__.pyi:70:1` (`stdlib_module_names`,
+a `frozenset[str]`).
 This is not validation of the later `exit` signature or of the full root.
+Reduced providers check up to 32 distinct inline string choices. A cycle
+requires core warmup; a provisional relative child cannot establish it.
+Class-object arguments require unshadowed, unconditional class declarations.
+A package can import its own checked child privately, not assign it as a
+value. Only a projection reaches the import at 513 and refuses the binding
+at 515. None of this grants client access to these declarations.
+
 Reduced providers check private union aliases of up to eight distinct
 scalar, None or earlier private union operands. The marker, operands
 and UnionType must all be grounded. An explicit None parameter default

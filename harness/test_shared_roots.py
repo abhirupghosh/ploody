@@ -2007,6 +2007,51 @@ else:
         self.write("left.pyi", '__all__ = ["Left", "fetch"]\n' + CLIENTS["left.pyi"])
         self.check()
 
+    def test_relative_submodule_provider(self):
+        (self.cwd / self.lib / "sys.pyi").unlink()
+        package = self.lib / "sys"
+        init = package / "__init__.pyi"
+        source = '''import sys
+version_info: tuple[int, int]
+platform: str
+if sys.version_info >= (3, 12):
+    if sys.platform == "linux":
+        from . import _monitoring
+    else:
+        from . import _observer
+'''
+        peer = "import sys\nfrom typing import Sequence as Sequence\n"
+        for target, name in (("linux", "_monitoring"), ("win32", "_observer")):
+            child = package / f"{name}.pyi"
+            self.write(init, source)
+            # Neither a top-level namesake nor the inactive sibling is the provider.
+            self.write(self.lib / f"{name}.pyi", "")
+            for sibling in ("_monitoring", "_observer"):
+                self.write(package / f"{sibling}.pyi", "bad: Unknown\n")
+            for reverse in (False, True):
+                with self.subTest(target=target, reverse=reverse):
+                    def refuse():
+                        self.check(None, platform=target, reverse=reverse)
+
+                    self.write(child, peer)
+                    self.check(platform=target, reverse=reverse)
+                    (self.cwd / child).unlink()
+                    refuse()
+                    self.write(child, peer + "bad: Unknown\n")
+                    refuse()
+                    self.write(child, "from typing import Missing as Missing\n")
+                    refuse()
+                    self.write(child, peer)
+                    self.write(package / name / "__init__.pyi", "")
+                    refuse()
+                    (self.cwd / package / name / "__init__.pyi").unlink()
+                    self.write(init, source.replace("from . import", "from .. import"))
+                    refuse()
+                    self.write(init, source + f"monitoring = {name}\n")
+                    refuse()
+                    self.write(init, source)
+                    self.check(platform=target, reverse=reverse)
+
     def test_platform_inequality(self):
         system = '''import sys
 if sys.platform != "win32":
@@ -2263,6 +2308,125 @@ events: _Events
         self.write(abc, LIBRARY["collections/abc.pyi"])
         self.write(self.lib / "typing.pyi", typing)
 
+    @staticmethod
+    def independent_forms(typing):
+        # In a minimal typing/sys cycle mypy looks up builtins.str before
+        # it exists. Supply the selected 3.12 methods without a back edge.
+        return (typing.replace("import sys\n", "")
+                .replace("    if sys.version_info >= (3, 10):\n", "")
+                .replace("        def __", "    def __"))
+
+    def test_inline_string_choices(self):
+        typing = self.special_library()
+        typing = self.independent_forms(typing[:typing.index("if sys.version_info >= (3, 11)")] +
+                                        typing[typing.index("Key = TypeVar"):])
+        provider = self.lib / "typing.pyi"
+        self.write(provider, typing)
+        path = self.lib / "sys.pyi"
+        source = """import sys
+from typing import Literal
+version_info: tuple[int, int]
+platform: str
+byteorder: Literal["little", "big"]
+float_repr_style: Literal["short", "legacy"]
+def getdefaultencoding() -> Literal["utf-8"]: ...
+"""
+        renamed = source.replace("Literal", "Choice").replace("import Choice", "import Literal as Choice")
+        renamed = renamed.replace("byteorder", "mode").replace('"little", "big"', "'red', 'green'")
+        renamed = renamed.replace("getdefaultencoding", "label").replace("utf-8", "custom")
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                for valid in (source, renamed):
+                    self.write(path, valid)
+                    self.check(platform=target, reverse=reverse)
+                for bad in (source.replace('"little"', "str"), source.replace('"utf-8"', "str"),
+                            source + "late: Missing\n"):
+                    self.write(path, bad)
+                    self.check(None, platform=target, reverse=reverse)
+                    if os.getenv("VERIFY_MYPY") == "1":
+                        clients = ["main.py", "other.py"]
+                        oracle = self.run_tool(MYPY, *FLAGS, "--platform", target, "--custom-typeshed-dir", "reduced",
+                                               "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
+                                               *(clients[::-1] if reverse else clients))
+                        self.assertEqual((oracle[0], oracle[2]), (1, ""))
+                        self.assertIn("[name-defined]" if "Missing" in bad else "[valid-type]", oracle[1])
+                for bad in (
+                    source.replace("from typing import Literal\n", ""),
+                    source.replace("import Literal", "import Optional as Literal"),
+                    source.replace("import Literal", "import Literal as Other"),
+                    source.replace('"utf-8"', ""), source.replace('"legacy"', "1"),
+                    source.replace('"big"', "'little'"), source + "str: int\n",
+                    source.replace('"utf-8"', ",".join(f'"{i}"' for i in range(33))),
+                    source + "Literal: int\n", source + "def getdefaultencoding() -> str: ...\n",
+                ):
+                    self.write(path, bad)
+                    self.check(None, platform=target, reverse=reverse)
+                self.write(path, source)
+                for replacement in ("Literal = 0", "Literal: _Final", ""):
+                    self.write(provider, typing.replace("Literal: _SpecialForm", replacement))
+                    self.check(None, platform=target, reverse=reverse)
+                self.write(provider, typing)
+                self.check(platform=target, reverse=reverse)
+
+    def test_inline_string_bootstrap(self):
+        typing = self.special_library()
+        plain = self.independent_forms(typing[:typing.index("if sys.version_info >= (3, 11)")] +
+                                       typing[typing.index("Key = TypeVar"):])
+        base = LIBRARY["builtins.pyi"]
+        links = ("from collections import Mapping\nfrom collections.abc import Sequence\n"
+                 "from _collections_abc import Iterable\n")
+        self.write(self.lib / "collections/__init__.pyi", "from typing import Mapping as Mapping\n")
+        self.write(self.lib / "_collections_abc.pyi", "from typing import Iterable as Iterable\n")
+        literal = 'from typing import Literal\nmode: Literal["left", "right"]\n'
+        source = "import sys\nversion_info: tuple[int, int]\nplatform: str\n" + literal
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(system, provider, builtin, expected=None):
+                    self.write(self.lib / "sys.pyi", system)
+                    self.write(self.lib / "typing.pyi", provider)
+                    self.write(self.lib / "builtins.pyi", builtin)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                # The oracle can assert on builtins.str in these cold cycles.
+                # Neither case is an oracle match.
+                check(source, typing, base)
+                check(source, plain, "import sys\n" + base)
+                check(links + source, typing, base, "")
+                check(links + source, plain, "import sys\n" + base, "")
+                for bad in ("", "class str(int): ...", 'import sys\nif sys.version_info >= (3, 10):\n    class str: ...'):
+                    check(links + source, typing, base.replace("class str: ...", bad))
+                for old, new in (("Literal: _SpecialForm", ""),
+                                 ("Literal: _SpecialForm", "if sys.version_info >= (3, 11):\n    Literal: _SpecialForm"),
+                                 ("class _SpecialForm(_Final):", "class _SpecialForm(object):"),
+                                 ("Any = object()", "Any = Missing")):
+                    check(links + source, typing.replace(old, new), base)
+                check(links + source, typing, base, "")
+
+    def test_child_cannot_seed_warmup(self):
+        self.special_library()
+        (self.cwd / self.lib / "sys.pyi").unlink()
+        self.write(self.lib / "collections/__init__.pyi", "from typing import Mapping as Mapping\n")
+        self.write(self.lib / "_collections_abc.pyi", "from typing import Iterable as Iterable\n")
+        self.write(self.lib / "typing_extensions.pyi", "from typing import LiteralString as LiteralString\n")
+        system = self.lib / "sys/__init__.pyi"
+        child = self.lib / "sys/_helper.pyi"
+        body = self.literal_system("typing_extensions").replace("tag: Invalid", "tag: str")
+        links = "from collections import Mapping\nfrom collections.abc import Sequence\n"
+        missing = "from _collections_abc import Iterable as Iterable\n"
+        edge = "from . import _helper\n"
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                for selection in (edge, 'if sys.platform == "linux":\n    ' + edge,
+                                  'if sys.platform == "win32":\n    ' + edge):
+                    self.write(child, missing)
+                    self.write(system, links + body + selection)
+                    self.check(None, platform=target, reverse=reverse)
+                self.write(system, links + missing + body + edge)
+                self.write(child, missing + "late: Missing\n")
+                self.check(None, platform=target, reverse=reverse)
+                self.write(child, missing)
+                self.check(platform=target, reverse=reverse)
+
     def test_structseq_version_provider(self):
         typing = self.special_library()
         typing = typing[:typing.index("if sys.version_info >= (3, 11)")] + """Self: _SpecialForm
@@ -2303,6 +2467,11 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
             record += f"    @property\n    def {slot}(self) -> {result}: ...\n"
         system = imports + record + "version_info: _Record\n"
         path = self.lib / "sys.pyi"
+        self.write(self.lib / "typing.pyi", self.independent_forms(typing))
+        self.write(path, system + "mode: Literal['a', 'b']\ndef label() -> Literal['c']: ...\n")
+        for target in ("linux", "win32"):
+            self.check(platform=target)
+        self.write(self.lib / "typing.pyi", typing)
         self.write(path, system)
         self.check()
         extended = """@final
@@ -2623,6 +2792,78 @@ version_info: tuple[int, int]
                     check(source)
                 self.write("main.py", CLIENTS["main.py"])
                 check(source, "")
+
+    def test_exception_annotations(self):
+        self.special_library()
+        path = self.lib / "sys.pyi"
+        builtin = self.lib / "builtins.pyi"
+        classes = LIBRARY["builtins.pyi"] + "class BaseException: ...\n"
+        self.write(builtin, classes)
+        self.write(self.lib / "types.pyi", "class TracebackType: ...\nclass UnionType: ...\n")
+        prefix = """import sys
+from typing import Any, Callable
+from types import TracebackType
+version_info: tuple[int, int]
+platform: str
+"""
+        source = prefix + """excepthook: Callable[[type[BaseException], BaseException, TracebackType | None], Any]
+last_type: type[BaseException] | None
+last_value: BaseException | None
+if sys.version_info >= (3, 12):
+    last_exc: BaseException
+    def _current_exceptions() -> dict[int, BaseException | None]: ...
+if sys.version_info >= (3, 11):
+    def exception() -> BaseException | None: ...
+"""
+        nested = prefix + "def install(fn: Callable[[type[int]], type[BaseException]], /) -> None: ...\n"
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(stub, expected=""):
+                    self.write(path, stub)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(source)
+                check(nested)
+                check(prefix + "kind: type[TracebackType]\n")
+                check(prefix.replace("import TracebackType", "import TracebackType as Trace") +
+                      "kind: type[Trace]\n")
+                for item in ("Any", "Callable", "Literal", "BaseException | None", "type[int]"):
+                    check(prefix + f"kind: type[{item}]\n", None)
+                check(prefix + "from typing import Any as int\nkind: type[int]\n", None)
+                check(prefix + "from typing import Any as BaseException\nvalue: BaseException\n")
+                check(prefix + "from typing import Sequence as type\nvalue: type[int]\n")
+                check(source.replace("Callable", "Hook").replace("Any, Hook", "Any, Callable as Hook")
+                      .replace("excepthook", "notify").replace("last_type", "kind"))
+                for broken in (
+                    source.replace("type[BaseException]", "type[Missing]", 1),
+                    source.replace("TracebackType | None", "Missing | None"),
+                    nested.replace("type[int]", "type[int, str]"),
+                    nested.replace("type[BaseException]", "type[Missing]"),
+                    source + "late: Unknown\n",
+                    prefix + "from typing import Any as BaseException\nvalue: type[BaseException]\n",
+                    prefix + "from typing import Any as type\nvalue: type[int]\n",
+                    source + "BaseException: int\n",
+                    source + "type: int\n",
+                ):
+                    check(broken, None)
+                for broken in (
+                    LIBRARY["builtins.pyi"],
+                    classes.replace("class type: ...", ""),
+                    classes.replace("class BaseException: ...", "import sys\nif sys.platform == 'linux':\n    class BaseException: ..."),
+                    classes.replace("class BaseException: ...", "class BaseException(int): ..."),
+                    classes.replace("class BaseException: ...", 'BaseException = TypeVar("BaseException")'),
+                ):
+                    self.write(builtin, broken)
+                    check(source, None)
+                    check(nested, None)
+                    self.write(builtin, classes)
+                self.write(self.lib / "types.pyi", "class UnionType: ...\n")
+                check(source, None)
+                self.write(self.lib / "types.pyi", "class TracebackType: ...\nclass UnionType: ...\n")
+                check(source)
+                self.write("main.py", "import sys\nsys.exception()\n")
+                check(source, None)
+                self.write("main.py", CLIENTS["main.py"])
 
     def test_private_callback_result(self):
         typing = self.special_library()

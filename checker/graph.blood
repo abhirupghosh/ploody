@@ -18,10 +18,11 @@ fn Line.import_path(mut l: Line, package_name: str) -> str fails { Unsupported }
     dotted(prefix, l.qualified(first)?)
 }
 
-struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool }
+struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool, relative: bool = false }
 
 fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
     let from = l.accept("from")
+    let relative = from && l.peek() == "." && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "import"
     let base = if from { l.import_path(package_name)? } else { "" }
     require(l.accept("import"))?
     if from && l.accept("*") {
@@ -39,7 +40,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         let reexport = renamed && alias == name
         let target = if from { base.clone() } else { name.clone() }
         let member = if from { name.clone() } else { "" }
-        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport, relative })
         if !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
     require((!grouped || l.accept(")")) && l.peek().is_empty())?

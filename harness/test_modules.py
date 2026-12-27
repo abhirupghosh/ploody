@@ -672,9 +672,14 @@ item = Child.make()
 reveal_type(item)
 reveal_type(item.size)
 """
-        self.project({"api.py": base, "main.py": caller}, """main.py:4:13: note: Revealed type is "main.Child"
+        reveals = """main.py:4:13: note: Revealed type is "main.Child"
 main.py:5:13: note: Revealed type is "int"
-""", oracle=True)
+"""
+        self.project({"api.py": base, "main.py": caller}, reveals, oracle=True)
+        invalid = base.replace("import Self", "import Self, Literal").replace(
+            "make(cls)", 'make(cls, mode: Literal["ok"] = "bad")')
+        self.project({"api.py": invalid, "main.py": caller}, """api.py:4:41: error: Incompatible default for parameter "mode" (default has type "Literal['bad']", parameter has type "Literal['ok']")  [assignment]
+""" + reveals, oracle=True)
         for extra in (
             "    def ordinary(self) -> int: return 1",
             "    @classmethod\n    def size(cls) -> int: return 1",

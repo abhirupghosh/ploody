@@ -94,7 +94,7 @@ test "shadowing, type comments, nested calls and non-ascii strings" {
 }
 
 test "reject unsupported inputs instead of claiming clean" {
-    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
+    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List", "x = 1 ** 1", "x = int({}, 2)"] {
         let attempt = try render_source(src, "main.py", true, false)
         assert attempt.is_err()
     }

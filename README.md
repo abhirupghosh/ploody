@@ -75,7 +75,9 @@ A named instance supports one attribute read in expressions and formatted
 fields, including nested widths. The checker follows single inheritance and
 keeps imported class identities distinct. Declare fields with a bare class
 annotation or an annotated assignment in a checked constructor. A direct
-copy of a typed constructor parameter can also supply the field type.
+copy of a typed constructor parameter or a simple product of two single-token
+operands can also supply the field type. Product fields are inferred during
+body checking; reads before inference are unsupported.
 
 ```python
 class Badge:
@@ -303,7 +305,10 @@ accepted, not Python control-flow analysis. Unrecognized constructs abort the ch
 instead of emitting the diagnostics from a partially parsed file.
 
 A decimal argument may have one unary sign, as in `start(-1)`.
-A single numeric addition with at least one `float` operand yields `float`.
+Numeric products and sums yield `float` with a `float` operand and `int`
+otherwise (including two booleans). Strings concatenate with strings and
+repeat with `int` or `bool` on either side. Multiplication binds more tightly
+than addition, which binds more tightly than comparisons.
 Other arithmetic, signed defaults and signed container items remain unsupported.
 
 Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs

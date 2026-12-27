@@ -36,6 +36,79 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_product_matrix(self):
+        names = {"n": "int", "b": "bool", "f": "float", "s": "str", "None": "None"}
+        results = (
+            ("int", "int", "float", "str", "int"),
+            ("int", "int", "float", "str", "int"),
+            ("float", "float", "float", "Any", "float"),
+            ("str", "str", "Any", "str", "str"),
+            ("int", "int", "float", "str", "Any"),
+        )
+        lines = ["def run(n: int, b: bool, f: float, s: str) -> None:"]
+        expected = []
+        for a, row in zip(names, results, strict=True):
+            for b, result in zip(names, row, strict=True):
+                lines.append(f"    reveal_type({a} * {b})")
+                loc = f"main.py:{len(lines)}"
+                note = f'{loc}:17: note: Revealed type is "{result}"\n'
+                if a != "None":
+                    expected.append(note)
+                if "None" in (a, b) or (a, b) in {("s", "s"), ("s", "f"), ("f", "s")}:
+                    msg = f'Unsupported operand types for * ("{names[a]}" and "{names[b]}")'
+                    if a == b == "None":
+                        msg = 'Unsupported left operand type for * ("None")'
+                    col = 17 if a == "None" else 21
+                    expected.append(f"{loc}:{col}: error: {msg}  [operator]\n")
+                if a == "None":
+                    expected.append(note)
+        self.check("\n".join(lines) + "\n", "".join(expected))
+
+    def test_product_precedence_and_assignments(self):
+        self.check("""def run(s: str, n: int, f: float) -> None:
+    a: int = s * n
+    b: int = n * s
+    c: str = f * n
+    d: bool = n * n
+    e: str = s + n * s
+    g: str = (n + n) * s
+    h: bool = n + n * f < f * n + n
+    i: str = n * s * n
+    j: int = 1 + 1
+    k: str = -2 * "x"
+""", "".join(
+            f'main.py:{loc}: error: Incompatible types in assignment '
+            f'(expression has type "{got}", variable has type "{want}")  [assignment]\n'
+            for loc, got, want in (("2:14", "str", "int"), ("3:14", "str", "int"),
+                                   ("4:14", "float", "str"), ("5:15", "int", "bool"))
+        ))
+
+    def test_product_fields(self):
+        self.check("""from typing import Final
+class Label:
+    def __init__(self, n: int, s: str, x: float) -> None:
+        self.text: Final = " " * n
+        self.other = n * s
+        self.bad: Final = s * x
+        self.wrong: int = n * s
+v = Label(2, 'a', 1.5)
+reveal_type(v.text)
+reveal_type(v.other)
+""", 'main.py:6:31: error: Unsupported operand types for * ("str" and "float")  [operator]\n'
+     'main.py:7:27: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+     'main.py:9:13: note: Revealed type is "str"\n'
+     'main.py:10:13: note: Revealed type is "str"\n')
+
+    def test_product_boundaries(self):
+        for tail in (
+            "x = 1 ** 2", "x = 2 *", "x = [1] * 2", "x = object() * 3",
+            "def run(x) -> str: return 'a' * x",
+            "class C:\n    def __init__(self, n: int):\n        n = 2\n        self.x = 'a' * n",
+            "class C:\n    def __init__(self, n: int):\n        self.x = n * 'a'\n        unknown()",
+        ):
+            with self.subTest(tail=tail):
+                self.check("bad = 'a' * 1.5\n" + tail + "\n", None)
+
     def test_scalars(self):
         self.check("""def less(n: int, f: float) -> bool: return n < f
 def run(indent: int, s: str, b: bool) -> None:

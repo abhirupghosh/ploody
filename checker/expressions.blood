@@ -407,6 +407,7 @@ priv fn instance_member(c: Context, receiver: str, member: str) -> str fails { U
     let owner = receiver.clone()
     loop {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
+        require(typ != "<pending>")?
         if !typ.is_empty() { return typ }
         owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
     }
@@ -464,19 +465,51 @@ priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsup
     field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
 }
 
-fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+priv fn numeric_result(a: str, b: str) -> str {
+    if a == "float" || b == "float" { return "float" }
+    "int"
+}
+
+priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let left = primary(mut l, mut c, depth, revealing)?
-    let op = l.peek()
-    if op == "+" {
-        let _ = l.take()?
+    while l.accept("*") {
         let right = primary(mut l, mut c, depth, revealing)?
-        require(orderable(left.typ) && orderable(right.typ) && left.typ != "str" && right.typ != "str")?
-        require(left.typ == "float" || right.typ == "float")?
-        return Value { typ: "float", row: left.row, col: left.col, end_row: right.end_row }
+        let a = left.typ.clone()
+        let b = right.typ.clone()
+        require(!left.void_call && !right.void_call && (orderable(a) || a == "None") && (orderable(b) || b == "None"))?
+        let text = a == "str" || b == "str"
+        let count = if a == "str" { b } else { a }
+        let typ = if text { "str" } else { numeric_result(a, b) }
+        if a == "None" || b == "None" || (text && count != "int" && count != "bool") {
+            let msg = "Unsupported operand types for * (\"$a\" and \"$b\")"
+            if a == "None" && b == "None" { msg = "Unsupported left operand type for * (\"None\")" }
+            let at = if a == "None" { left } else { right }
+            c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            // Mypy retains a sole candidate's result even after an argument error.
+            if (text && count == "float") || (a == "None" && b == "None") { typ = "<error>" }
+        }
+        left = Value { typ, row: left.row, col: left.col, end_row: right.end_row }
     }
+    left
+}
+
+priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let left = product(mut l, mut c, depth, revealing)?
+    while l.accept("+") {
+        let right = product(mut l, mut c, depth, revealing)?
+        require(orderable(left.typ) && orderable(right.typ) && (left.typ == "str") == (right.typ == "str"))?
+        let typ = if left.typ == "str" { "str" } else { numeric_result(left.typ, right.typ) }
+        left = Value { typ, row: left.row, col: left.col, end_row: right.end_row }
+    }
+    left
+}
+
+fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let left = sum_value(mut l, mut c, depth, revealing)?
+    let op = l.peek()
     if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
     let _ = l.take()?
-    let right = primary(mut l, mut c, depth, revealing)?
+    let right = sum_value(mut l, mut c, depth, revealing)?
     require(orderable(left.typ) && orderable(right.typ))?
     let typ = "bool"
     if op != "!=" && (left.typ == "str") != (right.typ == "str") {

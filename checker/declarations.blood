@@ -424,7 +424,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
-                if inferred {
+                if inferred && l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*" {
+                    // Reserve the field; only the expression pass determines its type.
+                    m.attributes.insert(key.clone(), "<pending>")
+                } else if inferred {
                     // Only infer from a single typed parameter; check its binding again in the body.
                     require(l.pos + 1 == l.tokens.len() && l.peek() != sig.params[0].name)?
                     for param in sig.params {

@@ -50,7 +50,7 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
     // Union annotations contain only builtins, never module-local names.
-    if name.contains(" | ") { return name.clone() }
+    if name.contains(" | ") || name == "<error>" { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
     if name.starts_with("IO[") || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
     "$id:$name"

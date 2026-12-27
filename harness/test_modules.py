@@ -443,6 +443,23 @@ def run(probe) -> None:
             oracle=True,
         )
 
+    def test_guarded_product_export(self):
+        library = self.guarded_types + """class Layout:
+    def __init__(self, enabled: bool, width: int):
+        if width < 0:
+            raise ValueError("negative width")
+        self.enabled: Final = enabled
+        self.cache: Final[dict[int, str]] = {}
+        self.padding: Final = " " * width
+"""
+        main = "from layout import Layout\nx = Layout(True, 3)\nreveal_type(x.padding)\n"
+        self.project(
+            {"layout.py": library, "main.py": main},
+            'main.py:3:13: note: Revealed type is "str"\n',
+            oracle=True,
+        )
+        self.project({"layout.py": library + "        unknown()\n", "main.py": main}, unsupported=True)
+
     def test_guarded_stream_and_final_fields(self):
         library = self.guarded_types + (
             "class Packet:\n"

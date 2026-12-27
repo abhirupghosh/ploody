@@ -160,6 +160,21 @@ main.py:19:17: note: Revealed type is "list[tuple[str, Any, bool]]"
                    'main.py:17:29: error: Argument 1 to "append" of "list" has incompatible type "tuple[str, Any]"; expected "tuple[int, Any]"  [arg-type]\n' + notes.replace("str, Any]", "int, Any]"))
         self.check(source.replace("k, v, False", "1, v, False").replace("for t in v)", "for t in v if t)"), None)
 
+    def test_elif_all_and_tuple_extend_restore_target(self):
+        source = '''def collect(xs: list[int], flag: bool, item: str) -> str:
+    out: list[tuple[int, bool]] = []
+    for n in xs:
+        if n < 0:
+            pass
+        elif flag and not all(item for item in xs):
+            out.extend((item, False) for item in xs)
+    return item
+'''
+        self.check(source)
+        self.check(source.replace("flag: bool", "all: int, flag: bool"), None)
+        self.check(source.replace("item, False", "item, 1"),
+                   'main.py:7:24: error: Generator has incompatible item type "tuple[int, int]"; expected "tuple[int, bool]"  [misc]\n')
+
     def test_append_atomic_fallback(self):
         for tail in (
             "xs.append()", "xs.append(1, 2)", "xs.append(value=1)",

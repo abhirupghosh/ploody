@@ -1128,6 +1128,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
             require(partial.insert("${c.scope}:$name"))?
             continue
+        } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && l.tokens[l.tokens.len() - 1].value == "]" {
+            require(l.annotation.is_empty())?
+            let read = expression(mut l, mut c, 0)?
+            require(read.typ == "str")?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {

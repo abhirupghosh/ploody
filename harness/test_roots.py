@@ -129,6 +129,31 @@ main.py:4:20: error: Argument 2 to "tag" has incompatible type "Literal['no']"; 
         self.write("interfaces/typing.pyi", "TypeVar: int\n")
         self.check("bad: str = 1\n" + caller, unsupported=True)
 
+    def test_legacy_and_modern_generic_dependencies(self):
+        for shape, key in (("tuple[int, ...]", "int | Literal['x']"),
+                           ("Items[int, ...]", "t.Union[int, Literal['x']]"),
+                           ("t.Tuple[int, ...]", "Union[int, Literal['x']]")):
+            with self.subTest(shape=shape):
+                self.write("interfaces/api.pyi", f"""import typing as t
+from typing import TypeVar, Tuple as Items, Union, Literal
+T = TypeVar("T")
+def items() -> {shape}: ...
+def pick(value: T, key: {key}) -> T: ...
+""")
+                caller = """from api import items, pick
+reveal_type(pick(items(), "x"))
+reveal_type(pick(1, "z"))
+"""
+                self.check(caller, """main.py:2:13: note: Revealed type is "tuple[int, ...]"
+main.py:3:13: note: Revealed type is "int"
+main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; expected "int | Literal['x']"  [arg-type]
+""")
+                for module in ("typing", "builtins"):
+                    path = f"interfaces/{module}.pyi"
+                    self.write(path, "Tuple: int\n")
+                    self.check("bad: int = 'x'\n" + caller, unsupported=True)
+                    (self.cwd / path).unlink()
+
     def test_generic_atomic(self):
         prefix = "from typing import TypeVar\n"
         for declaration in ("T = TypeVar('T', int, str)", "T = TypeVar('T', bound=int)"):

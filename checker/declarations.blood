@@ -393,16 +393,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_indent: u64 = 0
     let lines = logical_lines(src, mut d, m.stub)?
     for l in move lines {
-        if !m.guarded_imports {
-            for i in 2..l.tokens.len() {
-                if l.tokens[i - 2].value == "." && l.tokens[i - 1].value == "Literal" && l.tokens[i].value == "[" {
-                    m.guarded_imports = true
-                }
-            }
-        }
         if !m.uses_tuple {
             for i in 1..l.tokens.len() {
-                if l.tokens[i - 1].value == "tuple" && l.tokens[i].value == "[" { m.uses_tuple = true }
+                if l.tokens[i].value != "[" { continue }
+                let head = l.tokens[i - 1].value
+                if head == "tuple" || (m.aliases.get(head) ?? "") == "@typing.Tuple" ||
+                    (head == "Tuple" && i >= 3 && l.tokens[i - 2].value == "." &&
+                        (m.aliases.get(l.tokens[i - 3].value) ?? "") == "@typing") {
+                    m.uses_tuple = true
+                }
             }
         }
         let row = l.row

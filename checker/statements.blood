@@ -600,6 +600,42 @@ priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<It
     }
 }
 
+priv fn activate_import(mut c: Context, stmt: Statement, mut active: Vec<str>) fails { Unsupported } {
+    let root = stmt.local_alias.clone()
+    let key = "${c.scope}:$root"
+    require(!c.vars.contains(key) && !c.assignments.contains(key) && !c.assignments.contains(":$root"))?
+    require(!c.module.excluded.contains(root))?
+    require(!c.module.functions.contains(root) && !c.module.bases.contains(root) && !typing_binding(c.module, root))?
+    let prefix = "#${stmt.line.row}:"
+    require(c.module.aliases.contains("$prefix$root"))?
+    for staged in c.module.aliases.keys() {
+        if !staged.starts_with(prefix) { continue }
+        let name = staged[prefix.len()..staged.len()].clone()
+        let target = c.module.aliases.remove(staged) ?? { fail Unsupported {} }
+        if c.module.aliases.contains(name) {
+            // A type-only global import can name the same nominal class.
+            require(c.module.bases.contains(target) && c.module.resolve_name(name) == target)?
+            continue
+        }
+        c.module.aliases.insert(name.clone(), target)
+        active.push(name.clone())
+        if c.module.values.remove(staged) is .Some(value) {
+            c.vars.insert("${c.scope}:$name", value.clone())
+        }
+        if c.module.private_members.remove(staged) is .Some(owner) {
+            c.module.private_members.insert(name.clone(), owner.clone())
+        }
+    }
+}
+
+priv fn clear_imports(mut c: Context, mut active: Vec<str>) {
+    for name in active {
+        let _ = c.module.aliases.remove(name)
+        let _ = c.module.private_members.remove(name)
+    }
+    active = []
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
@@ -609,6 +645,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {
+        if name.starts_with("#") { continue }
         vars.insert(":$name", m.values.get(name) ?? { fail Unsupported {} })
     }
     let required = Set.new<str>()
@@ -660,8 +697,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     check_methods(mut m)?
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
+    let imports = Map.new<str, u64>()
     for stmt in body {
         let tokens = stmt.line.tokens
+        if !stmt.local_alias.is_empty() {
+            let key = "${stmt.scope}:${stmt.local_alias}"
+            require(!imports.contains(key))?
+            imports.insert(key, stmt.line.row)
+        }
         if tokens[0].value == "for" {
             for name in stmt.targets { let _ = assignments.insert("${stmt.scope}:$name") }
         } else if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
@@ -709,9 +752,23 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let protected = false
     let handler = false
     let flows = Vec.new<GuardFlow>()
+    let active = Vec.new<str>()
     for stmt in move body {
+        if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        // Imports make the name local throughout the function, even before
+        // execution reaches them. Never fall back to a global on an early read.
+        if imports.len() != 0 && !c.scope.is_empty() && stmt.local_alias.is_empty() {
+            for token in l.tokens {
+                require((imports.get("${c.scope}:${token.value}") ?? 0) <= l.row)?
+                for field in token.fields {
+                    require((imports.get("${c.scope}:${field.name}") ?? 0) <= l.row)?
+                    require((imports.get("${c.scope}:${field.length}") ?? 0) <= l.row)?
+                    for arg in field.args { require((imports.get("${c.scope}:${arg.name}") ?? 0) <= l.row)? }
+                }
+            }
+        }
         try { resume(mut c, mut flows, mut iterations, l, stmt.elif_arm, stmt.branch_exit)? } catch {
             e => fail l.problem(e, "unsupported branch join")
         }
@@ -774,6 +831,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if l.peek() == "import" || l.peek() == "from" {
             require(c.module.resolved)?
+            if !stmt.local_alias.is_empty() {
+                try { activate_import(mut c, stmt, mut active)? } catch {
+                    e => fail l.problem(e, "conflicting local import")
+                }
+            }
             let names = c.module.missing.get(l.row) ?? Vec.new<str>()
             names.reverse()
             for name in names {
@@ -926,6 +988,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unexpected trailing tokens", row: l.tokens[l.pos].row, col: l.tokens[l.pos].col }
         }
     }
+    clear_imports(mut c, mut active)
     require(partial.len() == 0 && needs_yield.len() == 0)?
     if required.len() != 0 {
         for scope in scopes {

@@ -595,7 +595,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     }
                 }
             } else if head == "import" || head == "from" {
-                require((root || context.imports_only) && l.annotation.is_empty())?
+                require(l.annotation.is_empty())?
+                if !context.scope.is_empty() {
+                    require(!context.conditional && !m.stub && m.resolved)?
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+                    continue
+                }
+                require(root || context.imports_only)?
                 if root && head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys" {
                     imported_sys = true
                 }

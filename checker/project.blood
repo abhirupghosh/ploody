@@ -260,10 +260,23 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if m.guarded_imports && !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
     }
     let edges = Vec.new<Import>()
-    for stmt in body {
+    for stmt in mut body {
         let l = stmt.line.clone()
         if l.peek() == "import" || l.peek() == "from" {
-            try { imports(mut l, package_name, mut edges)? } catch {
+            let start = edges.len()
+            try {
+                imports(mut l, package_name, mut edges)?
+                if !stmt.scope.is_empty() {
+                    require(edges.len() == start + 1)?
+                    let edge = edges[start].clone()
+                    require(edge.member != "*" && !edge.alias.contains(".") && edge.alias != "__all__")?
+                    require(edge.target != "__future__" && edge.target != "typing" && edge.target != "collections.abc")?
+                    stmt.local_alias = edge.alias.clone()
+                    // Keep linked nominal identities, but stage names outside Python's
+                    // namespace until the body reaches the import.
+                    edges[start].alias = "#${edge.row}:${edge.alias}"
+                }
+            } catch {
                 e => fail l.problem(e, "unsupported import syntax")
             }
         }

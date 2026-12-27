@@ -620,6 +620,14 @@ without a static list or tuple, and wildcard imports of module objects are
 unsupported. Missing direct imports with possible spelling hints may also
 return unsupported.
 
+Checked function and method bodies can import a single module or member
+directly in the function suite, including with `as`. Resolution uses the same
+project roots and signatures as top-level imports. Names become available
+at the import statement and are not re-exported. A local import may repeat
+a module-level import of the same nominal class. Other conflicts, possible
+uses before import, conditional imports, star imports and multi-name local
+imports return unsupported. This does not add standard library models.
+
 This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
 full stub export rules. Missing simple modules produce
 `import-not-found` and a single help note. A dotted import with an unresolved

@@ -339,6 +339,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
                 return
             }
         }
+        require(p.private_typing.is_empty() || !p.interfaces.contains(d.module_name))?
         m.missing_import(edge.row, target)
         m.bind_name(edge.alias, "*")?
         return
@@ -358,6 +359,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         }
         let child = dotted(target, edge.member)
         if !p.load(child, mut loaded)? {
+            require(p.private_typing.is_empty() || !p.interfaces.contains(d.module_name))?
             missing_member(exports, edge.member)?
             d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
             m.bind_name(edge.alias, "*")?

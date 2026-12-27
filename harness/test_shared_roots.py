@@ -282,6 +282,25 @@ reveal_type(p.paint("red", 2))
         self.write(self.lib / "typing.pyi", source)
         self.check(notes)
 
+        proxy = self.lib / "proxy.pyi"
+        original = (self.cwd / proxy).read_text()
+        self.write(proxy, original + "from absent import Missing\n")
+        for reverse in (False, True):
+            self.check(None, reverse=reverse)
+        self.write(proxy, original)
+        self.check(notes)
+        self.write("main.py", """from proxy import palette
+p = palette()
+p.paint(1, "x")
+p.paint("a")
+p.paint("a", 1, 2)
+""")
+        self.check("""main.py:3:9: error: Argument 1 to "paint" of "_Palette" has incompatible type "int"; expected "str"  [arg-type]
+main.py:3:12: error: Argument 2 to "paint" of "_Palette" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:1: error: Missing positional argument "count" in call to "paint" of "_Palette"  [call-arg]
+main.py:5:1: error: Too many arguments for "paint" of "_Palette"  [call-arg]
+""")
+
     def test_private_operator_contract(self):
         source = self.private_library() + '''import sys
 class _Anchor:

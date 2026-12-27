@@ -561,13 +561,20 @@ def inspect(label: Child, raw: tuple[str, int]) -> None:
     reveal_type(value[2])
     bad: Slot = raw
 class Derived(Slot): pass
+def forward(x: list | tuple) -> tuple | list: return x
+def use(value: Slot) -> None:
+    forward(value)
+    reveal_type(value)
+    again: Slot = forward(value)
 """, 'main.py:5:17: note: Revealed type is "str"\n'
      'main.py:6:17: note: Revealed type is "str"\n'
      'main.py:7:17: note: Revealed type is "int"\n'
      'main.py:8:17: error: Tuple index out of range  [misc]\n'
      'main.py:8:17: note: Revealed type is "Any"\n'
      'main.py:9:17: error: Incompatible types in assignment (expression has type "tuple[str, int]", variable has type "Pair")  [assignment]\n'
-     'main.py:10:1: error: Cannot inherit from final class "Pair"  [misc]\n')
+     'main.py:10:1: error: Cannot inherit from final class "Pair"  [misc]\n'
+     'main.py:14:17: note: Revealed type is "tuple[str, int, fallback=pairs.Pair]"\n'
+     'main.py:15:19: error: Incompatible types in assignment (expression has type "tuple[Any, ...] | list[Any]", variable has type "Pair")  [assignment]\n')
 
     def test_type_only_declines_atomically(self):
         self.write("interfaces/other.pyi", "static: int\ntuple: int\n")

@@ -1432,7 +1432,19 @@ nor an inactive arm can supply them. The provider can itself import
 without initializers, using checked scalar builtins, lists, dictionaries,
 pairs, or explicit imports resolving to verified `typing` declarations
 (`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`, `LiteralString`).
-These fields do not authorize new consumer operations.
+The same annotation grammar, including a trailing `| None`, checks plain
+ellipsis functions (up to 16 typed positional parameters, optional final
+`/`, trailing ellipsis defaults and an explicit return type or `None`).
+No overloads, executable bodies, arbitrary defaults or variadics are inferred.
+
+When the version proof already establishes struct sequences, additional
+private final, type-check-only records may use a direct `structseq` base
+and a fixed tuple of 2–32 scalar slots. The guarded pattern names, ordered
+properties and tuple types must agree. References to such records may
+precede them, but they cannot establish target facts. These declarations
+do not authorize new consumer operations or skip any supplied root.
+Unproved imports, aliases, other record layouts and filtered overloads
+still prevent accepting the complete typeshed provider.
 
 Like mypy 1.20.2, annotations using the checked `typing.LiteralString`
 special form accept ordinary `str` and report `str` in diagnostics. Direct

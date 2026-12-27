@@ -1656,6 +1656,39 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         path = self.lib / "sys.pyi"
         self.write(path, system)
         self.check()
+        extra = """metrics: _Metrics
+@final
+@type_check_only
+class _Metrics(structseq[float], tuple[int, float]):
+    if sys.version_info >= (3, 10):
+        __match_args__: Final = ("digits", "scale",)
+    @property
+    def digits(self) -> int: ...
+    @property
+    def scale(self) -> float: ...
+def snapshot() -> _Metrics: ...
+"""
+        self.write(path, system + extra)
+        self.check()
+        for old, new in (
+            ("structseq[float]", "structseq[int]"), ("tuple[int, float]", "tuple[int, int]"),
+            ('"scale"', '"digits"'), ("@property", "@unknown"), ("-> float", "-> Missing"),
+            ("scale(self)", "scale(self, arg: int)"), ("(3, 10)", "(3, 13)"),
+            ("def snapshot", "    hidden: str\ndef snapshot"), ("metrics: _Metrics", "metrics: _Other"),
+            ("@final", "@type_check_only"), ("digits", "index"), ("scale", "digits"),
+            ("def snapshot", "def _Metrics"), ("def snapshot", "def structseq"),
+            ("def snapshot", "def property"), ("-> _Metrics:", "-> _Metrics[int]:"),
+        ):
+            with self.subTest(record_change=new):
+                self.write(path, system + extra.replace(old, new))
+                for reverse in (False, True):
+                    self.check(None, reverse=reverse)
+        self.write(path, extra + system)
+        self.check(None)
+        self.write(path, system + extra)
+        self.check(reverse=True)
+
+        self.write(path, system)
         # Self and TypeAlias describe construction and alias metadata only.
         # Neither can introduce comparison methods or change the base order.
         guard = "if sys.version_info >= (3, 10):\n    "
@@ -1735,8 +1768,70 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
                 declarations.extend(rows[start.lineno - 1:node.end_lineno])
             self.write(path, imports + "".join(declarations))
             self.check()
+            # Exercise full secondary records and ordinary stubs from the
+            # pinned wheel together, not just renamed synthetic controls.
+            selected = []
+            for node in ast.parse(src).body:
+                if isinstance(node, ast.ClassDef) and node.name in {"_float_info", "_int_info", "_hash_info"}:
+                    start = node.decorator_list[0]
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and (
+                        node.target.id in {"float_info", "int_info", "hash_info", "pycache_prefix", "tracebacklimit"}):
+                    start = node
+                elif isinstance(node, ast.FunctionDef) and node.name in {
+                        "getsizeof", "getrefcount", "setswitchinterval", "getallocatedblocks"}:
+                    start = node
+                else:
+                    continue
+                selected.append("".join(rows[start.lineno - 1:node.end_lineno]))
+            self.assertEqual(len(selected), 12)
+            self.write(path, imports + "".join(selected + declarations))
+            for target in ("linux", "win32"):
+                self.check(platform=target)
             self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", "=="))
             self.check(reverse=True)
+
+    def test_selected_provider_functions(self):
+        path = self.lib / "sys.pyi"
+        prefix = """import sys
+from typing import Any, Mapping
+version_info: tuple[int, int]
+platform: str
+labels: dict[str, int | None]
+def allocate() -> int: ...
+def read(obj: object, default: int = ...) -> int: ...
+def inspect(object: Any, /) -> int: ...
+def parse(data: Mapping[str, list[str]], /) -> str | None: ...
+"""
+        branches = """if sys.platform == "win32":
+    def set_value(value: int, /) -> None: ...
+else:
+    def set_value(value: float, /) -> None: ...
+"""
+        for target, active in (("linux", "float"), ("win32", "int")):
+            self.write(path, prefix + branches)
+            self.check(platform=target)
+            changed = prefix + branches.replace(f"value: {active}", "value: Missing")
+            self.write(path, changed)
+            self.check(None, platform=target)
+            self.check(platform="win32" if target == "linux" else "linux")
+            for suffix in (
+                "def bad(arg: Unknown) -> int: ...", "def bad(arg: int) -> list[Missing]: ...",
+                "def bad(arg: int, arg: int) -> int: ...", "def bad(x: int = ..., y: int) -> int: ...",
+                "def bad(x: int = 0) -> int: ...", "def bad() -> int: return 1",
+                "def bad() -> int: ...\n    hidden: Unknown", "def allocate() -> str: ...",
+                "def int() -> str: ...", "def __getattr__(name: str) -> Any: ...",
+                "def bad(x: int, /, /) -> int: ...", "def bad(x) -> int: ...",
+                "def bad() -> int: ...  # type: ignore[misc]", "@unknown\ndef bad() -> int: ...",
+                "def bad() -> str | Missing: ...", "def bad() -> Mapping[str]: ...",
+                "def bad() -> list[list[list[list[list[int]]]]]: ...",
+                "def bad(" + ", ".join(f"x{i}: int" for i in range(17)) + ") -> int: ...",
+            ):
+                with self.subTest(platform=target, suffix=suffix):
+                    self.write(path, prefix + branches + suffix + "\n")
+                    for reverse in (False, True):
+                        self.check(None, platform=target, reverse=reverse)
+            self.write(path, prefix + branches)
+            self.check(platform=target, reverse=True)
 
     def test_target_provider_dependencies(self):
         self.write("left.pyi", CLIENTS["left.pyi"].replace(

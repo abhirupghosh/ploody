@@ -1965,11 +1965,16 @@ priv fn version_metadata(system: RootUnit, units: Map<str, RootUnit>, result: st
 // constructors must also resolve to the right provider, not just a spelling.
 priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { Unsupported } {
     require(depth < 5)?
+    provider_atom(mut l, imported, depth)?
+    if l.accept("|") { require(l.accept("None"))? }
+}
+
+priv fn provider_atom(mut l: Line, imported: Set<str>, depth: u64) fails { Unsupported } {
     let name = l.name()?
     if " object int str bool bytes float complex ".contains(" $name ") { return }
     if name != "list" && name != "dict" && name != "tuple" {
         require(imported.contains(name))?
-        if name == "Any" || name == "LiteralString" { return }
+        if name == "Any" || name == "LiteralString" || private_name(name) { return }
     }
     require(l.accept("["))?
     provider_type(mut l, imported, depth + 1)?
@@ -1978,6 +1983,85 @@ priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { U
         provider_type(mut l, imported, depth + 1)?
     }
     require(l.accept("]"))?
+}
+
+// Plain ellipsis stubs only. The graph permits repeated function headers
+// for overloads, so uniqueness must also be proved here.
+priv fn provider_function(mut l: Line, imported: Set<str>) fails { Unsupported } {
+    require(l.accept("("))?
+    let params = Set.new<str>()
+    let defaults = false
+    if !l.accept(")") {
+        loop {
+            let param = l.name()?
+            require(param != "__debug__" && params.len() < 16 && params.insert(param) && l.accept(":"))?
+            provider_type(mut l, imported)?
+            if l.accept("=") {
+                require(l.accept("..."))?
+                defaults = true
+            } else { require(!defaults)? }
+            if l.accept(")") { break }
+            require(l.accept(","))?
+            if l.accept("/") {
+                require(l.accept(")"))?
+                break
+            }
+        }
+    }
+    require(l.accept("->"))?
+    if !l.accept("None") { provider_type(mut l, imported)? }
+    require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+}
+
+// Secondary struct sequences never establish target facts. Check their
+// two bases, pattern metadata and complete getter list as one declaration.
+priv fn provider_record(lines: Vec<Line>, start: u64, mut facts: Set<u64>) -> str fails { Unsupported } {
+    require(start + 4 < lines.len() && matches_line(lines[start], "@ final") &&
+        lines[start + 1].indent == 0 && matches_line(lines[start + 1], "@ type_check_only"))?
+    let head = lines[start + 2].clone()
+    require(head.indent == 0 && head.accept("class"))?
+    let name = head.name()?
+    require(private_name(name) && head.accept("(") && head.accept("structseq") && head.accept("["))?
+    let item = head.name()?
+    let scalar = " int float str bytes bool "
+    if item == "Any" {
+        if head.accept("|") { require(scalar.contains(" ${head.name()?} "))? }
+    } else { require(scalar.contains(" $item "))? }
+    require(head.accept("]") && head.accept(",") && head.accept("tuple") && head.accept("["))?
+    let slots = Vec.new<str>()
+    loop {
+        let slot = head.name()?
+        require(slots.len() < 32 && scalar.contains(" $slot ") &&
+            (slot == item || item == "Any" || (item == "float" && slot == "int")))?
+        slots.push(move slot)
+        if !head.accept(",") { break }
+    }
+    require(slots.len() >= 2 && head.accept("]") && head.accept(")") && head.accept(":") && head.peek().is_empty())?
+    let end = start + 5 + 2 * slots.len()
+    require(end <= lines.len() && (end == lines.len() || lines[end].indent == 0))?
+    let guard = lines[start + 3].clone()
+    let indent = guard.indent
+    require(indent > 0 && matches_line(guard, "if sys . version_info >= ( 3 , 10 ) :") &&
+        guard.accept("if") && target_condition(mut guard, Target { supplied: true })?)?
+    let args = lines[start + 4].clone()
+    require(args.indent > indent && args.accept("__match_args__") && args.accept(":") &&
+        args.accept("Final") && args.accept("=") && args.accept("("))?
+    let fields = Vec.new<str>()
+    let seen = Set.new<str>()
+    for j in 0..slots.len() {
+        let marker = lines[start + 5 + j * 2]
+        let getter = lines[start + 6 + j * 2].clone()
+        require(marker.indent == indent && matches_line(marker, "@ property") &&
+            getter.indent == indent && getter.accept("def"))?
+        let field = getter.name()?
+        require(!field.starts_with("_") && !scalar.contains(" $field ") &&
+            !" count index property n_fields n_sequence_fields n_unnamed_fields ".contains(" $field ") &&
+            seen.insert(field.clone()) && matches_line(getter, "def $field ( self ) -> ${slots[j]} : ..."))?
+        fields.push(move field)
+    }
+    string_slots(mut args, fields, ")", true)?
+    for j in start..end { let _ = facts.insert(lines[j].row) }
+    name
 }
 
 // Resolve the annotation before selection. Only an earlier unconditional
@@ -2009,11 +2093,12 @@ priv fn version_record(lines: Vec<Line>, binding: Line, selected: Set<u64>, mut 
     false
 }
 
-priv fn string_slots(mut l: Line, names: Vec<str>, close: str) fails { Unsupported } {
+priv fn string_slots(mut l: Line, names: Vec<str>, close: str, trailing: bool = false) fails { Unsupported } {
     for i in 0..names.len() {
         require(i == 0 || l.accept(","))?
         require(quoted(l.take()?) && l.tokens[l.pos - 1].decoded == names[i])?
     }
+    if trailing { let _ = l.accept(",") }
     require(l.accept(close) && l.peek().is_empty())?
 }
 
@@ -2153,6 +2238,24 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
     let imported = Set.new<str>()
+    if descriptors {
+        // The graph already checked unique bindings. Allow forward field
+        // annotations only for fully checked records, not arbitrary classes.
+        let deps = Set.new<str>()
+        for i in 0..selected.len() {
+            let marker = selected[i]
+            if unit.imports.lookup(marker.row) is .Some(bindings) {
+                for identity in bindings { let _ = deps.insert(identity.clone()) }
+            }
+            if marker.indent == 0 && !facts.contains(marker.row) && matches_line(marker, "@ final") {
+                for identity in ["module:sys", "_typeshed:structseq", "typing:Any", "typing:Final", "typing:final", "typing:type_check_only"] {
+                    require(deps.contains(identity))?
+                }
+                require(imported.insert(provider_record(selected, i, mut facts)?))?
+            }
+        }
+    }
+    let functions = Set.new<str>()
     for l in move selected {
         if facts.contains(l.row) { continue }
         require(l.indent == 0)?
@@ -2169,9 +2272,16 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
             }
             continue
         }
+        let function = l.accept("def")
         let name = l.name()?
         require(!" sys version_info platform object int str bool bytes float complex list dict tuple ".contains(" $name "))?
-        require((!descriptors || name != "property") && !name.starts_with("__") && l.accept(":"))?
+        require((!descriptors || name != "property") && !name.starts_with("__"))?
+        if function {
+            require(functions.insert(name))?
+            provider_function(mut l, imported)?
+            continue
+        }
+        require(l.accept(":"))?
         provider_type(mut l, imported)?
         require(l.peek().is_empty())?
     }

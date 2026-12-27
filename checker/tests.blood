@@ -11,6 +11,38 @@ test "a repeated tuple accepts exactly the compatible fixed fields, not vice ver
     assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
 }
 
+test "literal result contexts check each matching parameter at its argument" {
+    let src = "from typing import Literal, TypeVar, Union\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\ndef pick(x: T, y: T) -> T: return y\n"
+    src.push("a: Union[int, Literal['a']] = echo('a')\nb: Union[int, Literal['a']] = echo('b')\n")
+    src.push("c: Literal[1] | str = pick(2, 3)\nf1: int | Literal['a'] = echo(1)\n")
+    src.push("U = TypeVar('U')\ndef keep(x: U, y: T) -> T: return y\n")
+    src.push("g: int | Literal['a'] = keep('x', 'a')\nh: int | Literal['a'] = keep(1, 'x')\n")
+    let want = "m.py:6:36: error: Argument 1 to \"echo\" has incompatible type \"Literal['b']\"; expected \"int | Literal['a']\"  [arg-type]\n"
+    want.push("m.py:7:28: error: Argument 1 to \"pick\" has incompatible type \"Literal[2]\"; expected \"Literal[1] | str\"  [arg-type]\n")
+    want.push("m.py:7:31: error: Argument 2 to \"pick\" has incompatible type \"Literal[3]\"; expected \"Literal[1] | str\"  [arg-type]\n")
+    want.push("m.py:12:33: error: Argument 2 to \"keep\" has incompatible type \"Literal['x']\"; expected \"int | Literal['a']\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "nested calls inherit literal expectations but operands and later calls do not" {
+    let src = "from typing import Literal, TypeVar, Union\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\ndef take(x: int | Literal['a']) -> None: pass\n"
+    src.push("take(echo(echo(x='c')))\ndef f(x: str) -> Literal['a'] | int:\n")
+    src.push("    return echo(x)\nreveal_type(echo('a'))\n")
+    src.push("d: int | str = echo(1.5)\ne: int | Literal['a'] = echo('x') + 'y'\n")
+    src.push("i: int | Literal['a'] = (echo('x'))\nj: str | Literal['a'] = echo(2)\n")
+    src.push("k: Literal[1] | float = echo('x')\nm: Literal[1] | bool | int = echo('x')\n")
+    let want = "m.py:5:18: error: Argument \"x\" to \"echo\" has incompatible type \"Literal['c']\"; expected \"int | Literal['a']\"  [arg-type]\n"
+    want.push("m.py:7:17: error: Argument 1 to \"echo\" has incompatible type \"str\"; expected \"Literal['a'] | int\"  [arg-type]\n")
+    want.push("m.py:8:13: note: Revealed type is \"str\"\n")
+    want.push("m.py:9:16: error: Incompatible types in assignment (expression has type \"float\", variable has type \"int | str\")  [assignment]\n")
+    want.push("m.py:10:25: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int | Literal['a']\")  [assignment]\n")
+    want.push("m.py:11:31: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"int | Literal['a']\"  [arg-type]\n")
+    want.push("m.py:12:30: error: Argument 1 to \"echo\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    want.push("m.py:13:30: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"Literal[1] | float\"  [arg-type]\n")
+    want.push("m.py:14:35: error: Argument 1 to \"echo\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "generic solutions belong to calls, not declarations" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
     let values = ["True", "1", "2.5", "'s'"]

@@ -24,7 +24,7 @@ def compatible(actual, expected):
 
 
 class Containers(unittest.TestCase):
-    def check(self, source, expected="", dependency=None):
+    def check(self, source, expected="", dependency=None, *, flags=()):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
             if dependency:
@@ -32,7 +32,7 @@ class Containers(unittest.TestCase):
 
             def run(*args):
                 proc = subprocess.run(
-                    [*args, "main.py"], cwd=tmp, env=ENV,
+                    [*args, *flags, "main.py"], cwd=tmp, env=ENV,
                     capture_output=True, text=True, timeout=15,
                 )
                 return proc.returncode, proc.stdout, proc.stderr
@@ -46,6 +46,61 @@ class Containers(unittest.TestCase):
             if os.getenv("VERIFY_MYPY") == "1":
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+
+    def test_join_lists(self):
+        self.check('''def render(sep: str, words: list[str], nums: list[int]) -> str:
+    "".join(nums)
+    sep.join(nums)
+    reveal_type(" ".join(words))
+    sep.join(["ok", 1])
+    return sep.join(words,)
+''', '''main.py:2:13: error: Argument 1 to "join" of "str" has incompatible type "list[int]"; expected "Iterable[str]"  [arg-type]
+main.py:3:14: error: Argument 1 to "join" of "str" has incompatible type "list[int]"; expected "Iterable[str]"  [arg-type]
+main.py:4:17: note: Revealed type is "str"
+main.py:5:21: error: List item 1 has incompatible type "int"; expected "str"  [list-item]
+''')
+
+    def test_join_generator_diagnostics(self):
+        self.check('''from typing import Generator
+def parts(n: int) -> Generator[int, None, None]:
+    yield 'bad'
+def consume(sep: str) -> int:
+    return sep.join(parts('bad'))
+''', '''main.py:3:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]
+main.py:5:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:5:21: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]
+main.py:5:27: error: Argument 1 to "parts" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_join_writer(self):
+        source = '''from collections.abc import Generator, Mapping
+from typing import Any
+
+class Context:
+    def __init__(self, allow_multiline: bool, indent: int) -> None:
+        pass
+
+def dumps(
+    obj: Mapping[str, Any], /, *, multiline_strings: bool = False, indent: int = 4
+) -> str:
+    ctx = Context(multiline_strings, indent)
+    return "".join(gen_table_chunks(obj, ctx, name=""))
+
+def gen_table_chunks(
+    table: Mapping[str, Any], ctx: Context, *, name: str, inside_aot: bool = False
+) -> Generator[str, None, None]:
+    yield name
+'''
+        self.check(source)
+        self.check(source.replace("Generator[str", "Generator[int"),
+                   'main.py:12:20: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]\n'
+                   'main.py:17:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]\n')
+
+    def test_join_fallback(self):
+        for call in ('"".join()', '"".join(xs, xs)', '"".join(iterable=xs)',
+                     '"".join(x for x in xs)', 'bad.join(xs)', '"".join(bad)'):
+            with self.subTest(call=call):
+                self.check(f'xs: list[int] = [1]\nbad: int = "x"\n{call}\n', None)
 
     def test_generator_producer_and_consumer(self):
         self.check(
@@ -162,6 +217,125 @@ class Containers(unittest.TestCase):
             'main.py:8:20: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n',
         )
 
+    def test_unpack_mapping_yield(self):
+        self.check(
+            'from collections.abc import Mapping, Generator\n'
+            'from typing import Any\n'
+            'def chunks(table: Mapping[str, Any]) -> Generator[str, None, None]:\n'
+            '    for k, v in table.items():\n'
+            '        reveal_type(k)\n'
+            '        reveal_type(v)\n'
+            '        yield k\n'
+            '        bad: int = k\n',
+            'main.py:5:21: note: Revealed type is "str"\n'
+            'main.py:6:21: note: Revealed type is "Any"\n'
+            'main.py:8:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_typed_body(self):
+        self.check(
+            'def consume(key: str, value: int) -> None: pass\n'
+            'def run(xs: dict[int, str]) -> None:\n'
+            '    for (key, value) in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '        consume(key, value)\n',
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:21: note: Revealed type is "str"\n'
+            'main.py:6:17: error: Argument 1 to "consume" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:6:22: error: Argument 2 to "consume" has incompatible type "str"; expected "int"  [arg-type]\n',
+        )
+
+    def test_unpack_arity(self):
+        self.check(
+            'def run(xs: dict[str, int]) -> None:\n'
+            '    for a, b, c in xs.items():\n'
+            '        reveal_type(a)\n'
+            '        reveal_type(c)\n'
+            '    for d, in xs.items():\n'
+            '        reveal_type(d)\n'
+            '        bad: int = "x"\n',
+            'main.py:2:5: error: Need more than 2 values to unpack (3 expected)  [misc]\n'
+            'main.py:3:21: note: Revealed type is "Any"\n'
+            'main.py:4:21: note: Revealed type is "Any"\n'
+            'main.py:5:5: error: Too many values to unpack (1 expected, 2 provided)  [misc]\n'
+            'main.py:6:21: note: Revealed type is "Any"\n'
+            'main.py:7:20: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_scope(self):
+        self.check(
+            'def run(xs: dict[str, int], key: object, value: object) -> None:\n'
+            '    for [key, value] in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '    reveal_type(key)\n'
+            '    reveal_type(value)\n',
+            'main.py:3:21: note: Revealed type is "str"\n'
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:17: note: Revealed type is "object"\n'
+            'main.py:6:17: note: Revealed type is "object"\n',
+        )
+
+    def test_unpack_imported_call(self):
+        self.check(
+            'from api import rows\n'
+            'def run(key: int) -> None:\n'
+            '    for key, value in rows("x").items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n'
+            '        ok: str = value\n',
+            'main.py:3:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:3:28: error: Argument 1 to "rows" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:4:21: note: Revealed type is "int"\n'
+            'main.py:5:21: note: Revealed type is "Any"\n',
+            'from typing import Mapping, Any\n'
+            'def rows(n: int) -> Mapping[str, Any]:\n'
+            '    return {}\n',
+        )
+
+    def test_unpack_target_errors(self):
+        self.check(
+            'def run(xs: dict[str, int], key: int, value: str) -> None:\n'
+            '    for key, value in xs.items():\n'
+            '        reveal_type(key)\n'
+            '        reveal_type(value)\n',
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+            'main.py:3:21: note: Revealed type is "int"\n'
+            'main.py:4:21: note: Revealed type is "str"\n',
+        )
+
+    def test_unpack_matching_and_duplicate_errors(self):
+        self.check(
+            "def run(xs: dict[str, int]) -> None:\n"
+            "    for key, value in xs.items():\n"
+            "        text: str = key\n"
+            "        number: int = value\n"
+        )
+        self.check(
+            "def run(xs: dict[str, str], x: int, y: int) -> None:\n"
+            "    for x, y in xs.items():\n        pass\n",
+            'main.py:2:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n',
+        )
+
+    def test_unpack_atomic_fallback(self):
+        for loop in (
+            "for k, v in xs:",
+            "for k, v in xs.items(1):",
+            "for k, v in xs.values():",
+            "for k, *v in xs.items():",
+            "for k, (v, w) in xs.items():",
+            "for k, k in xs.items():",
+            "for k, v in xs.items():\n        reveal_type(v)\n        int(1)",
+            "for k, v in xs.items():\n        if isinstance(v, int):\n            pass",
+            "for k, v in xs.items():\n        break",
+            "reveal_type(v)\n    for k, v in xs.items():",
+        ):
+            with self.subTest(loop=loop):
+                self.check("def run(xs: dict[str, int]) -> None:\n"
+                           "    bad: str = 1\n    " + loop + "\n        pass\n", None)
+
     def test_iteration_control_flow(self):
         self.check(
             "def take(i: int) -> None: pass\n"
@@ -178,6 +352,99 @@ class Containers(unittest.TestCase):
         )
         self.check("def first(xs: list[int]) -> int:\n"
                    "    for x in xs:\n        return x\n    return 0\n")
+
+    def test_guarded_mapping_items(self):
+        source = """from typing import Mapping
+def take(x: int) -> None: pass
+def run(data: Mapping[str, int], x: object, v: object) -> None:
+    if isinstance(x, int):
+        for k, v in data.items():
+            if v < 0:
+                take(x)
+                return
+            else:
+                take(k)
+    else:
+        take(v)
+    take(x)
+"""
+        self.check(source, """main.py:10:22: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:12:14: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+main.py:13:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+""")
+        self.check(source + "    unknown()\n", None)
+
+    def test_guard_in_mapping_loop_may_not_run(self):
+        self.check("""from typing import Mapping
+def take(x: int) -> None: pass
+def run(data: Mapping[str, int], x: object) -> None:
+    for k, v in data.items():
+        if not isinstance(x, int):
+            raise ValueError(k)
+        take(x)
+    take(x)
+""", 'main.py:8:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]\n')
+
+    def test_branch_in_loop(self):
+        self.check("""def take(n: int) -> None: pass
+def first(xs: list[int], x: object) -> int:
+    for x in xs:
+        if x < 0:
+            take(x)
+            return 'bad'
+        else:
+            bad: str = x
+            raise ValueError
+    take(x)
+""", '''main.py:2:1: error: Missing return statement  [return]
+main.py:6:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:8:24: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_loop_in_branch(self):
+        self.check("""def take(n: int) -> None: pass
+def first(xs: list[str], n: int, x: object) -> int:
+    if n != 0:
+        return 0
+    else:
+        for x in xs:
+            take(x)
+            return x
+    take(x)
+""", '''main.py:2:1: error: Missing return statement  [return]
+main.py:7:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:9:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_iteration_arm_joins(self):
+        self.check("""def take(n: int) -> None: pass
+def run(xs: list[int], n: int, x: object) -> None:
+    if n < 0:
+        for x in xs:
+            if x > 0:
+                return
+            take(x)
+    else:
+        take(x)
+    take(x)
+""", '''main.py:9:14: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+main.py:10:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+''')
+
+    def test_nested_iteration_atomic_fallback(self):
+        for tail in (
+            "for x in xs:\n        if x < 0:\n            return\n        else:\n            raise ValueError\n        pass",
+            "for x in xs:\n        if x < 0:\n            obj = x",
+            "for x in xs:\n        if x < 0:\n            reveal_type(x)\n        else:\n            int(1)",
+            "if n < 0:\n        for x in xs:\n            pass\n        else:\n            pass",
+            "if n < 0:\n        for x in xs:\n            reveal_type(x)\n            int(1)",
+            "if n < 0:\n        return\n        for x in xs:\n            pass",
+        ):
+            with self.subTest(tail=tail):
+                self.check("def f(xs: list[int], n: int, obj: object) -> None:\n"
+                           f"    bad: str = n\n    {tail}\n", None)
 
     def test_iteration_atomic_fallback(self):
         for tail in (
@@ -388,13 +655,88 @@ class Containers(unittest.TestCase):
             'main.py:8:5: error: Argument 1 to "use" has incompatible type "dict[bool, int]"; expected "Mapping[int, int]"  [arg-type]\n',
         )
 
+    def test_unannotated_dictionary_callers(self):
+        self.check(
+            "from api import write, numbers\n"
+            "def test_write(tmp_path):\n"
+            "    data = {'testing': 'test\\ntest'}\n"
+            "    reveal_type(data)\n"
+            "    write(data)\n"
+            "    numbers(data)\n"
+            "    mixed = {'a': 1, 'b': 2.5, 'c': True}\n"
+            "    numbers(mixed)\n"
+            "    wrong = {1: 's'}\n"
+            "    write(wrong)\n"
+            "    write({1: [{'name': 'v'}]})\n"
+            "    write({'table': {'empty': {}, 'rows': [1, [], data]}})\n"
+            "    reveal_type({'x': [1, 's'], 'y': [2, 't']})\n"
+            "    reveal_type({'a': True, 'b': 2})\n",
+            'main.py:4:17: note: Revealed type is "dict[str, str]"\n'
+            'main.py:6:13: error: Argument 1 to "numbers" has incompatible type "dict[str, str]"; expected "Mapping[str, float]"  [arg-type]\n'
+            'main.py:10:11: error: Argument 1 to "write" has incompatible type "dict[int, str]"; expected "Mapping[str, Any]"  [arg-type]\n'
+            'main.py:11:12: error: Dict entry 0 has incompatible type "int": "list[Any]"; expected "str": "Any"  [dict-item]\n'
+            'main.py:13:17: note: Revealed type is "dict[str, list[object]]"\n'
+            'main.py:14:17: note: Revealed type is "dict[str, int]"\n',
+            "from typing import Mapping, Any\n"
+            "def write(obj: Mapping[str, Any], /) -> None: pass\n"
+            "def numbers(obj: Mapping[str, float]) -> None: pass\n",
+            flags=("--check-untyped-defs",),
+        )
+
+    def test_nested_context_and_invariance(self):
+        self.check(
+            "from api import read, rows\n"
+            "data = {'x': {'a': 1}}\n"
+            "read(data)\n"
+            "read({'x': {}, 'y': {'a': 1}})\n"
+            "read({'x': {1: 'bad'}})\n"
+            "rows(data={'x': [1, 's']})\n"
+            "items = {'x': [1]}\n"
+            "rows(items)\n"
+            "reveal_type(read({'x': {'k': 2}}))\n",
+            'main.py:5:13: error: Dict entry 0 has incompatible type "int": "str"; expected "str": "float"  [dict-item]\n'
+            'main.py:6:21: error: List item 1 has incompatible type "str"; expected "float"  [list-item]\n'
+            'main.py:8:6: error: Argument 1 to "rows" has incompatible type "dict[str, list[int]]"; expected "Mapping[str, list[float]]"  [arg-type]\n'
+            'main.py:9:13: note: Revealed type is "typing.Mapping[str, typing.Mapping[str, float]]"\n',
+            "from collections.abc import Mapping\n"
+            "def read(data: Mapping[str, Mapping[str, float]]) -> Mapping[str, Mapping[str, float]]:\n"
+            "    return data\n"
+            "def rows(data: Mapping[str, list[float]]) -> None: pass\n",
+        )
+
+    def test_context_through_lists_of_records(self):
+        self.check(
+            "from typing import Any, Mapping\n"
+            "def records(x: Mapping[str, list[dict[str, int]]]) -> None: pass\n"
+            "def loose(x: Mapping[str, list[dict[str, Any]]]) -> None: pass\n"
+            "records({'rows': [{}, {'n': True}]})\n"
+            "records({'rows': [{'n': 'bad'}]})\n"
+            "data = {'rows': [{'n': 1}]}\n"
+            "loose(data)\n"
+            "records(data)\n",
+            'main.py:5:20: error: Dict entry 0 has incompatible type "str": "str"; expected "str": "int"  [dict-item]\n',
+        )
+
+    def test_nested_failure_discards_output(self):
+        for value in ("{'a': {}}", "{'a': []}", "{'a': [1, None]}",
+                      "{'a': [*items]}", "{'x': {**data}}", "{'x': [unknown()]}",
+                      "{'x': [x for x in xs]}", "{[1]: 2}",
+                      "{'x': " + "[" * 70 + "1" + "]" * 70 + "}"):
+            with self.subTest(value=value):
+                self.check("bad: int = 'x'\nreveal_type(bad)\ndata = " + value, None)
+        self.check(
+            "from typing import Mapping, Any\n"
+            "def write(data: Mapping[str, Any]) -> None: pass\n"
+            "write({1: 2, 'x': [{'k': unknown()}]})", None,
+        )
+
     def test_unsupported_mapping(self):
         prefix = "from collections.abc import Mapping\n"
         for source in (
             "def f(x: Mapping[str, int]) -> None: pass",
             prefix + "def f(x: Mapping[str, Any]) -> None: pass",
             prefix + "def f(x: Mapping[str, Unknown]) -> None: pass",
-            prefix + "def f(x: Mapping[str, list[int]]) -> None: pass",
+            prefix + "def f(x: Mapping[str, list[Unknown]]) -> None: pass",
             prefix + "def f(x: Mapping[str]) -> None: pass",
             prefix + "def f(x: Mapping) -> None: pass",
             prefix + "def f(x: Mapping[str, int]) -> None:\n    x.clear()",

@@ -101,11 +101,12 @@ initialization or implement `Final` inference.
 For simple module or checked function variables, use an initialized annotation
 such as `counts: dict[str, int] = {"red": 2}` or `xs: list[float] = [1, 2.5]`.
 Type arguments are unshadowed `bool`, `int`, `float`, `str`, `None` or `object`.
-Items must be single scalar literals. Empty containers, trailing commas and
+Items can be scalar literals or simple typed names. Empty containers with a
+matching annotation, trailing commas and
 later assignments of the same literal shape are supported. Errors identify the
 zero-based list item or dictionary entry (at its key).
 
-The same flat annotations work for parameters and return values, including
+The same annotations work for parameters and return values, including
 calls to imported functions. A matching parameter or return annotation supplies
 the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
@@ -124,8 +125,18 @@ def scores(items: list[int], *, labels: dict[str, int]) -> dict[str, int]:
 result: dict[str, int] = scores([1], labels={"red": 2})
 ```
 
-Literals without a matching container context (including unknown keywords),
-standalone generic variable declarations in implementations, mutable defaults, nested containers,
+Nonempty dictionaries can also infer their key and value types independently.
+For example, `data = {"rows": [{"n": 1}]}` infers `dict[str, list[dict[str, int]]]`.
+Passing that name checks the inferred type. Passing a literal instead lets
+the parameter constrain nested dictionaries and lists, including empty ones.
+Dictionary keys stay scalar; values can be lists or mappings, and list
+annotations can contain mappings. An imported `Mapping[str, Any]` still
+checks outer keys and parses every nested item. In unannotated functions
+use `--check-untyped-defs` to check the body.
+
+Uncontextualized empty containers, standalone list inference, mixed joins
+requiring optional types or arbitrary protocols, literal arguments to unknown
+keywords, standalone generic variable declarations in implementations, mutable defaults,
 comprehensions, unpacking, indexing and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -140,8 +151,20 @@ VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harne
 In checked functions, an indented `for name in expression:` checks the
 expression (including call arguments), assigns its item type to the target
 and checks each body statement. Lists yield elements, dictionaries and
-mapping views yield keys, strings yield strings, bytes yield integers and
+mappings yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
+
+Named strings and string literals support `join` with one positional
+argument: a typed list, a list of scalar literals or a typed generator.
+The checker compares the element type against `str` and keeps the result
+type `str` even on an argument error. Generator expressions and other
+iterable types are unsupported here.
+
+For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
+checks both targets against the ordered pair K, V. The receiver can also
+be a checked call. Flat tuple and list targets work, including arity
+diagnostics. Other unpacking sources, starred, repeated and nested
+targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield`. Each
@@ -151,11 +174,15 @@ Falling through or returning without a value is valid. Other send or
 return types, `yield from`, consuming a yield expression, generator
 methods and async generators are unsupported.
 
-Nested loops, calls, stable local assignments, assertions and terminal
-returns or raises are supported. A loop can run zero times: narrowing an
+Loops can contain scalar comparison `if`/`else` statements and appear in
+either arm. Inside a loop, both arms allow the same stable local writes,
+calls, assertions, yields and terminal exits as the loop body. If both
+arms return or raise, no further statement in that iteration is supported.
+Nested loops are also supported. A single active `isinstance` guard can enclose
+a loop or narrow inside one. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
-check. Unsupported iterators, unpacking, loop `else`, `break`, `continue`,
+check. Unsupported iterators, loop `else`, `break`, `continue`,
 type-changing back edges and unmodeled body statements reject the whole
 check rather than publishing partial diagnostics.
 
@@ -312,9 +339,12 @@ unprefixed string can open a module, class or function body. Unprefixed
 single- and triple-quoted literals are also checked as str values. Triple
 quotes allow physical newlines, including backslash-newline joins. Both
 forms decode escaped quotes, backslashes, a/b/f/n/r/t/v control escapes
-and fixed-width x/u/U hex escapes for ASCII. Other escapes, prefixes
-apart from the simple f-strings above, adjacent literals and physical joins
-inside short strings are unsupported.
+and fixed-width x/u/U hex escapes for ASCII. Adjacent strings on one
+logical line form a single expression, including across comments inside
+parentheses. Plain runs reveal the combined decoded literal. A run with
+any supported f-string reveals `str` and checks every replacement field.
+Other escapes, prefixes apart from the simple f-strings above and physical
+joins inside short strings are unsupported.
 Replay the focused comparisons after building with
 `VERIFY_MYPY=1 uv run --python 3.12 --with mypy==1.20.2 python harness/test_strings.py`.
 
@@ -347,10 +377,10 @@ Single ordering expressions (`<`, `<=`, `>`, `>=`) check numeric pairs
 an operator error. Checked functions can use such a comparison in an
 indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
-`return` or `raise`. Only when both terminate is the function complete.
+`return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
-non-narrowing comparison. Assignments in these suites, nesting,
-`elif` and compound conditions need flow analysis and remain unsupported.
+non-narrowing comparison. Assignments directly in arms outside loops,
+directly nested `if` statements, `elif` and compound conditions remain unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
@@ -480,10 +510,17 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
-Shadowed decorators, supplied replacements for the corresponding intrinsic
-modules, setter pairs, stacks, calls and other active decorators (including
-`@overload` and `@abstractmethod`) are unsupported. The isolated getter
-tests use excerpts from `datetime` and `_bz2`, not complete dependencies.
+
+Stubs can declare typed instance methods with `@abc.abstractmethod` (also
+direct imports and aliases) and an inline ellipsis body. A class call reports
+`[abstract]` until a concrete override implements each inherited method.
+Positional calls on typed variables check the nearest signature, including
+nullable class references. The checker declines incompatible overrides,
+method/field collisions, shadowed decorators, replacement intrinsic modules,
+setter pairs, stacked or called decorators and `@overload`. This is not
+general method support. The tests use isolated getters from `datetime` and
+`_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
+the complete `datetime` stub is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

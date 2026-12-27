@@ -1,10 +1,23 @@
 namespace checker
 
+test "string joins check the item type and return str" {
+    let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
+}
+
 test "isinstance removes only the terminated path" {
     let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()
     let both = "def g(x: int | str) -> int:\n    if isinstance(x, int):\n        return x\n    else:\n        return x\n"
     assert render_source(both, "m.py", true, false)? == "m.py:5:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+}
+
+test "exhaustive exits in a loop leave the empty path reachable" {
+    let src = "def f(xs: list[int]) -> int:\n    for x in xs:\n        if x < 0:\n            return x\n        else:\n            raise ValueError\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Missing return statement  [return]\n"
+    assert render_source("$src    return 0\n", "m.py", true, false)?.is_empty()
+    let dead = try render_source("$src        pass\n", "m.py", true, false)
+    assert dead.is_err()
 }
 
 test "interpolation looks up fields and yields str, not a literal" {
@@ -14,12 +27,23 @@ test "interpolation looks up fields and yields str, not a literal" {
     assert render_source(escaped, "m.py", true, false)?.is_empty()
 }
 
+test "adjacent strings preserve token boundaries and check the whole run" {
+    let src = "n = 1\ns: str = (f'{n}' 'more'\n          f'{missing}')"
+    let d = new_diagnostics("m.py", "m", true)
+    let lines = logical_lines(src, mut d)?
+    let tokens = lines[1].tokens.clone()
+    assert tokens[5].row == 2 && tokens[5].col == 11
+    assert tokens[6].decoded == "more"
+    assert tokens[7].end_row == 3 && tokens[7].end_col == 23
+    assert render_source(src, "m.py", true, false)? == "m.py:3:13: error: Name \"missing\" is not defined  [name-defined]\n"
+}
+
 test "unsupported interpolations discard earlier diagnostics" {
     for tail in [
         "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
         "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
         "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
-        "f'{n}' 'more'", "f'{len}'", "f'{later}'\nlater = 1"
+        "f'{n}' 'more' f'{unknown(n)}'", "f'{len}'", "f'{later}'\nlater = 1"
     ] {
         let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
         assert attempt.is_err()
@@ -208,6 +232,11 @@ test "mapping signatures preserve value variance and verbose reveals" {
     assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"
 }
 
+test "dictionary inference keeps mutable nested arguments intact" {
+    let src = "d = {'x': [{'key': 1}]}\nreveal_type(d)\nrows = {'k': ['a', ['b']]}\nreveal_type(rows)\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[builtins.dict[builtins.str, builtins.int]]]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[typing.Sequence[builtins.str]]]\"\n"
+}
+
 test "mixed delimiters join lines without inferring containers" {
     let d = new_diagnostics("m.py", "m", true)
     let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
@@ -260,7 +289,7 @@ test "module class and function docs do not hide later errors" {
 }
 
 test "reject unterminated docs, misplaced standalone strings and unmodeled string expressions" {
-    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'''a''' '''b'''", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'a' f'{missing}'", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
         let result = try check_source(src, "m.py", true, false)
         assert result.is_err()
     }
@@ -317,6 +346,19 @@ test "module exports require a string sequence" {
     let d = check_source(src, "api.py", true, false)?
     assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
+}
+
+test "abstract obligations follow the nearest method declaration" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "from abc import abstractmethod as required\nclass Base:\n    @required\n    def read(self) -> int: ...\nclass Ready(Base):\n    def read(self) -> int: ...\nclass Pending(Ready):\n    @required\n    def read(self) -> int: ...\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert !c.diagnostics.has_errors
+    assert c.module.obligations.contains("Base")
+    assert !c.module.obligations.contains("Ready")
+    assert c.module.obligations.contains("Pending")
 }
 
 priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {

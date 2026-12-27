@@ -4,8 +4,10 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
-struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
+struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0, abstract_method: bool = false }
 struct Module {
+    uses_abc: bool = false,
+    obligations: Map<str, Vec<str>>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
@@ -17,6 +19,7 @@ struct Module {
 
 fn new_module() -> Module {
     let m = Module {
+        obligations: Map.new<str, Vec<str>>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
@@ -33,7 +36,6 @@ fn new_module() -> Module {
     m
 }
 
-// Only flat specializations have a canonical bracketed name.
 fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
 
 fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
@@ -44,7 +46,14 @@ fn container_type(t: str) -> bool {
 
 fn container_args(t: str) -> Vec<str> {
     let start: u64 = if t.starts_with("Mapping[") { 8 } else { 5 }
-    t[start..t.len() - 1].clone().split(", ")
+    // Keys are scalar; any later commas belong to the value type.
+    let end = t.len() - 1
+    if !t.starts_with("list[") {
+        for i in start..end {
+            if t.byte(i) == 44 { return [t[start..i].clone(), t[i + 2..end].clone()] }
+        }
+    }
+    [t[start..end].clone()]
 }
 
 fn Module.is_dynamic(m: Module, t: str) -> bool {
@@ -60,12 +69,24 @@ fn Module.known(m: Module, t: str) -> bool {
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
+// Any remains gradual even under an invariant mutable container.
+priv fn invariant_match(a: str, b: str) -> bool {
+    if a == b || a == "Any" || b == "Any" { return true }
+    if !a.contains("Any") && !b.contains("Any") { return false }
+    if !container_type(a) || !container_type(b) || a[0..4] != b[0..4] { return false }
+    let left = container_args(a)
+    let right = container_args(b)
+    if left.len() == 2 && left[0] != right[0] { return false }
+    invariant_match(left[left.len() - 1], right[right.len() - 1])
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
     if generator_type(expected) {
         return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected))
     }
+    if expected.starts_with("list[") { return invariant_match(actual, expected) }
     // Keys are invariant. Only the read-only view permits value covariance.
     // Any inside an exported signature belongs to the defining module.
     if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
@@ -74,8 +95,7 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         let got = container_args(actual)
         let want = container_args(expected)
         if got[0] != want[0] { return false }
-        if got[1] == "Any" || want[1] == "Any" { return true }
-        return got[1] == want[1] || (readonly && m.subtype(got[1], want[1]))
+        return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
     }
     // Distribute the source first: different arms can match different targets.
     if actual.contains(" | ") {
@@ -99,6 +119,10 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
+    if name.ends_with(" | None") {
+        let head = m.resolve_name(name[0..name.len() - 7].clone())
+        return "$head | None"
+    }
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     m.aliases.get(name) ?? name.clone()

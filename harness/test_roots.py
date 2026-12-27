@@ -200,6 +200,106 @@ def area(c: Circle) -> float: ...
                 self.write("interfaces/shapes.pyi", declaration)
                 self.check("from shapes import Point\nPoint()", unsupported=True)
 
+    def test_abstract_interfaces(self):
+        self.write("interfaces/ports.pyi", """from abc import ABC, abstractmethod as required
+class Port(ABC):
+    @required
+    def write(self, x: int) -> None: ...
+    @required
+    def read(self) -> str: ...
+class Reader(Port):
+    def write(self, x: int) -> None: ...
+    @required
+    def read(self) -> str: ...
+""")
+        self.write("src/api.py", "from ports import Port as Source, Reader\n")
+        prefix = """from api import Source, Reader
+class Partial(Source):
+    def write(self, x: int) -> None: pass
+class Ready(Partial):
+    def read(self) -> str: return 'ok'
+class Child(Ready): pass
+"""
+        self.check(prefix + "x: Source = Child()\ny: str = x.read()\nx.write(1)")
+        self.check(prefix + "Source()\nPartial()\nReader()",
+                   'main.py:7:1: error: Cannot instantiate abstract class "Port" with abstract attributes "read" and "write"  [abstract]\n'
+                   'main.py:8:1: error: Cannot instantiate abstract class "Partial" with abstract attribute "read"  [abstract]\n'
+                   'main.py:9:1: error: Cannot instantiate abstract class "Reader" with abstract attribute "read"  [abstract]\n')
+        self.check(prefix + "Source()\nint(1)", unsupported=True)
+        self.check(prefix + "Source()  # type: ignore[abstract]\nReady()")
+        self.check(prefix + "class Invalid(Reader):\n    def read(self) -> int: return 1\nInvalid()",
+                   unsupported=True, oracle_code="override")
+        self.check(prefix + "def broken(Source: int) -> None: Source()",
+                   unsupported=True, oracle_code="operator")
+
+    def test_stub_must_explicitly_redeclare_abstract_methods(self):
+        self.write("interfaces/events.pyi", """from abc import abstractmethod
+class Event:
+    @abstractmethod
+    def run(self) -> None: ...
+class Pending(Event): ...
+""")
+        self.check("from events import Pending\nPending()",
+                   'interfaces/events.pyi:5:1: error: Class events.Pending has abstract attributes "run"  [misc]\n'
+                   "interfaces/events.pyi:5:1: note: If it is meant to be abstract, add 'abc.ABCMeta' as an explicit metaclass\n"
+                   'main.py:2:1: error: Cannot instantiate abstract class "Pending" with abstract attribute "run"  [abstract]\n')
+
+    def test_abstract_binding_identity(self):
+        stub = """import abc as contracts
+class Device:
+    @contracts.abstractmethod
+    def start(self) -> int: ...
+"""
+        self.write("interfaces/devices.pyi", stub)
+        self.write("interfaces/plain.pyi", "class Device: ...")
+        self.check("import devices, plain\nplain.Device()\ndevices.Device()",
+                   'main.py:3:1: error: Cannot instantiate abstract class "Device" with abstract attribute "start"  [abstract]\n')
+        caller = "bad: int = 'bad'\nfrom devices import Device\nDevice()"
+        for invalid in (
+            stub.replace("contracts.abstractmethod", "abstractmethod"),
+            stub.replace("import abc", "import other"),
+            stub.replace("@contracts", "contracts: int\n    @contracts"),
+            stub.replace("class Device", "contracts: int\nclass Device"),
+            stub.replace("@contracts", "def contracts(self) -> int: ...\n    @contracts"),
+            stub.replace("-> int", "-> Unknown"),
+            stub.replace("start(self)", "start(self, x: Unknown)"),
+            stub.replace("abstractmethod", "abstractmethod()"),
+            stub + "    start: int\n",
+            stub + "class Child(Device):\n    start: int\n",
+        ):
+            with self.subTest(invalid=invalid):
+                self.write("interfaces/devices.pyi", invalid)
+                self.check(caller, unsupported=True)
+        self.write("interfaces/devices.pyi", stub)
+        self.write("interfaces/abc.pyi", "abstractmethod: int\n")
+        self.check(caller, unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_typeshed_abstract_interface(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        lines = (stdlib / "datetime.pyi").read_text().splitlines()
+        self.assertEqual(lines[15], "    @abstractmethod")
+        # The unmodified tzinfo block with nominal stand-ins for its two references.
+        self.write("interfaces/zone.pyi", "\n".join([lines[1], *lines[14:22],
+                   "class datetime: ...", "class timedelta: ..."]))
+        self.check("""from zone import tzinfo, datetime, timedelta
+def name(z: tzinfo, dt: datetime) -> str | None:
+    return z.tzname(dt)
+""")
+        self.check("""from zone import tzinfo, datetime, timedelta
+tzinfo()
+def test(z: tzinfo, dt: datetime) -> None:
+    reveal_type(z.tzname(None))
+    reveal_type(z.utcoffset(dt))
+    reveal_type(z.fromutc(dt))
+    z.dst(0)
+""", 'main.py:2:1: error: Cannot instantiate abstract class "tzinfo" with abstract attributes "dst", "tzname" and "utcoffset"  [abstract]\n'
+     'main.py:4:17: note: Revealed type is "str | None"\n'
+     'main.py:5:17: note: Revealed type is "zone.timedelta | None"\n'
+     'main.py:6:17: note: Revealed type is "zone.datetime"\n'
+     'main.py:7:11: error: Argument 1 to "dst" of "tzinfo" has incompatible type "int"; expected "datetime | None"  [arg-type]\n')
+
     def test_versioned_stub_members_in_generator_and_loop(self):
         self.write("interfaces/values.pyi", """import sys
 from typing import ClassVar, final

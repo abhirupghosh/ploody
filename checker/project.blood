@@ -459,7 +459,15 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         if name == "_SpecialForm" && !p.private_typing.contains(name) { continue }
         if (p.identities.get(key) ?? "") == key { let _ = canonical.insert(name.clone()) }
     }
-    let decorators = decorator_contracts(provider.source, provider.selected, canonical) ?? DecoratorContracts {}
+    let factories = Set.new<str>()
+    if p.interfaces.lookup("typing_extensions") is .Some(extension) {
+        for edge in provider.edges {
+            if extension.classes.contains("ParamSpec") && (p.identities.get("typing:${edge.alias}") ?? "") == "typing_extensions:ParamSpec" {
+                let _ = factories.insert(edge.alias.clone())
+            }
+        }
+    }
+    let decorators = decorator_contracts(provider.source, provider.selected, canonical, factories) ?? DecoratorContracts {}
     p.decorators = decorators.names.clone()
     let cast = if provider.functions.contains("cast") && (p.identities.get("typing:cast") ?? "") == "typing:cast" {
         cast_contract(provider.source, provider.selected, decorators) ?? CastContract {}

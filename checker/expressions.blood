@@ -56,7 +56,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         for i in 0..sig.params.len() {
             if constructor && i == 0 { continue }
             let p = sig.params[i].clone()
-            require(!p.keyword_only)?
+            if p.keyword_only && (i == 0 || !sig.params[i - 1].keyword_only) { fields.push("*") }
             let field = c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
             if !p.positional_only { field = "${p.name}: $field" }
             if p.has_default { field.push(" =") }
@@ -754,10 +754,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
-    if anonymous {
-        require(!sig.variadic() && !named)?
-        for param in sig.params { require(!param.keyword_only)? }
-    }
+    require(!sig.forwards_parameters)?
+    if anonymous { require(!sig.variadic())? }
+    let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let check_types = check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
@@ -772,7 +771,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if index == sig.params.len() {
             if !kw.is_empty() {
                 let hint = keyword_hint(c.module, sig, offset, kw, args[i].value.typ)?
-                c.keyword_error(row, col, end_row, "Unexpected keyword argument \"$kw\" for \"$name\"$hint", target, !unexpected)
+                c.keyword_error(row, col, end_row, "Unexpected keyword argument \"$kw\"$destination$hint", target, !anonymous && !unexpected)
                 unexpected = true
                 continue
             }
@@ -817,8 +816,8 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 }
                 continue
             }
-            let destination = if anonymous { "" } else { " to \"$name\"" }
-            c.type_error(v, expected, "Argument $label$destination has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+            let recipient = if anonymous { "" } else { " to \"$name\"" }
+            c.type_error(v, expected, "Argument $label$recipient has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
         }
     }
     for slot in sig.variables {
@@ -877,9 +876,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     for i in offset..sig.params.len() {
         if duplicates.contains(i) {
             let kw = sig.params[i].name.clone()
-            c.diagnostics.range_error(row, col, end_row, "\"$name\" gets multiple values for keyword argument \"$kw\"", "misc")
+            let subject = if anonymous { "Function" } else { "\"$name\"" }
+            c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc")
         } else if misplaced.contains(i) {
-            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments for \"$name\"", "misc")
+            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
         }
     }
     let missing = Vec.new<str>()
@@ -904,7 +904,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         c.diagnostics.range_error(row, col, end_row, "Missing positional $noun $list in call to \"$name\"", "call-arg")
     }
     for i in 0..required.len() {
-        c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\" for \"$name\"", target, i == 0)
+        c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\"$destination", target, !anonymous && i == 0)
     }
     if infer_class {
         let types = Vec.new<str>()
@@ -2034,6 +2034,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
         if value.set_union && (concrete_set(expected) || expected.starts_with("typing:AbstractSet[")) {
             require(c.module.subtype(value.typ, expected))?
         }
+        if value.typ == "#forwarded" { require(expected.is_empty() && !value.projected.is_empty())? }
         value.contextualize(expected)
         value
     } catch {
@@ -3215,6 +3216,50 @@ priv fn projected_target(m: Module, target: str, args: Vec<Argument>, typ: str) 
     projected
 }
 
+// Outside a direct call, only inferred bindings and reveals keep the target.
+priv fn projection_context(l: Line, start: u64, revealing: bool) -> bool {
+    if revealing { return l.peek() == ")" }
+    l.peek().is_empty() && (start == 0 || (start == 2 && l.tokens[1].value == "="))
+}
+
+// A ParamSpec projection retains the checked declaration as its call target.
+// Never feed a keyword-only signature to the positional callback encoder.
+priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Unsupported } {
+    let param = Param { name: "decorator", typ: "" }
+    if target == "@typing.no_type_check_decorator" {
+        require(c.module.supplied_mapping && c.module.decorators.contains("no_type_check_decorator"))?
+    } else {
+        if c.module.functions.lookup(target) is .Some(sig) {
+            if !sig.forwards_parameters { return "" }
+            param = sig.params[0].clone()
+        } else { return "" }
+    }
+    if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+        require(!param.positional_only && l.accept(param.name) && l.accept("="))?
+    } else { require(!param.keyword_only)? }
+    let atom = l.name()?
+    let name = l.qualified(atom)?
+    let _ = l.accept(",")
+    require(l.accept(")") && !c.module.private_members.contains(name) && !c.module.excluded.contains(atom))?
+    let stored = c.stored_target(name)
+    if !stored.is_empty() {
+        require(name == atom && (!c.assignments.contains("${c.scope}:$atom") || c.vars.contains("${c.scope}:$atom")))?
+        let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? { fail Unsupported {} }
+        require(binding.current == "#forwarded")?
+        return stored
+    }
+    for key in [":$atom", "${c.scope}:$atom"] {
+        require(!c.vars.contains(key) && !c.assignments.contains(key))?
+    }
+    let origin = c.module.resolve_name(name)
+    require(!c.module.bases.contains(origin) && !origin.contains("@"))?
+    let sig = c.module.functions.get(origin) ?? { fail Unsupported {} }
+    require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
+    require(sig.result != "*" && !sig.result.contains(" | ") && !sig.result.contains("Literal["))?
+    for p in sig.params { require(p.typ != "*" && !p.typ.contains("Literal[") && !p.typ.contains(" | "))? }
+    origin
+}
+
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
@@ -3231,6 +3276,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let _ = instance_guard(mut l, c)?
         return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
     }
+    let start = l.pos
     let atom = l.take()?
     if atom == "(" {
         let inner = if context.is_empty() { parse_value(mut l, mut c, depth + 1, revealing)? }
@@ -3306,6 +3352,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
+                callee == "@typing.no_type_check_decorator" || !c.stored_target(name).is_empty() ||
                 (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
                 (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
         }
@@ -3510,7 +3557,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 }
                 if target.starts_with("type[") {
                     target = if stored.is_empty() { class_object_target(c.module, target)? } else { stored.clone() }
-                } else { require(target.starts_with("Callable["))? }
+                } else { require(target.starts_with("Callable[") || (target == "#forwarded" && !stored.is_empty()))? }
             }
             if c.module.typed_dicts.contains(target) {
                 return typed_literal(mut l, mut c, depth, target, row, col, true)?
@@ -3521,11 +3568,21 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
+                if v.typ == "#forwarded" { require(!revealing && !v.projected.is_empty() && l.peek().is_empty())? }
                 let shown = c.revealed(v)?
                 c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
-                return Value { typ: v.typ.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
+                return Value { typ: v.typ.clone(), projected: v.projected.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
-            let args = call_arguments(mut l, mut c, depth, target, dynamic_member, name, context)?
+            let forwarded = forwarded_target(mut l, c, target)?
+            if !forwarded.is_empty() {
+                if !l.accept("(") {
+                    require(projection_context(l, start, revealing))?
+                    return Value { typ: "#forwarded", projected: forwarded, row, col, end_row: l.tokens[l.pos - 1].row }
+                }
+                stored = forwarded.clone()
+            }
+            let callee = if stored.is_empty() { target.clone() } else { stored.clone() }
+            let args = call_arguments(mut l, mut c, depth, callee, dynamic_member, name, context)?
             if name == "bool" && target == name && args.len() == 1 && args[0].keyword.is_empty() {
                 require_builtin(c, name)?
                 require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?
@@ -3563,6 +3620,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             typ = c.variable(atom, name, target, row, col, revealing)?
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {
                 projected = c.stored_target(name)
+                if typ == "#forwarded" { require(!projected.is_empty() && projection_context(l, start, revealing))? }
                 return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name, projected }
             }
         }

@@ -504,7 +504,8 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let bound = Set.new<u64>()
     let unexpected = false
     let too_many = false
-    let misplaced = false
+    let misplaced = Set.new<u64>()
+    let duplicates = Set.new<u64>()
     for i in 0..args.len() {
         let kw = args[i].keyword.clone()
         let index = slots.index(i + offset, kw)
@@ -518,10 +519,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             too_many = true
             continue
         }
-        if kw.is_empty() && sig.params[index].keyword_only { misplaced = true }
+        if kw.is_empty() && sig.params[index].keyword_only { let _ = misplaced.insert(index) }
         if !sig.params[index].variadic && !bound.insert(index) {
-            c.diagnostics.range_error(row, col, end_row, "\"$name\" gets multiple values for keyword argument \"$kw\"", "misc")
-            continue
+            let _ = duplicates.insert(index)
         }
         let expected = sig.params[index].typ.clone()
         // A literal result context fixes only the returned variable, for this call.
@@ -557,7 +557,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "operator")
         }
     }
-    if misplaced { c.diagnostics.range_error(row, col, end_row, "Too many positional arguments for \"$name\"", "misc") }
+    for i in offset..sig.params.len() {
+        if duplicates.contains(i) {
+            let kw = sig.params[i].name.clone()
+            c.diagnostics.range_error(row, col, end_row, "\"$name\" gets multiple values for keyword argument \"$kw\"", "misc")
+        } else if misplaced.contains(i) {
+            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments for \"$name\"", "misc")
+        }
+    }
     let missing = Vec.new<str>()
     let missing_pos_only = false
     let required = Vec.new<str>()

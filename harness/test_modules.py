@@ -1520,6 +1520,17 @@ main.py:8:1: error: Too many arguments for "g"  [call-arg]
 main.py:10:1: error: Unexpected keyword argument "a" for "h"  [call-arg]
 """, oracle=True)
 
+    def test_duplicate_fixed_slot_still_checks_type(self):
+        self.project({"main.py": """def f(x: int, *args: str, **kw: str) -> None: pass
+f(1, x="bad")  # type: ignore[misc]
+def g(*, flag: bool, **kw: int) -> None: pass
+g(True, flag=1)
+"""}, """main.py:2:8: error: Argument "x" to "f" has incompatible type "str"; expected "int"  [arg-type]
+main.py:2:8: note: Error code "arg-type" not covered by "type: ignore" comment
+main.py:4:1: error: "g" gets multiple values for keyword argument "flag"  [misc]
+main.py:4:14: error: Argument "flag" to "g" has incompatible type "int"; expected "bool"  [arg-type]
+""", oracle=True)
+
     def test_variadic_exports(self):
         caller = """from api import fun as send, A
 send()

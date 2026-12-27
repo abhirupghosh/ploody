@@ -4,12 +4,6 @@ priv fn typing_binding(m: Module, name: str) -> bool {
     (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
-fn require_builtin(c: Context, name: str) fails { Unsupported } {
-    require(!c.module.aliases.contains(name))?
-    require(!c.assignments.contains(":$name") && !c.assignments.contains("${c.scope}:$name"))?
-    require(!c.vars.contains("${c.scope}:$name"))?
-}
-
 fn validate_container(c: Context, typ: str) fails { Unsupported } {
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
@@ -360,61 +354,8 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 
 // Only one active narrowing guard is modeled across nested suites.
 struct InstanceFlow {
-    key: str = "", scope: str = "", indent: u64 = 0,
-    entry: str = "", yes: str = "", no: str = "",
+    guard: InstanceTest, scope: str, indent: u64,
     loop_depth: u64 = 0, alternate: bool = false, yes_exit: bool = false, no_exit: bool = false
-}
-
-priv fn refine(mut c: Context, key: str, typ: str) fails { Unsupported } {
-    let binding = c.vars.get(key) ?? { fail Unsupported {} }
-    binding.current = typ.clone()
-    c.vars.insert(key.clone(), move binding)
-}
-
-priv fn instance_guard(mut l: Line, mut c: Context) -> InstanceFlow fails { Unsupported } {
-    let negate = l.accept("not")
-    require(l.accept("isinstance") && l.accept("("))?
-    let name = l.name()?
-    require(l.accept(","))?
-    let target = l.name()?
-    require(l.accept(")") && l.peek().is_empty())?
-    require(" bool int float str bytes ".contains(" $target "))?
-    require(!c.module.bases.contains("isinstance"))?
-    for builtin in ["isinstance", target.clone()] {
-        require_builtin(c, builtin)?
-        require(!c.module.functions.contains(builtin) && !c.vars.contains(":$builtin"))?
-    }
-    let key = "${c.scope}:$name"
-    let binding = c.vars.get(key) ?? { fail Unsupported {} }
-    require(!binding.discard && !binding.optional && !c.module.aliases.contains(name))?
-    // Avoid unions requiring subtype simplification or promotion-dependent ordering.
-    let numeric = binding.current.contains("int") || binding.current.contains("bool")
-    require(!(binding.current.contains("bool") && binding.current.contains("int")))?
-    require(!(numeric && binding.current.contains("float") && binding.current.contains("str")))?
-    let yes = ""
-    let no = Vec.new<str>()
-    for arm in binding.current.split(" | ") {
-        require(" object bool int float str bytes None ".contains(" $arm "))?
-        // Numeric assignment promotion does not make an int a runtime float.
-        if arm == target || (arm == "bool" && target == "int") {
-            yes = arm.clone()
-        } else {
-            if arm == "object" || (arm == "int" && target == "bool") {
-                yes = target.clone()
-            }
-            no.push(arm.clone())
-        }
-    }
-    // Unreachable suites need separate reachability handling.
-    require(!yes.is_empty() && !no.is_empty())?
-    let other = std.text.join(no, " | ")
-    let flow = InstanceFlow {
-        key, scope: c.scope.clone(), indent: l.indent, entry: binding.current.clone(),
-        yes: if negate { other.clone() } else { yes.clone() },
-        no: if negate { yes.clone() } else { other.clone() }
-    }
-    refine(mut c, flow.key, flow.yes)?
-    flow
 }
 
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
@@ -523,18 +464,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let saved = Vec.new<Binding>()
     let protected = false
     let handler = false
-    let flow = InstanceFlow {}
+    let flow = InstanceFlow { guard: InstanceTest {}, scope: "", indent: 0 }
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
         let alternate = l.peek() == "else" && flow.scope == c.scope && flow.indent == l.indent
-        if !flow.key.is_empty() {
+        if !flow.guard.key.is_empty() {
             if !alternate && (flow.scope != c.scope || l.indent <= flow.indent) {
-                let after = if flow.yes_exit { flow.no.clone() }
-                    else if flow.no_exit { flow.yes.clone() }
-                    else { flow.entry.clone() }
-                refine(mut c, flow.key, after)?
-                flow = InstanceFlow {}
+                let after = if flow.yes_exit { flow.guard.no.clone() }
+                    else if flow.no_exit { flow.guard.yes.clone() }
+                    else { flow.guard.entry.clone() }
+                refine(mut c, flow.guard.key, after)?
+                flow = InstanceFlow { guard: InstanceTest {}, scope: "", indent: 0 }
             }
         }
         while !iterations.is_empty() {
@@ -543,14 +484,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let frame = iterations.pop() ?? { fail Unsupported {} }
             c.vars.insert(frame.key, frame.after)
         }
-        if stmt.branch_exit && !flow.key.is_empty() && iterations.len() == flow.loop_depth {
+        if stmt.branch_exit && !flow.guard.key.is_empty() && iterations.len() == flow.loop_depth {
             if flow.alternate { flow.no_exit = true }
             else { flow.yes_exit = true }
         }
         if l.peek() == "else" {
-            if alternate && !flow.key.is_empty() {
+            if alternate && !flow.guard.key.is_empty() {
                 flow.alternate = true
-                refine(mut c, flow.key, flow.no)?
+                refine(mut c, flow.guard.key, flow.guard.no)?
             }
             continue
         }
@@ -654,16 +595,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             continue
         }
         if stmt.guard && stmt.ordered && (l.peek() == "isinstance" || l.peek() == "not") {
-            require(flow.key.is_empty())?
-            try { flow = instance_guard(mut l, mut c)? } catch {
+            require(flow.guard.key.is_empty())?
+            try {
+                let guard = instance_guard(mut l, c)?
+                require(l.peek().is_empty())?
+                refine(mut c, guard.key, guard.yes)?
+                flow = InstanceFlow { guard, scope: c.scope.clone(), indent: l.indent }
+            } catch {
                 e => fail l.problem(e, "unsupported isinstance guard")
             }
             if !iterations.is_empty() {
                 // Save the zero-trip type even when the guard tests a non-target.
-                let after = c.vars.get(flow.key) ?? { fail Unsupported {} }
-                after.current = flow.entry.clone()
+                let after = c.vars.get(flow.guard.key) ?? { fail Unsupported {} }
+                after.current = flow.guard.entry.clone()
                 let indent = iterations[iterations.len() - 1].indent
-                iterations.push(Iteration { scope: c.scope.clone(), indent, key: flow.key.clone(), after })
+                iterations.push(Iteration { scope: c.scope.clone(), indent, key: flow.guard.key.clone(), after })
             }
             flow.loop_depth = iterations.len()
         } else if stmt.guard {

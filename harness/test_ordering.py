@@ -36,6 +36,87 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_conditional_positive(self):
+        self.check("""def render(obj: object) -> str:
+    if isinstance(obj, bool):
+        return "true" if obj else "false"
+    return "other"
+def integer(n: int) -> str: return "ok"
+def text(s: str) -> str: return s
+def format_value(x: int | str) -> str:
+    return integer(x) if isinstance(x, int) else text(x)
+def optional(x: str | None) -> str:
+    return "missing" if not isinstance(x, str) else x
+""")
+
+    def test_conditional_results(self):
+        self.check("""def run(b: bool, n: int, s: str, f: float) -> None:
+    reveal_type("true" if b else "false")
+    result = "true" if b else "false"
+    reveal_type(result)
+    reveal_type(n if b else s)
+    reveal_type(1 if b else "s")
+    reveal_type(s if n < 0 else None)
+    reveal_type(s if b else n if n > 0 else None)
+    reveal_type((1 if b else 2) + n)
+    reveal_type(n if not b else f)
+    reveal_type(1 if b else 2 if n > 0 else 1)
+    reveal_type(s if b else "other")
+    bad: int = s if b else n
+""", """main.py:2:17: note: Revealed type is "Literal['true']? | Literal['false']?"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "int | str"
+main.py:6:17: note: Revealed type is "Literal[1]? | Literal['s']?"
+main.py:7:17: note: Revealed type is "str | None"
+main.py:8:17: note: Revealed type is "str | int | None"
+main.py:9:17: note: Revealed type is "int"
+main.py:10:17: note: Revealed type is "int | float"
+main.py:11:17: note: Revealed type is "Literal[1]? | Literal[2]?"
+main.py:12:17: note: Revealed type is "str"
+main.py:13:16: error: Incompatible types in assignment (expression has type "str | int", variable has type "int")  [assignment]
+""")
+
+    def test_conditional_paths(self):
+        self.check("""def integer(n: int) -> str: return "ok"
+def text(s: str) -> str: return s
+def run(x: int | str) -> None:
+    reveal_type(x if isinstance(x, str) else x)
+    text(x) if isinstance(x, int) else integer(x)
+    reveal_type(x)
+    integer(x if isinstance(x, int) else x)
+def wrong(x: int | str) -> str:
+    return text(x) if not isinstance(x, str) else integer(x)
+def wrong_type(x: int | str) -> int:
+    return x if isinstance(x, str) else 1
+def nested(x: int | str | None) -> str:
+    return integer(x) if isinstance(x, int) else text(x) if isinstance(x, str) else ""
+""", """main.py:4:17: note: Revealed type is "str | int"
+main.py:5:10: error: Argument 1 to "text" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:48: error: Argument 1 to "integer" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:17: note: Revealed type is "int | str"
+main.py:7:13: error: Argument 1 to "integer" has incompatible type "int | str"; expected "int"  [arg-type]
+main.py:9:17: error: Argument 1 to "text" has incompatible type "int"; expected "str"  [arg-type]
+main.py:9:59: error: Argument 1 to "integer" has incompatible type "str"; expected "int"  [arg-type]
+main.py:11:12: error: Incompatible return value type (got "str | int", expected "int")  [return-value]
+""")
+
+    def test_conditional_atomic_failure(self):
+        prefix = "def take(n: int) -> int: return n\ndef run(b: bool, x: object) -> int:\n    reveal_type(x)\n    return "
+        for expr in (
+            "take('bad') if b else int(1)", "int(1) if b else 1",
+            "1 if b", "1 if b else", "1 if b else 2 else 3",
+            "1 if x else 2", "1 if True else 2", "1 if b and b else 2",
+            "b if b else 1", "1 if b else 2 if b else 3",
+            "1 if isinstance(x, (int, str)) else 2",
+            "1 if b else " * 65 + "2",
+        ):
+            with self.subTest(expr=expr):
+                self.check(prefix + expr + "\n", None)
+        self.check("""def run(x: object, str: int) -> int:
+    return 1 if isinstance(x, str) else 0
+""", None, reference="""main.py:2:31: error: Argument 2 to "isinstance" has incompatible type "int"; expected "_ClassInfo"  [arg-type]
+""")
+
     def test_instance_branches_and_join(self):
         self.check("""def integer(n: int) -> None: pass
 def text(s: str) -> None: pass

@@ -10,6 +10,11 @@ test "string joins check the item type and return str" {
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
 }
 
+test "conditional refinements end before the next argument" {
+    let src = "def pair(a: str, b: int) -> None: pass\ndef f(x: str | int) -> None:\n    pair(x if isinstance(x, str) else 'none', x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"
+}
+
 test "isinstance removes only the terminated path" {
     let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()

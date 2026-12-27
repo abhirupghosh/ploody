@@ -397,6 +397,15 @@ entry type; a return or raise leaves only the other path. Dynamic values,
 statically impossible arms, some overlapping numeric unions, tuple tests
 and user-defined classes remain unsupported.
 
+Scalar conditional expressions (`yes if condition else no`) accept a boolean
+value, a supported comparison or the same `isinstance` guards, with optional
+`not`. Both arms are checked under their own refinements; neither changes
+the following expression. For example, `"true" if flag else "false"` reveals
+two literal alternatives directly but infers `str` when assigned. Distinct
+scalar types form a union. Constant boolean tests, reusing a tested boolean
+name inside an arm, arbitrary truthiness, dynamic results and calls returning
+`None` as arms are unsupported.
+
 Checked functions can raise an unshadowed builtin class or its direct
 construction with positional arguments: `BaseException`, `Exception`,
 `ValueError`, `TypeError`, `RuntimeError`, `NotImplementedError`,

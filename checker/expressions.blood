@@ -694,7 +694,7 @@ fn refine(mut c: Context, key: str, typ: str) fails { Unsupported } {
 
 struct InstanceTest { key: str = "", entry: str = "", yes: str = "", no: str = "" }
 
-fn instance_guard(mut l: Line, c: Context) -> InstanceTest fails { Unsupported } {
+fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTest fails { Unsupported } {
     let negate = l.accept("not")
     require(l.accept("isinstance") && l.accept("("))?
     let name = l.name()?
@@ -729,8 +729,8 @@ fn instance_guard(mut l: Line, c: Context) -> InstanceTest fails { Unsupported }
             no.push(arm.clone())
         }
     }
-    // Unreachable suites need separate reachability handling.
-    require(!yes.is_empty() && !no.is_empty())?
+    // A final elif can consume the entire remaining union. Never check a dead suite.
+    require(!yes.is_empty() && (!no.is_empty() || (elif_arm && !negate)))?
     let other = std.text.join(no, " | ")
     InstanceTest {
         key, entry: binding.current.clone(),

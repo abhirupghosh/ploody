@@ -4,7 +4,7 @@ struct Block {
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     iteration: bool = false, ordered: bool = false, allows_else: bool = false,
     version_arm: bool = false, matched: bool = false, inactive: bool = false,
-    protected: bool = false, handler: bool = false, terminated: bool = false, other_terminated: bool = false
+    protected: bool = false, handler: bool = false, terminated: bool = false, prior_terminated: bool = false
 }
 
 priv fn version_number(value: str) -> u64 fails { Unsupported } {
@@ -322,7 +322,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = false
             }
             let allows_else = false
-            let then_terminated = false
+            let all_terminated = false
             let needs_handler = false
             let version_arm = false
             let matched = false
@@ -337,7 +337,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 allows_else = closed.allows_else
                 version_arm = closed.version_arm
                 matched = closed.matched
-                then_terminated = closed.terminated
+                all_terminated = closed.terminated && closed.prior_terminated
             }
             let context = stack[stack.len() - 1].clone()
             // Only the arm itself may consume a following elif/else, never its children.
@@ -436,30 +436,33 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(!context.scope.is_empty() && l.annotation.is_empty())?
                     if context.handler { require(head == "return" && l.tokens.len() == 1)? }
                     stack[stack.len() - 1].terminated = true
-                    // Exhausting both arms ends this iteration, not the zero-trip path.
-                    if context.other_terminated && context.iteration {
+                    // Exhausting every arm ends this iteration, not the zero-trip path.
+                    let exhaustive = !context.allows_else && context.prior_terminated
+                    if exhaustive && context.iteration {
                         stack[stack.len() - 2].terminated = true
                     }
-                    let conditional = context.iteration || !context.other_terminated
+                    let conditional = context.iteration || !exhaustive
                     body.push(Statement { line: l, scope: context.scope.clone(), conditional, branch_exit: true })
                     continue
                 }
             }
             if context.iteration {
-                let arm = !context.ordered && (head == "if" || head == "else")
+                let arm = !context.ordered && (head == "if" || head == "elif" || head == "else")
                 require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
             } else if context.ordered && (head != "for" || context.handler) {
                 require(head == "pass" || identifier(head))?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
+            let elif_arm = head == "elif"
+            if elif_arm { require(context.iteration && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
                 let child = context.clone()
                 child.conditional = true
                 child.ordered = true
-                child.other_terminated = then_terminated
+                child.prior_terminated = all_terminated
                 stack.push(move child)
                 pending = true
                 continue
@@ -504,7 +507,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 child.conditional = true
                 stack.push(move child)
                 pending = true
-            } else if head == "class" || head == "def" || head == "if" || head == "while" {
+            } else if head == "class" || head == "def" || head == "if" || elif_arm || head == "while" {
                 require(head == "def" || l.annotation.is_empty())?
                 let _ = l.take()?
                 let child = context.clone()
@@ -536,7 +539,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(!in_class)?
                     // Resolve guard names only once all local bindings are known.
                     let start = l.pos
-                    if head == "if" {
+                    if head == "if" || elif_arm {
                         let callee = l.peek()
                         let binding = m.aliases.get(callee) ?? ""
                         let local = callee == "TYPE_CHECKING" && sentinel_row != 0
@@ -560,6 +563,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             } else {
                                 require(!context.scope.is_empty())?
                                 child.allows_else = true
+                                child.prior_terminated = !elif_arm || all_terminated
                             }
                             require(l.tokens.len() > 2 && l.tokens[l.tokens.len() - 1].value == ":")?
                             child.ordered = true
@@ -567,7 +571,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                         }
                     } else { require(l.accept("1"))? }
                     let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
-                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true, ordered: child.ordered })
+                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true,
+                                          ordered: child.ordered, elif_arm, prior_live: elif_arm && !all_terminated })
                     child.conditional = true
                 }
                 require(l.accept(":"))?

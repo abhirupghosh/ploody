@@ -145,6 +145,154 @@ main.py:13:16: error: Incompatible return value type (got "object", expected "st
 main.py:19:16: error: Incompatible return value type (got "None", expected "str")  [return-value]
 """)
 
+    def test_loop_elif_mapping_exits(self):
+        self.check("""from typing import Mapping
+def take(n: int) -> None: pass
+def run(items: Mapping[str, object]) -> int:
+    for key, x in items.items():
+        if isinstance(x, int):
+            take(key)
+            return x
+        elif isinstance(x, str):
+            take(x)
+            return x
+        elif isinstance(x, float):
+            take(x)
+            raise ValueError(key)
+        else:
+            take(x)
+            return 0
+""", """main.py:3:1: error: Missing return statement  [return]
+main.py:6:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:9:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:10:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:18: error: Argument 1 to "take" has incompatible type "float"; expected "int"  [arg-type]
+main.py:15:18: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]
+""")
+
+    def test_loop_elif_comparison_errors(self):
+        self.check("""def take(n: int) -> None: pass
+def run(xs: list[int]) -> None:
+    for n in xs:
+        if n < 0:
+            return
+        elif n < "bad":
+            take("bad")
+        elif n != 1:
+            return
+        else:
+            raise ValueError
+        take("after")
+""", """main.py:6:18: error: Unsupported operand types for < ("int" and "str")  [operator]
+main.py:7:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:12:14: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+""")
+
+    def test_loop_elif_exhaustive_union(self):
+        self.check("""def run(xs: list[int], x: int | str) -> None:
+    for n in xs:
+        if isinstance(x, int):
+            return
+        elif isinstance(x, str):
+            bad: int = x
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:6:24: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:7:21: note: Revealed type is "str"
+main.py:8:17: note: Revealed type is "int | str"
+""")
+
+    def test_loop_elif_prior_fallthrough(self):
+        self.check("""def take(n: int) -> None: pass
+def run(xs: list[int], x: int | str | None) -> None:
+    for n in xs:
+        if n < 0:
+            pass
+        elif isinstance(x, int):
+            return
+        elif not isinstance(x, str):
+            raise ValueError
+        take(x)
+    reveal_type(x)
+""", """main.py:10:14: error: Argument 1 to "take" has incompatible type "int | str | None"; expected "int"  [arg-type]
+main.py:11:17: note: Revealed type is "int | str | None"
+""")
+
+    def test_loop_elif_nested_target(self):
+        self.check("""def run(xs: list[int], x: object) -> None:
+    for n in xs:
+        if not isinstance(x, str):
+            for x in xs:
+                return
+        elif n < 0:
+            reveal_type(x)
+        else:
+            reveal_type(x)
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:7:25: note: Revealed type is "str"
+main.py:9:25: note: Revealed type is "str"
+main.py:10:21: note: Revealed type is "object"
+main.py:11:17: note: Revealed type is "object"
+""")
+
+    def test_loop_elif_dead_arm(self):
+        self.check("""def run(xs: list[int], x: int | str) -> None:
+    for n in xs:
+        if isinstance(x, int):
+            pass
+        elif isinstance(x, int):
+            bad: int = "oops"
+        else:
+            reveal_type(x)
+""", None, reference="""main.py:8:25: note: Revealed type is "str"
+""")
+
+    def test_loop_elif_dead_continuation(self):
+        self.check("""def run(xs: list[int], x: int | str) -> None:
+    for n in xs:
+        if isinstance(x, int):
+            return
+        elif isinstance(x, str):
+            bad: int = x
+            return
+        bad2: int = "oops"
+    reveal_type(x)
+""", None, reference="""main.py:6:24: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:9:17: note: Revealed type is "int | str"
+""")
+
+    def test_loop_elif_join(self):
+        for exits in range(7):
+            with self.subTest(exits=exits):
+                source = """def run(xs: list[int], x: int | str | None) -> None:
+    for n in xs:
+"""
+                for i, guard in enumerate(("if isinstance(x, str)", "elif isinstance(x, int)", "else")):
+                    body = "return" if exits & (1 << i) else "pass"
+                    source += f"        {guard}:\n            {body}\n"
+                source += "        reveal_type(x)\n    reveal_type(x)\n"
+                live = " | ".join(t for bit, t in ((2, "int"), (1, "str"), (4, "None")) if not exits & bit)
+                self.check(source, f'''main.py:9:21: note: Revealed type is "{live}"
+main.py:10:17: note: Revealed type is "int | str | None"
+''')
+
+    def test_loop_elif_atomic_fallback(self):
+        prefix = """def run(xs: list[int], x: object) -> None:
+    bad: int = "oops"
+    for n in xs:
+"""
+        for chain in (
+            "elif n < 1:\n            pass",
+            "if n < 1:\n            pass\n        else:\n            pass\n        elif n < 2:\n            pass",
+            "if n < 1:\n            return\n        elif n < 2:\n            return\n        else:\n            return\n        pass",
+            "if n < 1:\n            pass\n        elif n < 2:\n            reveal_type(n)\n            int(1)",
+            "if n < 1:\n            return\n        elif n < 2 and n > 1:\n            pass",
+            "if isinstance(x, int):\n            pass\n        elif isinstance(n, bool):\n            pass",
+        ):
+            with self.subTest(chain=chain):
+                self.check(prefix + "        " + chain + "\n", None)
+
     def test_instance_types(self):
         for typ, target, yes, no in (
             ("object", "bool", "bool", "object"),

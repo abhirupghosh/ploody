@@ -46,6 +46,88 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_abstract_set_stub(self):
+        self.write("interfaces/groups.pyi", """from typing import AbstractSet as Set
+def keys() -> Set[int]: ...
+def read(x: Set[int]) -> None: ...
+def narrow(x: Set[bool]) -> None: ...
+""")
+        self.write("interfaces/views.pyi", "from typing import AbstractSet as AbstractSet\n")
+        self.check("""from groups import keys, read
+from views import AbstractSet as View
+import typing as t
+def visit(items: View[bool]) -> int:
+    read(items)
+    return len(items)
+def promote(items: t.AbstractSet[int]) -> View[float]:
+    return items
+def widen(items: View[bytes]) -> View[object]:
+    return items
+read(keys())
+""")
+        self.check("""from groups import keys, narrow, read
+from typing import AbstractSet as S
+def visit(items: S[bool]) -> int:
+    read(items)
+    for i in items:
+        reveal_type(i)
+    return len(items)
+reveal_type(keys())
+narrow(keys())
+read(1)
+read([1, 2])
+wrong: S[str] = keys()
+def wrong_result(x: S[str]) -> S[int]: return x
+""", """main.py:6:21: note: Revealed type is "bool"
+main.py:8:13: note: Revealed type is "typing.AbstractSet[int]"
+main.py:9:8: error: Argument 1 to "narrow" has incompatible type "AbstractSet[int]"; expected "AbstractSet[bool]"  [arg-type]
+main.py:10:6: error: Argument 1 to "read" has incompatible type "int"; expected "AbstractSet[int]"  [arg-type]
+main.py:11:6: error: Argument 1 to "read" has incompatible type "list[int]"; expected "AbstractSet[int]"  [arg-type]
+main.py:12:17: error: Incompatible types in assignment (expression has type "AbstractSet[int]", variable has type "AbstractSet[str]")  [assignment]
+main.py:13:47: error: Incompatible return value type (got "AbstractSet[str]", expected "AbstractSet[int]")  [return-value]
+""")
+        self.check("from groups import Set\n",
+                   'main.py:1:1: error: Module "groups" does not explicitly export attribute "Set"  [attr-defined]\n')
+
+    def test_abstract_set_boundaries(self):
+        prefix = "from typing import AbstractSet as Keys\n"
+        for source, error in (
+            ("def f(x: Keys[int, str]) -> None: pass", "type-arg"),
+            ("def f(x: Keys[Missing]) -> None: pass", "name-defined"),
+            ("def f(x: Keys[int]) -> None: x.add(1)", "attr-defined"),
+            ("def f(int: str) -> None:\n    y: Keys[int]", "valid-type"),
+            ("class Keys: pass", "no-redef"),
+            ("def f(Keys: int) -> None:\n    x: Keys[int]", "valid-type"),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + "reveal_type(1)\n" + source + "\n",
+                           unsupported=True, oracle_code=error)
+        for source in (
+            "def f(x: Keys) -> None: pass",
+            "def f(x: Keys[list[int]]) -> None: pass",
+            "def f(x: Keys[int]) -> None:\n    x.add(2)",
+            "def f(x: Keys[int]) -> None:\n    y = x[0]",
+            "def f(x: Keys[int]) -> None:\n    y = x | x",
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + "bad: int = 'bad'\n" + source + "\n", unsupported=True)
+        self.check("def f(x: AbstractSet[int]) -> None: pass\n", unsupported=True,
+                   oracle_code="name-defined")
+        self.write("interfaces/groups.pyi", prefix + "def keys() -> Keys[int]: ...\n")
+        self.write("src/typing.pyi", "class AbstractSet: ...\n")
+        self.check("import groups\n", unsupported=True)
+
+    def test_abstract_set_entire_dependency(self):
+        self.write("interfaces/groups.pyi", """from typing import AbstractSet
+import nested
+def keys() -> AbstractSet[int]: ...
+""")
+        self.write("interfaces/nested.pyi", "def invalid() -> Missing: ...\n")
+        self.check("from groups import keys\nreveal_type(keys())\n", unsupported=True)
+        self.write("interfaces/nested.pyi", "class Valid: ...\n")
+        self.write("src/builtins.pyi", "class int: ...\n")
+        self.check("import groups\n", unsupported=True)
+
     def test_stream_stub_calls(self):
         self.write("interfaces/api.pyi", """from typing import (IO as IO, TextIO as Text, BinaryIO as BinaryIO)
 def text() -> Text: ...

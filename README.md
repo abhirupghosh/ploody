@@ -553,6 +553,15 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+
+Dependencies and callers can use `tuple[T, ...]` and `tuple[T, ...] | None`
+with a simple builtin, nominal class name, `None` or imported `Any` as the
+element. A repeated tuple accepts any compatible fixed tuple (including
+`tuple[()]` and singletons). It cannot promise a fixed length in reverse,
+except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
+use the element type, and `len` returns `int`. Slices, starred shapes,
+nested repeated annotations and variable-length tuple bases are unsupported.
+
 The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
 fixed tuples, including contextual literals. Truth tests, `len`, iteration
@@ -635,7 +644,10 @@ Explicit imports resolve before checking for supplied replacements of
 intrinsic typing, abc and builtin bindings. Replacements still stop the
 check before body analysis. With `--explain-unsupported`, a local
 `from decimal import Decimal` without a search root stops at the import;
-with the above stdlib root it reaches `decimal.pyi:53:27` (variadic tuple).
+with the above stdlib root it passes the repeated `digits` annotation
+and reaches `decimal.pyi:54:28` (the exponent's `Literal` union).
+The unmodified `types.pyi` stops at 75:20: the property parser rejects
+`__closure__` before reading its nullable repeated tuple return type.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
 

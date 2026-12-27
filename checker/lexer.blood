@@ -420,15 +420,32 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     t
 }
 
-priv fn Line.fixed_tuple(mut l: Line, dynamic: bool = false) -> str fails { Unsupported } {
+priv fn Line.tuple_type(mut l: Line, nested: bool = false) -> str fails { Unsupported } {
     require(l.accept("["))?
+    if !nested && l.accept("(") {
+        require(l.accept(")") && l.accept("]"))?
+        return "tuple[()]"
+    }
     let fields = Vec.new<str>()
     loop {
-        fields.push(if dynamic && l.accept("Any") { "Any" } else { scalar_parameter(mut l)? })
-        if l.accept("]") { break }
-        require(l.accept(","))?
+        let item = if l.accept("None") { "None" } else { l.name()? }
+        let comma = l.accept(",")
+        if !nested && fields.is_empty() && comma && l.accept("...") {
+            require(l.accept("]"))?
+            if l.accept("|") {
+                require(l.accept("None"))?
+                return "tuple[$item, ...] | None"
+            }
+            return "tuple[$item, ...]"
+        }
+        require((nested && item == "Any") || " int str bool float object None bytes ".contains(" $item "))?
+        fields.push(move item)
+        if !comma {
+            require(l.accept("]"))?
+            break
+        }
     }
-    require(fields.len() >= 2)?
+    require(!nested || fields.len() >= 2)?
     let record = std.text.join(fields, ", ")
     "tuple[$record]"
 }
@@ -440,7 +457,7 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
         return l.type_name(true)?
     }
     let kind = l.name()?
-    if kind == "tuple" { return l.fixed_tuple()? }
+    if kind == "tuple" { return l.tuple_type()? }
     if kind == "Generator" {
         require(l.accept("["))?
         let item = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
@@ -462,7 +479,7 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
     }
     let nested = l.peek() == "dict" || l.peek() == "Mapping" || (kind != "list" && l.peek() == "list")
     if kind == "list" && l.accept("tuple") {
-        args.push(l.fixed_tuple(true)?)
+        args.push(l.tuple_type(true)?)
     } else if nested {
         let value = l.annotation_type(depth + 1)?
         require(value.contains("["))?

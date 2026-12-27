@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import tempfile
 import unittest
+from itertools import permutations
 from pathlib import Path
 
 from common import ENV, FLAGS, MYPY, ROOT
@@ -303,6 +304,184 @@ Item = TypedDict('Item', {'id': int})
         self.project({"typing.pyi": "class TypedDict: ...\n", "main.py":
                       "from typing import TypedDict\nclass Row(TypedDict):\n    n: int\n"},
                      unsupported=True)
+
+    def test_stub_c3_bounded(self):
+        # All ordered lists of 2..4 distinct bases in a fork plus a mixin.
+        # A cannot precede a descendant. C's refinement beats inherited A.f
+        # even when B is first; a depth-first lookup gets that diamond wrong.
+        prefix = """class A:
+    def f(self) -> object: ...
+class B(A): ...
+class C(A):
+    def f(self) -> int: ...
+class X: ...
+"""
+        for size in range(2, 5):
+            for bases in permutations("ABCX", size):
+                with self.subTest(bases=bases):
+                    stub = prefix + f"class Leaf({', '.join(bases)}): ...\n"
+                    caller = "from api import Leaf\n"
+                    files = {"api.pyi": stub, "main.py": caller}
+                    if "A" in bases and set(bases[bases.index("A") + 1:]) & {"B", "C"}:
+                        self.project(files, unsupported=True, oracle=True, reference=(
+                            'api.pyi:7:1: error: Cannot determine consistent method resolution '
+                            'order (MRO) for "Leaf"  [misc]\n'))
+                    else:
+                        files["main.py"] += "x = Leaf()\nreveal_type(x.f())\n"
+                        result = "int" if "C" in bases else "object"
+                        self.project(files, f'main.py:3:13: note: Revealed type is "{result}"\n',
+                                     oracle=True)
+
+    def test_c3_exports_and_receiver(self):
+        files = {"base.pyi": """from typing import Self, ClassVar
+class Root:
+    def f(self) -> object: ...
+    def __init__(self, x: str) -> None: ...
+class Left(Root): ...
+class Right(Root):
+    value: ClassVar[int]
+    def f(self) -> int: ...
+    def __init__(self, x: int) -> None: ...
+    @classmethod
+    def create(cls) -> Self: ...
+""", "api.pyi": """import base as ns
+from base import Right as R
+class Leaf(ns.Left, R): ...
+""", "facade.pyi": "from api import Leaf as Leaf\n",
+                 "main.py": """from facade import Leaf
+from base import Right, Left
+class Child(Leaf): pass
+x = Child(1)
+a: Right = x
+b: Left = x
+reveal_type(x.f())
+reveal_type(x.value)
+reveal_type(Leaf.create())
+Leaf("x")
+"""}
+        self.project(files, """main.py:7:13: note: Revealed type is "int"
+main.py:8:13: note: Revealed type is "int"
+main.py:9:13: note: Revealed type is "api.Leaf"
+main.py:10:6: error: Argument 1 to "Leaf" has incompatible type "str"; expected "int"  [arg-type]
+""", oracle=True)
+
+    def test_stub_common_bound(self):
+        files = {"api.pyi": """from typing import TypeVar
+T = TypeVar("T")
+def same(x: T, y: T) -> T: ...
+class A: ...
+class B: ...
+class C: ...
+class D(A, B): ...
+class E(C, B): ...
+class F(B, A): ...
+""", "main.py": "from api import D, E, same\nreveal_type(same(D(), E()))\n"}
+        self.project(files, 'main.py:2:13: note: Revealed type is "api.B"\n', oracle=True)
+        # Neither shared base is more specific. Don't pick by argument order.
+        files["main.py"] = "from api import D, F, same\nreveal_type(same(D(), F()))\n"
+        self.project(files, unsupported=True)
+
+    def test_stub_base_identity(self):
+        files = {"left.pyi": "class Item:\n    left: str\n",
+                 "right.pyi": "class Item:\n    right: int\n",
+                 "api.pyi": """from left import Item as L
+from right import Item as R
+class Both(L, R): ...
+""", "main.py": """from api import Both
+x = Both()
+reveal_type(x.left)
+reveal_type(x.right)
+"""}
+        self.project(files, """main.py:3:13: note: Revealed type is "str"
+main.py:4:13: note: Revealed type is "int"
+""", oracle=True)
+        files["right.pyi"] = "from left import Item as Item\n"
+        files["main.py"] = "from api import Both\n"
+        self.project(files, unsupported=True, oracle=True,
+                     reference='api.pyi:3:1: error: Duplicate base class "Item"  [misc]\n')
+
+    def test_stub_first_method_and_abstract_obligation(self):
+        files = {"api.pyi": """from abc import abstractmethod
+class A:
+    @abstractmethod
+    def f(self) -> int: ...
+class B:
+    def f(self) -> int: ...
+class C(B, A): ...
+class D(A, B): ...
+""", "main.py": "from api import C, D\nC()\nD()\n"}
+        self.project(files, """api.pyi:8:1: error: Class api.D has abstract attributes "f"  [misc]
+api.pyi:8:1: note: If it is meant to be abstract, add 'abc.ABCMeta' as an explicit metaclass
+main.py:3:1: error: Cannot instantiate abstract class "D" with abstract attribute "f"  [abstract]
+""", oracle=True)
+
+    def test_stub_method_variance(self):
+        files = {"api.pyi": """class A:
+    def f(self) -> int: ...
+class B:
+    def f(self) -> object: ...
+class C(A, B): ...
+""", "main.py": "from api import C\nx = C()\nreveal_type(x.f())\n"}
+        self.project(files, 'main.py:3:13: note: Revealed type is "int"\n', oracle=True)
+        files["api.pyi"] += "class D(B, A): ...\n"
+        self.project(files, unsupported=True, oracle=True, reference=(
+            'api.pyi:6:1: error: Definition of "f" in base class "B" is incompatible '
+            'with definition in base class "A"  [misc]\n'
+            'main.py:3:13: note: Revealed type is "int"\n'))
+        files["api.pyi"] = files["api.pyi"].split("class D")[0]
+        files["main.py"] = """from api import A, B
+def f(x: A | str) -> None:
+    if isinstance(x, B):
+        reveal_type(x)
+"""
+        self.project(files, unsupported=True)
+
+    def test_stub_mro_conflicts_atomic(self):
+        prefix = "class A: ...\nclass B: ...\n"
+        for stub in (
+            prefix + "class C(A, Missing): ...",
+            prefix + "class C(A, C): ...",
+            prefix + "class C(A, Later): ...\nclass Later: ...",
+            prefix + "class C(A, int): ...",
+            "from typing import TypedDict\nclass A: ...\nclass B(TypedDict):\n    x: int\nclass C(A, B): ...",
+            prefix + "class C(A, B[int]): ...",
+            prefix + "class C(A, metaclass=B): ...",
+            prefix + "class X(A, B): ...\nclass Y(B, A): ...\nclass C(X, Y): ...",
+            "from typing import final\nclass A: ...\n@final\nclass B: ...\nclass C(A, B): ...",
+            "class A:\n    x: int\nclass B:\n    x: str\nclass C(A, B): ...",
+            "class A:\n    x: int\nclass B:\n    def x(self) -> int: ...\nclass C(A, B): ...",
+            "class A:\n    def f(self) -> str: ...\nclass B:\n    def f(self) -> int: ...\nclass C(A, B): ...",
+            "class A: ...\nclass B:\n    def f(self) -> int: ...\nclass C(A, B):\n    def f(self) -> str: ...",
+        ):
+            with self.subTest(stub=stub):
+                self.project({"api.pyi": stub + "\n", "main.py": "from api import C\n",
+                              "first.py": "bad: int = 'x'\n"}, "", "first.py", "main.py",
+                             unsupported=True)
+
+    def test_disjoint_secondary_stub_base(self):
+        files = {"api.pyi": """from typing_extensions import disjoint_base
+class Mixin: ...
+@disjoint_base
+class A: ...
+@disjoint_base
+class B: ...
+class Child(Mixin, A): ...
+""", "main.py": """from api import Child, A, B
+def f(x: Child | B) -> None:
+    if isinstance(x, A):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+class Bad(Child, B): pass
+"""}
+        self.project(files, """main.py:4:21: note: Revealed type is "api.Child"
+main.py:6:21: note: Revealed type is "api.B"
+main.py:7:1: error: Class "Bad" has incompatible disjoint bases  [misc]
+""", oracle=True)
+        files["api.pyi"] += "class Bad(Child, B): ...\n"
+        files["main.py"] = "from api import Child\n"
+        self.project(files, unsupported=True, oracle=True,
+                     reference='api.pyi:8:1: error: Class "Bad" has incompatible disjoint bases  [misc]\n')
 
     def test_disjoint_stub_hierarchy(self):
         # Isolated stubs, not a replacement for a real typeshed dependency.

@@ -47,6 +47,80 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
 
+    def test_iteration_types(self):
+        lines = ["from typing import IO, Mapping, Any"]
+        errors = []
+        for i, (source, item) in enumerate((
+            ("list[bool]", "bool"), ("dict[int, str]", "int"),
+            ("Mapping[str, Any]", "str"), ("str", "str"), ("bytes", "int"),
+            ("IO[str]", "str"), ("IO[bytes]", "bytes"),
+        )):
+            lines.extend((f"def f{i}(xs: {source}) -> None:", "    for x in xs:",
+                          "        y = x", "        reveal_type(y)"))
+            errors.append(f'main.py:{len(lines)}:21: note: Revealed type is "{item}"\n')
+        self.check("\n".join(lines), "".join(errors))
+
+    def test_iteration_call_and_body(self):
+        for item in ("str", "int"):
+            with self.subTest(item=item):
+                self.check(
+                    "from typing import IO\nfrom api import parts\n"
+                    "def emit(out: IO[bytes]) -> None:\n"
+                    "    for chunk in parts(limit=1):\n"
+                    "        out.write(chunk.encode())\n"
+                    "        reveal_type(chunk)\n"
+                    "        bad: bool = chunk\n",
+                    ('' if item == "str" else
+                     'main.py:5:19: error: "int" has no attribute "encode"  [attr-defined]\n')
+                    + f'main.py:6:21: note: Revealed type is "{item}"\n'
+                    + f'main.py:7:21: error: Incompatible types in assignment (expression has type "{item}", variable has type "bool")  [assignment]\n',
+                    f"def parts(*, limit: int) -> list[{item}]:\n    return []\n",
+                )
+
+    def test_iteration_source_and_target_errors(self):
+        self.check(
+            "def items(n: int) -> list[str]:\n    return []\n"
+            "def run(x: int) -> None:\n"
+            "    for x in items('s'):\n        reveal_type(x)\n"
+            "    for y in x:\n        reveal_type(y)\n        bad: str = x\n",
+            'main.py:4:5: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:4:20: error: Argument 1 to "items" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:5:21: note: Revealed type is "int"\n'
+            'main.py:6:14: error: "int" has no attribute "__iter__"; maybe "__int__"? (not iterable)  [attr-defined]\n'
+            'main.py:7:21: note: Revealed type is "Any"\n'
+            'main.py:8:20: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n',
+        )
+
+    def test_iteration_control_flow(self):
+        self.check(
+            "def take(i: int) -> None: pass\n"
+            "def run(xs: list[int], x: object) -> int:\n"
+            "    for x in xs:\n        take(x)\n"
+            "        for s in 'abc':\n            take(s)\n"
+            "        take(x)\n"
+            "    take(x)\n"
+            "    for s in 'abc':\n        return s\n",
+            'main.py:2:1: error: Missing return statement  [return]\n'
+            'main.py:6:18: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:8:10: error: Argument 1 to "take" has incompatible type "object"; expected "int"  [arg-type]\n'
+            'main.py:10:16: error: Incompatible return value type (got "str", expected "int")  [return-value]\n',
+        )
+        self.check("def first(xs: list[int]) -> int:\n"
+                   "    for x in xs:\n        return x\n    return 0\n")
+
+    def test_iteration_atomic_fallback(self):
+        for tail in (
+            "for x, y in xs:\n        pass", "for x in xs:\n        break",
+            "for x in xs:\n        reveal_type(x)\n        int(1)",
+            "for x in xs:\n        return\n        int(1)",
+            "for x in xs:\n        pass\n    else:\n        int(1)",
+            "for x in unknown():\n        pass", "for x in x:\n        pass",
+            "for x in xs:\n        y = x\n        xs.append(y)",
+            "for x in xs:\n        pass\n    int(1)",
+        ):
+            with self.subTest(tail=tail):
+                self.check("def run(xs: list[int]) -> None:\n    bad: str = 1\n    " + tail, None)
+
     def test_scalar_matrix(self):
         lines, errors = [], []
         for target in TYPES:

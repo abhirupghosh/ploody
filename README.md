@@ -135,6 +135,22 @@ To compare the offline cases with mypy 1.20.2 after building:
 VERIFY_MYPY=1 uv run --no-project --python 3.12 --with mypy==1.20.2 python harness/test_containers.py
 ```
 
+## Typed iteration
+
+In checked functions, an indented `for name in expression:` checks the
+expression (including call arguments), assigns its item type to the target
+and checks each body statement. Lists yield elements, dictionaries and
+mapping views yield keys, strings yield strings, bytes yield integers and
+typed streams yield their line type. A named string supports `encode()`.
+
+Nested loops, calls, stable local assignments, assertions and terminal
+returns or raises are supported. A loop can run zero times: narrowing an
+existing target inside it does not narrow it afterward, and a return inside
+it alone does not satisfy a required return. This is not a definite-assignment
+check. Unsupported iterators, unpacking, loop `else`, `break`, `continue`,
+type-changing back edges and unmodeled body statements reject the whole
+check rather than publishing partial diagnostics.
+
 ## Synchronous context managers
 
 One manager per indented `with` is supported, optionally binding a fresh

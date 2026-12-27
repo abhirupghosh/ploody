@@ -25,7 +25,7 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
     }
 }
 
-fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupported } {
+priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bool) fails { Unsupported } {
     let parens = l.accept("(")
     let first = l.name()?
     let name = l.qualified(first)?
@@ -68,7 +68,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
         if declared == "IO[str]" { require_builtin(c, "str")? }
         if container_type(declared) {
-            require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
+            require((!conditional || iteration) && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
             require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
             validate_container(c, declared)?
         }
@@ -93,11 +93,16 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         if !binding.final_name.is_empty() && declared.is_empty() {
             c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final name \"${binding.final_name}\"", "misc")
         }
+        // No back-edge fixed point: only accept writes that keep the entry type.
+        if iteration && declared.is_empty() && !binding.current.is_empty() {
+            require(!binding.optional && binding.current == binding.declared)?
+            if c.module.subtype(v.typ, binding.declared) { require(v.typ == binding.current)? }
+        }
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
         } else if binding.declared.is_empty() {
             // An initial None leaves the non-None component unresolved in this scope.
-            require(!conditional)?
+            require(!conditional || (iteration && v.typ != "None"))?
             binding.current = v.typ.clone()
             if v.typ == "None" { binding.optional = true }
             else { binding.declared = v.typ.clone() }
@@ -124,6 +129,51 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         }
     }
     c.vars.insert(key.clone(), move binding)
+}
+
+struct Iteration { scope: str, indent: u64, key: str, after: Binding }
+
+priv fn iteration_item(mut l: Line, mut c: Context) -> str fails { Unsupported } {
+    let source = expression(mut l, mut c, 0, "", true)?
+    require(!source.void_call && l.accept(":"))?
+    let typ = source.typ.clone()
+    if container_type(typ) { return container_args(typ)[0].clone() }
+    if typ == "str" || typ == "IO[str]" { return "str" }
+    if typ == "bytes" { return "int" }
+    if typ == "IO[bytes]" { return "bytes" }
+    if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
+    let hint = ""
+    if typ == "int" || typ == "float" { hint = "; maybe \"__int__\"?" }
+    else if typ == "bool" { hint = "; maybe \"__invert__\"?" }
+    else if typ == "object" { hint = "; maybe \"__dir__\" or \"__str__\"?" }
+    else { require(typ == "None")? }
+    c.diagnostics.range_error(source.row, source.col, source.end_row, "\"$typ\" has no attribute \"__iter__\"${hint} (not iterable)", "attr-defined")
+    "<error>"
+}
+
+priv fn for_header(mut l: Line, mut c: Context) -> Iteration fails { Unsupported } {
+    let name = l.name()?
+    require(l.accept("in") && !c.module.known(name) && !typing_binding(c.module, name))?
+    require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+    let item = iteration_item(mut l, mut c)?
+    let key = "${c.scope}:$name"
+    let binding = c.vars.get(key) ?? Binding { declared: item.clone(), current: item.clone(), discard: name == "_" }
+    require(binding.final_name.is_empty() && !binding.optional && binding.current == binding.declared)?
+    // The iterator may be empty. Narrow only on the edge into the body.
+    let after = if binding.discard { Binding { declared: "*", current: "*", discard: true } } else { binding.clone() }
+    let frame = Iteration { scope: c.scope.clone(), indent: l.indent, key: key.clone(), after }
+    if binding.discard {
+        binding.declared = item.clone()
+        binding.current = item.clone()
+    } else if !c.module.subtype(item, binding.declared) {
+        let got = c.diagnostics.contrast(item, binding.declared)
+        let want = c.diagnostics.contrast(binding.declared, item)
+        c.diagnostics.error(l.row, l.tokens[0].col, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
+    } else if !c.module.is_dynamic(binding.declared) && !c.module.is_dynamic(item) && item != "<error>" {
+        binding.current = item.clone()
+    }
+    c.vars.insert(key, move binding)
+    frame
 }
 
 fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
@@ -226,7 +276,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let assignments = Set.new<str>()
     for stmt in body {
         let tokens = stmt.line.tokens
-        if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
+        if tokens[0].value == "for" {
+            let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
+        } else if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
             let _ = assignments.insert("${stmt.scope}:${tokens[tokens.len() - 2].value}")
         } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
@@ -257,6 +309,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         c.module.attributes.insert(key.clone(), typ)
     }
+    let iterations = Vec.new<Iteration>()
+    let looping = Set.new<str>()
     let ended = Set.new<str>()
     let fresh = Vec.new<str>()
     let saved = Vec.new<Binding>()
@@ -265,6 +319,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        while !iterations.is_empty() {
+            let top = iterations.len() - 1
+            if iterations[top].scope == c.scope && l.indent > iterations[top].indent { break }
+            let frame = iterations.pop() ?? { fail Unsupported {} }
+            c.vars.insert(frame.key, frame.after)
+        }
         if stmt.ordered && !stmt.guard && l.peek() != "pass" && !is_call(l) {
             fail l.problem(Unsupported {}, "unsupported ordering suite statement")
         }
@@ -344,6 +404,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if stmt.guard {
             let condition = expression(mut l, mut c, 0)?
             require(!stmt.ordered || condition.ordered)?
+        } else if l.accept("for") {
+            let _ = looping.insert(c.scope.clone())
+            try { iterations.push(for_header(mut l, mut c)?) } catch {
+                e => fail l.problem(e, "unsupported iteration")
+            }
         } else if l.accept("assert") {
             try { assertion(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unsupported assertion")
@@ -383,7 +448,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             let _ = expression(mut l, mut c, 0)?
         } else {
-            try { assignment(mut l, mut c, stmt.conditional)? } catch {
+            try { assignment(mut l, mut c, stmt.conditional, !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
         }
@@ -403,10 +468,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for scope in scopes {
             if required.contains(scope) {
                 let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
+                if looping.contains(scope) {
+                    if !c.module.is_dynamic(sig.result) { c.diagnostics.error(sig.row, sig.col, "Missing return statement", "return") }
+                    continue
+                }
                 fail Unsupported { reason: "no supported return found", row: sig.row, col: sig.col }
             }
         }
-        fail Unsupported { reason: "no supported return found" }
     }
     c
 }

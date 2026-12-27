@@ -389,6 +389,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
 // whose buffer support is known, never an arbitrary nominal or dynamic type.
 priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let t = arg.typ.clone()
+    if t == "<error>" { return "int" }
     require(" str bytes bool int float ".contains(" $t "))?
     if receiver == "IO[str]" {
         if t != "str" {
@@ -608,6 +609,15 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
             if l.accept("(") {
+                if parts[1] == "encode" {
+                    require(l.accept(")"))?
+                    let end_row = l.tokens[l.pos - 1].row
+                    if receiver == "str" { return Value { typ: "bytes", row, col, end_row } }
+                    require(" bytes bool int float object None ".contains(" $receiver "))?
+                    let hint = if receiver == "bytes" { "; maybe \"decode\"?" } else { "" }
+                    c.diagnostics.range_error(row, col, end_row, "\"$receiver\" has no attribute \"encode\"$hint", "attr-defined")
+                    return Value { typ: "<error>", row, col, end_row }
+                }
                 require(parts[1] == "write" && (receiver == "IO[str]" || receiver == "IO[bytes]"))?
                 let arg = expression(mut l, mut c, depth + 1)?
                 let _ = l.accept(",")

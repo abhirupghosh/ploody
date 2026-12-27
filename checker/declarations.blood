@@ -2,7 +2,7 @@ namespace checker
 
 struct Block {
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
-    ordered: bool = false, allows_else: bool = false,
+    iteration: bool = false, ordered: bool = false, allows_else: bool = false,
     protected: bool = false, handler: bool = false, terminated: bool = false, other_terminated: bool = false
 }
 
@@ -275,6 +275,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = true
                 continue
             }
+            if context.iteration {
+                require(!context.terminated)?
+                if head == "return" || head == "raise" {
+                    stack[stack.len() - 1].terminated = true
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, branch_exit: true })
+                    continue
+                }
+                require(identifier(head) || head == "for" || head == "pass" || head == "assert")?
+            }
             if context.ordered {
                 require(!context.terminated)?
                 if head == "return" || head == "raise" {
@@ -304,7 +313,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 static_exports(mut l, mut m)?
                 continue
             }
-            if head == "with" {
+            if head == "for" {
+                require(!context.scope.is_empty() && (!context.conditional || context.iteration) && !m.stub)?
+                require(l.annotation.is_empty() && l.tokens.len() >= 5 && identifier(l.tokens[1].value))?
+                require(l.tokens[2].value == "in" && l.tokens[l.tokens.len() - 1].value == ":")?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
+                let child = context.clone()
+                child.conditional = true
+                child.iteration = true
+                stack.push(move child)
+                pending = true
+            } else if head == "with" {
                 require(!in_class && !m.stub && l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
                 let child = context.clone()

@@ -794,8 +794,15 @@ use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
 and source implementations are unsupported.
 
-In dependency stubs, a bare `@classmethod` can decorate a typed method
-with an unannotated class parameter and an inline ellipsis body. Calls
+In source and dependency stubs, a bare `@classmethod` can decorate a typed
+method with an unannotated class parameter. Stubs require an inline
+ellipsis. Source bodies are checked, including constructor arguments in
+`cls(...)` and calls to other class methods via `cls`. A source method
+returning `Self` from `typing` can directly return either construction
+through the class parameter or another such factory's `Self` result via
+that parameter. Returning a concrete `Base()` cannot promise `Self` to
+subclasses. Rebinding the class parameter, taking it as a value and
+tracking `Self` through local aliases are unsupported. Calls
 through a class or typed variable bind that parameter implicitly and
 check the nearest inherited signature, including defaults and keyword
 arguments. A direct `Self` return follows the receiver's static class;

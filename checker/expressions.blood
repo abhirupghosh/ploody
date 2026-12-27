@@ -2,6 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
+    self_instance: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, ordered: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
@@ -1100,6 +1101,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
         return "<error>"
     }
+    require(!binding.class_receiver)?
     binding.current.clone()
 }
 
@@ -1299,7 +1301,7 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     require(l.accept(")"))?
     let key = "${c.scope}:$name"
     let binding = c.vars.get(key) ?? { fail Unsupported {} }
-    require(!binding.discard && !binding.optional && !c.module.aliases.contains(name))?
+    require(!binding.class_receiver && !binding.discard && !binding.optional && !c.module.aliases.contains(name))?
     // Avoid unions requiring subtype simplification or promotion-dependent ordering.
     let arms = binding.current.split(" | ")
     let numeric = arms.contains("int") || arms.contains("bool")
@@ -1663,6 +1665,24 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     else if identifier(atom) {
         let name = l.qualified(atom)?
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
+        if local.class_receiver {
+            require(!revealing && l.accept("("))?
+            let receiver = local.declared.clone()
+            if name == atom {
+                let args = call_arguments(mut l, mut c, depth, receiver)?
+                let end_row = l.tokens[l.pos - 1].row
+                typ = c.call(receiver, args, row, col, end_row, true)?
+                return Value { typ, row, col, end_row, self_instance: true }
+            }
+            let parts = name.split(".")
+            require(parts.len() == 2)?
+            let method = method_target(c.module, receiver, parts[1])?
+            let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
+            require(sig.class_method)?
+            let value = method_call(mut l, mut c, depth, receiver, method, row, col)?
+            value.self_instance = sig.returns_self
+            return value
+        }
         let dynamic_member = name != atom && !c.scope.is_empty() && local.current == "*"
         if dynamic_member {
             require(local.declared == "*" && !c.module.aliases.contains(atom))?

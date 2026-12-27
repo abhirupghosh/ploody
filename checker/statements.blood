@@ -426,7 +426,9 @@ priv fn joined(p: Paths) -> str fails { Unsupported } {
     for arm in p.entry.split(" | ") {
         if members.contains(arm) { ordered.push(arm.clone()) }
     }
-    require(ordered.len() == members.len())?
+    // A bool match can split an int arm while its complement stays int.
+    let subsumed = ordered.contains("int") && members.contains("bool") && !ordered.contains("bool")
+    require(ordered.len() + (if subsumed { 1 } else { 0 }) == members.len())?
     std.text.join(ordered, " | ")
 }
 

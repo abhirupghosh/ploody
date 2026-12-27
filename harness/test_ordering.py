@@ -107,7 +107,7 @@ main.py:11:12: error: Incompatible return value type (got "str | int", expected 
             "1 if b", "1 if b else", "1 if b else 2 else 3",
             "1 if x else 2", "1 if True else 2", "1 if b and b else 2",
             "b if b else 1", "1 if b else 2 if b else 3",
-            "1 if isinstance(x, (int, str)) else 2",
+            "1 if isinstance(x, (int, str())) else 2",
             "1 if b else " * 65 + "2",
         ):
             with self.subTest(expr=expr):
@@ -356,7 +356,7 @@ main.py:82:41: error: Argument 2 to "is_suitable_inline_table" has incompatible 
             "b and False", "b or True", "b and x", "b and not", "b or or b",
             "not (b or b)", "n < 1 and missing()", "b and (n < 1 or x is None)",
             "isinstance(x, str) or isinstance(x, int)", "not isinstance(n, int)",
-            "b and isinstance(x, (str, int))", "b and int()", "not (n < 1 < 2)",
+            "b and isinstance(x, (str, int[0]))", "b and int()", "not (n < 1 < 2)",
         ):
             with self.subTest(guard=guard):
                 self.check(prefix + f"    if {guard}:\n        pass\n", None)
@@ -568,6 +568,12 @@ main.py:10:17: note: Revealed type is "int | str | None"
 
     def test_instance_types(self):
         for typ, target, yes, no in (
+            ("object", "(float, int)", "float | int", "object"),
+            ("object", "(bool, str, int, bytes,)", "str | int | bytes", "object"),
+            ("str | int | None", "(int, str)", "str | int", "None"),
+            ("int | str | None", "(bool, str)", "bool | str", "int | None"),
+            ("bool | str | None", "(int, bytes)", "bool", "str | None"),
+            ("int | float", "(float,)", "float", "int"),
             ("object", "bool", "bool", "object"),
             ("object", "bytes", "bytes", "object"),
             ("int", "bool", "bool", "int"),
@@ -587,6 +593,92 @@ main.py:5:21: note: Revealed type is "{no}"
 main.py:6:17: note: Revealed type is "{typ}"
 """)
 
+    def test_nested_tuple_exits(self):
+        self.check("""def run(x: int | str | None, n: int) -> None:
+    if isinstance(x, (int, str)):
+        if isinstance(x, (int,)):
+            return
+        reveal_type(x)
+    else:
+        if n < 0:
+            raise ValueError
+        reveal_type(x)
+    reveal_type(x)
+""", """main.py:5:21: note: Revealed type is "str"
+main.py:9:21: note: Revealed type is "None"
+main.py:10:17: note: Revealed type is "str | None"
+""")
+
+    def test_tuple_paths(self):
+        self.check("""def text(x: str) -> int: return 1
+def number(x: float) -> int: return 2
+def run(x: str | float | None) -> None:
+    if isinstance(x, (str, float)):
+        text(x)
+    else:
+        number(x)
+def choose(x: str | int) -> int:
+    return text(x) if not isinstance(x, (float, int)) else number(x)
+def stop(x: int | str | None) -> None:
+    if not isinstance(x, (str, int)):
+        raise ValueError
+    reveal_type(x)
+def compound(x: str | int, b: bool) -> None:
+    if b and isinstance(x, (str, bytes)):
+        text(x)
+""", """main.py:5:14: error: Argument 1 to "text" has incompatible type "str | float"; expected "str"  [arg-type]
+main.py:7:16: error: Argument 1 to "number" has incompatible type "None"; expected "float"  [arg-type]
+main.py:13:17: note: Revealed type is "int | str"
+""")
+
+    def test_writer_tuple_reduction(self):
+        # Only the scalar reduction resolves natively; not a writer file check.
+        source = """def literal(obj: object) -> None:
+    if isinstance(obj, bool):
+        return
+    if isinstance(obj, (int, float)):
+        reveal_type(obj)
+    else:
+        reveal_type(obj)
+"""
+        self.check(source, """main.py:5:21: note: Revealed type is "int | float"
+main.py:7:21: note: Revealed type is "object"
+""")
+        self.check("from datetime import date, datetime\n" +
+                   source.replace("int, float", "int, float, date, datetime"), None,
+                   reference="""main.py:6:21: note: Revealed type is "int | float | datetime.date"
+main.py:8:21: note: Revealed type is "object"
+""")
+
+    def test_tuple_boundaries(self):
+        source = """def run(x: object) -> None:
+    if isinstance(x, (int, str)):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+"""
+        self.check(source.replace("x: object", "x: object, str: int"), None,
+                   reference="""main.py:2:22: error: Argument 2 to "isinstance" has incompatible type "tuple[type[int], int]"; expected "_ClassInfo"  [arg-type]
+main.py:3:21: note: Revealed type is "int"
+main.py:5:21: note: Revealed type is "object"
+""")
+        self.check(source.replace("int, str", "int, (float, str)"), None,
+                   reference="""main.py:3:21: note: Revealed type is "int | float | str"
+main.py:5:21: note: Revealed type is "object"
+""")
+        prefix = "bad: int = 'oops'\n"
+        for target in ("()", "(int, int)", "(int, unknown)", "(int, m.C)",
+                       "(int, *classes)", "(int,, str)", "(int, 1)", "[int, str]"):
+            with self.subTest(target=target):
+                self.check(prefix + source.replace("(int, str)", target), None)
+        for case in (source + "    str = 1\n", "int = 1\n" + source,
+                     source.replace("object", "object, isinstance: int"),
+                     source.replace("object", "int | str"),
+                     source.replace("object", "float"),
+                     source.replace("reveal_type(x)", "int(1)")):
+            with self.subTest(case=case):
+                self.check(prefix + case, None)
+
     def test_instance_boundaries(self):
         self.check("""def run(x: object, str: int) -> None:
     if isinstance(x, str):
@@ -605,7 +697,7 @@ main.py:5:21: note: Revealed type is "object"
             header + guard + "    str = 1\n", "isinstance = 1\n" + header + guard,
             "def f(x: str) -> None:\n" + guard, "def f(x: int) -> None:\n" + guard,
             header + guard + "    else:\n        int(1)\n",
-            header + guard + "        x = 1\n", header + guard.replace("str", "(str, int)"),
+            header + guard + "        x = 1\n", header + guard.replace("str", "(str, unknown)"),
             header + guard.replace("x,", "x.value,"), header + guard.replace("str", "unknown"),
         ):
             with self.subTest(src=src):

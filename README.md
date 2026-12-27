@@ -427,13 +427,15 @@ requiring new unions outside the input type, constant truth operands,
 and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
-on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
-`str`, `bytes`) must be unshadowed builtins. An `object` narrows on a match;
-flat scalar unions lose matching members on the other path. An integer is
-not a runtime float. After the guard, only continuing paths contribute
-to the joined type, in declaration order for unions. Dynamic values,
-statically impossible arms, some overlapping numeric unions, tuple tests
-and user-defined classes remain unsupported.
+on a typed local or parameter. The second argument can also be a flat,
+nonempty tuple of distinct scalar classes, as in `isinstance(x, (int, float))`.
+The test and all classes (`bool`, `int`, `float`, `str`, `bytes`) must be
+unshadowed builtins. An `object` narrows to the matching classes in tuple
+order; scalar unions keep their original order on each path. An integer is
+not a runtime float. Only continuing paths contribute to the joined type,
+in declaration order for unions. Dynamic values,
+statically impossible arms, some overlapping numeric unions, nested tuples
+and user-defined or imported class targets remain unsupported.
 
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional

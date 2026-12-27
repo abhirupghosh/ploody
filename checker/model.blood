@@ -29,7 +29,16 @@ fn comparison_method(name: str) -> bool {
 struct Param {
     default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
     name: str, typ: str, type_col: u64 = 0, comment_row: u64 = 0,
-    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
+    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false,
+    variadic: bool = false
+}
+
+// Signatures store the item type. Only the local binding collects items.
+fn Param.local_type(p: Param) -> str {
+    if !p.variadic { return p.typ.clone() }
+    let item = if p.typ == "*" { "Any" } else { p.typ.clone() }
+    if p.keyword_only { return "dict[str, $item]" }
+    "tuple[$item, ...]"
 }
 // A declaration keeps its defining module across aliases. A signature
 // binds these identities afresh; no solution lives on the module.
@@ -149,6 +158,11 @@ fn callback(t: str) -> Signature {
         }
     }
     Signature { params, result: fields[1].clone(), ellipsis: args == "..." }
+}
+
+fn Signature.variadic(sig: Signature) -> bool {
+    for p in sig.params { if p.variadic { return true } }
+    false
 }
 
 fn Signature.callback_type(sig: Signature) -> str {

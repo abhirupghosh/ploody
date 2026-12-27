@@ -1193,20 +1193,25 @@ priv fn merge_orders(owner: str, lists: Vec<Vec<str>>) -> Vec<str> fails { Unsup
     }
 }
 
-priv fn linearize(mut m: Module) fails { Unsupported } {
+priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Unsupported } {
     let ready = Set.new<str>()
     for owner in m.class_order {
         let direct = m.bases.get(owner) ?? { fail Unsupported {} }
         let parents = Vec.new<Vec<str>>()
         let unique = Set.new<str>()
         let multiple = direct.len() > 1
-        for base in mut direct {
+        let waiting = for base in mut direct {
             require(!m.private_members.contains(base))?
             base = m.aliases.get(base) ?? base.clone()
+            if indexing && ((base != "object" && !base.contains(":") && !ready.contains(base)) ||
+                (m.bases.get(base) ?? Vec.new<str>()).is_empty()) {
+                break true
+            }
             require(base == "object" || base.contains(":") || ready.contains(base))?
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
             let order = m.bases.get(base) ?? { fail Unsupported {} }
+            require(!order.is_empty())?
             // Generic projection supports only a single inheritance path.
             if multiple {
                 require(!m.classes.contains(owner))?
@@ -1214,17 +1219,20 @@ priv fn linearize(mut m: Module) fails { Unsupported } {
             }
             for earlier in parents { require(!m.incompatible_bases(earlier[0], base))? }
             parents.push(move order)
-        }
+        } else { false }
+        if waiting { continue }
         parents.push(move direct)
         let order = merge_orders(owner, parents)?
         m.bases.insert(owner.clone(), move order)
         let _ = ready.insert(owner.clone())
     }
+    ready
 }
 
 // Stub aliases are type declarations, not runtime assignments. Resolve them
 // after imports but before signatures, without accepting opaque union arms.
-priv fn stub_aliases(mut m: Module, body: Vec<Statement>) -> Vec<Statement> fails { Unsupported } {
+priv fn stub_aliases(mut m: Module, body: Vec<Statement>, indexing: bool = false) -> Vec<Statement> fails { Unsupported } {
+    let pending = Map.new<str, str>()
     let remaining = Vec.new<Statement>()
     for stmt in body {
         let l = stmt.line.clone()
@@ -1240,22 +1248,41 @@ priv fn stub_aliases(mut m: Module, body: Vec<Statement>) -> Vec<Statement> fail
         require(l.accept("="))?
         let typ = l.annotation_type(m.aliases)?
         require(l.peek().is_empty())?
-        let arms = Vec.new<str>()
-        for part in typ.split(" | ") {
-            require(!m.private_members.contains(part))?
-            for arm in m.resolve_name(part).split(" | ") {
-                require(arm == "None" || arm.starts_with("Literal[") || m.bases.contains(arm))?
-                require(!arms.contains(arm))?
-                arms.push(arm.clone())
+        require(!pending.contains(name))?
+        pending.insert(name, move typ)
+    }
+    while !pending.is_empty() {
+        let start = pending.len()
+        for name in pending.keys() {
+            let typ = pending.get(name) ?? { fail Unsupported {} }
+            let arms = Vec.new<str>()
+            let resolved = true
+            for part in typ.split(" | ") {
+                require(!m.private_members.contains(part))?
+                for arm in m.resolve_name(part).split(" | ") {
+                    if arm != "None" && !arm.starts_with("Literal[") && !m.bases.contains(arm) {
+                        resolved = false
+                    }
+                    require(!arms.contains(arm))?
+                    arms.push(arm.clone())
+                }
+            }
+            if resolved {
+                m.aliases.insert(name.clone(), std.text.join(arms, " | "))
+                let _ = pending.remove(name)
             }
         }
-        m.aliases.insert(name, std.text.join(arms, " | "))
+        if pending.len() == start {
+            // An import can still supply an anchor during indexing only.
+            require(indexing)?
+            break
+        }
     }
     remaining
 }
 
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
-    linearize(mut m)?
+    let _ = linearize(mut m)?
     if m.stub { body = stub_aliases(mut m, body)? }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {

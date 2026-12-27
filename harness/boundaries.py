@@ -26,13 +26,13 @@ API = {
     ),
     "stdlib": "stdlib_module",
     "bindings": (
-        "Context.exports Exports Module.bind Module.bind_module Module.bind_name "
+        "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
     "interfaces": "validate_interface",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest has_bool_method instance_guard refine require_builtin builtin_exception",
-    "statements": "check_body",
+    "statements": "check_body linearize stub_aliases",
     "project": "Project check_project",
     "main": "",
     "tests": "",

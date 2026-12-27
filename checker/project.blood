@@ -456,25 +456,27 @@ priv fn Project.reaches(p: Project, start: str, goal: str) -> bool {
     false
 }
 
-// Trace an unconditional import to its actual declaration, not just the
-// identity selected by the header pass. Cycles cannot seed a fact.
-priv fn Project.fixed_origin(p: Project, id: str, name: str, depth: u64 = 0) -> str {
+// Replay the canonical path with only the facts available at this stage.
+// A version-only path is usable for annotations after proving version, never
+// to establish the version itself. A forwarding cycle has no local seed.
+priv fn Project.available_origin(p: Project, id: str, name: str, version: bool, depth: u64 = 0) -> str {
     if depth >= 16 { return "" }
     let idx = p.interfaces.get(id) ?? { return "" }
     if idx.locals.contains(name) {
-        if !idx.stable.contains(name) || idx.aliases.contains(name) { return "" }
+        let ready = if version { idx.version_locals.contains(name) } else { idx.stable.contains(name) }
+        if !ready || idx.aliases.contains(name) { return "" }
         return "$id:$name"
     }
     for edge in idx.edges {
-        if !idx.unconditional.contains(edge.row) { continue }
+        if !idx.unconditional.contains(edge.row) && !(version && idx.version_rows.contains(edge.row)) { continue }
         let peer = p.interfaces.get(edge.target) ?? { continue }
         if edge.member == "*" {
             if peer.explicit && peer.stable_exports.contains(name) {
-                return p.fixed_origin(edge.target, name, depth + 1)
+                return p.available_origin(edge.target, name, version, depth + 1)
             }
         } else if edge.alias == name && !edge.member.is_empty() {
             if depth > 0 && !edge.reexport { return "" }
-            return p.fixed_origin(edge.target, edge.member, depth + 1)
+            return p.available_origin(edge.target, edge.member, version, depth + 1)
         }
     }
     ""
@@ -561,9 +563,9 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                 }
             }
         }
-        let unit = RootUnit { platform_dependent: idx.platform_dependent,
+        let unit = RootUnit {
             source: idx.source.clone(), selected: idx.selected.clone(), guards: idx.guards.clone() }
-        for name in ["int", "str", "object", "type", "property", "tuple", "bool"] {
+        for name in ["int", "str", "object", "type", "property", "tuple", "bool", "dict"] {
             if p.identities.contains("$id:$name") { let _ = unit.shadows.insert(name.clone()) }
         }
         if id == "typing" {
@@ -572,8 +574,13 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
         for edge in idx.edges {
             let identity = p.identities.get("$id:${edge.alias}") ?? ""
-            if idx.unconditional.contains(edge.row) && !identity.is_empty() && p.fixed_origin(id, edge.alias) == identity {
-                unit.fixed.insert(edge.alias.clone(), identity.clone())
+            if !identity.is_empty() && !edge.member.is_empty() && idx.version_rows.contains(edge.row) {
+                if idx.unconditional.contains(edge.row) && p.available_origin(id, edge.alias, false) == identity {
+                    unit.fixed.insert(edge.alias.clone(), identity.clone())
+                    unit.after_version.insert(edge.alias.clone(), identity.clone())
+                } else if p.available_origin(id, edge.alias, true) == identity {
+                    unit.after_version.insert(edge.alias.clone(), identity.clone())
+                }
             }
             let bindings = unit.imports.get(edge.row) ?? Vec.new<str>()
             // The structural checker accepts only unrenamed, grounded slots.

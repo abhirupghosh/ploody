@@ -969,7 +969,7 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation rejects the unchanged writer roots:
-guarded typing cannot independently establish `sys.version_info`. The private
+the platform inequality at sys row 17 lacks a proven operator. The private
 `_TypedDict` declaration at 233:25 now passes a local contract; the later
 reported symptom is the `Concatenate` import at 295:21. Neither
 location implies the earlier imports passed validation.
@@ -1435,13 +1435,13 @@ Like mypy 1.20.2, annotations using the checked `typing.LiteralString`
 special form accept ordinary `str` and report `str` in diagnostics. Direct
 imports and explicit re-exports preserve that identity; spelling alone is
 insufficient. A platform fact using the form requires a preceding
-unconditional import, a platform-independent typing provider and forwarding
+unconditional import, a platform-independent declaration and forwarding
 path, and successful validation of the whole component. For a forwarded
 form in the target provider, a selected import path back to that provider
 is unsupported: a canonical identity alone does not guarantee that the
 re-export is available during bootstrap. The bundled
-`platform: LiteralString` (row 48) has a canonical import candidate, but
-guarded typing cannot independently prove the version record.
+`platform: LiteralString` (row 48) has a canonical import candidate;
+it does not establish support for platform inequality.
 
 In addition to `version_info: tuple[int, int]`, a reduced provider can
 annotate `version_info` with an earlier unconditional private class. The
@@ -1449,8 +1449,9 @@ simple form has only one base, `tuple[int, int, int, str, int]`, with exactly th
 uninitialized fields `major`, `minor`, `micro`, `releaselevel`, `serial`
 in slot order and with matching types. The supplied builtins and typing
 contracts must prove the scalar types, generic tuple and comparisons;
-for this form neither typing nor a forwarder exporting Generic or TypeVar
-may use target guards. Shared version guards decline `!=` because the
+Generic and TypeVar must resolve through unconditional bindings, even
+when other declarations in typing or a forwarder use guards. Shared
+version guards decline `!=` because the
 reduced contracts lack `__ne__`. This proves guard selection only, not
 field access or construction.
 
@@ -1460,10 +1461,14 @@ the mixin to `structseq[Any]` and the fourth slot to the four release
 literals. Five unconditional property getters must agree with the slots;
 the 3.10 guard may supply only matching `__match_args__`. The mixin's
 covariance, count fields and constructor, the property initializer and
-both class decorators require checked peers. This form excludes guarded
-module-level declarations in typing and _typeshed, and guarded
-forwarders of the proof's dependencies. It does not validate the wheel's
-entire peer modules or its complete sys provider.
+both class decorators require checked peers. The proof follows each
+required binding through its re-exports. The base and comparison contracts
+must be independent of target guards. Once those hold, version-selected
+annotations such as the constructor's Self and the TypeAlias marker can be
+checked. A path through a platform guard, including a preceding arm of
+an elif or else chain, cannot prove the platform annotation. Unrelated
+selected declarations still require full validation before publication.
+The intact wheel passes these prerequisites, not the complete sys contract.
 
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions

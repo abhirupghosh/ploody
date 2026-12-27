@@ -750,6 +750,24 @@ s: Label = "ok"
 ''')
         self.write(self.lib / "sys.pyi", system)
         self.check(platform="linux")
+        # A sibling branch is not on LiteralString's dependency path.
+        unrelated = source + 'if sys.platform == "win32":\n    Extra: Missing\n'
+        self.write(self.lib / "typing.pyi", unrelated)
+        for reverse in (False, True):
+            self.check(platform="linux", reverse=reverse)
+        for change in (
+            unrelated.replace('"win32"', '"linux"'),
+            "import sys\n" + source.replace("import sys\n", "").replace(
+                "Any = object()", 'if sys.platform == "linux":\n    Any = object()'),
+            source.replace("    LiteralString: _SpecialForm",
+                           '    if sys.platform == "win32":\n        Extra: Missing\n    else:\n        LiteralString: _SpecialForm'),
+            source.replace("    LiteralString: _SpecialForm",
+                           '    if sys.platform == "win32":\n        Extra: Missing\n    elif sys.version_info >= (3, 11):\n        LiteralString: _SpecialForm'),
+        ):
+            self.write(self.lib / "typing.pyi", change)
+            for reverse in (False, True):
+                self.check(None, platform="linux", reverse=reverse)
+        self.write(self.lib / "typing.pyi", source)
         self.check(None)
         self.check(None, platform="win32")
         for file, original, mutations in (
@@ -1506,8 +1524,17 @@ else:
         versions = self.cwd / self.lib / "VERSIONS"
         versions.write_text(versions.read_text() + "relay: 3.0-\n")
         self.check()
-        self.write(self.lib / "relay.pyi", f"import sys\nif {guard}:\n    " + relay)
-        self.check(None)
+        # This module cycle is harmless: Generic has an unconditional origin.
+        guarded_relay = "import sys\n" + relay + f"if {guard}:\n    from typing import Any as Any\n"
+        self.write(self.lib / "relay.pyi", guarded_relay)
+        for reverse in (False, True):
+            self.check(reverse=reverse)
+        for broken in (guarded_relay.replace("Any as Any", "Missing as Missing"),
+                       "from relay import Generic as Generic\n",
+                       f"import sys\nif {guard}:\n    " + relay):
+            self.write(self.lib / "relay.pyi", broken)
+            for reverse in (False, True):
+                self.check(None, reverse=reverse)
         for altered in (builtins.replace("__ge__", "__ne__"),
                         builtins.replace("class tuple(Generic[V])", "class tuple"),
                         builtins.replace("class str: ...", f"import sys\nif {guard}:\n    class str: ...")):
@@ -1562,6 +1589,30 @@ class _Record(_Base, tuple[int, int, int, _Level, int]):
         path = self.lib / "sys.pyi"
         self.write(path, system)
         self.check()
+        # Self and TypeAlias describe construction and alias metadata only.
+        # Neither can introduce comparison methods or change the base order.
+        guard = "if sys.version_info >= (3, 10):\n    "
+        staged = typing.replace("Self: _SpecialForm\nTypeAlias:", guard + "Self: _SpecialForm\n    TypeAlias:")
+        forwarded = "import sys\n" + guard + facade
+        self.write(self.lib / "typing.pyi", staged)
+        self.write(self.lib / "typing_extensions.pyi", forwarded)
+        for reverse in (False, True):
+            self.check(reverse=reverse)
+        for name, source, changed in (
+            ("typing", staged, staged.replace("def type_check_only", guard + "def type_check_only")),
+            ("typing", staged, staged.replace("Literal: _SpecialForm", guard + "Literal: _SpecialForm")),
+            ("typing", staged, staged + guard + "Extra: Missing\n"),
+            ("typing_extensions", forwarded, forwarded + guard + "from typing import Extra as Extra\n"),
+            ("_typeshed", protocols, protocols + "    def __eq__(self, x: object) -> bool: ...\n"),
+            ("_typeshed", protocols, protocols + "int: str\n"),
+        ):
+            with self.subTest(provider=name, change=changed):
+                self.write(self.lib / f"{name}.pyi", changed)
+                for reverse in (False, True):
+                    self.check(None, reverse=reverse)
+                self.write(self.lib / f"{name}.pyi", source)
+        self.write(self.lib / "typing.pyi", typing)
+        self.write(self.lib / "typing_extensions.pyi", facade)
         for old, new in (
             ("structseq[Any]", "structseq[int]"), ("_Base, tuple", "Missing, tuple"),
             ("_Level, int]", "str, int]"), ('"candidate"', '"preview"'),

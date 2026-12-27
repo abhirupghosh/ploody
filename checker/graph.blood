@@ -52,7 +52,7 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
 
 // Header identities only. Nothing here proves a type, body or decorator.
 struct InterfaceIndex {
-    platform_dependent: bool = false,
+    version_rows: Set<u64> = Set.new<u64>(), version_locals: Set<str> = Set.new<str>(),
     stable: Set<str> = Set.new<str>(), stable_exports: Set<str> = Set.new<str>(),
     unconditional: Set<u64> = Set.new<u64>(),
     selected: Set<u64> = Set.new<u64>(), guards: Set<u64> = Set.new<u64>(),
@@ -139,14 +139,16 @@ priv fn InterfaceIndex.header(mut idx: InterfaceIndex, mut l: Line, package_name
         }
     }
     if l.indent == 0 { let _ = idx.stable.insert(name.clone()) }
+    if idx.version_rows.contains(l.row) { let _ = idx.version_locals.insert(name.clone()) }
     require(idx.locals.insert(name.clone()))?
 }
 
-priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos: u64, package_name: str, target: Target, depth: u64 = 0) fails { Unsupported } {
+priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos: u64, package_name: str, target: Target, depth: u64 = 0, platform: bool = false) fails { Unsupported } {
     require(depth < 64)?
     let indent = lines[pos].indent
     let matched = false
     let chain = false
+    let needs_platform = platform
     while pos < lines.len() && lines[pos].indent == indent {
         let l = lines[pos].clone()
         pos = pos + 1
@@ -154,21 +156,26 @@ priv fn InterfaceIndex.suite(mut idx: InterfaceIndex, lines: Vec<Line>, mut pos:
             require(idx.imported_sys)?
             let _ = idx.guards.insert(l.row)
             let head = l.take()?
-            if head == "if" { matched = false } else { require(chain)? }
+            // An elif or else also depends on every test that it follows.
+            if head == "if" {
+                matched = false
+                needs_platform = platform
+            } else { require(chain)? }
             for token in l.tokens {
-                if token.value == "platform" { idx.platform_dependent = true }
+                if token.value == "platform" { needs_platform = true }
             }
             chain = head != "else"
             let selected = !chain || interface_condition(mut l, target)?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
             if selected && !matched {
-                idx.suite(lines, mut pos, package_name, target, depth + 1)?
+                idx.suite(lines, mut pos, package_name, target, depth + 1, needs_platform)?
                 require(pos == lines.len() || lines[pos].indent <= indent)?
             }
             matched = matched || selected
         } else {
             chain = false
             if depth == 0 { let _ = idx.unconditional.insert(l.row) }
+            if !platform { let _ = idx.version_rows.insert(l.row) }
             let _ = idx.selected.insert(l.row)
             try { idx.header(mut l, package_name)? } catch {
                 e => fail l.problem(e, "unsupported interface header")

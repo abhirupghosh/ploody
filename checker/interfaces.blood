@@ -2096,6 +2096,87 @@ priv fn struct_version(lines: Vec<Line>, binding: Line, unit: RootUnit, mut fact
     fail Unsupported {}
 }
 
+struct ProviderVariant { argument: str, result: str }
+
+priv fn overload_scalar(mut l: Line, literal: bool) -> str fails { Unsupported } {
+    let name = l.name()?
+    if literal && name == "LiteralString" { return "str" }
+    require(" str bytes int object ".contains(" $name "))?
+    name
+}
+
+// Check original logical neighbors: flattening guards first could splice two
+// singleton groups together. Only proved pairs leave the ordinary row pass.
+priv fn provider_overloads(lines: Vec<Line>, unit: RootUnit, typing: RootUnit, mut d: Diagnostics, mut facts: Set<u64>) fails { Unsupported } {
+    let decorator = false
+    let literal = false
+    let groups = Set.new<str>()
+    let current = ""
+    let variants = Vec.new<ProviderVariant>()
+    let next: u64 = 0
+    let indent: u64 = 0
+    for i in 0..lines.len() {
+        let marker = lines[i]
+        if !unit.selected.contains(marker.row) { continue }
+        if unit.imports.lookup(marker.row) is .Some(bindings) {
+            if bindings.contains("typing:overload") {
+                require(typing.decorators.names.contains("overload") && marker.tokens.len() > 2 &&
+                    marker.tokens[1].value == "typing" && marker.tokens[2].value == "import" &&
+                    (unit.after_version.get("overload") ?? "") == "typing:overload")?
+                decorator = true
+            }
+            if bindings.contains("typing:LiteralString") {
+                // Provisional like the platform fact: the ordinary import
+                // pass must still reject cyclic forwarding before publication.
+                literal = typing.product("LiteralString") &&
+                    (unit.after_version.get("LiteralString") ?? "") == "typing:LiteralString"
+            }
+            continue
+        }
+        if !matches_line(marker, "@ overload") { continue }
+        require(decorator && i + 1 < lines.len() && !d.ignores.contains(marker.row))?
+        let l = lines[i + 1].clone()
+        require(unit.selected.contains(l.row) && marker.indent == l.indent && l.accept("def"))?
+        let name = l.name()?
+        if name != current {
+            require(current.is_empty() || variants.len() >= 2)?
+            require(!name.starts_with("__") && groups.insert(name.clone()))?
+            require(!" sys version_info platform object int str bool bytes float complex list dict tuple property ".contains(" $name "))?
+            current = name.clone()
+            variants = Vec.new<ProviderVariant>()
+            indent = marker.indent
+        } else { require(i == next && marker.indent == indent)? }
+        next = i + 2
+        require(variants.len() < 8 && l.accept("("))?
+        let _ = l.name()?
+        require(l.accept(":"))?
+        let argument = overload_scalar(mut l, literal)?
+        require(l.accept(",") && l.accept("/") && l.accept(")") && l.accept("->"))?
+        let result = overload_scalar(mut l, literal)?
+        require(l.accept(":") && l.accept("...") && l.peek().is_empty() &&
+            l.tokens[l.pos - 1].end_row == l.row)?
+        let shadowed = false
+        for prior in variants {
+            if prior.argument == argument || prior.argument == "object" {
+                shadowed = true
+            } else if argument == "object" {
+                // Narrow before broad: do not discharge unsafe overlap as shadowing.
+                require(prior.result == result || result == "object")?
+            }
+        }
+        if shadowed {
+            if !d.ignored(l.row, "overload-cannot-match") {
+                fail Unsupported { reason: "overload-cannot-match at row ${l.row}" }
+            }
+            declaration_filter(d.ignores.remove(l.row) ?? "")?
+        }
+        variants.push(ProviderVariant { argument, result })
+        let _ = facts.insert(marker.row)
+        let _ = facts.insert(l.row)
+    }
+    require(current.is_empty() || variants.len() >= 2)?
+}
+
 priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool, platform_ne: bool) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
@@ -2150,6 +2231,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
         require(product && (unit.after_version.get("LiteralString") ?? "") == "typing:LiteralString")?
     }
     let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, supplied: true, platform_ne }
+    provider_overloads(lines, unit, provider, mut d, mut facts)?
     let selected = unit.select_declarations(move lines, proved, mut d)?
     require(d.ignores.is_empty())?
     let imported = Set.new<str>()
@@ -2164,6 +2246,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, 
                     identity == "typing:type_check_only") { continue }
                 require(identity.starts_with("typing:"))?
                 let name = identity.split(":")[1].clone()
+                if name == "overload" { continue }
                 require((" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") ||
                     (name == "LiteralString" && product && !unit.cyclic_forward)) && imported.insert(name))?
             }

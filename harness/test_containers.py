@@ -175,12 +175,208 @@ main.py:19:17: note: Revealed type is "list[tuple[str, Any, bool]]"
         self.check(source.replace("item, False", "item, 1"),
                    'main.py:7:24: error: Generator has incompatible item type "tuple[int, int]"; expected "tuple[int, bool]"  [misc]\n')
 
+    def test_partial_list_scope_isolation(self):
+        self.check('''items = []
+def consume() -> None:
+    items = []
+    items.extend(['ok'])
+    reveal_type(items)
+class Box:
+    def put(self) -> None:
+        items = []
+        items += [True]
+        reveal_type(items)
+items.append(1)
+reveal_type(items)
+items.append('bad')
+''', '''main.py:5:17: note: Revealed type is "list[str]"
+main.py:10:21: note: Revealed type is "list[bool]"
+main.py:12:13: note: Revealed type is "list[int]"
+main.py:13:14: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+''')
+        self.check('''x = []
+x.append(2)
+def f(x: list[str]) -> None:
+    x.append(1)
+    reveal_type(x)
+reveal_type(x)
+''', '''main.py:4:14: error: Argument 1 to "append" of "list" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:17: note: Revealed type is "list[str]"
+main.py:6:13: note: Revealed type is "list[int]"
+''')
+        self.check('''values = []
+values.append('ok')
+def read() -> None:
+    reveal_type(values)
+    values.append(42)
+''', '''main.py:4:17: note: Revealed type is "list[str]"
+main.py:5:19: error: Argument 1 to "append" of "list" has incompatible type "int"; expected "str"  [arg-type]
+''')
+        self.check('''class Buffer:
+    def append(self, item: str) -> None: pass
+def f(out: Buffer) -> None:
+    out.append(1)
+out = []
+out.append(2)
+reveal_type(out)
+''', '''main.py:4:16: error: Argument 1 to "append" of "Buffer" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:13: note: Revealed type is "list[int]"
+''')
+
+    def test_partial_list_early_reads_and_ignores(self):
+        self.check('''early = []
+reveal_type(early)
+alias = early
+early.append(42)
+reveal_type(early)
+reveal_type(alias)
+ignored = []  # type: ignore[var-annotated]
+reveal_type(ignored)
+wrong = []  # type: ignore[assignment]
+reveal_type(wrong)
+''', '''main.py:1:1: error: Need type annotation for "early" (hint: "early: list[<type>] = ...")  [var-annotated]
+main.py:2:13: note: Revealed type is "list[Any]"
+main.py:5:13: note: Revealed type is "list[int]"
+main.py:6:13: note: Revealed type is "list[Any]"
+main.py:8:13: note: Revealed type is "list[Any]"
+main.py:9:1: error: Need type annotation for "wrong" (hint: "wrong: list[<type>] = ...")  [var-annotated]
+main.py:9:1: note: Error code "var-annotated" not covered by "type: ignore" comment
+main.py:10:13: note: Revealed type is "list[Any]"
+''')
+        self.check('''def collect() -> list[int]:
+    result = []
+    return result
+''', '''main.py:2:5: error: Need type annotation for "result" (hint: "result: list[<type>] = ...")  [var-annotated]
+''')
+
+    def test_partial_list_extensions(self):
+        self.check('''def build(xs: list[int]) -> None:
+    a = []
+    a.extend(xs)
+    a.extend(['wrong'])
+    a.append('bad')  # type: ignore[arg-type]
+    a.append('bad')  # type: ignore[var-annotated]
+    b = []
+    b.extend(['ok'])
+    a.extend(b)
+    reveal_type(a)
+    reveal_type(b)
+''', '''main.py:4:15: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+main.py:6:14: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:14: note: Error code "arg-type" not covered by "type: ignore" comment
+main.py:9:14: error: Argument 1 to "extend" of "list" has incompatible type "list[str]"; expected "Iterable[int]"  [arg-type]
+main.py:10:17: note: Revealed type is "list[int]"
+main.py:11:17: note: Revealed type is "list[str]"
+''')
+        self.check('''x = []
+x.extend([True, 1])
+reveal_type(x)
+x += ['bad']
+''', '''main.py:3:13: note: Revealed type is "list[int]"
+main.py:4:7: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+''')
+        self.check('''ready = []
+ready.extend([1, 2])
+ready.append(3)
+unused = []  # type: ignore[var-annotated]
+def local() -> None:
+    ready = []
+    ready.append('hello')
+    ready.extend(['world'])
+''')
+
+    def test_partial_list_uninformative_mutations(self):
+        self.check('''def f(xs: list[int]) -> None:
+    out = []
+    out.extend(t for t in xs)
+    reveal_type(out)
+    out.append('x')
+    reveal_type(out)
+    spare = []
+    spare.append(None)
+    spare.extend([])
+    reveal_type(spare)
+class Worker:
+    def run(self) -> None:
+        out = []
+        reveal_type(out)
+out = []
+''', '''main.py:2:5: error: Need type annotation for "out" (hint: "out: list[<type>] = ...")  [var-annotated]
+main.py:4:17: note: Revealed type is "list[Any]"
+main.py:6:17: note: Revealed type is "list[str]"
+main.py:7:5: error: Need type annotation for "spare" (hint: "spare: list[<type>] = ...")  [var-annotated]
+main.py:10:17: note: Revealed type is "list[Any]"
+main.py:13:9: error: Need type annotation for "out" (hint: "out: list[<type>] = ...")  [var-annotated]
+main.py:14:21: note: Revealed type is "list[Any]"
+main.py:15:1: error: Need type annotation for "out" (hint: "out: list[<type>] = ...")  [var-annotated]
+''')
+        self.check('''x = []
+x.append([])
+x.append(1)
+reveal_type(x)
+y = []
+y += [None]
+reveal_type(y)
+z = []
+z.extend([])
+reveal_type(z)
+''', '''main.py:1:1: error: Need type annotation for "x" (hint: "x: list[<type>] = ...")  [var-annotated]
+main.py:4:13: note: Revealed type is "list[int]"
+main.py:7:13: note: Revealed type is "list[None]"
+main.py:8:1: error: Need type annotation for "z" (hint: "z: list[<type>] = ...")  [var-annotated]
+main.py:10:13: note: Revealed type is "list[Any]"
+''')
+        self.check('''def build(xs: list[int]) -> None:
+    out = []
+    out.extend(out for out in xs)
+    out.append('ok')
+    reveal_type(out)
+''', '''main.py:2:5: error: Need type annotation for "out" (hint: "out: list[<type>] = ...")  [var-annotated]
+main.py:5:17: note: Revealed type is "list[str]"
+''')
+
+    def test_partial_list_atomic_refusals(self):
+        self.check('''x = []
+x.append(2)
+def f() -> None:
+    x.append('oops')
+    x = []
+    x.append('ok')
+''', None, rejected_oracle='''main.py:4:5: error: Name "x" is used before definition  [used-before-def]
+main.py:4:14: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+''')
+        self.check('''x = []
+def f() -> None:
+    x.append(1)
+reveal_type(x)
+''', None, rejected_oracle='''main.py:4:13: note: Revealed type is "list[int]"
+''')
+        self.check('''def early() -> None:
+    value = []
+    reveal_type(value)
+    value.extend([1])
+    value.append('x')
+    value.clear()
+''', None, rejected_oracle='''main.py:2:5: error: Need type annotation for "value" (hint: "value: list[<type>] = ...")  [var-annotated]
+main.py:3:17: note: Revealed type is "list[Any]"
+main.py:5:18: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+''')
+        self.check('''lst = []
+lst.append(1)
+lst.append("wrong")
+reveal_type(lst)
+lst.extend([1], [2])
+''', None, rejected_oracle='''main.py:3:12: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:13: note: Revealed type is "list[int]"
+main.py:5:1: error: Too many arguments for "extend" of "list"  [call-arg]
+''')
+
     def test_append_atomic_fallback(self):
         for tail in (
             "xs.append()", "xs.append(1, 2)", "xs.append(value=1)",
             "xs.append(*xs)", "xs.append(unknown())", "y = xs.append(1)",
-            "xs.extend(t for t in xs if t)", "ys = []", "ys = []\n    reveal_type(ys)",
-            "ys = []\n    ys.append(None)", "xs.append(1)\n    xs.clear()",
+            "xs.extend(t for t in xs if t)", "ys = []\n    ys.append(*xs)",
+            "ys = []\n    ys = []", "xs.append(1)\n    xs.clear()",
             "for x in xs:\n        y = x\n        xs.append(y, y)",
         ):
             with self.subTest(tail=tail):

@@ -69,6 +69,20 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_plain_source_instance_method(self):
+        self.project({"impl.py": """class Base:
+    def read(self, size: object) -> bool: return True
+class Good(Base): pass
+""", "main.py": """from impl import Good
+g = Good()
+reveal_type(g.read(1))
+"""}, 'main.py:3:13: note: Revealed type is "bool"\n', oracle=True)
+        self.project({"impl.py": """class Broken:
+    def read(self, size: int) -> int: return "wrong"
+""", "main.py": "from impl import Broken\n"},
+                     'impl.py:2:46: error: Incompatible return value type (got "str", expected "int")  [return-value]\n',
+                     oracle=True)
+
     def test_stub_truth(self):
         files = {
             "lib.pyi": """class Root:

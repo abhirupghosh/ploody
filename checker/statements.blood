@@ -732,10 +732,16 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
             }
         }
         if !m.stub && !owner.contains(":") {
+            let plain = true
+            for name in members.get(owner) ?? Vec.new<str>() {
+                if m.properties.contains("$owner@$name") { plain = false }
+                if m.functions.lookup("$owner@$name") is .Some(sig) && sig.class_method { plain = false }
+            }
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require(m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
+                    require((plain && !sig.abstract_method) ||
+                        m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }

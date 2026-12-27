@@ -1,0 +1,10 @@
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/0-dmypy/status.json","stop"],"result":{"exit":0,"ns":109016971,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/1-dmypy/status.json","stop"],"result":{"exit":0,"ns":207941842,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/2-dmypy/status.json","stop"],"result":{"exit":0,"ns":244254269,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/3-dmypy/status.json","stop"],"result":{"exit":0,"ns":170057239,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/4-dmypy/status.json","stop"],"result":{"exit":0,"ns":107262383,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/5-dmypy/status.json","stop"],"result":{"exit":0,"ns":260284517,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/6-dmypy/status.json","stop"],"result":{"exit":0,"ns":207268373,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/7-dmypy/status.json","stop"],"result":{"exit":0,"ns":191959229,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/8-dmypy/status.json","stop"],"result":{"exit":0,"ns":121855996,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}
+{"argv":["/tmp/bench-v1/mypy/bin/dmypy","--status-file","/work/9-dmypy/status.json","stop"],"result":{"exit":0,"ns":117864733,"stderr":"","stdout":"Daemon stopped\n","timeout":false}}

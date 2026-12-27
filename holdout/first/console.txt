@@ -1,0 +1,4 @@
+Sat Dec 26 23:09:35 UTC 2026
+First attempt: owner approved replay correction. Lead attests no known earlier checker exposure this cycle (knowledge-based, not audited).
+exit=0
+Sat Dec 26 23:19:14 UTC 2026

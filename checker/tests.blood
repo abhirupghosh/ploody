@@ -32,6 +32,13 @@ test "compound guards check only the continuing types" {
     assert unsupported.is_err()
 }
 
+test "tuple classinfo leaves only unmatched arms after an exit" {
+    let src = "def f(x: str | int | None) -> None:\n    if isinstance(x, (int, str)):\n        reveal_type(x)\n        return\n    reveal_type(x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:21: note: Revealed type is \"str | int\"\nm.py:5:17: note: Revealed type is \"None\"\n"
+    let late = try render_source("$src    if isinstance(x, (int, missing)):\n        pass\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "isinstance removes only the terminated path" {
     let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()

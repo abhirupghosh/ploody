@@ -746,12 +746,13 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let name = l.name()?
     for flag in c.truth_guards { require(name != flag)? }
     require(l.accept(","))?
+    let tuple = l.accept("(")
     let target = l.name()?
-    require(l.accept(")"))?
-    if target == "Mapping" {
+    require_builtin(c, "isinstance")?
+    require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance"))?
+    if !tuple && target == "Mapping" {
+        require(l.accept(")"))?
         require(!negate && (c.module.aliases.get(target) ?? "") == "@Mapping")?
-        require_builtin(c, "isinstance")?
-        require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance"))?
         let key = "${c.scope}:$name"
         let binding = c.vars.get(key) ?? { fail Unsupported {} }
         require(c.module.is_dynamic(binding.current) && !binding.discard && !binding.optional)?
@@ -759,12 +760,19 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
             key, entry: binding.current.clone(), yes: "Mapping[Any, Any]", no: binding.current.clone()
         }
     }
-    require(" bool int float str bytes ".contains(" $target "))?
-    require(!c.module.bases.contains("isinstance"))?
-    for builtin in ["isinstance", target.clone()] {
-        require_builtin(c, builtin)?
-        require(!c.module.functions.contains(builtin) && !c.vars.contains(":$builtin"))?
+    require(!c.vars.contains(":isinstance"))?
+    let targets = Vec.new<str>()
+    let seen = Set.new<str>()
+    loop {
+        require(" bool int float str bytes ".contains(" $target ") && seen.insert(target.clone()))?
+        require_builtin(c, target)?
+        require(!c.module.functions.contains(target) && !c.vars.contains(":$target"))?
+        targets.push(target.clone())
+        if !tuple || !l.accept(",") || l.peek() == ")" { break }
+        target = l.name()?
     }
+    if tuple { require(l.accept(")"))? }
+    require(l.accept(")"))?
     let key = "${c.scope}:$name"
     let binding = c.vars.get(key) ?? { fail Unsupported {} }
     require(!binding.discard && !binding.optional && !c.module.aliases.contains(name))?
@@ -772,22 +780,27 @@ fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTe
     let numeric = binding.current.contains("int") || binding.current.contains("bool")
     require(!(binding.current.contains("bool") && binding.current.contains("int")))?
     require(!(numeric && binding.current.contains("float") && binding.current.contains("str")))?
-    let yes = ""
+    let matches = Vec.new<str>()
     let no = Vec.new<str>()
     for arm in binding.current.split(" | ") {
         require(" object bool int float str bytes None ".contains(" $arm "))?
-        // Numeric assignment promotion does not make an int a runtime float.
-        if arm == target || (arm == "bool" && target == "int") {
-            yes = arm.clone()
-        } else {
-            if arm == "object" || (arm == "int" && target == "bool") {
-                yes = target.clone()
+        // Keep input order for unions, classinfo order for an open object.
+        // Assignment promotion does not make an int a runtime float.
+        if arm == "object" {
+            for item in targets {
+                if item != "bool" || !seen.contains("int") { matches.push(item.clone()) }
             }
+            no.push(arm.clone())
+        } else if seen.contains(arm) || (arm == "bool" && seen.contains("int")) {
+            matches.push(arm.clone())
+        } else {
+            if arm == "int" && seen.contains("bool") { matches.push("bool") }
             no.push(arm.clone())
         }
     }
     // A final elif can consume the entire remaining union. Never check a dead suite.
-    require(!yes.is_empty() && (!no.is_empty() || (elif_arm && !negate)))?
+    require(!matches.is_empty() && (!no.is_empty() || (elif_arm && !negate)))?
+    let yes = std.text.join(matches, " | ")
     let other = std.text.join(no, " | ")
     InstanceTest {
         key, entry: binding.current.clone(),

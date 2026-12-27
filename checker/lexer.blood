@@ -420,7 +420,8 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     t
 }
 
-fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
+fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported } {
+    require(depth < 32)?
     if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
     let kind = l.name()?
     if kind == "Generator" {
@@ -436,12 +437,19 @@ fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
         return "IO[$item]"
     }
     require((kind == "list" || kind == "dict" || kind == "Mapping") && l.accept("["))?
-    let args = scalar_parameter(mut l)?
+    let args = ""
     if kind != "list" {
+        let key = scalar_parameter(mut l)?
         require(l.accept(","))?
-        let value = if l.accept("Any") { "Any" } else { scalar_parameter(mut l)? }
-        args.push(", $value")
+        args.push("$key, ")
     }
+    let nested = l.peek() == "dict" || l.peek() == "Mapping" || (kind != "list" && l.peek() == "list")
+    if nested {
+        let value = l.annotation_type(depth + 1)?
+        require(value.contains("["))?
+        args.push(value)
+    } else if kind != "list" && l.accept("Any") { args.push("Any") }
+    else { args.push(scalar_parameter(mut l)?) }
     require(l.accept("]"))?
     "$kind[$args]"
 }

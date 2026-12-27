@@ -231,7 +231,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:273:51: unsupported function signature", err)
-            self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
+            self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
         # An unbound annotation cannot establish a platform fact.
@@ -241,6 +241,13 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
+        # Changing just the release getter breaks the local shape again,
+        # before the independent builtins proof can even start.
+        system.write_text(original.replace("def releaselevel(self) -> _ReleaseLevel:",
+                                                     "def releaselevel(self) -> str:"))
+        code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
         system.write_text(original)
 
         def private(root, visibility="hidden"):
@@ -326,7 +333,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
+                self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

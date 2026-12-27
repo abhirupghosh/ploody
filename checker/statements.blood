@@ -152,7 +152,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
 // Do not conflate two declarations imported under different names.
 priv fn scoped_type(m: Module, module_name: str, scope: str, name: str) -> str fails { Unsupported } {
     let key = m.resolve_name(name)
-    if !type_variable(key) { return key }
+    if !type_variable(key) && key != "@typing.AnyStr" { return key }
     require(!m.private_members.contains(name))?
     let owner = scope.split("@")[0].clone()
     if m.parameters(owner).contains(key) { return key }
@@ -1325,6 +1325,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let required = Set.new<str>()
     let needs_yield = Set.new<str>()
     let unchecked = Set.new<str>()
+    let text_functions = Set.new<str>()
     let bound_variables = Set.new<str>()
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
@@ -1387,7 +1388,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let p = sig.params[i].clone()
             if type_variable(p.typ) {
                 require(!p.has_default)?
-                let direction = m.variance.get(m.resolve_name(annotation)) ?? ""
+                let key = m.resolve_name(annotation)
+                if key == "@typing.AnyStr" {
+                    require(!sig.variadic() && sig.variants.is_empty())?
+                    sig.text_variable = p.typ.clone()
+                    let _ = text_functions.insert(scope.clone())
+                }
+                let direction = m.variance.get(key) ?? ""
                 if direction == "covariant" && !m.bases.contains(scope) {
                     require(!diagnostics.ignored(sig.row, "misc"))?
                     diagnostics.error(sig.row, p.type_col, "Cannot use a covariant type variable as a parameter", "misc")
@@ -1396,7 +1403,6 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     require(!scope.contains("@") && !m.bases.contains(scope))?
                 }
                 if !sig.variables.contains(p.typ) {
-                    let key = m.resolve_name(annotation)
                     require(declarations_seen.insert(key.clone()))?
                     let _ = bound_variables.insert(key.clone())
                     sig.variables.push(p.typ.clone())
@@ -1413,6 +1419,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if p.variadic && !m.stub { require(!p.typ.contains(" | ") && !type_variable(p.typ))? }
             let local = p.local_type()
             vars.insert("$scope:${p.name}", Binding { declared: local.clone(), current: local, class_receiver: sig.class_method && i == 0 })
+        }
+        if !sig.text_variable.is_empty() {
+            require(sig.variables.len() == 1 && (m.stub || sig.result == sig.text_variable))?
         }
         if type_variable(sig.result) {
             require(class_params.contains(sig.result) || sig.variables.contains(sig.result))?
@@ -1524,6 +1533,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        // Only direct returns are independent of the two body specializations.
+        if text_functions.contains(c.scope) && !c.module.stub {
+            require(l.peek() == "return" && l.tokens.len() == l.pos + 2)?
+        }
         // Imports make the name local throughout the function, even before
         // execution reaches them. Never fall back to a global on an early read.
         if imports.len() != 0 && !c.scope.is_empty() && stmt.local_alias.is_empty() {
@@ -1743,10 +1756,19 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if !compatible && sig.result == "None" {
                     c.diagnostics.range_error(l.row, l.tokens[0].col, v.end_row, "No return value expected", "return-value")
                 } else if !compatible {
-                    let expected = if sig.returns_self { "Self" } else { sig.result.clone() }
-                    let got = c.diagnostics.contrast(v.typ, expected)
-                    let want = c.diagnostics.contrast(expected, v.typ)
-                    c.type_error(v, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")?
+                    let results = Vec.new<str>()
+                    if !sig.text_variable.is_empty() {
+                        require(" str bytes int bool float object None ".contains(" ${v.typ} "))?
+                        for bound in ["str", "bytes"] {
+                            if !c.module.subtype(v.typ, bound) { results.push(bound.clone()) }
+                        }
+                    } else { results.push(sig.result.clone()) }
+                    for result in results {
+                        let expected = if sig.returns_self { "Self" } else { result.clone() }
+                        let got = c.diagnostics.contrast(v.typ, expected)
+                        let want = c.diagnostics.contrast(expected, v.typ)
+                        c.type_error(v, result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")?
+                    }
                 } else if c.warn && (c.module.is_dynamic(v.typ) || v.typ == "<error>") {
                     if sig.result != "object" && !c.module.is_dynamic(sig.result) {
                         let want = c.diagnostics.display(sig.result)

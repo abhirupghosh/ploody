@@ -708,6 +708,14 @@ distinct variables infer independently. Bounds, constraints,
 nested annotations such as `list[T]`, and joins requiring structural protocols
 are outside this subset. Replacement typing interfaces remain unsupported.
 
+The built-in constraint on `typing.AnyStr` is supported separately. Fixed
+function parameters share one solution per call: text or bytes. Mixed
+text and bytes produce a type-variable error; a dynamic argument propagates
+`Any`. Imports, aliases and explicit stub re-exports retain the constraint.
+Source functions must return a single atom and declare the same variable
+as their result. Plain unescaped ASCII byte literals work as direct
+`AnyStr` arguments. Nested uses and variadic signatures are unsupported.
+
 For generic classes, `class Box(Generic[T])` binds up to eight distinct
 module-level TypeVars. Arguments are concrete nominal types, including
 primitives. Use `Box[int](1)`, or let a direct constructor infer from its

@@ -83,6 +83,32 @@ class StubCycles(unittest.TestCase):
                         self.write({f"m{i}.pyi": imports + "class X: ...\n"})
                     self.check(["m0.pyi"], "" if count == 64 else None, compare=False)
 
+    def test_stream_reexports_in_component(self):
+        peer = """from typing import BinaryIO as BinaryIO, IO
+from a import TextIO
+def take(x: IO[str], y: IO[bytes]) -> None: ...
+def named() -> TextIO: ...
+"""
+        self.write({"a.pyi": """from typing import TextIO as TextIO
+from b import BinaryIO
+def text() -> TextIO: ...
+def raw() -> BinaryIO: ...
+""", "b.pyi": peer, "main.py": """from a import text, raw, TextIO
+from b import take
+x: TextIO = text()
+take(x, raw())
+reveal_type(x)
+reveal_type(raw())
+"""})
+        for roots in (["main.py"], ["b.pyi", "main.py"]):
+            self.write({"b.pyi": peer})
+            self.check(roots, """main.py:5:13: note: Revealed type is "typing.TextIO"
+main.py:6:13: note: Revealed type is "typing.BinaryIO"
+""")
+            for invalid in ("class TextIO: ...", "def unused() -> TextIO[int]: ..."):
+                self.write({"b.pyi": peer + invalid + "\n"})
+                self.check(roots, None, compare=False)
+
     def test_protocol_component(self):
         self.write({"a.pyi": """from typing import Protocol
 from b import B

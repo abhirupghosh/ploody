@@ -161,7 +161,7 @@ keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
 dictionary to a typed dictionary variable preserves its declared key and
 value checks. Shadowing the builtin in the annotation scope is unsupported.
 
-Class-based `typing.TypedDict` records keep their fields through imports,
+`typing.TypedDict` records keep their fields through imports,
 including aliases, re-exports and function signatures. A contextual dict
 literal or keyword constructor checks missing and extra keys and item types.
 String literals and single string `Literal` keys select the field type for
@@ -180,8 +180,13 @@ reveal_type(entry["name"])  # str
 ```
 
 `total=False`, `Required`, nested records and a single earlier local record
-base are supported. Functional definitions, imported record bases, dictionary
-unpacking, deletion and methods such as `get` are outside this subset.
+base are supported. Module-level functional definitions such as
+`Row = TypedDict("Row", {"row-id": int}, total=False)` use the same field
+checks. The literal name must match the binding, keys must be unique string
+literals without quotes or escapes that need rendering, and fields take
+known simple type names or `None`, optionally wrapped in `Required` or
+`NotRequired`. Computed fields or totality, imported record bases,
+dictionary unpacking, deletion and methods such as `get` are outside this subset.
 A supplied replacement for `typing` still blocks intrinsic resolution.
 
 Import `Mapping` directly from `collections.abc` or `typing` for a read-only
@@ -527,7 +532,7 @@ class operations, decorators or factories in consumers. Unverified imports,
 rebinding, explicit exports, conditional definitions and larger
 interfaces (over 64 KiB or 256 logical lines) return unsupported. This is
 not validation of the Python runtime or the complete builtins environment.
-For class-based TypedDict, the fixture checker also resolves the closed
+For both forms of TypedDict, the fixture checker also resolves the closed
 `typing`, `abc`, `builtins` and `_typeshed` stub graph. It checks the
 `_TypedDict` fallback to `Mapping[str, object]`, generic slots and variance,
 method signatures and overloads before using the shape for constructors,

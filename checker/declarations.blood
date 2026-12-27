@@ -153,6 +153,13 @@ priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported }
     }
     let name = l.name()?
     require(!name.starts_with("__") && l.accept(":"))?
+    let _ = dict_item(mut l, m, mut shape, name)?
+    require(l.peek().is_empty())?
+    m.typed_dicts.insert(owner.clone(), move shape)
+}
+
+// Return whether the field overrides the declaration's totality.
+priv fn dict_item(mut l: Line, m: Module, mut shape: DictShape, name: str) -> bool fails { Unsupported } {
     for field in shape.items { require(field.name != name)? }
     let required = shape.total
     let wrapper = false
@@ -168,9 +175,53 @@ priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported }
         }
     }
     let typ = l.annotation_type(m.aliases)?
-    require((!wrapper || l.accept("]")) && l.peek().is_empty())?
-    shape.items.push(DictItem { name, typ, required })
-    m.typed_dicts.insert(owner.clone(), move shape)
+    require(!wrapper || l.accept("]"))?
+    shape.items.push(DictItem { name: name.clone(), typ, required })
+    wrapper
+}
+
+priv fn dict_total(mut l: Line) -> bool fails { Unsupported } {
+    if !l.accept(",") || l.peek() == ")" { return true }
+    require(l.accept("total") && l.accept("="))?
+    let total = !l.accept("False")
+    if total { require(l.accept("True"))? }
+    let _ = l.accept(",")
+    total
+}
+
+priv fn functional_dict(mut l: Line, mut m: Module) fails { Unsupported } {
+    let name = l.name()?
+    require(!m.bases.contains(name) && !m.functions.contains(name) && !m.aliases.contains(name))?
+    require(l.annotation.is_empty() && l.accept("="))?
+    let first = l.name()?
+    require(typing_form(m, l.qualified(first)?) == "@typing.TypedDict")?
+    require(l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+    let _ = l.take()?
+    require(l.accept(",") && l.accept("{"))?
+    let shape = DictShape {}
+    let overrides = Set.new<str>()
+    while !l.accept("}") {
+        require(quoted(l.peek()))?
+        let key = l.tokens[l.pos].decoded
+        require(!key.contains("\"") && string_repr(key) == "'$key'")?
+        let _ = l.take()?
+        require(l.accept(":"))?
+        if dict_item(mut l, m, mut shape, key)? { let _ = overrides.insert(key.clone()) }
+        if l.accept("}") { break }
+        require(l.accept(","))?
+    }
+    shape.total = dict_total(mut l)?
+    require(l.accept(")") && l.peek().is_empty())?
+    for item in mut shape.items {
+        if !overrides.contains(item.name) { item.required = shape.total }
+        // Functional fields are expressions: mypy does not interpret every
+        // annotation (notably infix unions) as a type in this position.
+        require((identifier(item.typ) || item.typ == "None") && m.known(item.typ))?
+    }
+    let _ = m.typing_names.insert("TypedDict")
+    m.class_order.push(name.clone())
+    m.bases.insert(name.clone(), ["object"])
+    m.typed_dicts.insert(name.clone(), move shape)
 }
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
@@ -757,6 +808,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if root && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
                 let factory = m.resolve_name(l.tokens[2].value)
+                if factory == "@typing.TypedDict" || (factory == "@typing" && l.tokens.len() > 4 && l.tokens[4].value == "TypedDict") {
+                    functional_dict(mut l, mut m)?
+                    continue
+                }
                 if factory == "@typing.TypeVar" || factory == "@typing" {
                     declare_variable(mut l, mut m, d.module_name)?
                     continue
@@ -859,13 +914,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             require(!sealed && !type_only && !disjoint)?
                             let _ = m.typing_names.insert("TypedDict")
                             let shape = m.typed_dicts.get(base) ?? DictShape {}
-                            shape.total = true
-                            if l.accept(",") && l.peek() != ")" {
-                                require(l.accept("total") && l.accept("="))?
-                                shape.total = !l.accept("False")
-                                if shape.total { require(l.accept("True"))? }
-                                let _ = l.accept(",")
-                            }
+                            shape.total = dict_total(mut l)?
                             require(l.peek() == ")")?
                             m.typed_dicts.insert(name.clone(), move shape)
                             base = "object"

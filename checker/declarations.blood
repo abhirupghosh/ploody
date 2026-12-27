@@ -67,7 +67,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
-    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn SupportsIndex TypeVar overload type_check_only "
+    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
@@ -164,8 +164,9 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let instance = method && !name.starts_with("__")
+    let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
-    require(!method || instance || protocol || name == "__init__")?
+    require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
     require(l.accept("("))?
@@ -188,7 +189,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { signature_type(mut l, instance)? } else { "*" }
+            let typ = if l.accept(":") { signature_type(mut l, instance || allocator)? } else { "*" }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -220,8 +221,9 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
     }
-    if instance {
+    if instance || allocator {
         require(result != "*")?
+        if allocator { require(identifier(result) && result != "None")? }
         for p in params { require(p.typ != "*")? }
         if m.stub { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
     } else if protocol {
@@ -236,7 +238,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, abstract_method, row: l.tokens[0].row, col: l.tokens[0].col })
+    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
 

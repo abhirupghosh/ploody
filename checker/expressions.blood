@@ -3,7 +3,7 @@ namespace checker
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
-    void_call: bool = false, ordered: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
+    void_call: bool = false, dynamic_item: bool = false, ordered: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
 
 // A builtin whose type we cannot model is not an undefined name.
@@ -322,6 +322,7 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     if quoted(atom) { return string_value(mut l, mut c, false, true)? }
     let signed = atom == "-" || atom == "+"
     let v = expression(mut l, mut c, depth)?
+    if !expected.is_empty() && c.module.is_dynamic(v.typ) && (v.dynamic_item || l.pos == start + 1) { return v }
     require(l.pos == start + (if signed { 2 } else { 1 }))?
     require(container_type(v.typ) || " bool int float str None object ".contains(" ${v.typ} "))?
     v
@@ -353,7 +354,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     while !l.accept(close) {
         if mapping {
             require(l.peek() != "{" && l.peek() != "[")?
-            let item = literal_item(mut l, mut c, depth + 1, "")?
+            let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { key })?
             require(!container_type(item.typ) && l.accept(":"))?
             let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
             if infer {
@@ -361,7 +362,9 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
                 value = literal_join(c.module, value, v.typ)?
             } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
                 (value != "Any" && !c.module.subtype(v.typ, value)) {
-                let msg = "Dict entry $index has incompatible type \"${item.typ}\": \"${v.typ}\"; expected \"$key\": \"$value\""
+                let got_key = if item.typ == "*" { "Any" } else { item.typ.clone() }
+                let got_value = if v.typ == "*" { "Any" } else { v.typ.clone() }
+                let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$key\": \"$value\""
                 c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
             }
         } else {
@@ -400,6 +403,7 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64) -> str fails { Unsupp
     require(!source.void_call)?
     let typ = source.typ.clone()
     if generator_type(typ) { return generator_item(typ) }
+    if typ == "dict[Any, Any]" { return "*" }
     if container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" || typ == "IO[str]" { return "str" }
     if typ == "bytes" { return "int" }
@@ -1079,6 +1083,11 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             if typ == "<error>" || l.peek() != "(" { return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name } }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
+    if typ == "dict[Any, Any]" && l.accept("[") {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call && l.accept("]"))?
+        return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+    }
     if l.accept("(") {
         require(l.accept(")") && typ != "*" && !typ.contains(" | "))?
         let display = c.diagnostics.display(typ)

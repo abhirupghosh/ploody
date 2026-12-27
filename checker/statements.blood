@@ -4,7 +4,7 @@ priv fn typing_binding(m: Module, name: str) -> bool {
     (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
-fn validate_container(c: Context, typ: str) fails { Unsupported } {
+fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
         require_builtin(c, generator_item(typ))?
@@ -16,11 +16,16 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
     } else {
         let kind = typ[0..4].clone()
         require(!c.module.bases.contains(kind) && !c.module.functions.contains(kind))?
+        if !owner.is_empty() {
+            require(!c.module.attributes.contains("$owner@$kind") && !c.module.functions.contains("$owner@$kind"))?
+        }
         require_builtin(c, kind)?
     }
+    // Only bare dict produces an implicit Any key; no typing import is needed.
+    if typ == "dict[Any, Any]" { return }
     for arg in container_args(typ) {
         if container_type(arg) {
-            validate_container(c, arg)?
+            validate_container(c, arg, owner)?
             continue
         }
         if arg == "Any" { require(c.module.dynamic)? }
@@ -49,6 +54,15 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")
     }
+}
+
+// A gradual dictionary assigned to the same container kind must not
+// erase concrete parameters, including those of nested dictionaries.
+priv fn assigned_type(declared: str, actual: str) -> str {
+    if actual.contains("dict[Any, Any]") && container_type(declared) && declared[0..4] == actual[0..4] {
+        return declared.clone()
+    }
+    actual.clone()
 }
 
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bool) fails { Unsupported } {
@@ -149,8 +163,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, iteration: bo
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
             } else if binding.final_name.is_empty() && !c.module.is_dynamic(binding.declared) {
-                require(!c.module.is_dynamic(v.typ))?
-                binding.current = v.typ.clone()
+                if v.dynamic_item {
+                    require(!binding.optional && !binding.declared.contains(" | "))?
+                    binding.current = binding.declared.clone()
+                } else {
+                    require(!c.module.is_dynamic(v.typ))?
+                    binding.current = assigned_type(binding.declared, v.typ)
+                }
             }
         }
     } else { require(!declared.is_empty() && l.annotation.is_empty())? }
@@ -202,7 +221,7 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
         let msg = "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")"
         if errors.insert(msg.clone()) { c.diagnostics.error(l.row, l.tokens[0].col, msg, "assignment") }
     } else if !c.module.is_dynamic(binding.declared) && !c.module.is_dynamic(item) && item != "<error>" {
-        binding.current = item.clone()
+        binding.current = assigned_type(binding.declared, item)
     }
     c.vars.insert(key, move binding)
     frame
@@ -223,6 +242,7 @@ priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupport
     require(source.typ.starts_with("dict[") || source.typ.starts_with("Mapping["))?
     let fields = container_args(source.typ)
     // An imported signature can contain Any without a local typing import.
+    if fields[0] == "Any" { fields[0] = "*" }
     if fields[1] == "Any" { fields[1] = "*" }
     fields
 }
@@ -439,8 +459,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
-        validate_container(c, sig.result)?
-        for param in sig.params { validate_container(c, param.typ)? }
+        let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
+        validate_container(c, sig.result, owner)?
+        for param in sig.params { validate_container(c, param.typ, owner)? }
     }
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }
@@ -449,7 +470,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
         typ = c.module.resolve_name(typ)
         require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))?
-        validate_container(c, typ)?
+        validate_container(c, typ, parts[0])?
         let base = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
         while base != "object" {
             require(!c.module.attributes.contains("$base@${parts[1]}") && !c.module.functions.contains("$base@${parts[1]}"))?
@@ -709,8 +730,9 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
     while depth > 0 && l.accept(")") { depth = depth - 1 }
     if l.accept("==") {
         let right = expression(mut l, mut c, depth)?
-        require((equality_scalar(left.typ) || c.module.is_dynamic(left.typ)) &&
-            (equality_scalar(right.typ) || c.module.is_dynamic(right.typ)))?
+        let dictionaries = left.typ.starts_with("dict[") && right.typ.starts_with("dict[")
+        require(dictionaries || ((equality_scalar(left.typ) || c.module.is_dynamic(left.typ)) &&
+            (equality_scalar(right.typ) || c.module.is_dynamic(right.typ))))?
     } else {
         // A predicate call, not a truth test that refines a local binding.
         require(call && left.typ == "bool")?

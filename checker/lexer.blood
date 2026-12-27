@@ -422,7 +422,10 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
 
 fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported } {
     require(depth < 32)?
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" {
+        if l.accept("dict") { return "dict[Any, Any]" }
+        return l.type_name(true)?
+    }
     let kind = l.name()?
     if kind == "Generator" {
         require(l.accept("["))?

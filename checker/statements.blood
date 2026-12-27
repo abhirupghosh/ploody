@@ -25,6 +25,36 @@ priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupporte
     }
 }
 
+// Check symbolic references before resolution discards the imported root.
+// Method signatures see the class namespace; their bodies see parameters instead.
+priv fn source_annotation(m: Module, typ: str, owner: str, row: u64, scope: str = "") fails { Unsupported } {
+    if m.stub || (owner.is_empty() && scope.is_empty()) { return }
+    if typ.starts_with("Callable[") {
+        let sig = callback(typ)
+        source_annotation(m, sig.result, owner, row, scope)?
+        for p in sig.params { source_annotation(m, p.typ, owner, row, scope)? }
+        return
+    }
+    for arm in typ.split(" | ") {
+        if arm.starts_with("Literal[") { continue }
+        let head = class_head(arm)
+        if arm != head && arm.ends_with("]") {
+            for arg in tuple_fields(arm, head.len() + 1) {
+                source_annotation(m, arg, owner, row, scope)?
+            }
+        }
+        if head.starts_with("!") { head = head[1..head.len()].clone() }
+        let root = head.split(".")[0].clone()
+        if !m.aliases.contains(root) && !(root == "Any" && m.dynamic) { continue }
+        if !owner.is_empty() {
+            let bound = m.class_binding_rows.get("$owner@$root") ?? 0
+            require(bound == 0 || bound >= row)?
+        } else if m.functions.lookup(scope) is .Some(sig) {
+            for p in sig.params { require(p.name != root)? }
+        }
+    }
+}
+
 priv fn annotation_binding(c: Context, name: str, owner: str, row: u64) fails { Unsupported } {
     require_builtin(c, name)?
     require(!c.module.excluded.contains(name) && (c.module.bases.contains(name) || !c.module.functions.contains(name)))?
@@ -233,6 +263,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         }
     }
     if !declared.is_empty() {
+        source_annotation(c.module, declared, "", l.row, c.scope)?
         if c.module.private_members.contains(declared) {
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
@@ -1349,6 +1380,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
         let class_owner = scope.split("@")[0].clone()
+        if scope.contains("@") || m.bases.contains(scope) {
+            source_annotation(m, sig.result, class_owner, sig.row)?
+            for p in sig.params { source_annotation(m, p.typ, class_owner, sig.row)? }
+            for v in sig.variants {
+                source_annotation(m, v.result, class_owner, v.row)?
+                for p in v.params { source_annotation(m, p.typ, class_owner, v.row)? }
+            }
+        }
         let class_params = m.parameters(class_owner)
         if !class_params.is_empty() {
             require(!sig.class_method && !sig.allocator && sig.variants.is_empty() && !sig.params.is_empty())?
@@ -1544,6 +1583,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if c.module.classes.contains(parts[0]) { require(!type_variable(c.module.resolve_name(parts[1])))? }
         let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
         require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
+        if c.module.class_binding_rows.lookup(key) is .Some(row) {
+            source_annotation(c.module, typ, parts[0], row)?
+        } else {
+            source_annotation(c.module, typ, "", 0, parts[0])?
+        }
         typ = c.module.resolve_name(typ)
         if type_variable(typ) {
             require(c.module.parameters(parts[0]).contains(typ) && !c.module.class_vars.contains(key))?

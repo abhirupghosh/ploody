@@ -2454,6 +2454,48 @@ main.py:4:17: note: Revealed type is "complex"
 main.py:5:18: error: Incompatible types in assignment (expression has type "complex", variable has type "float")  [assignment]
 """)
 
+    def test_builtin_annotation_scopes(self):
+        for typ in ("bool", "int", "float", "complex", "str", "bytes", "object",
+                    "list[int]", "dict[str, int]", "tuple[int]"):
+            name = typ.split("[")[0]
+            shadows = {
+                "module": f"{name} = 1\ndef f(x: {typ}) -> None: pass",
+                "parameter": f"def f({name}: int, value: {typ}) -> None:\n    x: {typ} = value",
+                "constructor": (f"class C:\n    def __init__(self, {name}: int, value: {typ}) -> None:\n"
+                                f"        self.x: {typ} = value"),
+                "field": f"class C:\n    {name}: int\n    x: {typ}",
+                "method": (f"class C:\n    def {name}(self) -> int: return 1\n"
+                           f"    def f(self, x: {typ}) -> None: pass"),
+            }
+            for scope, source in shadows.items():
+                with self.subTest(typ=typ, scope=scope):
+                    self.check(source + "\n", unsupported=True, oracle_code="valid-type")
+            with self.subTest(typ=typ, scope="outside binding"):
+                self.check(f"def f({name}: {typ}) -> {typ}: return {name}\n"
+                           f"class C:\n    x: {typ}\n    {name}: int\n")
+
+    def test_builtin_annotation_forms_and_atomicity(self):
+        for statement in ("x: str | None = None", "x = 'ok'  # type: str",
+                          "x: list[dict[int, str]] = []", "x: 'str' = 'ok'"):
+            with self.subTest(statement=statement):
+                self.check("reveal_type(1)\ndef f(str: int) -> None:\n    " + statement + "\n",
+                           unsupported=True, oracle_code="valid-type")
+        self.check("""class C:
+    def int(self) -> int: return 1
+    def f(self, x: list[int]) -> None: pass
+""", unsupported=True, oracle_code="valid-type")
+        self.check("""from typing import Counter
+def f(int: str, counts: Counter[str]) -> None:
+    local: Counter[str] = counts
+""")
+        self.check("""class C:
+    str: int
+    def f(self) -> None:
+        x: str = "ok"
+    def __init__(self, int: int) -> None:
+        self.i = int
+""")
+
     def test_complex_shadowing(self):
         self.write("interfaces/shapes.pyi", "class X:\n    def __complex__(self) -> complex: ...\n")
         self.check("""from shapes import X

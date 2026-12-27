@@ -3185,8 +3185,10 @@ class X:
             with self.subTest(expr=expr):
                 self.check(prefix + "def f(x: X, args: tuple[str]) -> None:\n"
                            + f"    reveal_type(format(x))\n    {expr}\n", unsupported=True)
-        self.check('def show(x: bytes) -> str: return f"{x}"\n', unsupported=True,
-                   oracle_code="str-bytes-safe")
+        for typ in ("bytes", "bytes | None", "str | bytes"):
+            with self.subTest(typ=typ):
+                self.check('reveal_type(1)\ndef show(x: ' + typ + ') -> str: return f"{x}"\n',
+                           unsupported=True, oracle_code="str-bytes-safe")
 
     def test_format_hooks(self):
         self.write("interfaces/base.pyi", """class Base:

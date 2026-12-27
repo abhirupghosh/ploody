@@ -2200,7 +2200,7 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                 value = field_item(mut c, value, field.row, site)?
             }
             // Bytes formatting has a separate str-bytes-safe diagnostic.
-            require(value != "bytes")?
+            for arm in value.split(" | ") { require(arm != "bytes")? }
             if subtract {
                 let arg = field_name(mut c, field.length, field.row, field.arg_col, mut seen)?
                 check_length(mut c, arg, field.row, field.arg_col)?

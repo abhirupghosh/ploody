@@ -740,6 +740,17 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
                     let _ = unit.blocked_forward.insert(edge.alias.clone())
                 }
             }
+            if id == "typing" && edge.reexport && !edge.member.is_empty() &&
+                !identity.is_empty() && (unit.fixed.get(edge.alias) ?? "") == identity {
+                let parts = identity.split(":")
+                if parts.len() == 2 && parts[1] == edge.alias {
+                    if p.interfaces.lookup(parts[0]) is .Some(owner) {
+                        if owner.classes.contains(edge.alias) {
+                            unit.class_exports.insert(edge.alias.clone(), parts[0].clone())
+                        }
+                    }
+                }
+            }
             if edge.reexport || idx.listed.contains(edge.alias) {
                 let _ = unit.exports.insert(edge.alias.clone())
             }

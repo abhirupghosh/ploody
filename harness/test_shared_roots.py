@@ -1054,6 +1054,61 @@ else:
                 self.write("main.py", CLIENTS["main.py"])
                 check("")
 
+    def test_opaque_class_reexports(self):
+        versions = self.cwd / self.lib / "VERSIONS"
+        versions.write_text(versions.read_text() + "re: 3.0-\nleaf: 3.0-\nrelay: 3.0-\nbridge: 3.0-\n")
+        typing = LIBRARY["typing.pyi"]
+
+        def both(expected=""):
+            for platform in ("linux", "win32"):
+                for reverse in (False, True):
+                    self.check(expected, platform=platform, reverse=reverse)
+
+        for module, first, second in (("re", "Match", "Pattern"), ("leaf", "Token", "Rule")):
+            pair = f"{first} as {first}, {second} as {second}"
+            direct = f"from {module} import {pair}\n"
+            body = f"class {first}: ...\nclass {second}: ...\n"
+            edge = f"from relay import {pair}\n"
+            middle = f"from bridge import {pair}\n"
+            provider = self.lib / f"{module}.pyi"
+            root = self.lib / "typing.pyi"
+            bridge = self.lib / "bridge.pyi"
+            self.write(provider, body)
+            self.write(root, direct + typing)
+            both()
+            self.write(root, edge + typing)
+            self.write(self.lib / "relay.pyi", middle)
+            self.write(bridge, direct)
+            both()
+            for path, bad, good in (
+                (provider, f"class {first}: ...\n", body),
+                (provider, body.replace(f"class {second}:", f"class {second}(Missing):"), body),
+                (provider, body + "class Unrelated:\n    field: Missing\n", body),
+                (provider, body + "class int: ...\n", body),
+                (provider, body + f"class {first}: ...\n", body),
+                (provider, body + "import missing_peer\n", body),
+                (provider, body + "class __debug__: ...\n", body),
+                (provider, body + "class Bad: ...  # type: ignore\n", body),
+                (bridge, edge, direct),
+                (bridge, direct + f"from {module} import {first} as {second}\n", direct),
+                (bridge, direct.replace(f" as {first}", ""), direct),
+                (root, edge + direct + typing, edge + typing),
+                (bridge, direct.replace(f" as {second}", ""), direct),
+                (bridge, direct.replace(f"{second} as", f"{first} as"), direct),
+                (bridge, direct + "from abc import Missing as Missing\n", direct),
+                (bridge, direct + f"class {second}: ...\n", direct),
+                (root, edge + typing + f"class {first}: ...\n", edge + typing),
+                (root, edge + typing.replace("-> int", f"-> {second}"), edge + typing),
+                (root, typing.replace("-> int", f'-> "{first}"') + edge, edge + typing),
+                (Path("main.py"), f"from typing import {first}\nx: {first}\n", CLIENTS["main.py"]),
+                (Path("main.py"), f"from relay import {second}\nx = {second}()\n", CLIENTS["main.py"]),
+            ):
+                with self.subTest(module=module, path=path, bad=bad):
+                    self.write(path, bad)
+                    both(None)
+                    self.write(path, good)
+            both()
+
     def test_opaque_member_aliases(self):
         self.annotation_library()
         protocols = self.cwd / self.lib / "_typeshed/__init__.pyi"

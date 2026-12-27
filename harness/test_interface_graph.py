@@ -300,7 +300,7 @@ def unrelated() -> Unknown: ...
             'view.py:4:13: note: Revealed type is "tuple[int, int, int]"\n'
             'view.py:5:13: note: Revealed type is "int"\n'
             'view.py:6:1: error: Tuple index out of range  [misc]\n', ""))
-        failures = dict.fromkeys(("linux", "win32"), f"10:1: {ROOT_FAILURE}")
+        failures = dict.fromkeys(("linux", "win32"), f"33:1: {ROOT_FAILURE}")
         for target, failure in failures.items():
             cases = [(writer, "")]
             for filename, module in (("caller.py", "tomli_w"), ("client.py", "tomli_w._writer")):
@@ -321,7 +321,8 @@ def unrelated() -> Unknown: ...
                 self.assertEqual(probe(stdlib, target=target, source=source), REFUSAL)
                 self.assertEqual(probe(stdlib, "--explain-unsupported", target=target, source=source),
                                  (3, "", f"UNSUPPORTED\n{stdlib}/typing.pyi:{failure}\n"))
-        for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
+        for slot, origin in (("typing:Match", "re:Match"), ("typing:Pattern", "re:Pattern"),
+                             ("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:Concatenate", "typing:Concatenate"),
                              ("typing_extensions:ParamSpecArgs", "typing:ParamSpecArgs"),
@@ -343,7 +344,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 10]", err)
+            self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 33]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -404,7 +405,7 @@ def unrelated() -> Unknown: ...
         # operand is rejected even though the consuming signature is later.
         renamed_alias = original.replace("_ExitCode", "_Status")
         for target in failures:
-            for value, stop in (("bytes | None", "typing.pyi:10:1: unsupported typing declaration"),
+            for value, stop in (("bytes | None", "typing.pyi:33:1: unsupported typing declaration"),
                                 ("str | Undefined | None", "sys/__init__.pyi:14:1: unsupported sys alias _Status")):
                 system.write_text(renamed_alias.replace("_Status: TypeAlias = str | int | None",
                                                         f"_Status: TypeAlias = {value}"))
@@ -515,7 +516,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 10]", err)
+        self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 33]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -527,7 +528,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 10]", err)
+                self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 33]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

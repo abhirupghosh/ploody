@@ -1417,6 +1417,7 @@ struct RootUnit {
     after_version: Map<str, str> = Map.new<str, str>(), cyclic_forward: bool = false,
     inline_strings: bool = false,
     blocked_forward: Set<str> = Set.new<str>(),
+    class_exports: Map<str, str> = Map.new<str, str>(),
     renamed: Set<str> = Set.new<str>(),
     sources: Map<str, str> = Map.new<str, str>(),
     decorators: DecoratorContracts = DecoratorContracts {},
@@ -1589,7 +1590,10 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                     if !opaque.contains(local) {
                         require(m.symbols.insert(identity.split(":")[1].clone()))?
                     } else {
-                        require(identifier(local) && !unit.exports.contains(local))?
+                        require(identifier(local))?
+                        if unit.exports.contains(local) {
+                            require(unit.class_exports.contains(local) && !unit.renamed.contains(local))?
+                        }
                         provider_binding(local)?
                         require(local != "type")?
                         require(!identity.is_empty() && unit.sources.contains(local))?
@@ -1822,6 +1826,25 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
 
 priv fn RootUnit.child(unit: RootUnit, id: str, local: str, identity: str) -> bool {
     identity == "module:$id.$local" && (unit.sources.get(local) ?? "") == "@$identity"
+}
+
+// A solved import is not a declaration. Outside the existing contracts
+// accept only closed leaves made entirely of empty nominal classes.
+priv fn class_leaf(unit: RootUnit, id: str, target: Target, mut rules: Map<str, Vec<str>>) -> Set<str> fails { Unsupported } {
+    require(unit.imports.is_empty() && unit.guards.is_empty() && unit.shadows.is_empty())?
+    let d = new_diagnostics("", "", false)
+    let lines = unit.declarations(target, mut d)?
+    let classes = Set.new<str>()
+    for l in move lines {
+        require(l.indent == 0 && l.accept("class"))?
+        let name = l.name()?
+        provider_binding(name)?
+        require(!name.starts_with("_") && classes.insert(name.clone()))?
+        require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+        rules.insert("$id:$name", [])
+    }
+    require(d.ignores.is_empty())?
+    classes
 }
 
 // No ordinary declarations can hide in a forwarding peer. All paths must
@@ -3363,6 +3386,14 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
         typing.contains("Never") && typing.contains("Self")
     providers.insert("_typeshed", move protocols)
     providers.insert("builtins", move builtins)
+    let exports = (units.get("typing") ?? { fail Unsupported {} }).class_exports
+    for name in exports.keys_view() {
+        let id = exports.get(name) ?? { fail Unsupported {} }
+        if providers.contains(id) { continue }
+        require(id != "sys" && id != "collections.abc" && id != "typing_extensions")?
+        let leaf = units.get(id) ?? { fail Unsupported {} }
+        providers.insert(id.clone(), class_leaf(leaf, id, proved, mut rules)?)
+    }
     if typing.contains("_TypedDict") { require(!private.contains("_TypedDict") && typing.contains("NoReturn"))? }
     let forms = Set.new<str>()
     if fallback { let _ = forms.insert("@mapping-fallback") }

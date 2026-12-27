@@ -980,9 +980,13 @@ annotations, the immutable set, forward namespace, numeric defaults,
 exception hook and variadic function alias. The local walk also checks
 the data Protocol, its callback and hook, the repeated tuple parameter
 and direct callback alias parameters. Both targets then stop at
-`typing.pyi:10:1` (explicit re-exports from `re`), before grounding the
-shared component. Recording the row 8 dependencies is not validation
-of `ReadableBuffer`, the other imports or their later annotation uses. Neither root validates. The class getter permits no module
+`typing.pyi:33:1` (`__all__`), before grounding the shared component.
+Neither root validates. Recording dependencies at rows 8 and 10 does not
+prove `ReadableBuffer`, the real `re` provider or any annotation uses.
+Reduced same-name class re-exports require a stable origin and checked
+forwarding through to a validated provider or a leaf containing only
+empty class declarations. They grant no client operations.
+The class getter permits no module
 hook, dynamic client attribute access or constructor.
 A selected provider may have unused imports without acquiring annotation
 symbols. Renamed members remain opaque even when the canonical origin is

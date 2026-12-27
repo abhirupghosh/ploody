@@ -491,10 +491,17 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
-Shadowed decorators, supplied replacements for the corresponding intrinsic
-modules, setter pairs, stacks, calls and other active decorators (including
-`@overload` and `@abstractmethod`) are unsupported. The isolated getter
-tests use excerpts from `datetime` and `_bz2`, not complete dependencies.
+
+Stubs can declare typed instance methods with `@abc.abstractmethod` (also
+direct imports and aliases) and an inline ellipsis body. A class call reports
+`[abstract]` until a concrete override implements each inherited method.
+Positional calls on typed variables check the nearest signature, including
+nullable class references. The checker declines incompatible overrides,
+method/field collisions, shadowed decorators, replacement intrinsic modules,
+setter pairs, stacked or called decorators and `@overload`. This is not
+general method support. The tests use isolated getters from `datetime` and
+`_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
+the complete `datetime` stub is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

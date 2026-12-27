@@ -333,6 +333,19 @@ test "module exports require a string sequence" {
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
 }
 
+test "abstract obligations follow the nearest method declaration" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "from abc import abstractmethod as required\nclass Base:\n    @required\n    def read(self) -> int: ...\nclass Ready(Base):\n    def read(self) -> int: ...\nclass Pending(Ready):\n    @required\n    def read(self) -> int: ...\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert !c.diagnostics.has_errors
+    assert c.module.obligations.contains("Base")
+    assert !c.module.obligations.contains("Ready")
+    assert c.module.obligations.contains("Pending")
+}
+
 priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {
     let m = new_module()
     let display = if cli { path.clone() } else { "main" }

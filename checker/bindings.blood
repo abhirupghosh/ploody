@@ -52,7 +52,10 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
-    // Union annotations contain only builtins, never module-local names.
+    if name.ends_with(" | None") {
+        let head = m.external(id, name[0..name.len() - 7].clone())
+        return "$head | None"
+    }
     if name.contains(" | ") || name == "<error>" { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
     if name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
@@ -93,7 +96,9 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.functions.insert(key.clone(), move sig)
     }
     for alias in c.module.aliases.keys_view() {
-        e.names.insert(alias.clone(), c.module.aliases.get(alias) ?? { fail Unsupported {} })
+        let key = c.module.aliases.get(alias) ?? { fail Unsupported {} }
+        if key.starts_with("@abc") || key == "abc:ABC" { continue }
+        e.names.insert(alias.clone(), key.clone())
     }
     for k in c.vars.keys_view() {
         if !k.starts_with(":") { continue }

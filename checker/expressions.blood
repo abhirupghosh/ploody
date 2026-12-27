@@ -155,6 +155,16 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     c.diagnostics.add(Diagnostic { row, col, msg: "Consider using $advice" })
 }
 
+priv fn abstract_attributes(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 1 { return "attribute \"${names[0]}\"" }
+    if n > 5 {
+        return "attributes \"${names[0]}\", \"${names[1]}\", ... and \"${names[n - 1]}\" (${n - 3} methods suppressed)"
+    }
+    let first = std.text.join(names.slice(0, n - 1), "\", \"")
+    "attributes \"$first\" and \"${names[n - 1]}\""
+}
+
 fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -163,6 +173,12 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     }
     let names = target.split(":")
     let name = names[names.len() - 1].clone()
+    let bound_method = target.contains("@") && !target.starts_with("@")
+    if bound_method {
+        require(!named)?
+        let parts = name.split("@")
+        name = "${parts[1]}\" of \"${parts[0]}"
+    }
     let constructor = c.module.bases.contains(target)
     if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
         !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
@@ -182,13 +198,17 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     }
     let key = target.clone()
     if constructor {
+        if c.module.obligations.lookup(target) is .Some(missing) {
+            let attrs = abstract_attributes(missing)
+            c.diagnostics.range_error(row, col, end_row, "Cannot instantiate abstract class \"$name\" with abstract $attrs", "abstract")
+        }
         loop {
             if c.module.functions.contains(key) || key == "object" { break }
             key = c.module.bases.get(key) ?? { fail Unsupported {} }
         }
     }
     let sig = c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } }
-    let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
+    let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     let keywords = Map.new<str, u64>()
     // Preserve the original arity-only errors for plain positional calls.
     let check_types = check_partial || named || args.len() + offset == sig.params.len()
@@ -702,6 +722,28 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             if l.accept("(") {
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
+                }
+                if c.module.bases.contains(receiver) && !parts[1].starts_with("__") {
+                    let owner = receiver.clone()
+                    while !owner.is_empty() && !c.module.functions.contains("$owner@${parts[1]}") {
+                        owner = c.module.bases.get(owner) ?? { fail Unsupported {} }
+                    }
+                    if !owner.is_empty() {
+                        let args = Vec.new<Argument>()
+                        if !l.accept(")") {
+                            loop {
+                                let value = expression(mut l, mut c, depth + 1)?
+                                require(!value.void_call)?
+                                args.push(Argument { keyword: "", value })
+                                if l.accept(")") { break }
+                                require(l.accept(","))?
+                                if l.accept(")") { break }
+                            }
+                        }
+                        let end_row = l.tokens[l.pos - 1].row
+                        typ = c.call("$owner@${parts[1]}", args, row, col, end_row, true)?
+                        return Value { void_call: typ == "None", typ, row, col, end_row }
+                    }
                 }
                 if parts[1] == "encode" {
                     require(l.accept(")"))?

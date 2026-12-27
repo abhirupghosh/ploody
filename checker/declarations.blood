@@ -1,7 +1,7 @@
 namespace checker
 
 struct Block {
-    while_header: u64 = 0,
+    conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     iteration: bool = false, ordered: bool = false, allows_else: bool = false,
     version_arm: bool = false, matched: bool = false, inactive: bool = false,
@@ -86,13 +86,13 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
-    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
+    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && m.stub && stub_forms.contains(" $name ") {
+        } else if from && (name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -159,6 +159,7 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
         }
         return false
     }
+    if typ.starts_with("Literal[") { return typ == literal_type(value) }
     if typ == "str" { return quoted(value) }
     if typ == "bool" { return value == "True" || value == "False" }
     if typ == "None" { return value == "None" }
@@ -167,7 +168,7 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
     (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
 }
 
-priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported } {
+priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
     // Stub methods can refer to a later class in a nullable annotation.
     if instance && l.pos + 2 < l.tokens.len() && identifier(l.peek()) &&
         l.tokens[l.pos + 1].value == "|" && l.tokens[l.pos + 2].value == "None" {
@@ -175,16 +176,19 @@ priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported }
         l.pos = l.pos + 2
         return "$name | None"
     }
-    l.annotation_type()?
+    l.annotation_type(m.aliases)?
 }
 
-fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract_method: bool) -> str fails { Unsupported } {
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str) -> str fails { Unsupported } {
+    let abstract_method = decorator == "@abc.abstractmethod"
+    let class_method = decorator == "classmethod"
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    let instance = method && !name.starts_with("__")
+    let instance = method && (!name.starts_with("__") || (m.stub && comparison_method(name)))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
+    require(!class_method || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
@@ -208,7 +212,11 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { signature_type(mut l, instance || allocator)? } else { "*" }
+            let typ = if !l.accept(":") { "*" }
+            else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
+                require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
+                "type[BaseException] | None"
+            } else { signature_type(mut l, m, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -218,7 +226,8 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
             let has_default = l.accept("=")
             if has_default {
-                require(literal_default(l.take()?, typ, m.stub))?
+                let value = if typ.contains("Literal[") && l.peek() != "..." { l.literal_value()? } else { l.take()? }
+                require(literal_default(value, typ, m.stub))?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
@@ -227,15 +236,17 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             if l.accept(")") { break }
         }
     }
-    // Apply the legacy convention after parsing any explicit slash.
+    // Mypy also treats comparison operands as positional without a slash.
     for p in mut params {
-        if p.name.starts_with("__") && !p.name.ends_with("__") { p.positional_only = true }
+        if (method && comparison_method(name)) || (p.name.starts_with("__") && !p.name.ends_with("__")) {
+            p.positional_only = true
+        }
     }
     if method {
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
-    let result = if l.accept("->") { signature_type(mut l, instance)? } else { "*" }
+    let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
@@ -253,11 +264,16 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             // Accept both exception and normal exit, without suppression.
             require(params.len() == 4 && result == "None")?
             for i in 1..4 {
-                require(!params[i].keyword_only && params[i].typ == "object")?
+                require(!params[i].keyword_only)?
+                if params[i].typ != "object" {
+                    require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
+                    require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
+                    m.nullable_exit = true
+                }
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, row: l.tokens[0].row, col: l.tokens[0].col })
+    m.functions.insert(key.clone(), Signature { params, result, abstract_method, allocator, class_method, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
 
@@ -299,19 +315,43 @@ priv fn static_exports(mut l: Line, mut m: Module) fails { Unsupported } {
     m.explicit = true
 }
 
+// Only passive metadata: protocol hooks affect implicit operations, and
+// object fields like __dict__ would require override checks.
+priv fn property_name(name: str) -> bool {
+    if !name.starts_with("__") { return name != "property" }
+    " __name__ __qualname__ __closure__ __code__ __defaults__ __kwdefaults__ __globals__ __builtins__ ".contains(" $name ") ||
+        " __self__ __func__ __objclass__ __wrapped__ __signature__ __text_signature__ __type_params__ ".contains(" $name ")
+}
+
 priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("def"))?
     let member = l.name()?
     let key = "$owner@$member"
-    require(!member.starts_with("__") && member != "property" && !m.attributes.contains(key))?
+    require(property_name(member) && !m.attributes.contains(key))?
     require(l.accept("("))?
     let _ = l.name()?
     if l.accept(",") { require(l.accept("/"))? }
     require(l.accept(")") && l.accept("->"))?
-    let typ = l.annotation_type()?
+    let typ = l.annotation_type(m.aliases)?
     require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
     m.attributes.insert(key.clone(), typ)
     let _ = m.properties.insert(key)
+}
+
+// Reserve only direct marker imports for decorators in this pass. Project
+// resolution still validates the whole edge, including module shadowing.
+priv fn reserve_disjoint(mut l: Line, mut m: Module) fails { Unsupported } {
+    require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
+    if l.peek() == "*" { return }
+    loop {
+        let member = l.name()?
+        let alias = if l.accept("as") { l.name()? } else { member.clone() }
+        if member == "disjoint_base" {
+            require(!m.aliases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@typing.disjoint_base")
+        }
+        if !l.accept(",") { break }
+    }
 }
 
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
@@ -324,10 +364,25 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let imported_sys = false
+    let pending_final = false
+    let pending_disjoint = false
+    let pending_type_only = false
     let decorator = ""
     let decorator_indent: u64 = 0
     let lines = logical_lines(src, mut d, m.stub)?
     for l in move lines {
+        if !m.guarded_imports {
+            for i in 2..l.tokens.len() {
+                if l.tokens[i - 2].value == "." && l.tokens[i - 1].value == "Literal" && l.tokens[i].value == "[" {
+                    m.guarded_imports = true
+                }
+            }
+        }
+        if !m.uses_tuple {
+            for i in 1..l.tokens.len() {
+                if l.tokens[i - 1].value == "tuple" && l.tokens[i].value == "[" { m.uses_tuple = true }
+            }
+        }
         let row = l.row
         try {
             let suite_start = first_line || pending
@@ -355,7 +410,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                if closed.handler { body[body.len() - 1].handler_end = true }
+                if closed.handler && !closed.ordered { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
                 version_arm = closed.version_arm
                 matched = closed.matched
@@ -370,6 +425,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             let head = l.peek()
+            if context.conflict {
+                require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
+                continue
+            }
             // Keep the assignment in the body so it is checked and exported normally.
             if root && !m.stub && head == "TYPE_CHECKING" && l.annotation.is_empty() &&
                 l.tokens.len() == 3 && l.tokens[1].value == "=" && l.tokens[2].value == "False" {
@@ -383,39 +442,56 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if docstring { continue }
             }
             allow_future = false
-            let sealed = decorator == "final"
-            let abstract_method = decorator == "@abc.abstractmethod"
+            let sealed = pending_final
+            let type_only = pending_type_only
+            let disjoint = pending_disjoint
+            if sealed || type_only || disjoint {
+                require(l.indent == decorator_indent && (head == "class" || head == "@"))?
+            }
+            let method_decorator = decorator.clone()
             if !decorator.is_empty() {
-                require(l.indent == decorator_indent)?
+                require(l.indent == decorator_indent && in_class && head == "def")?
                 decorator = ""
-                if !sealed && !abstract_method {
+                if method_decorator == "property" {
                     property_getter(mut l, context.owner, mut m)?
                     continue
                 }
-                require(if sealed { head == "class" } else { head == "def" && in_class })?
             }
             if head == "@" {
                 require(m.stub && l.annotation.is_empty() && l.accept("@"))?
                 let first = l.name()?
-                decorator = l.qualified(first)?
+                let form = l.qualified(first)?
                 require(l.peek().is_empty())?
                 decorator_indent = l.indent
-                let binding = m.aliases.get(decorator) ?? ""
-                if in_class {
+                let binding = m.aliases.get(form) ?? ""
+                if root {
+                    if binding == "@final" {
+                        require(!sealed)?
+                        pending_final = true
+                    } else if binding == "@typing.disjoint_base" {
+                        require(!disjoint)?
+                        pending_disjoint = true
+                    } else {
+                        require(!type_only && binding == "@typing.type_check_only")?
+                        pending_type_only = true
+                    }
+                } else {
+                    require(in_class)?
                     let key = "${context.owner}@$first"
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
-                }
-                if binding == "@abc.abstractmethod" {
-                    require(in_class)?
-                    decorator = binding.clone()
-                } else if decorator == "property" {
-                    require(in_class && binding.is_empty())?
-                    m.uses_property = true
-                } else {
-                    require(root && decorator == "final" && (m.aliases.get("final") ?? "") == "@final")?
+                    if binding == "@abc.abstractmethod" { decorator = binding.clone() }
+                    else {
+                        require((form == "property" || form == "classmethod") && binding.is_empty())?
+                        decorator = form.clone()
+                        if form == "classmethod" { m.uses_classmethod = true }
+                        else { m.uses_property = true }
+                    }
                 }
                 continue
             }
+            pending_disjoint = false
+            pending_final = false
+            pending_type_only = false
             let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
             if (version_if && (root || in_class)) || (version_arm && (head == "elif" || head == "else")) {
                 require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
@@ -436,7 +512,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(context.while_header != 0 && l.tokens.len() == 1 && l.annotation.is_empty())?
                 if head == "break" { body[context.while_header - 1].branch_exit = false }
             }
-            if context.protected || context.handler {
+            let handler_arm = context.handler && (head == "if" || head == "elif" || head == "else")
+            if context.protected || (context.handler && !handler_arm) {
                 require(l.annotation.is_empty())?
                 let exits = jump || head == "raise" || head == "return"
                 require(exits || head == "pass" || identifier(head))?
@@ -446,7 +523,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             if head == "try" || head == "except" {
                 require(!context.scope.is_empty() && !m.stub && l.annotation.is_empty())?
-                require(!context.conditional || (context.while_header != 0 && !context.ordered))?
+                require(!context.conditional || (context.iteration && !context.ordered))?
                 let handler = head == "except"
                 require(handler == needs_handler)?
                 if handler {
@@ -473,13 +550,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             if context.iteration {
                 let arm = head == "if" || head == "elif" || head == "else"
                 require(arm || identifier(head) || head == "for" || head == "while" || head == "yield" || head == "pass" || head == "assert")?
-            } else if context.ordered && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
+            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "else")) {
                 require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
             let elif_arm = head == "elif"
-            if elif_arm { require(context.iteration && allows_else)? }
+            if elif_arm { require((context.iteration || context.handler) && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
@@ -550,24 +627,44 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(root)?
                     let name = l.name()?
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
+                    if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
-                        let first = l.name()?
-                        base = l.qualified(first)?
+                        if type_only && l.peek() == "tuple" {
+                            // Keep the nominal class for member lookup, and the fixed
+                            // record separately for structural tuple operations.
+                            require(sealed && !disjoint)?
+                            let shape = l.annotation_type(m.aliases)?
+                            require(shape.starts_with("tuple[") && !shape.contains(" | ") && tuple_fields(shape).len() >= 2)?
+                            m.tuple_bases.insert(name.clone(), move shape)
+                        } else {
+                            let first = l.name()?
+                            base = l.qualified(first)?
+                        }
+                        let pair = Vec.new<str>()
+                        if l.accept(",") {
+                            require(!m.stub && !m.aliases.contains(name))?
+                            let second = l.name()?
+                            pair.push(base.clone())
+                            pair.push(l.qualified(second)?)
+                            // Diagnostic only: never expose a made-up single-base MRO.
+                            child.conflict = true
+                            m.aliases.insert(name.clone(), "@invalid_class")
+                        }
                         require(l.accept(")"))?
                         // Check finality in source order once imported bases have identities.
                         let header = l.clone()
                         header.pos = 0
-                        body.push(Statement { line: header, scope: "", conditional: false })
-                        if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
+                        body.push(Statement { line: header, scope: "", conditional: false, conflicting_bases: pair })
+                        if !child.conflict && !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
                         require(base != "int" && base != "bool" && base != "str" && base != "float" && base != "bytes")?
                     }
-                    m.bases.insert(name.clone(), base.clone())
+                    if !child.conflict { m.bases.insert(name.clone(), base.clone()) }
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
-                    child.scope = try { function(mut l, context.owner, mut m, mut d, abstract_method)? } catch {
+                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
                     }
                 } else {
@@ -590,8 +687,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require((!context.conditional || context.iteration || context.ordered) && !m.stub)?
+                        if handler_arm || context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
@@ -644,6 +741,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                         e => fail l.problem(e, "unsupported typing import")
                     }
                 } else {
+                    if root && m.stub && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
+                        let probe = l.clone()
+                        reserve_disjoint(mut probe, mut m)?
+                    }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
             } else if in_class && head != "pass" {
@@ -657,7 +758,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(l.accept("["))?
                     let _ = m.class_vars.insert(key.clone())
                 }
-                let typ = l.annotation_type()?
+                let typ = l.annotation_type(m.aliases)?
                 require((!shared || l.accept("]")) && l.peek().is_empty())?
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
@@ -673,10 +774,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if (m.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
                         let _ = final_fields.insert(key.clone())
                         if l.accept("[") {
-                            m.attributes.insert(key.clone(), l.annotation_type()?)
+                            m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?)
                             require(l.accept("]"))?
                         }
-                    } else { m.attributes.insert(key.clone(), l.annotation_type()?) }
+                    } else { m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?) }
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
@@ -697,11 +798,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending && decorator.is_empty())?
+    require(!pending && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?
-        if block.handler { body[body.len() - 1].handler_end = true }
+        if block.handler && !block.ordered { body[body.len() - 1].handler_end = true }
         close_loop(block, mut stack, mut body)
     }
     if m.explicit {
@@ -711,6 +812,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
     for alias in m.aliases.keys_view() {
         require(!m.public_names.contains(alias))?
+        let binding = m.aliases.get(alias) ?? ""
+        if binding == "@typing.Literal" || binding == "@typing" {
+            for owner in m.bases.keys_view() {
+                require(!m.attributes.contains("$owner@$alias") && !m.functions.contains("$owner@$alias"))?
+            }
+        }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
     }
     body

@@ -68,6 +68,219 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_disjoint_stub_hierarchy(self):
+        # Isolated stubs, not a replacement for a real typeshed dependency.
+        api = """from typing_extensions import disjoint_base
+@disjoint_base
+class A: ...
+class Child(A): ...
+@disjoint_base
+class B: ...
+class Other(B): ...
+"""
+        source = """from api import A, B, Child, Other
+def take(x: A) -> None: pass
+def run(x: Child | Other) -> None:
+    if isinstance(x, A):
+        reveal_type(x)
+        take(x)
+    else:
+        reveal_type(x)
+        take(x)
+    reveal_type(x)
+class Bad(Child, Other): pass
+class Reverse(B, A): pass
+"""
+        self.project({"api.pyi": api, "main.py": source}, """main.py:5:21: note: Revealed type is "api.Child"
+main.py:8:21: note: Revealed type is "api.Other"
+main.py:9:14: error: Argument 1 to "take" has incompatible type "Other"; expected "A"  [arg-type]
+main.py:10:17: note: Revealed type is "api.Child | api.Other"
+main.py:11:1: error: Class "Bad" has incompatible disjoint bases  [misc]
+main.py:12:1: error: Class "Reverse" has incompatible disjoint bases  [misc]
+""", oracle=True)
+        dead = """from api import Child, B
+def run(x: Child) -> None:
+    if isinstance(x, B):
+        reveal_type(x)
+    reveal_type(x)
+"""
+        self.project({"api.pyi": api, "main.py": dead}, unsupported=True,
+                     oracle=True, reference='main.py:5:17: note: Revealed type is "api.Child"\n')
+
+    def test_nearest_disjoint_marker_through_reexports(self):
+        files = {"api.pyi": """from typing_extensions import disjoint_base as layout
+@layout
+class A: ...
+class Child(A): ...
+class Sibling(A): ...
+@layout
+class B(A): ...
+@layout
+class C(A): ...
+class Other(C): ...
+class Derived(B): ...
+""", "facade.pyi": """from api import Child as Child, Sibling as Sibling, B as B, Derived as Derived, Other as Other
+"""}
+        imports = "from facade import Child, Sibling, B, Derived, Other\n"
+        source = imports + """class Local(Derived): pass
+class Conflict(Local, Other):
+    pass
+def run(x: Derived | Other) -> None:
+    if isinstance(x, B):
+        reveal_type(x)
+    else:
+        reveal_type(x)
+"""
+        self.project({**files, "main.py": source}, """main.py:3:1: error: Class "Conflict" has incompatible disjoint bases  [misc]
+main.py:7:21: note: Revealed type is "api.Derived"
+main.py:9:21: note: Revealed type is "api.Other"
+""", oracle=True)
+        # Legal in mypy. No general multiple inheritance or intersection types.
+        for bases in ("Child, Sibling", "Child, B", "B, Child"):
+            with self.subTest(bases=bases):
+                self.project({**files, "main.py": imports + f"class OK({bases}): pass\n"},
+                             unsupported=True, oracle=True)
+        for tail in (
+            "class Bad(B, Other):\n    x: int\n",
+            "class Bad(B, Other, Child): pass\n",
+            "class Bad(B, Other): pass  # type: ignore[misc]\n",
+            "class Bad(B, Other): pass\nBad()\n",
+            "def f(x: Child | Sibling) -> None:\n    if isinstance(x, Sibling):\n        reveal_type(x)\n",
+        ):
+            self.project({**files, "main.py": imports + "bad: int = 'x'\n" + tail},
+                         unsupported=True)
+
+    def test_disjoint_guard_preserves_reexported_final_tuple(self):
+        api = """from typing import final, type_check_only
+from typing_extensions import disjoint_base
+@disjoint_base
+class Base: ...
+class Leaf(Base): ...
+@type_check_only
+@final
+class Pair(tuple[str, int]): ...
+"""
+        facade = "from api import Base as Base, Leaf as Leaf, Pair as Pair\n"
+        source = """from facade import Base as Root, Leaf, Pair as Slot
+def read(x: Leaf | Slot) -> int:
+    if isinstance(x, Root):
+        reveal_type(x)
+        return 0
+    reveal_type(x)
+    return x[1]
+class Bad(Slot): pass
+"""
+        self.project({"api.pyi": api, "facade.pyi": facade, "main.py": source},
+                     'main.py:4:21: note: Revealed type is "api.Leaf"\n'
+                     'main.py:6:17: note: Revealed type is "tuple[str, int, fallback=api.Pair]"\n'
+                     'main.py:8:1: error: Cannot inherit from final class "Pair"  [misc]\n',
+                     oracle=True)
+
+    def test_disjoint_marker_binding(self):
+        marker = "from typing_extensions import disjoint_base as layout\n"
+        body = "@layout\nclass A: ...\n"
+        source = "from api import A\nclass Child(A): pass\n"
+        self.project({"main.py": source, "api.pyi": "from typing import final\n" +
+                      marker + "@final\n" + body},
+                     'main.py:2:1: error: Cannot inherit from final class "A"  [misc]\n',
+                     oracle=True)
+        for api in (
+            body, body + marker, marker + "@layout\n" + body,
+            marker + "layout: int\n" + body, marker + "@layout()\nclass A: ...\n",
+            marker + "@layout\ndef A() -> None: ...\n",
+            marker + "@layout\nclass A:\n    @classmethod()\n    def make(cls) -> int: ...\n",
+            "from typing import disjoint_base as layout\n" + body,
+        ):
+            with self.subTest(api=api):
+                self.project({"api.pyi": api, "main.py": source}, unsupported=True)
+        self.project({"api.pyi": marker + body, "main.py": source,
+                      "typing_extensions.pyi": "disjoint_base: int\n"}, unsupported=True)
+
+    def test_inherited_class_factories(self):
+        files = {"api.pyi": """from typing import Self as Result
+class Base:
+    @classmethod
+    def make(cls, n: int, /) -> Result: ...
+    @classmethod
+    def other(cls, *, label: str) -> Base: ...
+""", "child.pyi": """from api import Base
+class Child(Base): ...
+""", "main.py": """import child
+from child import Child as Alias
+class Leaf(Alias): pass
+a: Alias = child.Child.make(1)
+b: Leaf = Leaf.make(2)
+reveal_type(a.make(3))
+reveal_type(b.make(4))
+reveal_type(Leaf.other(label="ok"))
+"""}
+        self.project(files, """main.py:6:13: note: Revealed type is "child.Child"
+main.py:7:13: note: Revealed type is "main.Leaf"
+main.py:8:13: note: Revealed type is "api.Base"
+""", oracle=True)
+        files["main.py"] = """from child import Child
+Child.make("x")
+Child.make()
+Child.make(n=2)
+Child.other()
+Child.other(label=1)
+Child.make(1,2)
+"""
+        self.project(files, """main.py:2:12: error: Argument 1 to "make" of "Base" has incompatible type "str"; expected "int"  [arg-type]
+main.py:3:1: error: Too few arguments for "make" of "Base"  [call-arg]
+main.py:4:1: error: Unexpected keyword argument "n" for "make" of "Base"  [call-arg]
+main.py:4:1: note: "make" defined in "api"
+main.py:5:1: error: Missing named argument "label" for "other" of "Base"  [call-arg]
+main.py:5:1: note: "other" defined in "api"
+main.py:6:19: error: Argument "label" to "other" of "Base" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:1: error: Too many arguments for "make" of "Base"  [call-arg]
+""", oracle=True)
+        files["main.py"] += "factory = Child.make\n"
+        self.project(files, unsupported=True)
+
+    def test_class_factory_override(self):
+        files = {"api.pyi": """from typing_extensions import Self
+class Parent:
+    @classmethod
+    def create(cls, value: int) -> Self: ...
+class Child(Parent):
+    @classmethod
+    def create(cls, value: object = ...) -> Self: ...
+class Leaf(Child): ...
+""", "main.py": """from api import Leaf
+reveal_type(Leaf.create())
+leaf: Leaf = Leaf.create(value="ok")
+"""}
+        self.project(files, 'main.py:2:13: note: Revealed type is "api.Leaf"\n', oracle=True)
+
+    def test_class_factory_boundaries(self):
+        stub = """from typing import Self
+class A:
+    @classmethod
+    def make(cls) -> Self: ...
+"""
+        caller = "from api import A\nA.make()\n"
+        for invalid in (
+            stub.replace("cls", ""), stub.replace("cls", "cls: int"),
+            stub.replace("cls", "cls, x"), stub.replace("...", "pass"),
+            stub.replace("    @", "    classmethod: int\n    @"),
+            stub.replace("    @", "    Self: int\n    @"),
+            stub.replace("class A", "classmethod: int\nclass A"),
+            stub + "class B(A):\n    def make(self) -> B: ...\n",
+            stub + "class B(A):\n    @classmethod\n    def make(cls, x: int) -> Self: ...\n",
+        ):
+            with self.subTest(invalid=invalid):
+                self.project({"api.pyi": invalid, "main.py": caller}, unsupported=True)
+        for other in ("builtins.pyi", "typing.pyi"):
+            self.project({"api.pyi": stub, "main.py": caller, other: "x: int\n"}, unsupported=True)
+        self.project({"api.pyi": """class A:
+    @staticmethod
+    def make() -> A: ...
+""",
+                      "main.py": caller}, unsupported=True, oracle=True)
+        self.project({"api.pyi": stub, "main.py": caller + "factory = A.make\n"},
+                     unsupported=True, oracle=True)
+
     def test_nested_imported_tuple_exit(self):
         source = """from lib import A, B
 def run(x: A | str | None) -> None:

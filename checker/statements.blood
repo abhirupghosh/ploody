@@ -1,7 +1,28 @@
 namespace checker
 
 priv fn typing_binding(m: Module, name: str) -> bool {
-    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
+    let binding = m.aliases.get(name) ?? ""
+    binding == "@typing.Literal" || binding == "@typing" || (m.dynamic && name == "Any") ||
+        ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
+}
+
+priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupported } {
+    for i in 1..4 {
+        let typ = sig.params[i].typ.clone()
+        if typ == "object" { continue }
+        // No narrower traceback type can be proven without a linked identity.
+        let kind = i == 1 && typ == "type[BaseException] | None"
+        if !kind && !(i == 2 && typ == "BaseException | None") && typ != "object | None" {
+            fail Unsupported { reason: "unsupported exit parameter", row: sig.row, col: sig.col }
+        }
+        for name in ["type", "BaseException", "object"] {
+            if !typ.contains(name) { continue }
+            require_builtin(c, name)?
+            if name != "object" { require(!c.module.bases.contains(name) && !c.module.functions.contains(name))? }
+            require(!c.module.excluded.contains(name))?
+            require(!c.module.attributes.contains("$owner@$name") && !c.module.functions.contains("$owner@$name"))?
+        }
+    }
 }
 
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
@@ -18,6 +39,26 @@ fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
         require_builtin(c, generator_item(typ))?
+        return
+    }
+    if typ.starts_with("tuple[") {
+        if typ.ends_with(" | None") {
+            validate_container(c, typ[0..typ.len() - 7].clone(), owner)?
+            return
+        }
+        require_builtin(c, "tuple")?
+        require(!c.module.bases.contains("tuple") && !c.module.functions.contains("tuple") && !c.module.excluded.contains("tuple"))?
+        if !owner.is_empty() {
+            require(!c.module.attributes.contains("$owner@tuple") && !c.module.functions.contains("$owner@tuple"))?
+        }
+        for field in tuple_fields(typ) {
+            if field == "Any" { require(c.module.dynamic)? }
+            require_builtin(c, field)?
+            require(!c.module.excluded.contains(field))?
+            if !owner.is_empty() {
+                require(!c.module.attributes.contains("$owner@$field") && !c.module.functions.contains("$owner@$field"))?
+            }
+        }
         return
     }
     if !container_type(typ) { return }
@@ -78,6 +119,17 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
 // A gradual value assigned to the same container kind must not
 // erase concrete parameters, including those of nested dictionaries.
 priv fn assigned_type(declared: str, actual: str) -> str {
+    if declared.starts_with("tuple[") && !declared.contains(" | ") {
+        if actual == "tuple[Any, ...]" { return declared.clone() }
+        if repeated_tuple(declared) && actual.starts_with("tuple[") && !repeated_tuple(actual) && actual.contains("Any") {
+            let fields = tuple_fields(actual)
+            for field in mut fields {
+                if field == "Any" { field = repeated_item(declared) }
+            }
+            let record = std.text.join(fields, ", ")
+            return "tuple[$record]"
+        }
+    }
     if (actual == "list[Any]" || actual.contains("dict[Any, Any]")) && container_type(declared) && declared[0..4] == actual[0..4] {
         return declared.clone()
     }
@@ -129,7 +181,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             final_name = name.clone()
             require(!conditional && !parens && name != "_" && !c.module.stub && l.accept("["))?
         }
-        declared = l.annotation_type()?
+        declared = l.annotation_type(c.module.aliases)?
         if !final_name.is_empty() { require(l.accept("]") && l.peek() == "=")? }
         if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
         if declared == "IO[str]" { require_builtin(c, "str")? }
@@ -144,7 +196,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, type_col, "Name \"$declared\" is not defined", "name-defined")
             declared = "*"
         } else { declared = c.module.resolve_name(declared) }
-        if sequence_union(declared) { validate_container(c, declared)? }
+        if sequence_union(declared) || declared.starts_with("tuple[") { validate_container(c, declared)? }
         if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
@@ -398,6 +450,7 @@ priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
 }
 
 priv fn compatible_override(m: Module, child: Signature, parent: Signature) fails { Unsupported } {
+    require(child.class_method == parent.class_method && (!parent.returns_self || child.returns_self))?
     require(child.params.len() == parent.params.len() && m.subtype(child.result, parent.result))?
     for i in 1..parent.params.len() {
         let p = parent.params[i].clone()
@@ -416,11 +469,21 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
     for key in m.functions.keys_view() {
         if !key.contains("@") { continue }
         let parts = key.split("@")
-        if parts[1].starts_with("__") { continue }
+        if parts[1].starts_with("__") && !comparison_method(parts[1]) { continue }
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if comparison_method(parts[1]) {
+            if parts[1] == "__hash__" {
+                require(sig.params.len() == 1 && sig.result == "int")?
+            } else {
+                require(sig.params.len() == 2 && sig.result == "bool")?
+                let other = sig.params[1].clone()
+                require(!other.keyword_only && !other.has_default)?
+                if parts[1] == "__eq__" || parts[1] == "__ne__" { require(other.typ == "object")? }
+            }
+        }
         let names = methods.get(parts[0]) ?? Vec.new<str>()
         names.push(parts[1].clone())
         methods.insert(parts[0].clone(), move names)
-        let sig = m.functions.get(key) ?? { fail Unsupported {} }
         if sig.abstract_method { let _ = abstract_owners.insert(parts[0].clone()) }
     }
     if methods.len() == 0 { return }
@@ -444,8 +507,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     }
                     base = m.bases.get(base) ?? { fail Unsupported {} }
                 }
-                // Ordinary methods are limited to an abstract interface and its overrides.
-                require(!base.is_empty() || abstract_owners.contains(owner))?
+                require(!base.is_empty() || sig.class_method || abstract_owners.contains(owner) || comparison_method(name))?
             }
             current = m.bases.get(current) ?? { fail Unsupported {} }
         }
@@ -461,7 +523,7 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
 struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
-    live: bool = false, unmatched: bool = true, exited: bool = false
+    live: bool = false, unmatched: bool = true, exited: bool = false, handler: bool = false
 }
 
 // Join continuing arms in declared union order, not test order.
@@ -661,17 +723,18 @@ priv fn update_arm(mut parent: GuardFlow, key: str, entry: str, after: str) {
 
 // Unwind guards and loop restores in lexical order. A loop between two
 // guards keeps both the inner exit and its refinements off the zero-trip edge.
-priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool) fails { Unsupported } {
+priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool, closing_handler: bool = false) fails { Unsupported } {
     loop {
         let loop_indent = if iterations.is_empty() { 0 } else { iterations[iterations.len() - 1].indent }
         if !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent {
             let top = flows.len() - 1
-            if flows[top].scope == c.scope && l.indent > flows[top].indent {
+            if closing_handler && flows[top].handler { return }
+            if !closing_handler && flows[top].scope == c.scope && l.indent > flows[top].indent {
                 if exiting { flows[top].exited = true }
                 return
             }
             let flow = flows.pop() ?? { fail Unsupported {} }
-            let sibling = flow.scope == c.scope && flow.indent == l.indent
+            let sibling = !closing_handler && flow.scope == c.scope && flow.indent == l.indent
             let alternate = sibling && (elif_arm || l.peek() == "else")
             if alternate && !flow.unmatched { fail l.problem(Unsupported {}, "unreachable branch") }
             flow.live = flow.live || !flow.exited
@@ -784,12 +847,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for scope in scopes {
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
-        // __new__ shares the constructor slot with __init__. Only a bound
-        // Self promises the called class, including inherited constructors.
-        if sig.allocator {
-            require((m.aliases.get(sig.result) ?? "") == "@typing.Self")?
-            require(!m.attributes.contains("$scope@${sig.result}") && !m.functions.contains("$scope@${sig.result}"))?
-            sig.result = scope.clone()
+        // Check overrides against the declaring class, but bind Self at call time.
+        let self_result = (m.aliases.get(sig.result) ?? "") == "@typing.Self"
+        require(!sig.allocator || self_result)?
+        if self_result && (sig.allocator || sig.class_method) {
+            let owner = scope.split("@")[0].clone()
+            require(!m.attributes.contains("$owner@${sig.result}") && !m.functions.contains("$owner@${sig.result}"))?
+            sig.returns_self = sig.class_method
+            sig.result = owner.clone()
         }
         // Classify before resolution: even an annotation resolving to Any counts.
         // Constructors have an implicit self and separate return rules.
@@ -813,10 +878,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
-        for param in mut sig.params {
-            param.typ = m.resolve_name(param.typ)
-        }
         for i in 0..sig.params.len() {
+            // Nullable exit slots have a protocol-specific domain, checked
+            // below once module and class shadows are known.
+            if m.stub && scope.ends_with("@__exit__") && i > 0 && sig.params[i].typ.ends_with(" | None") {
+                require(!typing_binding(m, sig.params[i].name))?
+                continue
+            }
+            sig.params[i].typ = m.resolve_name(sig.params[i].typ)
             let p = sig.params[i].clone()
             if !m.known(p.typ) {
                 if p.comment_row == 0 || !diagnostics.ignored(p.comment_row, "name-defined") {
@@ -852,6 +921,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    for owner in c.module.tuple_bases.keys_view() {
+        if owner.contains(":") { continue }
+        require(!c.module.functions.contains(owner))?
+        validate_container(c, c.module.tuple_bases.get(owner) ?? { fail Unsupported {} })?
+    }
+    if c.module.uses_classmethod {
+        require_builtin(c, "classmethod")?
+        require(!c.module.bases.contains("classmethod") && !c.module.functions.contains("classmethod"))?
+    }
     if c.module.uses_property {
         require_builtin(c, "property")?
         require(!c.module.bases.contains("property") && !c.module.functions.contains("property"))?
@@ -861,7 +939,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
+        if sig.class_method {
+            require(!c.module.attributes.contains("$owner@classmethod") && !c.module.functions.contains("$owner@classmethod"))?
+        }
         validate_container(c, sig.result, owner)?
+        if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }
     }
     for key in c.module.attributes.keys() {
@@ -908,6 +990,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if l.peek() == "else" { continue }
         if l.peek() == "class" {
             let owner = l.tokens[1].value.clone()
+            if !stmt.conflicting_bases.is_empty() {
+                require(!c.diagnostics.ignored(l.row, "misc"))?
+                let bases = Vec.new<str>()
+                for name in stmt.conflicting_bases {
+                    let key = c.module.resolve_name(name)
+                    require(c.module.bases.contains(key) && !c.module.private_members.contains(name))?
+                    require(!c.module.final_classes.contains(key) && !c.module.obligations.contains(key))?
+                    bases.push(key.clone())
+                }
+                if !c.module.incompatible_bases(bases[0], bases[1]) {
+                    fail l.problem(Unsupported {}, "unsupported multiple inheritance")
+                }
+                c.diagnostics.error(l.row, l.tokens[0].col, "Class \"$owner\" has incompatible disjoint bases", "misc")
+                continue
+            }
             if c.module.stub && c.module.obligations.lookup(owner) is .Some(missing) {
                 let explicit = false
                 for name in missing {
@@ -986,13 +1083,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { attempt.catch_header(mut c, l)? } catch {
                 e => fail l.problem(e, "unsupported exception handler")
             }
+            // Treat normal completion as a prior arm with the entry refinements.
+            flows.push(GuardFlow {
+                scope: c.scope.clone(), indent: l.indent, handler: true,
+                live: !attempt.normal_exit, unmatched: false
+            })
             continue
         }
         if attempt.protected && stmt.branch_exit { attempt.normal_exit = true }
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require(!c.scope.is_empty() && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional || (attempt.handler && attempt.normal_exit && iterations.is_empty()) {
+            if !stmt.conditional {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -1117,14 +1219,26 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if in_try {
                 require(l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.peek() != "_")?
                 let key = "${c.scope}:${l.peek()}"
-                if !c.vars.contains(key) { attempt.fresh.push(move key) }
+                if !c.vars.contains(key) {
+                    // A branch-local definition need not exist on its sibling.
+                    require(!attempt.handler || flows[flows.len() - 1].handler)?
+                    attempt.fresh.push(move key)
+                }
             }
             try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {
                 e => fail l.problem(e, "unsupported assignment or statement")
             }
         }
         if stmt.handler_end {
-            try { attempt.join(mut c, stmt.branch_exit)? } catch {
+            try {
+                resume(mut c, mut flows, mut iterations, l, false, false, true)?
+                let exits = flows[flows.len() - 1].exited
+                attempt.join(mut c, exits)?
+                if exits && attempt.normal_exit && iterations.is_empty() {
+                    let _ = required.remove(c.scope)
+                    let _ = ended.insert(c.scope.clone())
+                }
+            } catch {
                 e => fail l.problem(e, "unsupported exception path join")
             }
             attempt.handler = false

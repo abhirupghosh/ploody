@@ -242,6 +242,10 @@ One manager per indented `with` is supported, optionally binding a fresh
 simple name. A local or imported class must directly derive from `object`
 and define both `__enter__(self) -> T` (known, non-dynamic T) and
 `__exit__(self, kind: object, value: object, tb: object) -> None`.
+An inline ellipsis stub may instead declare `kind: type[BaseException] | None`
+and/or `value: BaseException | None` with unshadowed builtins. Each of the
+three slots also accepts `object | None` in such stubs. This is a check
+of implicit exit arguments, not general `type[T]` or explicit method calls.
 The checker checks the manager expression and the suite in the enclosing
 scope; `as` binds T, not the manager. Suites use the conservative guard
 rules (no returns or new inferred assignments). Use `--check-untyped-defs`
@@ -510,15 +514,18 @@ module-level `if __name__ == "__main__":` guard (calls or `pass`),
 indexing of that attribute. Positional `print`, `len` of strings or typed
 containers and `float` of strings or numbers are supported.
 
-A `try` directly in a function or its `while` body accepts one named
+A `try` directly in a function or a `while` or `for` body accepts one named
 builtin exception handler. Inside a `while`, either suite can also
 `break` or `continue`; a handler exit alone does not end the normal path. Both
-flat suites check calls, `pass`, simple local assignments, returns and raises.
+suites check calls, `pass`, simple local assignments, returns and raises.
+The protected suite stays flat. A handler can nest `if`/`elif`/`else` guards.
+Only continuing arms join with normal completion; an omitted `else` keeps
+the unmatched path. New bindings inside conditional arms are unsupported.
 The handler may re-raise or use `raise ... from None`. It cannot read a
 fresh try local before assigning it. A terminating handler preserves the
 normal path's locals; two continuing paths must introduce identical local
 types. Writes to existing locals must preserve their entry types. Other
-joins, shadowed exceptions, tuples, aliases, nesting, `else` and `finally`
+joins, shadowed exceptions, tuples, aliases, nested `try`, `try`-`else` and `finally`
 are unsupported.
 
 Unannotated parameters in checked functions and their dynamic results
@@ -546,6 +553,15 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+
+Dependencies and callers can use `tuple[T, ...]` and `tuple[T, ...] | None`
+with a simple builtin, nominal class name, `None` or imported `Any` as the
+element. A repeated tuple accepts any compatible fixed tuple (including
+`tuple[()]` and singletons). It cannot promise a fixed length in reverse,
+except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
+use the element type, and `len` returns `int`. Slices, starred shapes,
+nested repeated annotations and variable-length tuple bases are unsupported.
+
 The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
 fixed tuples, including contextual literals. Truth tests, `len`, iteration
@@ -622,14 +638,34 @@ initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `ensurepip.version` and `this.d` work. Complete `datetime`, `decimal`,
 `collections` and `types` interfaces pass their `from typing import` lines but
-still stop at later decorators or signatures. None is supported as a whole.
+still stop at later declarations. None is supported as a whole.
+
+Explicit imports resolve before checking for supplied replacements of
+intrinsic typing, abc and builtin bindings. Replacements still stop the
+check before body analysis. With `--explain-unsupported`, a local
+`from decimal import Decimal` without a search root stops at the import;
+with the above stdlib root, repeated-tuple support alone gets past
+`digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
+now reaches `decimal.pyi:60:40` (the second base of `DivisionByZero`).
+This is a declaration stop, not a successful check of `DecimalTuple`.
+Parsing the earlier exit signature does not validate it: the narrower
+nullable traceback slot is still unsupported at signature checking.
+
+Source and stub annotations accept `typing.Literal`, including direct and
+aliased imports, with strings, signed decimal integers, booleans and
+`None`. Multiple values form a union, and can appear alongside scalar
+types as in `int | Literal["n", "N", "F"]`. Assignments, returns and
+arguments check the allowed values across imports. For example, `True`
+does not satisfy `Literal[1]`, and an ordinary `str` variable does not
+satisfy `Literal["n"]` even if initialized to `"n"`. Bytes, enum members,
+computed parameters and nested `Literal` forms are unsupported.
 
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
-The checker also recognizes imports of `Generic`, `Literal`, `NamedTuple`,
-`NoReturn`, `SupportsIndex`, `TypeVar`, `overload` and `type_check_only`,
+The checker also recognizes imports of `Generic`, `NamedTuple`,
+`NoReturn`, `SupportsIndex`, `TypeVar` and `overload`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,
 and unsupported declarations anywhere in an active stub stop the check.
@@ -638,6 +674,34 @@ In stubs, `from typing import final` enables `@final` on classes. Subclassing
 one is an error even through a re-export. A builtin `@property` getter of
 the form `def size(self) -> int: ...` supplies a read-only instance member.
 The checker tracks both by declaring class, not the caller's local spelling.
+Stub getters can also expose function and descriptor metadata such as
+`__closure__`, `__name__` and `__self__`. This is a closed set: protocol
+hooks, inherited `object` fields and unknown double-underscore names are
+unsupported. The isolated `MethodType.__self__` test copies one getter,
+not the whole class. In mypy 1.20.2's unmodified `types.pyi`, the checker
+parses the nullable repeated tuple in `FunctionType.__closure__` but
+stops at the next declaration, `__code__` (76:13).
+
+A direct stub import of `typing_extensions.disjoint_base` (also under an
+alias) marks a class, not its spelling. Ordinary subclasses inherit the
+nearest marker across module boundaries and re-exports. Two unrelated
+markers rule out a common subclass. The checker uses this when narrowing
+imported unions with `isinstance` and diagnoses incompatible two-base
+classes with only `pass` in Python callers. It does not construct a multiple
+inheritance hierarchy: compatible pairs, intersections requiring a shared
+subclass, wholly unreachable tests, and uses of the invalid class still
+decline. This does not infer markers from slots or support the full
+`datetime` dependency.
+
+A direct stub import of `typing.type_check_only` (including an alias) can
+decorate a class alone or together with `@final` in either order. The
+marker preserves static class behavior; it makes no runtime guarantee.
+Final type-only classes may derive from a fixed `tuple` of two or more
+scalar fields. They retain their nominal identity and properties while
+matching compatible fixed tuples, not the reverse. The checker supports
+`len`, literal indices, and, for homogeneous fields, integer indices and
+iteration. It declines slices, variadic bases and constructor arguments.
+The isolated `_IsoCalendarDate` test copies only the import and class.
 
 Stubs can declare typed instance methods with `@abc.abstractmethod` (also
 direct imports and aliases) and an inline ellipsis body. A class call reports
@@ -645,7 +709,7 @@ direct imports and aliases) and an inline ellipsis body. A class call reports
 Positional calls on typed variables check the nearest signature, including
 nullable class references. The checker declines incompatible overrides,
 method/field collisions, shadowed decorators, replacement intrinsic modules,
-setter pairs, stacked or called decorators and `@overload`. This is not
+setter pairs, stacked or called method decorators and `@overload`. This is not
 general method support. The tests use isolated getters from `datetime` and
 `_bz2` and the `tzinfo` block with stand-ins for its two referenced classes;
 the complete `datetime` stub is still unsupported.
@@ -655,9 +719,26 @@ typed arguments after the implicit class parameter. Direct imports of
 `Self` from `typing` or `typing_extensions` must be unshadowed. Calls
 use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
-and source implementations are unsupported. With the complete mypy 1.20.2
-stdlib root, declaration parsing now stops at `timezone.__hash__`, before
-resolving imports or checking the `__new__` annotation.
+and source implementations are unsupported.
+
+In dependency stubs, a bare `@classmethod` can decorate a typed method
+with an unannotated class parameter and an inline ellipsis body. Calls
+through a class or typed variable bind that parameter implicitly and
+check the nearest inherited signature, including defaults and keyword
+arguments. A direct `Self` return follows the receiver's static class;
+an explicit base return stays the base. Method values, stacked decorators,
+and changes of binding kind in overrides remain unsupported.
+
+Stub classes can also declare `__hash__(self) -> int` and boolean
+`__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__` methods with
+one required positional operand (`object` for equality and inequality).
+Explicit positional calls on typed variables use the nearest signature.
+This does not implement implicit dispatch: `hash(x)` and comparison
+operators on those instances remain unsupported. The isolated date probe
+uses only five factory declarations. With the unmodified mypy 1.20.2
+stdlib root, parsing passes those declarations but stops at `__format__`
+in `datetime.pyi` (90:19), before resolving imports or checking signatures.
+The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

@@ -77,11 +77,42 @@ fn Diagnostics.render(d: Diagnostics) -> str {
     }
     output
 }
+// Escape type separators so string data cannot become union arms or module IDs.
+fn literal_type(value: str) -> str {
+    let encoded = value.replace("%", "%25").replace("|", "%7C").replace(":", "%3A")
+    "Literal[$encoded]"
+}
+
+fn decode_literals(t: str) -> str {
+    t.replace("%3A", ":").replace("%7C", "|").replace("%25", "%")
+}
+
 fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ.contains("Literal[") {
+        let values = Vec.new<str>()
+        let others = Vec.new<str>()
+        for arm in typ.split(" | ") {
+            if arm.starts_with("Literal[") { values.push(decode_literals(arm[8..arm.len() - 1].clone())) }
+            else { others.push(d.display(arm)) }
+        }
+        if values.len() == 1 { return decode_literals(typ) }
+        let items = std.text.join(values, ", ")
+        if others.is_empty() { return "Literal[$items]" }
+        let rest = std.text.join(others, " | ")
+        return "Literal[$items] | $rest"
+    }
     if typ.contains(":") && typ.contains(" | ") {
         let names = Vec.new<str>()
         for arm in typ.split(" | ") { names.push(d.display(arm)) }
         return std.text.join(names, " | ")
+    }
+    if typ.starts_with("tuple[") && typ.contains(":") {
+        let fields = Vec.new<str>()
+        for field in typ[6..typ.len() - 1].clone().split(", ") {
+            fields.push(if field.contains(":") { d.display(field) } else { field.clone() })
+        }
+        let record = std.text.join(fields, ", ")
+        return "tuple[$record]"
     }
     if typ.contains(":") { return typ.split(":")[1].clone() }
     if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {

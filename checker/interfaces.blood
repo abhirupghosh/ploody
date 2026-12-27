@@ -484,6 +484,10 @@ struct StubContract {
 
 priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupported } {
     if l.accept("import") {
+        if m.shared && m.module_name == "typing" {
+            require(l.accept("sys") && m.symbols.insert("sys"))?
+            return
+        }
         require(m.module_name == "builtins" && l.accept("_typeshed") && m.symbols.insert("_typeshed"))?
         return
     }
@@ -809,11 +813,16 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, i
     }
 }
 
-// Local evidence for a type-only, zero-argument class. It can reserve a
-// nominal slot during parsing, never authorize a library alias or a body.
-// The closed root pass consumes these same rows and checks all other lines.
+// Local candidates reserve identities only. The closed component must also
+// discharge every dependency before project can publish these signatures.
+struct PrivateParam { name: str, typ: str }
+struct PrivateMethod { params: Vec<PrivateParam>, result: str }
+struct PrivateClass {
+    base: str = "", methods: Map<str, PrivateMethod> = Map.new<str, PrivateMethod>()
+}
 struct PrivateClasses {
-    names: Set<str> = Set.new<str>(), rows: Map<u64, str> = Map.new<u64, str>()
+    classes: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
+    rows: Map<u64, str> = Map.new<u64, str>()
 }
 
 priv fn matches_line(l: Line, pattern: str) -> bool {
@@ -825,52 +834,166 @@ priv fn matches_line(l: Line, pattern: str) -> bool {
     true
 }
 
+priv fn private_name(name: str) -> bool {
+    identifier(name) && name.starts_with("_") && !name.starts_with("__")
+}
+
+priv fn slot_names(mut l: Line) -> Set<str> fails { Unsupported } {
+    require(l.accept("__slots__") && l.accept("=") && l.accept("("))?
+    let slots = Set.new<str>()
+    loop {
+        require(quoted(l.take()?))?
+        let name = l.tokens[l.pos - 1].decoded.clone()
+        require((private_name(name) || name == "__weakref__" || name == "__doc__") && slots.insert(name))?
+        if !l.accept(",") {
+            require(slots.len() > 1)?
+            break
+        }
+        if l.peek() == ")" { break }
+    }
+    require(l.accept(")") && l.peek().is_empty())?
+    slots
+}
+
+priv fn member_type(mut l: Line, owner: str) -> str fails { Unsupported } {
+    let name = l.name()?
+    if name == owner { return "typing:$owner" }
+    if name == "Any" { return "*" }
+    require(" object int str bytes bool float complex ".contains(" $name "))?
+    name
+}
+
+priv fn PrivateClass.member(mut cls: PrivateClass, mut l: Line, owner: str, slots: Set<str>) fails { Unsupported } {
+    require(l.accept("def"))?
+    let name = l.name()?
+    require(!cls.methods.contains(name) && !slots.contains(name) && name != owner)?
+    require(!" sys Any object int str bytes bool float complex ".contains(" $name "))?
+    require(l.accept("(") && l.accept("self"))?
+    let seen = Set.new<str>()
+    let params = Vec.new<PrivateParam>()
+    while l.accept(",") {
+        let arg = l.name()?
+        require(arg != "self" && !arg.starts_with("__") && seen.insert(arg.clone()) && l.accept(":"))?
+        params.push(PrivateParam { name: arg, typ: member_type(mut l, owner)? })
+    }
+    require(l.accept(")") && l.accept("->"))?
+    let result = member_type(mut l, owner)?
+    require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+    if name.starts_with("__") {
+        require(params.len() == 1 && params[0].typ == "*")?
+        if name == "__getitem__" {
+            require(result == (if cls.base.is_empty() { "*" } else { "object" }))?
+        } else {
+            require((name == "__or__" || name == "__ror__") && !cls.base.is_empty() && result == "typing:$owner")?
+        }
+    }
+    cls.methods.insert(name, PrivateMethod { params, result })
+}
+
+priv fn private_body(lines: Vec<Line>, start: u64, end: u64, owner: str, base: str, system: bool) -> PrivateClass fails { Unsupported } {
+    require(start < end)?
+    let cls = PrivateClass { base: base.clone() }
+    let indent = lines[start].indent
+    let nested: u64 = 0
+    let slots = Set.new<str>()
+    for i in start..end {
+        let l = lines[i].clone()
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if l.indent == indent {
+            nested = 0
+            if l.accept("if") {
+                require((base.is_empty() || i > start) && system && target_condition(mut l, Target {})? && l.accept(":") && l.peek().is_empty())?
+                require(i + 1 < end && lines[i + 1].indent > indent)?
+                nested = lines[i + 1].indent
+                continue
+            }
+        } else { require(l.indent == nested)? }
+        if i == start && !base.is_empty() {
+            slots = slot_names(mut l)?
+            require(!slots.contains("__weakref__"))?
+        } else { cls.member(mut l, owner, slots)? }
+    }
+    require(cls.methods.len() > 0)?
+    // A slotted operator family is indivisible, even for an unused import.
+    if !base.is_empty() {
+        for name in ["__getitem__", "__or__", "__ror__"] { require(cls.methods.contains(name))? }
+    }
+    cls
+}
+
 priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses {
     let result = PrivateClasses {}
     let bounds = Map.new<str, u64>()
-    let decorator = false
-    for i in 0..lines.len() {
-        let l = lines[i].clone()
-        if selected.is_empty() {
-            if l.indent != 0 { continue }
-        } else if !selected.contains(l.row) { continue }
+    let variables = Set.new<str>()
+    let bases = Map.new<str, u64>()
+    let decorators = Set.new<str>()
+    let system = false
+    // Identity decorators may refer to a later invariant type variable.
+    for l in lines {
+        if l.indent != 0 || (!selected.is_empty() && !selected.contains(l.row)) { continue }
         let t = l.tokens
-        if t.len() > 4 && identifier(t[0].value) && t[0].value.starts_with("_") &&
-            quoted(t[4].value) && t[4].decoded == t[0].value &&
-            matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] | type )") {
+        if t.len() <= 4 || !private_name(t[0].value) || !quoted(t[4].value) || t[4].decoded != t[0].value { continue }
+        if matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} )") {
+            let _ = variables.insert(t[0].value.clone())
+        }
+        if matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] | type )") {
             bounds.insert(t[0].value.clone(), l.row)
         }
+    }
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if l.indent != 0 || (!selected.is_empty() && !selected.contains(l.row)) { continue }
+        let t = l.tokens
+        if matches_line(l, "import sys") { system = true }
+        if i > 0 && lines[i - 1].indent == 0 && lines[i - 1].peek() == "@" { continue }
         if t.len() == 11 && identifier(t[3].value) &&
-            matches_line(l, "def type_check_only ( ${t[3].value} : ${t[5].value} ) -> ${t[5].value} : ...") {
-            let row = bounds.get(t[5].value) ?? { continue }
-            result.rows.insert(row, t[5].value.clone())
-            result.rows.insert(l.row, "type_check_only")
-            decorator = true
+            matches_line(l, "def ${t[1].value} ( ${t[3].value} : ${t[5].value} ) -> ${t[5].value} : ...") {
+            let kind = t[1].value.clone()
+            if kind == "type_check_only" {
+                let row = bounds.get(t[5].value) ?? { continue }
+                result.rows.insert(row, t[5].value.clone())
+            } else if kind != "final" || !variables.contains(t[5].value) { continue }
+            result.rows.insert(l.row, kind.clone())
+            let _ = decorators.insert(kind)
         }
-        if !decorator || !matches_line(l, "@ type_check_only") || i + 2 >= lines.len() { continue }
-        if i > 0 && lines[i - 1].indent == l.indent && lines[i - 1].peek() == "@" { continue }
+        if t.len() == 3 && private_name(t[1].value) && matches_line(l, "class ${t[1].value} :") &&
+            i + 1 < lines.len() && lines[i + 1].indent > 0 && (i + 2 == lines.len() || lines[i + 2].indent == 0) {
+            let body = lines[i + 1].clone()
+            let slots = slot_names(mut body) ?? { continue }
+            if slots.len() == 1 && slots.contains("__weakref__") { bases.insert(t[1].value.clone(), i) }
+        }
+        if t.len() != 2 || !decorators.contains(t[1].value) ||
+            !matches_line(l, "@ ${t[1].value}") || i + 2 >= lines.len() { continue }
         let cls = lines[i + 1].clone()
-        let method = lines[i + 2].clone()
-        if cls.indent != l.indent || cls.tokens.len() != 3 || method.indent <= l.indent ||
-            (i + 3 < lines.len() && lines[i + 3].indent > l.indent) { continue }
+        if cls.indent != 0 || cls.tokens.len() < 3 || (!selected.is_empty() && !selected.contains(cls.row)) { continue }
         let name = cls.tokens[1].value.clone()
-        if !identifier(name) || !name.starts_with("_") || name.starts_with("__") ||
-            !matches_line(cls, "class $name :") ||
-            !matches_line(method, "def __getitem__ ( self , typeargs : Any ) -> Any : ...") { continue }
-        let _ = result.names.insert(name.clone())
-        result.rows.insert(l.row, "")
-        result.rows.insert(cls.row, name.clone())
-        result.rows.insert(method.row, "")
+        if !private_name(name) { continue }
+        let base = ""
+        if t[1].value == "final" {
+            if cls.tokens.len() != 6 { continue }
+            base = cls.tokens[3].value.clone()
+            if !bases.contains(base) || !matches_line(cls, "class $name ( $base ) :") { continue }
+        } else if !matches_line(cls, "class $name :") { continue }
+        let end = i + 2
+        while end < lines.len() && lines[end].indent > 0 { end = end + 1 }
+        let proof = private_body(lines, i + 2, end, name, base, system) ?? { continue }
+        if bases.lookup(base) is .Some(index) {
+            result.rows.insert(lines[index].row, base.clone())
+            result.rows.insert(lines[index + 1].row, "")
+        }
+        result.classes.insert(name.clone(), proof)
+        for j in i..end { result.rows.insert(lines[j].row, if j == i + 1 { name.clone() } else { "" }) }
     }
     result
 }
 
-fn private_candidates(src: str, selected: Set<u64>) -> Set<str> fails { Unsupported } {
+fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
     let candidates = private_classes(lines, selected)
     for row in candidates.rows.keys_view() { require(!d.ignores.contains(row))? }
-    candidates.names
+    candidates.classes
 }
 
 priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false) -> Set<str> fails { Unsupported } {
@@ -887,8 +1010,9 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
         require(l.annotation.is_empty())?
         for token in l.tokens { require(token.annotation.is_empty())? }
         if private.rows.lookup(l.row) is .Some(symbol) {
-            require(!decorated && m.signatures.len() == 0 && !private.names.is_empty())?
-            for dep in ["TypeVar", "Callable", "Any"] {
+            require(!decorated && m.signatures.len() == 0 && !private.classes.is_empty())?
+            if symbol == "type_check_only" { require(m.symbols.contains("Callable") && !m.variance.contains("Callable"))? }
+            for dep in ["TypeVar", "Any"] {
                 require(m.symbols.contains(dep) && !m.variance.contains(dep))?
             }
             if !symbol.is_empty() { require(m.symbols.insert(symbol.clone()))? }

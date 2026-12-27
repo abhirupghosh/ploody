@@ -959,12 +959,20 @@ VERIFY_MYPY=1 TOMLI_W_ROOT=/path/to/tomli-w harness/.venv/bin/python harness/tes
 With `--platform linux`, the writer reaches 63 supplied headers, not mypy's semantic graph.
 `_decimal:Decimal` resolves to `decimal:Decimal`, `decimal:MAX_PREC` to
 `_decimal:MAX_PREC`, and `collections.abc:Mapping` through a star to
-`typing:Mapping`. For a direct private typing import, the checker also
-checks the selected type-only class, identity decorator and bounded type
-variable, zero-argument construction and dynamic subscription signature.
-The query `typing_extensions:_Alias` reports a hidden local contract, **not**
-a validated module. Native checking declines the next import, `_SpecialForm`;
+`typing:Mapping`. The queries `typing_extensions:_Alias` and
+`typing_extensions:_SpecialForm` report hidden **local** contracts, not a
+validated module. Native checking declines the `cast` import at 63:10;
 mypy accepts the writer. No writer or project parity is claimed.
+
+The checker validates identity decorators, type variables and private
+class bodies before projecting signatures into callers. The subset covers
+zero-argument construction and positional methods with scalar, Any or
+own-class annotations. A final slotted class on a weak-reference-only
+base must prove its subscription and both union methods, including any
+active version guard. Slot names do not authorize reads. In the reduced
+library, explicit `__getitem__` returns object for this contract. As in
+mypy 1.20.2, bracket syntax preserves the verified `typing._SpecialForm`
+identity, not that of a structurally identical user class.
 
 Only the closed shared-root subset can publish these classes. The private
 import keeps its defining identity through renames and follows normal stub
@@ -1324,7 +1332,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing._SpecialForm` import (62:17). The datetime caller is still unsupported.
+at the `typing.cast` import (63:10). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

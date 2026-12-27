@@ -36,6 +36,163 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_while_termination(self):
+        self.check("""def spin() -> int:
+    while True:
+        pass
+def choose(flag: bool) -> int:
+    while True:
+        if flag:
+            return 1
+        raise ValueError
+def nested(n: int) -> int:
+    if n < 0:
+        while True:
+            while True:
+                break
+            continue
+    else:
+        return n
+def last() -> int:
+    while True:
+        continue
+""")
+
+    def test_while_missing_returns(self):
+        self.check("""def maybe(flag: bool) -> int:
+    while flag:
+        return 1
+def stop(flag: bool) -> int:
+    while True:
+        if flag:
+            break
+        continue
+def outside(xs: list[int]) -> int:
+    for x in xs:
+        while True:
+            return x
+""", """main.py:1:1: error: Missing return statement  [return]
+main.py:4:1: error: Missing return statement  [return]
+main.py:9:1: error: Missing return statement  [return]
+""")
+
+    def test_while_checked_body_and_continuation(self):
+        self.check("""def take(n: int) -> None: pass
+def pred(n: int) -> bool: return True
+def run(s: str) -> int:
+    while pred(s):
+        take(s)
+        break
+    while True:
+        x: int = s
+        if x < 0:
+            return s
+        break
+    take(s)
+    return 0
+""", """main.py:4:16: error: Argument 1 to "pred" has incompatible type "str"; expected "int"  [arg-type]
+main.py:5:14: """ + ARG + """main.py:8:18: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:10:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:12:10: """ + ARG)
+
+    def test_while_only_reachable_exits_join(self):
+        self.check("""def run(x: int | str, flag: bool) -> int:
+    while flag:
+        reveal_type(flag)
+        return 1
+    reveal_type(flag)
+    while True:
+        if isinstance(x, str):
+            break
+        reveal_type(x)
+        continue
+    reveal_type(x)
+    return x
+def normal(x: int | str) -> int:
+    while isinstance(x, str):
+        raise ValueError
+    return x
+def multiple(x: int | str, flag: bool) -> None:
+    while True:
+        if flag:
+            break
+        if isinstance(x, str):
+            break
+        return
+    reveal_type(x)
+""", """main.py:3:21: note: Revealed type is "Literal[True]"
+main.py:5:17: note: Revealed type is "Literal[False]"
+main.py:9:21: note: Revealed type is "int"
+main.py:11:17: note: Revealed type is "str"
+main.py:12:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:24:17: note: Revealed type is "int | str"
+""")
+
+    def test_while_handler_exits(self):
+        self.check("""def zero(flag: bool) -> int:
+    while flag:
+        try:
+            return 1
+        except ValueError:
+            return 2
+def escape() -> int:
+    while True:
+        try:
+            return 1
+        except IndexError:
+            break
+def again() -> int:
+    while True:
+        try:
+            continue
+        except ValueError:
+            return 1
+def read(s: str) -> str:
+    while True:
+        try:
+            x = s
+        except IndexError:
+            break
+        return x
+    return 1
+""", """main.py:1:1: error: Missing return statement  [return]
+main.py:7:1: error: Missing return statement  [return]
+main.py:26:12: error: Incompatible return value type (got "int", expected "str")  [return-value]
+""")
+
+    def test_while_handler_continuation(self):
+        self.check("""def take(n: int) -> None: pass
+def run(s: str) -> int:
+    while True:
+        try:
+            break
+        except IndexError:
+            take(s)
+        take(s)
+        continue
+    return s
+""", "main.py:7:18: " + ARG + "main.py:8:14: " + ARG +
+            'main.py:10:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_while_atomic_rejection(self):
+        prefix = HEADER + "    take(s)\n"
+        for tail in (
+            "while True:\n        int(1)",
+            "while True:\n        break\n        take(s)",
+            "while True:\n        continue\n        take(s)",
+            "while True:\n        return\n    take(s)",
+            "while n < 3:\n        pass\n    else:\n        take(s)",
+            "while False:\n        take(s)",
+            "while True:\n        try:\n            pass\n        except ValueError:\n            if n < 1:\n                break",
+            "while True:\n        try:\n            x = n\n        except ValueError:\n            take(x)",
+            "while True:\n        try:\n            x = n\n        except ValueError:\n            x = s",
+            "while True:\n        try:\n            break\n        except ValueError:\n            continue\n        take(s)",
+            "while True:\n        try:\n            pass\n        except ValueError:\n            int(1)",
+            "break", "continue", "while True:\n        break 1",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + "    " + tail + "\n", None)
+
     def test_conditional_positive(self):
         self.check("""def render(obj: object) -> str:
     if isinstance(obj, bool):

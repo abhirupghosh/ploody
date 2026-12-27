@@ -319,6 +319,46 @@ def f(x: api.Any) -> int:
                    'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Any"  [attr-defined]\n'
                    'main.py:1:1: error: Module "kinds" does not explicitly export attribute "Mapping"  [attr-defined]\n')
 
+    def test_typing_class_bindings_in_source_order(self):
+        self.write("src/api.py", "from typing import TextIO as TextIO, AbstractSet as AbstractSet\n")
+        for imports, name, typ in (
+            ("from typing import Mapping", "Mapping", "Mapping[str, int]"),
+            ("from typing import Generator", "Generator", "Generator[int, None, None]"),
+            ("from api import TextIO as Stream", "Stream", "Stream"),
+            ("from api import AbstractSet as View", "View", "View[int]"),
+        ):
+            with self.subTest(typ=typ):
+                prefix = f"{imports}\nclass C:\n"
+                self.check(prefix + f"    {name}: int\n    x: {typ}\n",
+                           unsupported=True, oracle_code="valid-type")
+                self.check(prefix + f"    def {name}(self) -> int: return 1\n"
+                           f"    def f(self, x: {typ}) -> None: pass\n",
+                           unsupported=True, oracle_code="valid-type")
+                self.check(prefix + f"    x: {typ}\n    {name}: int\n")
+
+    def test_qualified_typing_source_shadowing(self):
+        self.write("src/api.py", "from typing import Any as Any, TextIO as TextIO, Counter as Counter\n")
+        self.check("from api import Any, TextIO, Counter\n"
+                   "def f(x: TextIO, counts: Counter[str]) -> Any: return x\n")
+        for typ in ("a.Any", "a.TextIO", "a.Counter[str]"):
+            with self.subTest(typ=typ):
+                prefix = "import api as a\n"
+                self.check(prefix + f"def f(a: {typ}) -> {typ}: return a\n")
+                self.check(prefix + f"class C:\n    def f(self, x: {typ}) -> None: pass\n    a: int\n")
+                for source in (
+                    f"def f(a: int, v: {typ}) -> None:\n    x: {typ} = v",
+                    f"class C:\n    def __init__(self, a: int, v: {typ}) -> None:\n        self.x: {typ} = v",
+                    f"class C:\n    a: int\n    def f(self, x: {typ}) -> None: pass",
+                    f"def f(v: {typ}) -> None:\n    a = 1\n    x: {typ} = v",
+                ):
+                    self.check(prefix + "reveal_type(1)\n" + source + "\n",
+                               unsupported=True, oracle_code="name-defined")
+                self.check(prefix + f"def f(v: {typ}) -> None:\n    x: {typ} = v\n    a = 1\n",
+                           unsupported=True, oracle_clean=True)
+        self.check("from typing import TypeVar\nT = TypeVar('T')\n"
+                   "def f(T: int, v: T) -> None:\n    x: T = v\n",
+                   unsupported=True, oracle_code="valid-type")
+
     def test_typing_reexport_cycle(self):
         self.write("interfaces/kinds.pyi", "from typing import Any as Any\nfrom api import Item\n"
                    "def read(x: Item) -> Any: ...\n")

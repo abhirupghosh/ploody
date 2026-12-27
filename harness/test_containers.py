@@ -396,6 +396,81 @@ def render(obj: list[int], ctx: str, item_indent: str, nest_level: int) -> str:
             "    for text in values:\n        buf: bytes = text.encode()\n"
         )
 
+    def test_recursive_writer_yields(self):
+        # Reduced Tomli-W writer: keep the yields at 83 and 97, not table building.
+        source = r'''from typing import Generator, Mapping, Any
+class Context:
+    pass
+def gen_table_chunks(
+    table: Mapping[str, Any], ctx: Context, *, name: str, inside_aot: bool = False,
+) -> Generator[str, None, None]:
+    if name != "":
+        yield f"[[{name}]]\n" if inside_aot else f"[{name}]\n"
+    for display_name, v in table.items():
+        in_aot = inside_aot
+        if in_aot:
+            yield "\n"
+        yield from gen_table_chunks(v, ctx, name=display_name, inside_aot=in_aot)
+'''
+        self.check(source)
+        self.check(
+            source.replace(r'f"[{name}]\n"', "42").replace("name=display_name", "name=1"),
+            'main.py:8:9: error: Incompatible types in "yield" (actual type "str | int", expected type "str")  [misc]\n'
+            'main.py:13:50: error: Argument "name" to "gen_table_chunks" has incompatible type "int"; expected "str"  [arg-type]\n',
+        )
+
+    def test_delegated_items_and_calls(self):
+        self.check(
+            "from typing import Generator\n"
+            "def nums(n: int) -> Generator[int, None, None]:\n"
+            "    yield n\n"
+            "def parts(xs: list[int], flag: bool) -> Generator[str, None, None]:\n"
+            "    if flag:\n        yield from nums('bad')\n"
+            "    else:\n        yield from xs\n"
+            "    yield from 1\n"
+            "    yield from nums()\n",
+            'main.py:6:9: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:6:25: error: Argument 1 to "nums" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:8:9: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:9:5: error: "yield from" can\'t be applied to "int"  [misc]\n'
+            'main.py:10:5: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:10:16: error: Missing positional argument "n" in call to "nums"  [call-arg]\n',
+        )
+
+    def test_imported_delegation(self):
+        self.check(
+            "from typing import Generator\nfrom api import nums\n"
+            "def relay(n: int) -> Generator[float, None, None]:\n"
+            "    if n > 0:\n        yield from nums(n)\n"
+            "    else:\n        yield from relay(1)\n",
+            dependency="from typing import Generator\n"
+                       "def nums(n: int) -> Generator[int, None, None]: yield n\n",
+        )
+
+    def test_guarded_delegation_after_narrowing(self):
+        source = """from typing import Generator
+def relay(xs: list[int], x: int | str) -> Generator[str, None, None]:
+    for n in xs:
+        if isinstance(x, int):
+            yield "number"
+        elif n > 0 and all(t for t in xs):
+            yield from x
+        else:
+            yield x
+"""
+        self.check(source)
+        self.check(source.replace("yield from x", "yield from xs"),
+                   'main.py:7:13: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n')
+
+    def test_generator_flag_scope(self):
+        header = ("from typing import Generator\n"
+                  "def f(flag: bool) -> Generator[str, None, None]:\n"
+                  "    if flag:\n        yield 'one'\n")
+        self.check(header + "    else:\n        yield 'two'\n    yield 'a' if flag else 'b'\n")
+        for arm in ("", "    else:\n"):
+            with self.subTest(arm=arm):
+                self.check("bad: int = 'x'\n" + header + arm + "        yield 'a' if flag else 1\n", None)
+
     def test_guarded_generator(self):
         self.check(
             "from __future__ import annotations\n"
@@ -431,7 +506,8 @@ def render(obj: list[int], ctx: str, item_indent: str, nest_level: int) -> str:
             *("from typing import Generator\n" + header.replace("int, None, None", args)
               + "    yield 1\n" for args in ("int, str, None", "int, None, str", "list[int], None, None")),
             *("from typing import Generator\n" + header + "    yield 'bad'\n    " + tail + "\n"
-              for tail in ("yield from f()", "x = yield 2", "yield 1, 2",
+              for tail in ("yield from f().send(None)", "x = yield from f()",
+                           "if 1 > 0:\n        yield from int(1)", "x = yield 2", "yield 1, 2",
                            "it = f()\n    it.send(None)", "yield [1]")),
         ):
             with self.subTest(source=source):

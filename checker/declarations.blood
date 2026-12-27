@@ -450,7 +450,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let arm = !context.ordered && (head == "if" || head == "elif" || head == "else")
                 require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
             } else if context.ordered && (head != "for" || context.handler) {
-                require(head == "pass" || identifier(head))?
+                require(head == "pass" || identifier(head) || (head == "yield" && !context.handler))?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }

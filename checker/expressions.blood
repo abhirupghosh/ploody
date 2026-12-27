@@ -398,7 +398,7 @@ fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fa
     fail Unsupported {}
 }
 
-fn iteration_item(mut l: Line, mut c: Context, depth: u64) -> str fails { Unsupported } {
+fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
     let source = expression(mut l, mut c, depth, "", true)?
     require(!source.void_call)?
     let typ = source.typ.clone()
@@ -409,6 +409,11 @@ fn iteration_item(mut l: Line, mut c: Context, depth: u64) -> str fails { Unsupp
     if typ == "bytes" { return "int" }
     if typ == "IO[bytes]" { return "bytes" }
     if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
+    if yield_col != 0 {
+        require(" int float bool object None ".contains(" $typ "))?
+        c.diagnostics.range_error(l.row, yield_col, source.end_row, "\"yield from\" can't be applied to \"$typ\"", "misc")
+        return "<error>"
+    }
     let hint = ""
     if typ == "int" || typ == "float" { hint = "; maybe \"__int__\"?" }
     else if typ == "bool" { hint = "; maybe \"__invert__\"?" }

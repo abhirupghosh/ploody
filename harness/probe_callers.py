@@ -72,19 +72,17 @@ def probe(root):
         broken = phase == "renamed"
         definition = WRITER.replace("indent:", "indent_width:") if broken else WRITER
         (root / "tomli_w/_writer.pyi").write_text(definition)
-        outputs = {}
-        for name, command in commands.items():
-            args = [*command, "--check-untyped-defs", *CALLERS]
-            print(phase, shlex.join(args))
-            run = subprocess.run(args, cwd=root, env=ENV, capture_output=True, text=True, timeout=60)
-            print(run.stdout, end="")
-            stderr = "SUPPORTED\n" if name == "native" else ""
-            # Keep complete file blocks intact, including each adjacent definition note.
-            allowed = (invalid + style, style + invalid) if broken else ("",)
-            if (run.returncode, run.stderr) != (int(broken), stderr) or run.stdout not in allowed:
-                raise SystemExit(f"Unexpected {name} result: {run}")
-            outputs[name] = run.stdout
-        print(phase, "per-file match; identical stdout:", outputs["native"] == outputs["mypy"])
+        for callers, errors in ((CALLERS, style + invalid), (CALLERS[::-1], invalid + style)):
+            expected = errors.encode() if broken else b""
+            for name, command in commands.items():
+                args = [*command, "--check-untyped-defs", *callers]
+                print(phase, shlex.join(args))
+                run = subprocess.run(args, cwd=root, env=ENV, capture_output=True, timeout=60)
+                print(run.stdout.decode(), end="")
+                stderr = b"SUPPORTED\n" if name == "native" else b""
+                if (run.returncode, run.stderr, run.stdout) != (int(broken), stderr, expected):
+                    raise SystemExit(f"Unexpected {name} result: {run}")
+            print(phase, callers, "identical stdout")
 
 
 if __name__ == "__main__":

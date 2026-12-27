@@ -154,7 +154,8 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than bare dictionary reads and other mutations are unsupported.
+comprehensions, literal unpacking, indexing other than bare dictionary and
+sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
 To compare the offline cases with mypy 1.20.2 after building:
@@ -192,19 +193,26 @@ diagnostics. Apart from named lists of tuples, other unpacking sources, starred,
 targets, and binding the whole pair to a single name are unsupported.
 
 Import `Generator` directly from `typing` or `collections.abc`. A checked
-`Generator[T, None, None]` producer must have a standalone `yield`. Each
-yielded value is checked against T (a scalar builtin, `object` or `None`),
-and loops over its result bind T even when the producer is imported.
+`Generator[T, None, None]` producer must have a standalone `yield` or
+`yield from`. Both work in supported loops and `if`/`else` arms, including
+named boolean guards in generators (retesting the narrowed flag in a ternary
+is unsupported). Each value or delegated iterable item
+is checked against T (a scalar builtin, `object` or `None`). Delegation
+uses the same item types as single-target loops and checks call arguments
+even for recursive producers. Loops over imported producers also bind T.
 Falling through or returning without a value is valid. Other send or
-return types, `yield from`, consuming a yield expression, generator
+return types, consuming a yield expression, generator
 methods and async generators are unsupported.
 
-Loops can contain scalar comparison `if`/`else` statements and appear in
-either arm. Inside a loop, both arms allow the same stable local writes,
-calls, assertions, yields and terminal exits as the loop body. If both
-arms return or raise, no further statement in that iteration is supported.
-Nested loops are also supported. A single active `isinstance` guard can enclose
-a loop or narrow inside one. A loop can run zero times: narrowing an
+Loops can contain `if`/`elif` chains with an optional `else`. Each guard
+can use a compound condition, scalar comparison or test the same local with `isinstance`.
+Each `elif` sees the unmatched path. Only arms that continue contribute
+to the type after the chain, including the unmatched path without an
+`else`. Each arm allows stable local writes, calls, assertions, yields,
+nested loops and terminal exits. If every path returns or raises, further
+statements in that iteration are unsupported.
+
+Guards may nest inside other arms and can enclose loops. A loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
 check. Unsupported iterators, loop `else`, `break`, `continue`,
@@ -251,10 +259,10 @@ an object; it doesn't verify the real overloads or exception suppression.
 Both tools check both roots together with `--check-untyped-defs`. Only the
 stub's `dumps` keyword changes from `indent` to `indent_width` and back.
 
-Both report 0/3/0 errors. On rename, native prints invalid 22:9 before
-style 280:9 and 293:9; mypy 1.20.2 prints style first. The probe prints
-both streams and checks whole file blocks including definition notes,
-not identical cross-file order. This says nothing about checking the
+Both report 0/3/0 errors. With invalid then style as roots, both print
+style 280:9 and 293:9 before invalid 22:9 on rename. Reversing the roots
+reverses those file blocks. The probe checks exact stdout bytes, including
+each definition note, in both orders. This says nothing about checking the
 real writer or the rest of the project.
 
 ## Changing the checker
@@ -432,17 +440,35 @@ indented `if` with an optional `else`. Both suites are checked in source
 order and accept calls and `pass`. Either suite may end in a checked
 `return` or `raise`. Outside loops, two terminating arms complete the function.
 Scalar `!=` also works as a
-non-narrowing comparison. Assignments directly in arms outside loops,
-directly nested `if` statements, `elif` and compound conditions remain unsupported.
+non-narrowing comparison. Nested `if` suites start with their enclosing
+arm's refinements. An inner return or raise ends only that path; an
+exhaustive pair of exits also ends the enclosing arm. Assignments directly
+in arms outside loops and `elif` outside loops remain unsupported.
+
+Checked function guards can combine comparisons and the scalar tests below
+with `not`, `and` and `or` (in decreasing precedence) and parentheses.
+Within a compound or nested guard, typed local booleans, strings and containers
+can be tested for truth, as can direct calls to local boolean functions and builtin `all`.
+The right operand sees the left operand's true path for `and`, false path
+for `or`. Alternate paths merge per local; `not` exchanges the two paths.
+Boolean locals can narrow to `Literal[True]` or `Literal[False]`. Joins
+requiring new unions outside the input type, constant truth operands,
+and value-producing boolean expressions are unsupported.
 
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
-on a typed local or parameter. The test and scalar class (`bool`, `int`, `float`,
-`str`, `bytes`) must be unshadowed builtins. An `object` narrows on a match;
-flat scalar unions lose matching members on the other path. An integer is
-not a runtime float. After the guard, both continuing paths restore the
-entry type; a return or raise leaves only the other path. Dynamic values,
-statically impossible arms, some overlapping numeric unions, tuple tests
-and user-defined classes remain unsupported.
+on a typed local or parameter. The second argument can also be a flat,
+nonempty tuple of distinct classes, as in `isinstance(x, (int, models.Item))`.
+The test must be the unshadowed builtin. Targets can be unshadowed scalars
+(`bool`, `int`, `float`, `str`, `bytes`) or resolved imported classes, including
+aliases and qualified names. An `object` narrows in tuple order, omitting
+subclasses already covered by a base. Unions keep input order. Testing a
+base against a subclass leaves the base on the negative path. An integer is
+not a runtime float. Only continuing paths contribute to the joined type,
+in declaration order for unions. Dynamic values,
+statically impossible arms, some overlapping numeric unions, nested tuples
+and local class targets remain unsupported. The reduced Tomli-W writer
+line 103 test uses a two-class stub to exercise inheritance; it does not
+resolve the real `datetime` dependency or check the writer.
 
 Scalar conditional expressions (`yes if condition else no`) accept a boolean
 value, a supported comparison or the same `isinstance` guards, with optional
@@ -495,6 +521,12 @@ Parameter, return and variable annotations accept flat unions of distinct
 unquoted `bool`, `int`, `float`, `str` and an optional final `None`. For example,
 `compare_to: float | None = None` accepts integers, floats and `None`.
 Every possible source type must fit at least one destination member.
+The two-arm built-in union `tuple | list` (either order) means
+`tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
+fixed tuples, including contextual literals. Truth tests, `len`, iteration
+and integer reads work; elements are dynamic, but a string or integer
+is still an invalid argument. Mutating the union or adding a third arm
+is unsupported.
 Other unions (including class names, quoted members and type comments),
 union aliases and runtime bitwise OR remain unsupported.
 
@@ -536,6 +568,14 @@ initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
+
+For the acyclic graph the checker resolves, diagnostics follow mypy 1.20.2’s
+cold, single-process order: leaves first, then each layer whose dependencies
+are complete. Ties use reverse breadth-first discovery (explicit files first,
+then imports in source order). Two callers of the same dependency therefore
+print last caller first if they are in the same layer. Each file retains its
+own diagnostic order and attached notes. This does not model extra dependencies
+from mypy’s full stub graph, incremental caches or parallel workers.
 
 For a src layout, pass repeatable directories **before** the input files:
 
@@ -628,6 +668,14 @@ Computed or mutated lists, reading the sequence as a value, wildcard imports
 without a static list or tuple, and wildcard imports of module objects are
 unsupported. Missing direct imports with possible spelling hints may also
 return unsupported.
+
+Checked function and method bodies can import a single module or member
+directly in the function suite, including with `as`. Resolution uses the same
+project roots and signatures as top-level imports. Names become available
+at the import statement and are not re-exported. A local import may repeat
+a module-level import of the same nominal class. Other conflicts, possible
+uses before import, conditional imports, star imports and multi-name local
+imports return unsupported. This does not add standard library models.
 
 This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
 full stub export rules. Missing simple modules produce

@@ -470,20 +470,24 @@ fn Line.annotation_type(mut l: Line, depth: u64 = 0) -> str fails { Unsupported 
 
 fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
     let t = l.take()?
-    if unions && l.peek() == "|" {
+    if identifier(t) {
+        t = l.qualified(t)?
+        if !unions || l.peek() != "|" { return t }
         let seen = Set.new<str>()
         let result = ""
         loop {
-            require(t == "int" || t == "str" || t == "bool" || t == "float" || t == "None")?
             require(seen.insert(t.clone()))?
             result.push(t)
             if !l.accept("|") { return result }
             require(t != "None")?
             result.push(" | ")
             t = l.take()?
+            if t != "None" {
+                require(identifier(t))?
+                t = l.qualified(t)?
+            }
         }
     }
-    if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?
     t = t[1..t.len() - 1].clone()
@@ -510,6 +514,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 struct Statement {
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
     targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
+    local_alias: str = "", elif_arm: bool = false,
     branch_exit: bool = false, attribute: str = "", reassign_final: bool = false, inferred: bool = false
 }
 

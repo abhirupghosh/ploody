@@ -40,8 +40,12 @@ fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
 
 fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
 
+fn sequence_union(t: str) -> bool {
+    t == "tuple[Any, ...] | list[Any]" || t == "list[Any] | tuple[Any, ...]"
+}
+
 fn container_type(t: str) -> bool {
-    t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping[")
+    (t.starts_with("list[") && !t.contains(" | ")) || t.starts_with("dict[") || t.starts_with("Mapping[")
 }
 
 fn container_args(t: str) -> Vec<str> {
@@ -78,6 +82,7 @@ fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
 fn Module.known(m: Module, t: str) -> bool {
+    if sequence_union(t) { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
             if arm != "None" && !m.bases.contains(arm) { return false }
@@ -110,8 +115,23 @@ priv fn invariant_match(a: str, b: str) -> bool {
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
     if actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
+    // Distribute before inspecting generic prefixes, even for list-first unions.
+    if actual.contains(" | ") {
+        for arm in actual.split(" | ") {
+            if !m.subtype(arm, expected) { return false }
+        }
+        return true
+    }
+    if expected.contains(" | ") {
+        for arm in expected.split(" | ") {
+            if m.subtype(actual, arm) { return true }
+        }
+        return false
+    }
     if expected.starts_with("tuple[") {
         if !actual.starts_with("tuple[") { return false }
+        if expected == "tuple[Any, ...]" { return true }
+        if actual == "tuple[Any, ...]" { return false }
         let got = tuple_fields(actual)
         let want = tuple_fields(expected)
         if got.len() != want.len() { return false }
@@ -134,20 +154,7 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
         if !invariant_match(got[0], want[0]) { return false }
         return invariant_match(got[1], want[1]) || (readonly && m.subtype(got[1], want[1]))
     }
-    // Distribute the source first: different arms can match different targets.
-    if actual.contains(" | ") {
-        for arm in actual.split(" | ") {
-            if !m.subtype(arm, expected) { return false }
-        }
-        return true
-    }
-    if expected.contains(" | ") {
-        for arm in expected.split(" | ") {
-            if m.subtype(actual, arm) { return true }
-        }
-        return false
-    }
-    let t = actual.clone()
+    let t = if actual == "Literal[True]" || actual == "Literal[False]" { "bool" } else { actual.clone() }
     loop {
         if t == expected || (t == "int" && expected == "float") { return true }
         if t.is_empty() { return false }
@@ -156,9 +163,19 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
-    if name.ends_with(" | None") {
-        let head = m.resolve_name(name[0..name.len() - 7].clone())
-        return "$head | None"
+    if sequence_union(name) { return name.clone() }
+    if name == "tuple | list" { return "tuple[Any, ...] | list[Any]" }
+    if name == "list | tuple" { return "list[Any] | tuple[Any, ...]" }
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for part in name.split(" | ") {
+            let arm = m.resolve_name(part)
+            if !(" bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+                (m.stub && name == "$arm | None" && m.bases.contains(arm))) ||
+                m.private_members.contains(part) || arms.contains(arm) { return "" }
+            arms.push(arm.clone())
+        }
+        return std.text.join(arms, " | ")
     }
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }

@@ -62,6 +62,80 @@ def show(a: Child, b: Item) -> str:
         self.check('from counts import Item\na = Item()\nreveal_type(a.value)\nx = f"{a.nope}"',
                    unsupported=True, oracle_code="attr-defined")
 
+    def test_function_local_bindings(self):
+        self.write("src/sizes.py", "amount: int = 1\ndef read(n: int) -> int: return n\n")
+        self.write("interfaces/words.pyi", "amount: str\n")
+        self.check("""def first() -> int:
+    from sizes import amount as item
+    return item
+def second() -> str:
+    from words import amount as item
+    return item
+def third() -> int:
+    import sizes as s
+    return s.read(s.amount)
+def wrong() -> int:
+    from sizes import read as parse
+    return parse("bad")
+def outside() -> None:
+    reveal_type(item)
+reveal_type(parse)
+""", 'main.py:12:18: error: Argument 1 to "read" has incompatible type "str"; expected "int"  [arg-type]\n'
+     'main.py:14:17: error: Name "item" is not defined  [name-defined]\n'
+     'main.py:14:17: note: Revealed type is "Any"\n'
+     'main.py:15:13: error: Name "parse" is not defined  [name-defined]\n'
+     'main.py:15:13: note: Revealed type is "Any"\n')
+
+    def test_function_local_nominal_import(self):
+        self.write("src/models.py", "class Record: pass\n")
+        prefix = """TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from models import Record
+def build() -> Record:
+    from models import Record
+"""
+        self.check(prefix + "    return Record()")
+        self.check(prefix + "    return 1",
+                   'main.py:6:12: error: Incompatible return value type (got "int", expected "Record")  [return-value]\n')
+        self.write("src/api.py", '__all__ = ["build"]\ndef build() -> object:\n'
+                   '    from models import Record\n    return Record()\n')
+        self.check("from api import Record",
+                   'main.py:1:1: error: Module "api" has no attribute "Record"  [attr-defined]\n')
+
+    def test_function_local_missing(self):
+        self.check("""def read() -> None:
+    from absent_module_xyz import item
+    reveal_type(item)
+def run() -> None:
+    import absent_package_xyz as pkg
+    reveal_type(pkg.read())
+""", 'main.py:2:1: error: Cannot find implementation or library stub for module named "absent_module_xyz"  [import-not-found]\n'
+     'main.py:2:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n'
+     'main.py:3:17: note: Revealed type is "Any"\n'
+     'main.py:5:1: error: Cannot find implementation or library stub for module named "absent_package_xyz"  [import-not-found]\n'
+     'main.py:6:17: note: Revealed type is "Any"\n')
+
+    def test_function_local_rejections(self):
+        self.write("src/sizes.py", "amount: int = 1\ndef read(n: int) -> int: return n\n")
+        for source, code in [
+            ("def f(amount: str) -> None:\n    from sizes import amount", "assignment"),
+            ('def f() -> None:\n    amount: str = ""\n    from sizes import amount', "assignment"),
+            ('def f() -> None:\n    from sizes import amount\n    amount = ""', "assignment"),
+            ("def f() -> None:\n    from sizes import amount\n    from sizes import read as amount", "assignment"),
+            ("def f() -> None:\n    x = read(1)\n    from sizes import read", None),
+            ("def f() -> None:\n    x = s.read(1)\n    import sizes as s", None),
+            ("def f() -> None:\n    x = f'{amount}'\n    from sizes import amount", None),
+            ("def f() -> None:\n    from decimal import Decimal", None),
+            ("def f(flag: bool) -> None:\n    if flag:\n        import sizes", None),
+            ("def f() -> None:\n    from sizes import amount, read", None),
+        ]:
+            with self.subTest(source=source):
+                self.check(source, unsupported=True, oracle_code=code, oracle_clean=not code)
+                self.check("bad: str = 1\n" + source, unsupported=True)
+        self.check("def f() -> None:\n    from absent_module_xyz import item\n    int(1)",
+                   unsupported=True, oracle_code="import-not-found")
+        self.check("def f() -> None:\n    from sizes import *", unsupported=True)
+
     def test_local_type_checking_sentinel(self):
         self.write("src/models.py", "class Record: pass")
         prefix = ("seed: int = 0\nTYPE_CHECKING = False\n"

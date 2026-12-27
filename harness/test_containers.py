@@ -24,7 +24,7 @@ def compatible(actual, expected):
 
 
 class Containers(unittest.TestCase):
-    def check(self, source, expected="", dependency=None, *, flags=()):
+    def check(self, source, expected="", dependency=None, *, flags=(), rejected_oracle=None):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
             if dependency:
@@ -38,14 +38,14 @@ class Containers(unittest.TestCase):
                 return proc.returncode, proc.stdout, proc.stderr
 
             result = run(ROOT.parent / "check", "--cli")
+            oracle = rejected_oracle if expected is None else expected
             if expected is None:
                 self.assertEqual(result, (3, "", "UNSUPPORTED\n"))
-                return
-            status = int(": error:" in expected)
-            self.assertEqual(result, (status, expected, "SUPPORTED\n"))
-            if os.getenv("VERIFY_MYPY") == "1":
+            else:
+                self.assertEqual(result, (int(": error:" in expected), expected, "SUPPORTED\n"))
+            if oracle is not None and os.getenv("VERIFY_MYPY") == "1":
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
-                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+                self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
     def test_append_inference_and_zero_iterations(self):
         self.check('''def collect(xs: list[int]) -> list[int]:
@@ -396,6 +396,81 @@ def render(obj: list[int], ctx: str, item_indent: str, nest_level: int) -> str:
             "    for text in values:\n        buf: bytes = text.encode()\n"
         )
 
+    def test_recursive_writer_yields(self):
+        # Reduced Tomli-W writer: keep the yields at 83 and 97, not table building.
+        source = r'''from typing import Generator, Mapping, Any
+class Context:
+    pass
+def gen_table_chunks(
+    table: Mapping[str, Any], ctx: Context, *, name: str, inside_aot: bool = False,
+) -> Generator[str, None, None]:
+    if name != "":
+        yield f"[[{name}]]\n" if inside_aot else f"[{name}]\n"
+    for display_name, v in table.items():
+        in_aot = inside_aot
+        if in_aot:
+            yield "\n"
+        yield from gen_table_chunks(v, ctx, name=display_name, inside_aot=in_aot)
+'''
+        self.check(source)
+        self.check(
+            source.replace(r'f"[{name}]\n"', "42").replace("name=display_name", "name=1"),
+            'main.py:8:9: error: Incompatible types in "yield" (actual type "str | int", expected type "str")  [misc]\n'
+            'main.py:13:50: error: Argument "name" to "gen_table_chunks" has incompatible type "int"; expected "str"  [arg-type]\n',
+        )
+
+    def test_delegated_items_and_calls(self):
+        self.check(
+            "from typing import Generator\n"
+            "def nums(n: int) -> Generator[int, None, None]:\n"
+            "    yield n\n"
+            "def parts(xs: list[int], flag: bool) -> Generator[str, None, None]:\n"
+            "    if flag:\n        yield from nums('bad')\n"
+            "    else:\n        yield from xs\n"
+            "    yield from 1\n"
+            "    yield from nums()\n",
+            'main.py:6:9: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:6:25: error: Argument 1 to "nums" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:8:9: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:9:5: error: "yield from" can\'t be applied to "int"  [misc]\n'
+            'main.py:10:5: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n'
+            'main.py:10:16: error: Missing positional argument "n" in call to "nums"  [call-arg]\n',
+        )
+
+    def test_imported_delegation(self):
+        self.check(
+            "from typing import Generator\nfrom api import nums\n"
+            "def relay(n: int) -> Generator[float, None, None]:\n"
+            "    if n > 0:\n        yield from nums(n)\n"
+            "    else:\n        yield from relay(1)\n",
+            dependency="from typing import Generator\n"
+                       "def nums(n: int) -> Generator[int, None, None]: yield n\n",
+        )
+
+    def test_guarded_delegation_after_narrowing(self):
+        source = """from typing import Generator
+def relay(xs: list[int], x: int | str) -> Generator[str, None, None]:
+    for n in xs:
+        if isinstance(x, int):
+            yield "number"
+        elif n > 0 and all(t for t in xs):
+            yield from x
+        else:
+            yield x
+"""
+        self.check(source)
+        self.check(source.replace("yield from x", "yield from xs"),
+                   'main.py:7:13: error: Incompatible types in "yield from" (actual type "int", expected type "str")  [misc]\n')
+
+    def test_generator_flag_scope(self):
+        header = ("from typing import Generator\n"
+                  "def f(flag: bool) -> Generator[str, None, None]:\n"
+                  "    if flag:\n        yield 'one'\n")
+        self.check(header + "    else:\n        yield 'two'\n    yield 'a' if flag else 'b'\n")
+        for arm in ("", "    else:\n"):
+            with self.subTest(arm=arm):
+                self.check("bad: int = 'x'\n" + header + arm + "        yield 'a' if flag else 1\n", None)
+
     def test_guarded_generator(self):
         self.check(
             "from __future__ import annotations\n"
@@ -431,7 +506,8 @@ def render(obj: list[int], ctx: str, item_indent: str, nest_level: int) -> str:
             *("from typing import Generator\n" + header.replace("int, None, None", args)
               + "    yield 1\n" for args in ("int, str, None", "int, None, str", "list[int], None, None")),
             *("from typing import Generator\n" + header + "    yield 'bad'\n    " + tail + "\n"
-              for tail in ("yield from f()", "x = yield 2", "yield 1, 2",
+              for tail in ("yield from f().send(None)", "x = yield from f()",
+                           "if 1 > 0:\n        yield from int(1)", "x = yield 2", "yield 1, 2",
                            "it = f()\n    it.send(None)", "yield [1]")),
         ):
             with self.subTest(source=source):
@@ -936,6 +1012,117 @@ def run(t: Token) -> None:
         for tail in ('send({"x": bytearray(1)})', 'send({"x": unknown()})',
                      'bytearray = 1\n    send({"x": bytearray()})'):
             self.check(source + "    " + tail + "\n", None, api)
+
+    def test_sequence_union_preserves_narrowing_and_list_types(self):
+        self.check("""def strict(xs: list[str]) -> None: pass
+def either(xs: tuple | list) -> None: pass
+def use(x: str | int | None, xs: list[int], ys: list | tuple) -> None:
+    if isinstance(x, (int, str)):
+        if isinstance(x, str):
+            return
+        reveal_type(x)
+        either(xs)
+        strict(xs)
+        strict(ys)
+    reveal_type(x)
+""", """main.py:7:21: note: Revealed type is "int"
+main.py:9:16: error: Argument 1 to "strict" has incompatible type "list[int]"; expected "list[str]"  [arg-type]
+main.py:10:16: error: Argument 1 to "strict" has incompatible type "list[Any] | tuple[Any, ...]"; expected "list[str]"  [arg-type]
+main.py:11:17: note: Revealed type is "int | None"
+""")
+
+    def test_sequence_union_clean(self):
+        self.check('''def render(obj: list | tuple) -> str:
+    if not obj:
+        return "[]"
+    return ", ".join(obj)
+def wrap(obj: tuple | list) -> str:
+    return f"{obj[0]}: {render(obj)}"
+wrap(("a", "b"))
+wrap(["a"])
+''')
+
+    def test_sequence_union_calls_and_body(self):
+        api = """def echo(xs: tuple | list) -> list | tuple:
+    return xs
+def strict(xs: list[int]) -> None: pass
+"""
+        self.check('''from api import echo, strict
+def render(obj: tuple | list, level: int) -> str:
+    reveal_type(obj)
+    if not obj:
+        return "[]"
+    reveal_type(obj[0])
+    for item in obj:
+        reveal_type(item)
+    reveal_type(len(obj))
+    return ", ".join(str(x) for x in obj)
+def use(nums: list[int], pairs: list[tuple[str, int]]) -> None:
+    for pair in pairs:
+        echo(pair)
+    echo(())
+    echo((1,))
+    echo(xs=("a", 1))
+    echo([])
+    echo([1, "a"])
+    echo(nums)
+    reveal_type(nums)
+    mixed: tuple | list = echo(nums)
+    render(mixed, 1)
+    reveal_type(echo(mixed))
+    strict(echo(nums))
+    echo((1))
+    render(obj="bad", level="x")
+    mixed = (1, "two")
+    reveal_type(mixed)
+def broken() -> tuple | list:
+    return 1
+''', '''main.py:3:17: note: Revealed type is "tuple[Any, ...] | list[Any]"
+main.py:6:17: note: Revealed type is "Any"
+main.py:8:21: note: Revealed type is "Any"
+main.py:9:17: note: Revealed type is "int"
+main.py:20:17: note: Revealed type is "list[int]"
+main.py:23:17: note: Revealed type is "list[Any] | tuple[Any, ...]"
+main.py:24:12: error: Argument 1 to "strict" has incompatible type "list[Any] | tuple[Any, ...]"; expected "list[int]"  [arg-type]
+main.py:25:11: error: Argument 1 to "echo" has incompatible type "int"; expected "tuple[Any, ...] | list[Any]"  [arg-type]
+main.py:26:16: error: Argument "obj" to "render" has incompatible type "str"; expected "tuple[Any, ...] | list[Any]"  [arg-type]
+main.py:26:29: error: Argument "level" to "render" has incompatible type "str"; expected "int"  [arg-type]
+main.py:28:17: note: Revealed type is "tuple[int, str]"
+main.py:30:12: error: Incompatible return value type (got "int", expected "tuple[Any, ...] | list[Any]")  [return-value]
+''', dependency=api)
+
+    def test_sequence_union_keeps_concrete_list(self):
+        self.check('''def check(xs: list | tuple, nums: list[int]) -> None:
+    xs = [1]
+    for item in xs:
+        reveal_type(item)
+    nums = xs
+    reveal_type(nums)
+    xs = nums
+    reveal_type(xs)
+    nums = ["x"]
+''', '''main.py:4:21: note: Revealed type is "Any"
+main.py:6:17: note: Revealed type is "list[int]"
+main.py:8:17: note: Revealed type is "list[int]"
+main.py:9:13: error: List item 0 has incompatible type "str"; expected "int"  [list-item]
+''')
+
+    def test_sequence_union_atomic_fallback(self):
+        prefix = 'bad: int = "x"\n'
+        error = ('main.py:1:12: error: Incompatible types in assignment '
+                 '(expression has type "str", variable has type "int")  [assignment]\n')
+        for source, extra in (
+            ("class tuple: pass\ndef f(x: tuple | list) -> None: pass", ""),
+            ("def f(x: tuple | list | None) -> None: pass", ""),
+            ("def f(x: tuple | list) -> None: pass\nf((int(1),))", ""),
+            ("def f(x: tuple | list) -> None: pass\nf([missing])",
+             'main.py:3:4: error: Name "missing" is not defined  [name-defined]\n'),
+            ("def f(x: list | tuple) -> None:\n    x.append(1)",
+             'main.py:3:5: error: Item "tuple[Any, ...]" of "list[Any] | tuple[Any, ...]" '
+             'has no attribute "append"  [union-attr]\n'),
+        ):
+            with self.subTest(source=source):
+                self.check(prefix + source + "\n", None, rejected_oracle=error + extra)
 
     def test_bare_dict_callers(self):
         api = """from typing import Mapping, Any

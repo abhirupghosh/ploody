@@ -964,8 +964,9 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing:Mapping`. The queries `typing_extensions:_Alias` and
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
-to `typing:cast`. The pinned typing interface fits the size limits, but
-shared-root validation fails on `import collections` at row 4. The later `no_type_check` import at 64:19 is the reported
+to `typing:cast`. Shared-root validation already fails on the complete
+`sys` interface: its imports and declarations go beyond the supported
+version and platform contract. The later `no_type_check` import at 64:19 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
@@ -1033,16 +1034,24 @@ with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
 `collections` and `types` interfaces pass their `from typing import` lines but
 still stop at later declarations. None is supported as a whole.
 
-One dependency tree may supply a **closed mapping interface**: typing and
-abc depend on each other, builtins imports typing and _typeshed, and the
-collections package has an empty initializer and a collections.abc facade
-forwarding Mapping from typing. The checker requires unique stub providers,
-checks the complete contracts (including unused members and tuple comparison
-signatures), and validates sys.version_info as a pair of integers before
-using version-selected exports. Only proved annotation forms, ABC, the
-version guard and the restricted mapping operations are available. Split
-trees, source shadows and unsupported declarations refuse the component.
-This is not support for arbitrary replacements or the full standard library.
+One dependency tree may supply a **closed mapping interface**. Typing
+and builtins seed the import closure, together with any supplied sys and
+collections facades. The modeled contracts still require abc and _typeshed.
+Additional peers can explicitly forward proved symbols under the same name;
+hidden, renamed, star or ungrounded forwards are unsupported in these roots.
+The header graph selects module-level guard arms. The declaration pass
+checks those rows with their original suites and positions, validates the
+guards against supplied sys declarations, and checks every import against
+the completed provider contracts before publishing any capabilities.
+A missing facade provides no operations. This is not an alternative
+custom-typeshed bootstrap for mypy, which requires sys and collections.abc.
+
+Shared roots are bounded to 128 modules, 4 MiB total, 256 KiB per module,
+4,096 imports and 4,096 logical lines per module. Unsupported or unused
+invalid declarations, ambiguous providers and split trees refuse the whole
+component. The separate fixture contract limits are unchanged. With the intact
+mypy wheel, Ploody still refuses clients of the shared providers, decimal and
+datetime; the ordinary ensurepip.version and this.d clients still work.
 
 `VERIFY_MYPY=1 python harness/test_shared_roots.py` with mypy 1.20.2 checks
 both consumers of a separate stub cycle against the same reduced library

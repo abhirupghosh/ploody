@@ -81,12 +81,14 @@ priv fn contract_roots() -> Vec<str> {
     ["typing", "builtins", "abc", "_typeshed", "sys", "collections", "collections.abc"]
 }
 
-priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64) needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64, component: bool = false) needs { std.sys.Fs } fails { Unsupported } {
     let seen = Set.new<str>()
     let contracts = contract_roots()
     // A forwarding facade must not bypass an exhausted decorator contract.
     contracts.push("typing_extensions")
     let previous = p.interfaces.len()
+    let bytes: u64 = 0
+    let edges: u64 = 0
     let i: u64 = 0
     while i < queue.len() {
         let name = queue[i].clone()
@@ -104,8 +106,16 @@ priv fn Project.index_supplied(mut p: Project, mut queue: Vec<str>, direct: u64)
         }
         let package_name = if path.ends_with("/__init__.pyi") { name.clone() } else { parent.clone() }
         let source = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-        let idx = try { index_interface(path, source, package_name, p.target, contracts.contains(name))? } catch {
+        if component {
+            bytes = bytes + source.len()
+            require(p.interfaces.len() < 128 && source.len() <= 262144 && bytes <= 4194304)?
+        }
+        let idx = try { index_interface(path, source, package_name, p.target, component || contracts.contains(name))? } catch {
             e => fail Unsupported { reason: e.context("unsupported interface index").reason, path, row: e.row, col: e.col }
+        }
+        if component {
+            edges = edges + idx.edges.len()
+            require(edges <= 4096)?
         }
         let packages = Map.new<str, bool>()
         for edge in idx.edges {
@@ -207,13 +217,15 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     if standard && !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     if !p.shared.is_empty() {
         if target == "sys" {
-            require(m.target_guard && edge.member.is_empty() && edge.alias == "sys")?
+            require(p.shared.contains("module:sys") && m.target_guard && edge.member.is_empty() && edge.alias == "sys")?
             m.bind_name("sys", "@sys")?
             if m.stub { let _ = m.hidden.insert("sys") }
             return
         }
         // No second, ordinary module identity for a validated root.
-        if standard { require(target == "collections.abc" && edge.member == "Mapping" && !edge.reexport)? }
+        if standard || p.shared.contains("module:$top") {
+            require(p.shared.contains("collections.abc:Mapping") && target == "collections.abc" && edge.member == "Mapping" && !edge.reexport)?
+        }
     }
     let marker = edge.member == "disjoint_base" || edge.member == "deprecated"
     if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "TypeAlias" || marker) {
@@ -417,36 +429,20 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         }
     }
     if origin.is_empty() { return }
-    let initial = contract_roots()
-    for name in initial {
-        let relative = name.replace(".", "/")
-        let path = ""
-        for root in p.roots {
-            let prefix = std.path.join(root, relative)
-            for suffix in [".pyi", ".py", "/__init__.pyi", "/__init__.py"] {
-                let candidate = "$prefix$suffix"
-                if !exists(candidate)? { continue }
-                if root != origin || !path.is_empty() || !candidate.ends_with(".pyi") ||
-                    (name == "collections" && suffix != "/__init__.pyi") {
-                    fail Unsupported { reason: "ambiguous supplied $name", path: candidate }
-                }
-                path = candidate.clone()
-            }
-        }
-        if path.is_empty() { fail Unsupported { reason: "missing supplied $name", path: origin.clone() } }
+    // Seed implicit providers and any supplied guard/facade. The selected
+    // imports, not a file manifest, determine the rest of the closure.
+    let queue: Vec<str> = ["typing", "builtins"]
+    for name in ["sys", "collections", "collections.abc"] {
+        let path = locate(origin, name)?
+        if path.is_empty() { continue }
+        require(path.ends_with(".pyi"))?
+        queue.push(name.clone())
     }
-    // Semantic root checks must use the very same declarations as the graph.
-    let queue = initial.clone()
-    try { p.index_supplied(mut queue, 0)? } catch {
+    try { p.index_supplied(mut queue, 0, true)? } catch {
         e => {
             p.interfaces = Map.new<str, InterfaceIndex>()
             fail e
         }
-    }
-    let sources = Map.new<str, str>()
-    for name in initial {
-        let idx = p.interfaces.get(name) ?? { fail Unsupported {} }
-        sources.insert(name.clone(), idx.source.clone())
     }
     let provider = p.interfaces.get("typing") ?? { fail Unsupported {} }
     p.contracts = private_candidates(provider.source, provider.selected) ?? Map.new<str, PrivateClass>()
@@ -473,7 +469,47 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
         require((p.identities.get("typing:$name") ?? "") == "typing:$name")?
         special.insert(if name == "Final" { "@Final" } else { "@typing.$name" }, name)
     }
-    try { p.shared = shared_interfaces(sources, p.private_typing, cast, products, provider.selected, mut p.target)? } catch {
+    let units = Map.new<str, RootUnit>()
+    for id in p.interfaces.keys_view() {
+        let idx = p.interfaces.get(id) ?? { fail Unsupported {} }
+        let relative = id.replace(".", "/")
+        for root in p.roots {
+            let prefix = std.path.join(root, relative)
+            for suffix in [".pyi", ".py", "/__init__.pyi", "/__init__.py"] {
+                let candidate = "$prefix$suffix"
+                if exists(candidate)? && (root != origin || candidate != idx.path ||
+                    (id == "collections" && suffix != "/__init__.pyi")) {
+                    fail Unsupported { reason: "ambiguous supplied $id", path: candidate }
+                }
+            }
+        }
+        let unit = RootUnit { source: idx.source.clone(), selected: idx.selected.clone(), guards: idx.guards.clone() }
+        if id == "typing" { unit.products = products.clone() }
+        for edge in idx.edges {
+            let identity = p.identities.get("$id:${edge.alias}") ?? ""
+            let bindings = unit.imports.get(edge.row) ?? Vec.new<str>()
+            // The structural checker accepts only unrenamed, grounded slots.
+            // A nonlocal source slot must itself be an explicit re-export.
+            let visible = false
+            if p.interfaces.lookup(edge.target) is .Some(peer) {
+                visible = peer.locals.contains(edge.member) || edge.member.is_empty()
+                if !visible {
+                    for link in peer.edges {
+                        if link.reexport && link.alias == edge.member { visible = true }
+                    }
+                }
+            }
+            if !visible || (edge.member.is_empty() && edge.alias != edge.target) ||
+                (!edge.member.is_empty() && (edge.alias != edge.member || !identity.ends_with(":${edge.member}"))) {
+                identity = ""
+            }
+            if edge.reexport { let _ = unit.exports.insert(edge.alias.clone()) }
+            bindings.push(move identity)
+            unit.imports.insert(edge.row, move bindings)
+        }
+        units.insert(id.clone(), move unit)
+    }
+    try { p.shared = shared_interfaces(units, p.private_typing, cast, mut p.target)? } catch {
         e => fail Unsupported { reason: e.context("unproven standard library component").reason, path: origin }
     }
     p.special = move special

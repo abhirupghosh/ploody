@@ -321,6 +321,127 @@ class Modules(unittest.TestCase):
             'main.py:2:22: error: Argument 1 to "echo" has incompatible type "int"; expected "Item"  [arg-type]\n',
         )
 
+    guarded_types = (
+        "from __future__ import annotations\n"
+        "TYPE_CHECKING = False\n"
+        "if TYPE_CHECKING:\n"
+        "    from typing import IO, Any, Final\n"
+    )
+
+    def test_guarded_dynamic_and_text_write(self):
+        self.project(
+            {
+                "main.py": (
+                    "from typing import TYPE_CHECKING as TC\n"
+                    "if TC:\n"
+                    "    from typing import (IO, Any, Final,)\n"
+                    "def send(out: IO[str], data: Any) -> int:\n"
+                    "    text: Final[str] = data\n"
+                    "    reveal_type(data)\n"
+                    "    reveal_type(out)\n"
+                    "    return out.write(text)\n"
+                ),
+            },
+            'main.py:6:17: note: Revealed type is "Any"\n'
+            'main.py:7:17: note: Revealed type is "typing.IO[str]"\n',
+            oracle=True,
+        )
+
+    def test_guarded_stream_and_final_fields(self):
+        library = self.guarded_types + (
+            "class Packet:\n"
+            "    def __init__(self, payload: bytes) -> None:\n"
+            "        self.payload: Final = payload\n"
+            "        self.labels: Final[dict[int, str]] = {}\n"
+            "def emit(out: IO[bytes], packet: Packet) -> int:\n"
+            "    count: Final[int] = out.write(packet.payload)\n"
+            "    return count\n"
+            "def convert(value: Any) -> bytes: return value\n"
+        )
+        caller = self.guarded_types + (
+            "import lib\n"
+            "def send(out: IO[bytes], value: str) -> int:\n"
+            "    packet = lib.Packet(lib.convert(value))\n"
+            "    return lib.emit(out, packet)\n"
+        )
+        self.project({"lib.py": library, "main.py": caller}, oracle=True)
+        self.project(
+            {"lib.py": library, "main.py": caller.replace("IO[bytes]", "IO[str]")},
+            'main.py:8:21: error: Argument 1 to "emit" has incompatible type "IO[str]"; expected "IO[bytes]"  [arg-type]\n',
+            oracle=True,
+        )
+
+    def test_guarded_final_keeps_original_name_across_imports(self):
+        self.project(
+            {
+                "lib.py": self.guarded_types + "LIMIT: Final[int] = 1\n",
+                "main.py": (
+                    "import lib\n"
+                    "from lib import LIMIT as value\n"
+                    "value = 2\n"
+                    "lib.LIMIT = 2\n"
+                ),
+            },
+            'main.py:3:1: error: Cannot assign to final name "LIMIT"  [misc]\n'
+            'main.py:4:1: error: Cannot assign to final name "LIMIT"  [misc]\n',
+            oracle=True,
+        )
+
+    def test_guarded_body_errors(self):
+        source = self.guarded_types + (
+            "class Record:\n"
+            "    def __init__(self, label: str) -> None:\n"
+            "        self.label: Final = label\n"
+            "        self.label = label\n"
+            "        self.count: Final[int] = label\n"
+            "def check(stream: IO[str], other: IO[bytes], raw: bytes) -> IO[str]:\n"
+            "    size: Final[int] = 1\n"
+            "    size = 2\n"
+            "    stream.write(raw)\n"
+            "    other.write('wrong')\n"
+            "    return other\n"
+        )
+        self.project(
+            {"main.py": source},
+            'main.py:8:9: error: Cannot assign to final attribute "label"  [misc]\n'
+            'main.py:9:34: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:12:5: error: Cannot assign to final name "size"  [misc]\n'
+            'main.py:13:18: error: Argument 1 to "write" of "IO" has incompatible type "bytes"; expected "str"  [arg-type]\n'
+            'main.py:14:5: error: No overload variant of "write" of "IO" matches argument type "str"  [call-overload]\n'
+            'main.py:14:5: note: Possible overload variants:\n'
+            'main.py:14:5: note:     def write(self, Buffer, /) -> int\n'
+            'main.py:14:5: note:     def write(self, bytes, /) -> int\n'
+            'main.py:15:12: error: Incompatible return value type (got "IO[bytes]", expected "IO[str]")  [return-value]\n',
+            oracle=True,
+        )
+        self.project({"main.py": source + "unknown()\n"}, unsupported=True)
+
+    def test_guarded_annotation_boundaries(self):
+        for body in (
+            "def f(x: IO) -> None: pass",
+            "def f(x: IO[Any]) -> None: pass",
+            "def f(x: IO[int]) -> None: pass",
+            "def f(x: IO[str, bytes]) -> None: pass",
+            "def f(x: Final[str]) -> None: pass",
+            "def f(x: IO[str]) -> str: return x.read()",
+            "def f(x: IO[bytes], data: Any) -> int: return x.write(data)",
+            "def f(bytes: int) -> None:\n    x: IO[bytes]",
+            "x: Final[int]",
+            "x: Final[Final[int]] = 1",
+            "IO = 1",
+            "class Final: pass",
+            "def f(Any: int) -> None: pass",
+            "from typing import IO",
+            "from typing import Final as F",
+        ):
+            with self.subTest(body=body):
+                self.project({"main.py": self.guarded_types + body}, unsupported=True)
+        self.project({"main.py": "def f(stream: IO[str]) -> None: pass"}, unsupported=True)
+        self.project(
+            {"typing.py": "IO = 1", "main.py": self.guarded_types + "x: Any = 1"},
+            unsupported=True,
+        )
+
     def test_typing_guard_preserves_imported_identity(self):
         for binding, guard in (
             ("TYPE_CHECKING = False", "TYPE_CHECKING"),

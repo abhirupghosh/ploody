@@ -296,7 +296,7 @@ classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal single inheritance,
 simple quoted references, simple variable and function type comments, positional
 and keyword calls, limited literal inference, assignments and returns. The subset recognizes
-the built-in nominal primitives directly, import typing and from typing import Any;
+the built-in nominal primitives directly and selected imports from `typing`;
 it does not load typeshed. A narrow set of non-narrowing guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
@@ -341,6 +341,18 @@ value. Other reads of this local sentinel are unsupported because mypy
 may narrow it to a literal. Shadowed guards, compound conditions, nested suites
 and `else` branches are unsupported. This is static checking, not a check
 that guarded names exist at runtime.
+
+Direct imports of `IO`, `Any` and `Final` from `typing` also work inside these
+guards. `Any` is dynamic. `IO[str]` and `IO[bytes]` are distinct across calls,
+assignments and returns. A named stream's `write` accepts one positional
+argument, checks concrete scalar types and returns `int`. Other stream methods,
+unknown buffer types and dynamic write arguments are unsupported.
+
+Use `Final[T]` on initialized names and constructor fields. A constructor
+field can also use bare `Final` when copying a typed parameter. The checker
+validates initializers and reports reassignment, including writes to imported
+final names. It does not infer literal types for bare final variables or
+support aliases of these typing imports.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,

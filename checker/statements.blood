@@ -1,5 +1,9 @@
 namespace checker
 
+priv fn typing_binding(m: Module, name: str) -> bool {
+    (m.dynamic && name == "Any") || ((name == "IO" || name == "Final") && m.aliases.contains(name))
+}
+
 fn require_builtin(c: Context, name: str) fails { Unsupported } {
     require(!c.module.aliases.contains(name))?
     require(!c.assignments.contains(":$name") && !c.assignments.contains("${c.scope}:$name"))?
@@ -22,7 +26,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
     let name = l.qualified(first)?
     if parens { require(l.accept(")"))? }
     require(!c.module.bases.contains(name) && !c.module.functions.contains(name))?
-    require(!c.scope.is_empty() || !(c.module.dynamic && name == "Any"))?
+    require(!typing_binding(c.module, name))?
     let key = "${c.scope}:$name"
     if c.scope.is_empty() && name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
         require(l.row == c.module.local_guard_row && !c.module.aliases.contains(name) && !c.vars.contains(key))?
@@ -45,11 +49,19 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         declared = comment_type(mut comment, mut c.diagnostics)?
         require(comment.peek().is_empty())?
     }
+    let final_name = ""
     if l.accept(":") {
         require(declared.is_empty())?
         type_col = l.column()?
         type_row = l.tokens[l.pos].row
+        if (c.module.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
+            final_name = name.clone()
+            require(!conditional && !parens && name != "_" && !c.module.stub && l.accept("["))?
+        }
         declared = l.annotation_type()?
+        if !final_name.is_empty() { require(l.accept("]") && l.peek() == "=")? }
+        if declared == "IO[bytes]" || declared == "bytes" { require_builtin(c, "bytes")? }
+        if declared == "IO[str]" { require_builtin(c, "str")? }
         if container_type(declared) {
             require(!conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
             require(l.peek() == "=" || (c.module.stub && c.scope.is_empty() && l.peek().is_empty()))?
@@ -64,7 +76,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         if !binding.current.is_empty() || !c.module.known(declared) {
             fail Unsupported { reason: "repeated or unresolved annotation", row: type_row, col: type_col }
         }
-        binding = Binding { declared: declared.clone(), current: declared.clone() }
+        binding = Binding { final_name, declared: declared.clone(), current: declared.clone() }
     }
     if l.accept("=") {
         if c.module.stub && !declared.is_empty() && l.accept("...") {
@@ -73,6 +85,9 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
         require(!v.void_call)?
+        if !binding.final_name.is_empty() && declared.is_empty() {
+            c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final name \"${binding.final_name}\"", "misc")
+        }
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
         } else if binding.declared.is_empty() {
@@ -90,7 +105,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
             if conditional {
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
-            } else if !c.module.is_dynamic(binding.declared) {
+            } else if binding.final_name.is_empty() && !c.module.is_dynamic(binding.declared) {
                 binding.current = v.typ.clone()
             }
         }
@@ -131,8 +146,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {
-        let typ = m.values.get(name) ?? { fail Unsupported {} }
-        vars.insert(":$name", Binding { declared: typ.clone(), current: typ.clone() })
+        vars.insert(":$name", m.values.get(name) ?? { fail Unsupported {} })
     }
     let required = Set.new<str>()
     let unchecked = Set.new<str>()
@@ -171,6 +185,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 p.typ = "*"
                 sig.params[i].typ = "*"
             }
+            require(!typing_binding(m, p.name))?
             vars.insert("$scope:${p.name}", Binding { declared: p.typ.clone(), current: p.typ.clone() })
         }
         m.functions.insert(scope.clone(), move sig)
@@ -229,6 +244,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
+            if stmt.reassign_final {
+                let name = stmt.attribute.split("@")[1].clone()
+                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
+            }
             if !c.module.subtype(v.typ, expected) {
                 let got = c.diagnostics.contrast(v.typ, expected)
                 let want = c.diagnostics.contrast(expected, v.typ)

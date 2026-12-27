@@ -421,6 +421,12 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
 fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
     if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
     let kind = l.name()?
+    if kind == "IO" {
+        require(l.accept("["))?
+        let item = l.name()?
+        require((item == "str" || item == "bytes") && l.accept("]"))?
+        return "IO[$item]"
+    }
     require((kind == "list" || kind == "dict") && l.accept("["))?
     let args = scalar_parameter(mut l)?
     if kind == "dict" {
@@ -473,7 +479,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 
 struct Statement {
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
-    attribute: str = "", inferred: bool = false
+    attribute: str = "", reassign_final: bool = false, inferred: bool = false
 }
 
 fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {

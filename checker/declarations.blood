@@ -13,11 +13,16 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     loop {
         let name = l.name()?
         if from && name == "Any" {
+            require(!m.dynamic)?
             m.dynamic = true
+        } else if from && (name == "IO" || name == "Final") {
+            m.guarded_imports = true
+            require(!m.aliases.contains(name))?
+            m.aliases.insert(name.clone(), "@$name")
         } else {
             require(name == (if from { "TYPE_CHECKING" } else { "typing" }))?
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
-            require(!m.aliases.contains(alias))?
+            require(!m.aliases.contains(alias) && !m.bases.contains(alias))?
             m.aliases.insert(alias.clone(), "@$name")
         }
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
@@ -198,6 +203,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let pending = false
     let first_line = true
     let allow_future = true
+    let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let lines = logical_lines(src, mut d)?
     for l in move lines {
@@ -278,7 +284,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                         base = l.qualified(first)?
                         require(l.accept(")"))?
                         if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
-                        require(base != "int" && base != "bool" && base != "str" && base != "float")?
+                        require(base != "int" && base != "bool" && base != "str" && base != "float" && base != "bytes")?
                     }
                     m.bases.insert(name.clone(), base.clone())
                     child.owner = name.clone()
@@ -337,6 +343,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             } else if head == "import" || head == "from" {
                 require((root || context.imports_only) && l.annotation.is_empty())?
                 if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                    if context.imports_only { m.guarded_imports = true }
                     try { typing_import(mut l, mut m)? } catch {
                         e => fail l.problem(e, "unsupported typing import")
                     }
@@ -357,9 +364,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
+                let reassign_final = final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
-                    m.attributes.insert(key.clone(), l.annotation_type()?)
+                    if (m.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
+                        let _ = final_fields.insert(key.clone())
+                        if l.accept("[") {
+                            m.attributes.insert(key.clone(), l.annotation_type()?)
+                            require(l.accept("]"))?
+                        }
+                    } else { m.attributes.insert(key.clone(), l.annotation_type()?) }
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
@@ -371,7 +385,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     }
                     require(m.attributes.contains(key))?
                 }
-                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key, inferred })
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key, reassign_final, inferred })
             } else {
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
             }

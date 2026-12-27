@@ -29,6 +29,10 @@ fn Context.revealed(c: Context, v: Value) -> str {
     let t = v.typ.clone()
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
     if t.contains(":") { return t.replace(":", ".") }
+    if t == "IO[str]" || t == "IO[bytes]" {
+        if c.diagnostics.cli { return "typing.$t" }
+        return t.replace("IO[", "typing.IO[builtins.")
+    }
     if container_type(t) {
         if c.diagnostics.cli { return t }
         for name in ["list", "dict", "int", "str", "bool", "float", "object"] {
@@ -47,7 +51,7 @@ fn Context.revealed(c: Context, v: Value) -> str {
         }
         return result
     }
-    if " int str bool float object ".contains(" $t ") {
+    if " int str bytes bool float object ".contains(" $t ") {
         if c.diagnostics.cli { return t }
         return "builtins.$t"
     }
@@ -161,7 +165,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?
         return "str"
     }
-    if name == "int" || name == "str" || name == "bool" || name == "float" {
+    if name == "int" || name == "str" || name == "bool" || name == "float" || name == "bytes" {
         if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
     }
     let key = target.clone()
@@ -343,6 +347,26 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     binding.current.clone()
 }
 
+// Binary IO also accepts buffers. Only decide calls on concrete builtins
+// whose buffer support is known, never an arbitrary nominal or dynamic type.
+priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let t = arg.typ.clone()
+    require(" str bytes bool int float ".contains(" $t "))?
+    if receiver == "IO[str]" {
+        if t != "str" {
+            c.diagnostics.range_error(arg.row, arg.col, arg.end_row, "Argument 1 to \"write\" of \"IO\" has incompatible type \"$t\"; expected \"str\"", "arg-type")
+        }
+        return "int"
+    }
+    if t == "bytes" { return "int" }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    c.diagnostics.error(row, col, "No overload variant of \"write\" of \"IO\" matches argument type \"$t\"", "call-overload")
+    for msg in ["Possible overload variants:", "    def write(self, Buffer, /) -> int", "    def write(self, bytes, /) -> int"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
 priv fn instance_member(c: Context, receiver: str, member: str) -> str fails { Unsupported } {
     let owner = receiver.clone()
     loop {
@@ -498,8 +522,17 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         let name = l.qualified(atom)?
         if name != atom && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
             let parts = name.split(".")
-            require(parts.len() == 2 && l.peek() != "(")?
+            require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            if l.accept("(") {
+                require(parts[1] == "write" && (receiver == "IO[str]" || receiver == "IO[bytes]"))?
+                let arg = expression(mut l, mut c, depth + 1)?
+                let _ = l.accept(",")
+                require(!arg.void_call && l.accept(")"))?
+                let end_row = l.tokens[l.pos - 1].row
+                typ = check_write(mut c, receiver, arg, row, col, end_row)?
+                return Value { typ, row, col, end_row }
+            }
             typ = instance_member(c, receiver, parts[1])?
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }

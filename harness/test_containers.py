@@ -47,6 +47,102 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_frozen_set_iterables_and_algebra(self):
+        self.check(r'''from typing import Generator
+codes = frozenset(chr(n) for n in range(32)) | frozenset(chr(127))
+escaped = frozenset("abc") | codes - frozenset("\t")
+keys = frozenset(
+    "abc" "def"
+)
+reveal_type(codes)
+reveal_type(escaped)
+reveal_type(keys)
+def f(s: str, t: tuple[int, ...], d: dict[str, int], b: bytes, m: set[str], g: Generator[int, None, None]) -> None:
+    i = "outer"
+    letters: frozenset[str] = frozenset((chr(i) for i in t))
+    points = frozenset(i for i in b)
+    reveal_type(i)
+    reveal_type(points)
+    reveal_type(frozenset(s) | letters & m ^ frozenset(d))
+    reveal_type(m - points)
+    reveal_type(frozenset(t))
+    reveal_type(frozenset(("a", "b")))
+    reveal_type(frozenset(range(0, 100, 2)))
+    reveal_type(frozenset(i for i in s))
+    reveal_type(frozenset(g))
+    reveal_type(frozenset(chr(n) for n in [65, 66]))
+    reveal_type(frozenset(chr(n) for n in (65, 66)))
+    reveal_type(letters | letters - points)
+''', '''main.py:7:13: note: Revealed type is "frozenset[str]"
+main.py:8:13: note: Revealed type is "frozenset[str]"
+main.py:9:13: note: Revealed type is "frozenset[str]"
+main.py:14:17: note: Revealed type is "str"
+main.py:15:17: note: Revealed type is "frozenset[int]"
+main.py:16:17: note: Revealed type is "frozenset[str]"
+main.py:17:17: note: Revealed type is "set[str]"
+main.py:18:17: note: Revealed type is "frozenset[int]"
+main.py:19:17: note: Revealed type is "frozenset[str]"
+main.py:20:17: note: Revealed type is "frozenset[int]"
+main.py:21:17: note: Revealed type is "frozenset[str]"
+main.py:22:17: note: Revealed type is "frozenset[int]"
+main.py:23:17: note: Revealed type is "frozenset[str]"
+main.py:24:17: note: Revealed type is "frozenset[str]"
+main.py:25:17: note: Revealed type is "frozenset[str]"
+''')
+
+    def test_frozen_set_input_diagnostics(self):
+        self.check(r'''a: frozenset[int] = frozenset("hi")
+b: frozenset[int] = frozenset(i for i in "hi")
+c: frozenset[str] = frozenset(i for i in range(4))
+d = frozenset(chr(i) for i in "hi")
+e = frozenset("hi") | "h"
+f = frozenset("hi") - "h"
+g: frozenset[int] = frozenset(chr(i) for i in range(2))
+h = frozenset(chr(i) for i in range("x"))
+j: frozenset[str] = frozenset(i for i in 3)
+k = frozenset(2)
+''', '''main.py:1:31: error: Argument 1 to "frozenset" has incompatible type "str"; expected "Iterable[int]"  [arg-type]
+main.py:1:31: note: Following member(s) of "str" have conflicts:
+main.py:1:31: note:     Expected:
+main.py:1:31: note:         def __iter__(self) -> Iterator[int]
+main.py:1:31: note:     Got:
+main.py:1:31: note:         def __iter__(self) -> Iterator[str]
+main.py:2:31: error: Generator has incompatible item type "str"; expected "int"  [misc]
+main.py:3:31: error: Generator has incompatible item type "int"; expected "str"  [misc]
+main.py:4:19: error: Argument 1 to "chr" has incompatible type "str"; expected "SupportsIndex"  [arg-type]
+main.py:5:23: error: Unsupported operand types for | ("frozenset[str]" and "str")  [operator]
+main.py:6:23: error: Unsupported operand types for - ("frozenset[str]" and "str")  [operator]
+main.py:7:31: error: Generator has incompatible item type "str"; expected "int"  [misc]
+main.py:8:31: error: No overload variant of "range" matches argument type "str"  [call-overload]
+main.py:8:31: note: Possible overload variants:
+main.py:8:31: note:     def range(SupportsIndex, /) -> range
+main.py:8:31: note:     def range(SupportsIndex, SupportsIndex, SupportsIndex = ..., /) -> range
+main.py:9:42: error: "int" has no attribute "__iter__"; maybe "__int__"? (not iterable)  [attr-defined]
+main.py:10:5: error: No overload variant of "frozenset" matches argument type "int"  [call-overload]
+main.py:10:5: note: Possible overload variants:
+main.py:10:5: note:     def [_T_co] frozenset() -> frozenset[_T_co]
+main.py:10:5: note:     def [_T_co] frozenset(Iterable[_T_co], /) -> frozenset[_T_co]
+''')
+
+    def test_frozen_set_atomic_refusal(self):
+        prefix = "bad: int = 's'\nreveal_type(frozenset('x'))\n"
+        for tail in (
+            "x = frozenset(i for i in 'abc' if i)",
+            "x = frozenset(i for i in 'abc' for j in 'def')",
+            "x = frozenset(chr(i) for i in range(4),)",
+            "x = frozenset('abc') | frozenset([1])",
+            "x = frozenset('abc') ^ frozenset([1])",
+            "x: frozenset[int] = frozenset('a') | frozenset('b')",
+            "def f(x: frozenset[int]) -> None: pass\nf(frozenset('a') ^ frozenset('b'))",
+            "x = frozenset('abc') - ['a']",
+            "x = frozenset('abc') | int(1)",
+            "def f(chr: int) -> None:\n    x = frozenset(chr(i) for i in range(4))",
+            "def f(range: int) -> None:\n    x = frozenset(chr(i) for i in range(4))",
+            "def f(frozenset: int) -> None:\n    x = frozenset('abc')",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_append_inference_and_zero_iterations(self):
         self.check('''def collect(xs: list[int]) -> list[int]:
     out = []

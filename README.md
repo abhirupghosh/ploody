@@ -754,9 +754,15 @@ through qualified imports, aliases and explicit re-exports. For builtin
 scalar elements, `frozenset` is covariant and `set` is invariant; both
 satisfy covariant `AbstractSet` views. Iteration and `len` preserve this
 distinction, and only mutable sets accept a positional `add`. Frozen
-construction accepts typed lists, scalar set views, deques and list
-literals, or no arguments with an element context. Set literals, algebra
-and other mutation methods remain unsupported.
+construction takes a modeled scalar iterable (including strings, bytes,
+homogeneous tuples, list literals, mapping keys, set views, deques, ranges
+and generators), or no arguments with an element context. A single generator
+clause checks its source before binding its target. Integer and boolean
+arguments are supported for `chr` and one- to three-argument `range`.
+Concrete set operators preserve the left container kind: `-` and `&` retain
+its item type, while `|` and `^` require matching item types. Heterogeneous
+unions, filtered or nested clauses, set literals and other mutation methods
+remain unsupported.
 
 Verified `typing.Type[C]` and `type[C]` share a covariant class-object
 type for concrete non-generic classes. Calls, annotated assignments and

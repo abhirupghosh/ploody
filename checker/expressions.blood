@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    self_instance: bool = false, method_result: bool = false,
+    self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
@@ -143,7 +143,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return result
     }
-    if " int str bytes bool float complex object ".contains(" $t ") {
+    if " int str bytes bool float complex object range ".contains(" $t ") {
         if c.diagnostics.cli { return t }
         return "builtins.$t"
     }
@@ -1083,21 +1083,38 @@ priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64,
     return Value { typ: "<error>", row, col, end_row }
 }
 
-fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
-    let source = expression(mut l, mut c, depth, "", true)?
-    require(!source.void_call)?
-    let typ = source.typ.clone()
-    let shape = tuple_shape(c.module, typ)
+priv fn iterable_element(m: Module, typ: str) -> str fails { Unsupported } {
+    let shape = tuple_shape(m, typ)
     if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
     if generator_type(typ) { return generator_item(typ) }
     if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
     if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
     if typ == "str" { return "str" }
-    if typ == "bytes" { return "int" }
+    if typ == "bytes" || typ == "range" { return "int" }
     let element = scalar_iterable_item(typ)
     if !element.is_empty() { return element }
-    let item = stream_item(typ)
-    if !item.is_empty() { return item }
+    stream_item(typ)
+}
+
+priv fn iterable_source(mut l: Line, mut c: Context, depth: u64, want: str, diagnose: bool) -> Value fails { Unsupported } {
+    if l.peek() == "[" {
+        return container_literal(mut l, mut c, depth, if want.is_empty() { "" } else { "list[$want]" })?
+    }
+    if tuple_literal(l) {
+        let row = l.tokens[l.pos].row
+        let col = l.column()?
+        let typ = list_element(mut l, mut c, "tuple[object, ...]", depth)?
+        return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
+    expression(mut l, mut c, depth, "", diagnose)?
+}
+
+fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
+    let source = iterable_source(mut l, mut c, depth, "", true)?
+    require(!source.void_call)?
+    let typ = source.typ.clone()
+    let element = iterable_element(c.module, typ)?
+    if !element.is_empty() { return element }
     if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
     if yield_col != 0 {
         require(" int float bool object None ".contains(" $typ "))?
@@ -1437,12 +1454,15 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
             return container_literal(mut l, mut c, depth + 1, "")?
         }
     }
-    if !dynamic_member && whole_call(l) {
+    if !dynamic_member {
         if c.module.functions.lookup(target) is .Some(sig) {
             let index = if target.contains("@") { position + 1 } else { position }
             let param = sig.argument_type(index, keyword, index - position)
-            if param.contains("Literal[") || param.starts_with("frozenset[") || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
-            else if type_variable(param) && sig.result == param { expected = context.clone() }
+            if concrete_set(param) || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
+            else if whole_call(l) {
+                if param.contains("Literal[") { expected = param.clone() }
+                else if type_variable(param) && sig.result == param { expected = context.clone() }
+            }
         }
     }
     expression(mut l, mut c, depth, expected)?
@@ -1648,25 +1668,85 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
     "<error>"
 }
 
-priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str) -> str fails { Unsupported } {
+priv fn index_builtin(mut l: Line, mut c: Context, depth: u64, name: str, row: u64, col: u64) -> str fails { Unsupported } {
+    check_builtin(c, name)?
+    require(!c.module.excluded.contains(name))?
+    let types = Vec.new<str>()
+    let invalid = false
+    loop {
+        require(types.is_empty() || (name == "range" && types.len() < 3))?
+        let arg = expression(mut l, mut c, depth + 1)?
+        require(!arg.void_call)?
+        types.push("\"${arg.typ}\"")
+        if arg.typ != "int" && arg.typ != "bool" && arg.typ != "<error>" {
+            require(" str bytes float complex None ".contains(" ${arg.typ} "))?
+            if name == "chr" {
+                let msg = "Argument 1 to \"chr\" has incompatible type \"${arg.typ}\"; expected \"SupportsIndex\""
+                c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+            } else { invalid = true }
+        }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+        if l.accept(")") { break }
+    }
+    if invalid {
+        require(c.diagnostics.cli && row == l.tokens[l.pos - 1].row && !c.diagnostics.ignores.contains(row))?
+        overload_failure(mut c, name, types, row, col)
+        for note in ["    def range(SupportsIndex, /) -> range",
+            "    def range(SupportsIndex, SupportsIndex, SupportsIndex = ..., /) -> range"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+        }
+        return "<error>"
+    }
+    if name == "chr" { "str" } else { "range" }
+}
+
+priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str, row: u64, col: u64) -> str fails { Unsupported } {
     let want = scalar_iterable_item(context)
     if l.accept(")") {
         require(!want.is_empty())?
         return "frozenset[$want]"
     }
-    let source = if l.peek() == "[" {
-        container_literal(mut l, mut c, depth + 1, if want.is_empty() { "" } else { "list[$want]" })?
-    } else { expression(mut l, mut c, depth + 1)? }
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        let item = if want.is_empty() {
+            let body = scoped_item(mut l, mut c, depth + 1, clause, "", false)?
+            require(" bool int float complex str bytes object ".contains(" ${body.typ} "))?
+            body.typ.clone()
+        } else {
+            let _ = generator_argument(mut l, mut c, depth + 1, clause, want)?
+            want.clone()
+        }
+        if clause.wrapped { let _ = l.accept(",") }
+        require(l.accept(")"))?
+        return "frozenset[$item]"
+    }
+    let source = iterable_source(mut l, mut c, depth + 1, want, false)?
     let _ = l.accept(",")
     require(!source.void_call && l.accept(")"))?
-    let item = if source.typ.starts_with("list[") { container_args(source.typ)[0].clone() }
-        else { scalar_iterable_item(source.typ) }
+    let item = iterable_element(c.module, source.typ)?
+    if item.is_empty() && " bool int float complex None object ".contains(" ${source.typ} ") {
+        require(c.diagnostics.cli && row == l.tokens[l.pos - 1].row && !c.diagnostics.ignores.contains(row))?
+        overload_failure(mut c, "frozenset", ["\"${source.typ}\""], row, col)
+        for note in ["    def [_T_co] frozenset() -> frozenset[_T_co]",
+            "    def [_T_co] frozenset(Iterable[_T_co], /) -> frozenset[_T_co]"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+        }
+        return "<error>"
+    }
     require(" bool int float complex str bytes object ".contains(" $item "))?
     if want.is_empty() { return "frozenset[$item]" }
     if !c.module.subtype(item, want) {
         let got = c.diagnostics.display(source.typ)
+        let before = c.diagnostics.entries.len()
         c.diagnostics.range_error(source.row, source.col, source.end_row,
             "Argument 1 to \"frozenset\" has incompatible type \"$got\"; expected \"Iterable[$want]\"", "arg-type")
+        if c.diagnostics.entries.len() > before && (got == "str" || got == "bytes" || got == "range") {
+            for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
+                "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
+                c.diagnostics.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
+            }
+        }
     }
     "frozenset[$want]"
 }
@@ -1825,7 +1905,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             let probe = l.clone()
             let root = probe.name()?
             let target = c.module.resolve_name(probe.qualified(root)?)
-            if probe.peek() == "(" && (target == "frozenset" || target == "@typing.FrozenSet") {
+            if whole_call(l) && probe.peek() == "(" && (target == "frozenset" || target == "@typing.FrozenSet") {
                 return atom_value(mut l, mut c, depth, diagnose, expected)?
             }
         }
@@ -1880,6 +1960,10 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
         let value = if expected.contains("Literal[") && whole_call(l) {
             primary(mut l, mut c, depth, diagnose, literal_context(c.module, expected))?
         } else { parse_value(mut l, mut c, depth, diagnose)? }
+        // A wider contextual union can change inference on the right operand.
+        if value.set_union && (concrete_set(expected) || expected.starts_with("typing:AbstractSet[")) {
+            require(c.module.subtype(value.typ, expected))?
+        }
         value.contextualize(expected)
         value
     } catch {
@@ -2165,6 +2249,38 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     left
 }
 
+priv fn concrete_set(t: str) -> bool {
+    (t.starts_with("set[") || t.starts_with("frozenset[")) && !t.contains(" | ")
+}
+
+priv fn set_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    let a = left.typ.clone()
+    let b = right.typ.clone()
+    require(!left.void_call && !right.void_call && concrete_set(a))?
+    if b == "str" {
+        let msg = "Unsupported operand types for $op (\"$a\" and \"$b\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+    } else {
+        require(concrete_set(b))?
+        // Difference and intersection preserve the left element type.
+        if op == "|" || op == "^" { require(scalar_iterable_item(a) == scalar_iterable_item(b))? }
+    }
+    a
+}
+
+priv fn set_expression(mut l: Line, mut c: Context, depth: u64, revealing: bool, level: u64 = 0) -> Value fails { Unsupported } {
+    if level == 3 { return sum_value(mut l, mut c, depth, revealing)? }
+    let op = ["|", "^", "&"][level]
+    let left = set_expression(mut l, mut c, depth, revealing, level + 1)?
+    if !concrete_set(left.typ) { return left }
+    while l.accept(op) {
+        let right = set_expression(mut l, mut c, depth, revealing, level + 1)?
+        let typ = set_result(mut c, left, right, op)?
+        left = Value { typ, set_union: op == "|" || op == "^", row: left.row, col: left.col, end_row: right.end_row }
+    }
+    left
+}
+
 priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let left = product(mut l, mut c, depth, revealing)?
@@ -2173,7 +2289,9 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
-        let typ = if !orderable(left.typ) || !orderable(right.typ) {
+        let typ = if op == "-" && concrete_set(left.typ) {
+            set_result(mut c, left, right, op)?
+        } else if !orderable(left.typ) || !orderable(right.typ) {
             binary_result(mut c, left, right, op)?
         } else if op == "-" && left.typ == "str" && right.typ == "str" {
             c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for - (\"str\")", "operator")
@@ -2414,7 +2532,7 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
 priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let negate = l.accept("not")
-    let left = sum_value(mut l, mut c, depth, revealing)?
+    let left = set_expression(mut l, mut c, depth, revealing)?
     if negate {
         require(l.peek() != "==" && proven_truth_test(c.module, left)?)?
         return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: left.end_row, predicate: true }
@@ -2422,7 +2540,7 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     let op = l.peek()
     if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
     let _ = l.take()?
-    let right = sum_value(mut l, mut c, depth, revealing)?
+    let right = set_expression(mut l, mut c, depth, revealing)?
     require(orderable(left.typ) && orderable(right.typ))?
     let typ = "bool"
     if op != "!=" && (left.typ == "str") != (right.typ == "str") {
@@ -2991,7 +3109,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if target == "@typing.FrozenSet" || (target == "frozenset" && !c.module.functions.contains(target) && !c.module.bases.contains(target)) {
             if target == "frozenset" { check_builtin(c, target)? }
             require(owner.is_empty() && !c.module.excluded.contains(atom) && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
-            typ = frozen_constructor(mut l, mut c, depth, context)?
+            typ = frozen_constructor(mut l, mut c, depth, context, row, col)?
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         let mapping = if !c.scope.is_empty() && !local.current.is_empty() { "" } else { special_map_head(target) }
@@ -3039,6 +3157,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(index.typ == "int" && l.accept("]"))?
                 typ = "str"
             }
+        } else if (name == "chr" || name == "range") && target == name && !c.module.functions.contains(name) &&
+            !c.module.bases.contains(name) && l.accept("(") {
+            typ = index_builtin(mut l, mut c, depth, name, row, col)?
         } else if name == "all" && target == name && !c.module.functions.contains(name) &&
             !c.module.bases.contains(name) && !c.module.aliases.contains(name) && l.accept("(") {
             check_builtin(c, name)?

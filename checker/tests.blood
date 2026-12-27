@@ -123,6 +123,15 @@ test "loop append fixes the partial element type without requiring a trip" {
     assert late.is_err()
 }
 
+test "frozen generators bind only their body and set algebra checks both operands" {
+    let src = "i = 'outer'\nxs = frozenset(chr(i) for i in range(4)) | frozenset(chr(10))\nouter: str = i\n"
+    assert render_source("$src\nys: frozenset[str] = xs - frozenset('x')\n", "m.py", true, false)?.is_empty()
+    let bad = "$src\nys: frozenset[int] = frozenset(i for i in 'x')\n"
+    assert render_source(bad, "m.py", true, false)? == "m.py:5:32: error: Generator has incompatible item type \"str\"; expected \"int\"  [misc]\n"
+    let late = try render_source("${bad}z = xs | frozenset([1])\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "string joins check the item type and return str" {
     let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"

@@ -558,9 +558,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     // Only the version selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
-        if !m.uses_sets {
+        if !m.uses_sets || !m.uses_builtin_protocol {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value
+                if (head == "chr" || head == "range") && l.tokens[i].value == "(" { m.uses_builtin_protocol = true }
                 if (head == "set" || head == "frozenset") && (l.tokens[i].value == "[" || l.tokens[i].value == "(") {
                     m.uses_sets = true
                 }

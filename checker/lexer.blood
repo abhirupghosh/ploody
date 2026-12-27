@@ -338,7 +338,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         } else {
             if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
             let decorator = b == 64 && line.tokens.is_empty()
-            if !decorator && !"()[]{}:,=+.*/%|<>".contains(s[start..i]) {
+            if !decorator && !"()[]{}:,=+.*/%|&^<>".contains(s[start..i]) {
                 if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
                 fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
             }

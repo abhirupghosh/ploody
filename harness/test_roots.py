@@ -838,6 +838,17 @@ main.py:5:5: error: "frozenset[int]" has no attribute "add"  [attr-defined]
         self.check("from api import Keys\n",
                    'main.py:1:1: error: Module "api" does not explicitly export attribute "Keys"  [attr-defined]\n')
 
+    def test_frozen_set_builtin_ownership(self):
+        self.check("from typing import FrozenSet as F\nF(1)\n", """main.py:2:1: error: No overload variant of "frozenset" matches argument type "int"  [call-overload]
+main.py:2:1: note: Possible overload variants:
+main.py:2:1: note:     def [_T_co] frozenset() -> frozenset[_T_co]
+main.py:2:1: note:     def [_T_co] frozenset(Iterable[_T_co], /) -> frozenset[_T_co]
+""")
+        self.write("interfaces/builtins.pyi", "class chr: ...\nclass range: ...\n")
+        for call in ("chr(1)", "range(2)", "frozenset('abc')"):
+            with self.subTest(call=call):
+                self.check(f"bad: str = 1\nx = {call}\n", unsupported=True)
+
     def test_frozen_set_boundaries(self):
         prefix = "from typing import FrozenSet as F\nreveal_type(1)\n"
         for body, code in (
@@ -848,7 +859,6 @@ main.py:5:5: error: "frozenset[int]" has no attribute "add"  [attr-defined]
             ("def f(frozenset: int) -> None:\n    x: frozenset[int]", "valid-type"),
             ("def f(int: str) -> None:\n    x: F[int]", "valid-type"),
             ("class C:\n    F: int\n    x: F[int]", "valid-type"),
-            ("F(1)", "call-overload"),
             ("def f(x: F[int]) -> None: x.remove(1)", "attr-defined"),
         ):
             with self.subTest(body=body):

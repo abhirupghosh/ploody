@@ -66,7 +66,9 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
         let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
         if from && name == "cast" { require(m.verified_cast)? }
         let nominal = from && m.private_typing.contains(name)
-        let key = if nominal { "typing:$name" } else if from { typing_key(name, m.stub) } else { "@typing" }
+        let form = if name == "Final" { "@Final" } else { "@typing.$name" }
+        let product = from && m.special.contains(form)
+        let key = if product { form.clone() } else if nominal { "typing:$name" } else if from { typing_key(name, m.stub) } else { "@typing" }
         require(!key.is_empty())?
         let renamed = l.accept("as")
         let alias = if renamed { l.name()? } else { name.clone() }
@@ -79,7 +81,9 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
                 require(alias == name && !m.dynamic)?
                 m.dynamic = true
             } else {
-                if !nominal && !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
+                if product {
+                    require(alias == name || !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
+                } else if !nominal && !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
                 else { require(!reserved.contains(" $alias "))? }
                 m.aliases.insert(alias.clone(), key.clone())
             }
@@ -1155,7 +1159,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let reassign_final = m.final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
-                    if (m.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
+                    if (m.aliases.get(l.peek()) ?? "") == "@Final" {
+                        let _ = l.take()?
                         let _ = m.final_fields.insert(key.clone())
                         if l.accept("[") {
                             m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?)
@@ -1197,14 +1202,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     for alias in m.aliases.keys_view() {
         let binding = m.aliases.get(alias) ?? ""
         if m.public_names.contains(alias) {
-            require(binding == "@typing.cast" || (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
+            require(m.special.contains(binding) || binding == "@typing.cast" || (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
             let _ = m.hidden.remove(alias)
         }
         if binding == "@typing" {
             let members = qualified_names.get(alias) ?? Set.new<str>()
             for member in members.items_view() { let _ = m.typing_names.insert(member.clone()) }
         }
-        if binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
+        if m.special.contains(binding) || binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
             require(m.unshadowed_typing_name(alias))?
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?

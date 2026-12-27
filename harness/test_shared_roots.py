@@ -204,6 +204,137 @@ class SharedRoots(unittest.TestCase):
                                    "--cache-dir=/dev/null", *clients)
             self.assertEqual(oracle, (status, expected, ""))
 
+    def special_library(self):
+        source = LIBRARY["typing.pyi"]
+        for name in ("Type", "Protocol", "Tuple", "Union", "Optional", "Final"):
+            source = source.replace(f"{name} = 0\n", "")
+        forms = '''import sys
+class _Final:
+    __slots__ = ("__weakref__",)
+def final(value: _T) -> _T: ...
+@final
+class _SpecialForm(_Final):
+    __slots__ = ("_name", "__doc__", "_getitem")
+    def __getitem__(self, parameters: Any) -> object: ...
+    if sys.version_info >= (3, 10):
+        def __or__(self, other: Any) -> _SpecialForm: ...
+        def __ror__(self, other: Any) -> _SpecialForm: ...
+_T = TypeVar("_T")
+Union: _SpecialForm
+Protocol: _SpecialForm
+Callable: _SpecialForm
+Type: _SpecialForm
+NoReturn: _SpecialForm
+ClassVar: _SpecialForm
+Optional: _SpecialForm
+Tuple: _SpecialForm
+Final: _SpecialForm
+Literal: _SpecialForm
+TypedDict: _SpecialForm
+if sys.version_info >= (3, 11):
+    Self: _SpecialForm
+    Never: _SpecialForm
+    Unpack: _SpecialForm
+    Required: _SpecialForm
+    NotRequired: _SpecialForm
+    LiteralString: _SpecialForm
+else:
+    Never: Invalid
+if sys.version_info >= (3, 10):
+    Concatenate: _SpecialForm
+    TypeAlias: _SpecialForm
+    TypeGuard: _SpecialForm
+Annotated: _SpecialForm
+'''
+        source = source.replace("Key = TypeVar", forms + "Key = TypeVar")
+        self.write(self.lib / "typing.pyi", source)
+        self.write("other.py", "")
+        return source
+
+    def test_special_imports(self):
+        source = self.special_library()
+        names = [line.split(":")[0].strip() for line in source.splitlines() if line.endswith(": _SpecialForm")]
+        self.assertEqual(len(names), 21)
+        for rename in (False, True):
+            imports = ", ".join(f"{n} as Form{i}" if rename else n for i, n in enumerate(names))
+            self.write("main.py", f"from typing import {imports}\n")
+            self.check(platform="linux")
+
+    def test_special_identity(self):
+        self.special_library()
+        self.write("main.py", """from typing import Optional as Literal, Literal as Optional, Final as Const
+x: Literal[int] = None
+y: Optional[1] = 1
+z: Const[str] = "s"
+bad: Optional[1] = 2
+""")
+        self.check('main.py:5:20: error: Incompatible types in assignment (expression has type "Literal[2]", '
+                   'variable has type "Literal[1]")  [assignment]\n', platform="linux")
+
+    def test_special_facade(self):
+        self.special_library()
+        self.write(self.lib / "typing_extensions.pyi", 'from typing import Literal as One\n__all__ = ["One"]\n')
+        self.write("main.py", 'from typing_extensions import One as Choice\nx: Choice[1] = 1\n')
+        self.check(platform="linux")
+        self.write(self.lib / "typing_extensions.pyi", "from typing import Literal as One\n")
+        self.check('main.py:1:1: error: Module "typing_extensions" does not explicitly export attribute '
+                   '"One"  [attr-defined]\n', platform="linux")
+
+    def test_special_selection(self):
+        source = self.special_library()
+        self.write("main.py", "from typing import Never\n")
+        for inactive in ("Never: _Final", "Never: _SpecialForm", "Never = 0"):
+            self.write(self.lib / "typing.pyi", source.replace("Never: Invalid", inactive))
+            self.check(platform="linux")
+        only_inactive = source.replace("    Never: _SpecialForm\n", "").replace("Never: Invalid", "Never: _SpecialForm")
+        self.write(self.lib / "typing.pyi", only_inactive)
+        self.check(None, platform="linux")
+
+    def test_special_peers(self):
+        self.special_library()
+        facade = "from typing import Literal as Literal\n"
+        self.write("main.py", "from typing_extensions import Literal as Choice\nx: Choice[1] = 1\n")
+        self.write(self.lib / "typing_extensions.pyi", facade)
+        self.check(platform="linux")
+        for missing in ("import absent\n", "from absent import Missing\n", "from typing import Absent\n"):
+            for text in (facade + missing, missing + facade):
+                self.write(self.lib / "typing_extensions.pyi", text)
+                self.check(None, platform="linux")
+        self.write(self.lib / "typing_extensions.pyi", facade)
+        self.write("typing.pyi", "Literal: _SpecialForm\n")
+        self.check(None, platform="linux")
+
+    def test_special_refusal(self):
+        source = self.special_library()
+        self.write("main.py", "from typing import Never, Literal\n")
+        for old, new in (
+            ("_getitem\"", "_other\""), ("parameters: Any", "parameters: str"),
+            ("-> object", "-> Any"), ("@final", "@type_check_only"),
+            ("_SpecialForm(_Final)", "_SpecialForm(object)"),
+            ("def final(value: _T)", "def final(value: Any)"),
+            ("import sys", "import sys\nsys = 0"),
+            ("Union: _SpecialForm", "Union: _SpecialForm\n_SpecialForm = 0"),
+            ("Literal: _SpecialForm", ""),
+            ("Literal: _SpecialForm", "Literal = 0"),
+            ("Literal: _SpecialForm", "Literal: _Final"),
+            ("Literal: _SpecialForm", "Literal = _SpecialForm()"),
+            ("Literal: _SpecialForm", "Literal: _SpecialForm  # type: ignore"),
+            ("Literal: _SpecialForm", "Invented: _SpecialForm"),
+            ("Never: _SpecialForm", "Never: Invalid"),
+            ("Never: _SpecialForm", "Future: _SpecialForm"),
+            ("3, 11", "3, 13"),
+            ("Annotated: _SpecialForm", "Annotated: Missing"),
+        ):
+            with self.subTest(new=new):
+                self.write(self.lib / "typing.pyi", source.replace(old, new))
+                self.check(None, platform="linux")
+        self.write(self.lib / "typing.pyi", source)
+        for expr in ("x = Never()", "x = Never[int]", "x = Never | Literal", "x = Literal.__getitem__(1)",
+                     "x: Never[int] = 1", "x: Literal[int] = 1", "Literal = 1"):
+            with self.subTest(expr=expr):
+                self.write("main.py", f"from typing import Never, Literal\n{expr}\n")
+                self.check(None, platform="linux")
+
     def cast_library(self):
         source = LIBRARY["typing.pyi"].replace("overload = 0", '''Callable = 0
 _F = TypeVar("_F", bound=Callable[..., Any])

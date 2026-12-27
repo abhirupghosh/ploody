@@ -212,12 +212,20 @@ to the type after the chain, including the unmatched path without an
 nested loops and terminal exits. If every path returns or raises, further
 statements in that iteration are unsupported.
 
-Guards may nest inside other arms and can enclose loops. A loop can run zero times: narrowing an
+Guards may nest inside other arms and can enclose loops. A `for` loop can run zero times: narrowing an
 existing target inside it does not narrow it afterward, and a return inside
 it alone does not satisfy a required return. This is not a definite-assignment
-check. Unsupported iterators, loop `else`, `break`, `continue`,
+check. Unsupported iterators, loop `else`, `for`-targeted `break` and `continue`,
 type-changing back edges and unmodeled body statements reject the whole
 check rather than publishing partial diagnostics.
+
+Inside checked functions, indented `while` suites use the guard and loop
+body rules above. A false condition can bypass the body; `while True` and
+`while 1` have no such exit. Only the false condition and reachable
+`break` paths join after the loop. `continue` and body fallthrough repeat
+the loop, while `return` and `raise` leave the current path. A loop with
+no continuing exit satisfies a required return. Statements after an
+unconditional exit and writes requiring a back-edge fixed point are unsupported.
 
 ## Synchronous context managers
 
@@ -493,7 +501,9 @@ module-level `if __name__ == "__main__":` guard (calls or `pass`),
 indexing of that attribute. Positional `print`, `len` of strings or typed
 containers and `float` of strings or numbers are supported.
 
-A function-level `try` accepts one named builtin exception handler. Both
+A `try` directly in a function or its `while` body accepts one named
+builtin exception handler. Inside a `while`, either suite can also
+`break` or `continue`; a handler exit alone does not end the normal path. Both
 flat suites check calls, `pass`, simple local assignments, returns and raises.
 The handler may re-raise or use `raise ... from None`. It cannot read a
 fresh try local before assigning it. A terminating handler preserves the

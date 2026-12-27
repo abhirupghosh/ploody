@@ -143,6 +143,32 @@ main.py:29:21: error: Incompatible types in assignment (expression has type "tup
 main.py:30:17: note: Revealed type is "int"
 """)
 
+    def test_repeated_tuple_metadata_and_factories(self):
+        self.write("interfaces/records.pyi", """from typing import Self
+class Record:
+    @property
+    def __closure__(self) -> tuple[Cell, ...] | None: ...
+    @classmethod
+    def make(cls, values: tuple[int, ...]) -> Self: ...
+    @classmethod
+    def fixed(cls) -> Record: ...
+    @classmethod
+    def cells(cls) -> tuple[Cell, ...]: ...
+class Cell: ...
+""")
+        self.write("interfaces/api.pyi", "from records import Record\nclass Child(Record): ...\n")
+        self.check("""from api import Child
+x = Child.make((1, 2))
+reveal_type(x)
+reveal_type(x.__closure__)
+reveal_type(Child.fixed())
+reveal_type(Child.cells()[0])
+""", """main.py:3:13: note: Revealed type is "api.Child"
+main.py:4:13: note: Revealed type is "tuple[records.Cell, ...] | None"
+main.py:5:13: note: Revealed type is "records.Record"
+main.py:6:13: note: Revealed type is "records.Cell"
+""")
+
     def test_repeated_tuple_source_dependency(self):
         self.write("src/source.py", """def identity(nums: tuple[int, ...]) -> tuple[int, ...]:
     return nums

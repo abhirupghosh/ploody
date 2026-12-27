@@ -136,7 +136,7 @@ This is not runtime duck typing. Protocol construction, explicit subclasses,
 runtime guards and `@runtime_checkable` are unsupported, as are supplied
 typing interfaces for Protocol. Use inline ellipsis method bodies and
 concrete non-protocol types. Generic or recursive requirements, defaults,
-keyword-only parameters, overloaded methods and mixed field/method shapes
+variadic or keyword-only parameters, overloaded methods and mixed field/method shapes
 on matching names can cause the entire check to decline, even for an
 otherwise unrelated class in the linked modules.
 
@@ -720,13 +720,28 @@ typing runtime or typeshed. There is no support for most methods, plugins, cache
 
 The checker follows top-level imports using each explicit file’s directory
 in command-line order, walking up through regular packages with `__init__.py` or
-`__init__.pyi`. It checks each dependency once before its importers. Package
+`__init__.pyi`. It finishes dependency components before their importers. Package
 initializers precede modules, and a local stub takes precedence over the
 corresponding implementation. For example, `from .helpers import send as emit`
 and `import pkg.helpers` make signatures available for calls like `emit(1)`
 and `pkg.helpers.send(1)`. It never runs imported Python.
 
-For the acyclic graph the checker resolves, diagnostics follow mypy 1.20.2’s
+Mutually importing `.pyi` files can refer to each other's classes in
+annotations, including quoted names, explicit `TypeAlias` chains and
+direct module aliases. Within a component, the checker indexes declarations,
+resolves individual inheritance orders and aliases until no names or orders
+are added, then checks every active declaration again with complete signatures.
+An import cycle need not imply an inheritance cycle. Unresolved names,
+recursive aliases, cyclic bases, source cycles and diagnostics inside cyclic
+stubs decline the entire invocation. Only direct members are expanded across
+a cyclic module binding. Import depth and pending stub groups are bounded at 64.
+
+Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_stub_cycles.py`
+for cold mypy 1.20.2 comparisons after harness setup. Offline tests also
+enumerate all 64 loop-free directed graphs on three modules and 27 single-base
+assignments in a complete import graph, not arbitrary Python programs.
+
+For the resulting component graph, diagnostics follow mypy 1.20.2’s
 cold, single-process order: leaves first, then each layer whose dependencies
 are complete. Ties use reverse breadth-first discovery (explicit files first,
 then imports in source order). Two callers of the same dependency therefore
@@ -954,9 +969,21 @@ caller. The checker handles positional-only (`/`) and keyword-only (`*`)
 parameters and stub ellipses. Scalar literal defaults are checked once against
 resolved annotations, including stub `TypeAlias` declarations for scalar,
 nominal and Literal unions. Omission does not widen an explicit argument's
-type. Recursive aliases and arbitrary generic alias arms are unsupported. Variadic
-parameters, unpacking and computed defaults are unsupported. Diagnostics
-suggest up to three similar keyword names, preferring compatible types.
+type. Recursive aliases, arbitrary generic alias arms and computed defaults
+are unsupported.
+
+Source and stub signatures can collect extra positional arguments with
+`*xs: int` and extra keywords with `**kw: str`. Each extra argument must
+match the item type; inside a checked body these names
+have types `tuple[int, ...]` and `dict[str, str]`. For example,
+`def send(x: int, /, *xs: int, flag: bool, **kw: str) -> None: pass`
+accepts `send(1, 2, flag=True, x="label")`: the keyword `x` goes to
+`kw`, and `flag` is still required. Caller unpacking (`send(*args)`,
+`send(**opts)`) remains unsupported even for literals. Variadic overloads,
+conversion to a fixed callback, and union or type-variable item annotations
+in source bodies also stop the check.
+
+Diagnostics suggest up to three similar keyword names, preferring compatible types.
 Spelling comparison is limited to identifiers under 200 bytes. As in mypy,
 parameters starting with two underscores but not ending in two underscores
 are positional-only even without a slash.
@@ -985,7 +1012,7 @@ a module-level import of the same nominal class. Other conflicts, possible
 uses before import, conditional imports, star imports and multi-name local
 imports return unsupported. This does not add standard library models.
 
-This is a local, acyclic subset: no automatic site-packages discovery, namespace packages or
+This is a local subset: no automatic site-packages discovery, namespace packages or
 full stub export rules. Missing simple modules produce
 `import-not-found` and a single help note. A dotted import with an unresolved
 parent, an unmodeled standard library import, or a dependency available only

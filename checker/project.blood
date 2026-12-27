@@ -4,7 +4,14 @@ struct Report {
     diagnostics: Diagnostics, imports: Vec<u64>, layer: u64 = 0
 }
 
+struct PendingStub {
+    id: str, path: str, module: Module, body: Vec<Statement>, edges: Vec<Import>
+}
+
 struct Project {
+    stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
+    opening: Map<str, str> = Map.new<str, str>(),
+    pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
     roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Report>, indices: Map<str, u64>,
@@ -127,7 +134,7 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
     }
 }
 
-fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
+fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>, mut deferred: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     if m.stub && target == "typing_extensions" && (edge.member == "Self" || edge.member == "TypeAlias" || edge.member == "disjoint_base") {
         p.require_intrinsic(target)?
@@ -178,10 +185,17 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     if m.stub && !edge.reexport && !m.public_names.contains(edge.alias) {
         let _ = m.hidden.insert(edge.alias.clone())
     }
-    if !edge.member.is_empty() && p.active.contains(target) {
+    if !edge.member.is_empty() && p.active.contains(target) &&
+        (!m.stub || (p.opening.get(target) ?? "").ends_with("/__init__.pyi")) {
         // A package initializer can import a sibling before it finishes.
         target = dotted(target, edge.member)
-        require(p.load(target, mut loaded)?)?
+        if !p.load(target, mut loaded)? {
+            // A back-reference to a declaration in the initializer, not a sibling.
+            require(m.stub && (p.opening.get(edge.target) ?? "").ends_with("/__init__.pyi"))?
+            loaded.push(p.indices.get(edge.target) ?? { fail Unsupported {} })
+            deferred.push(edge.clone())
+            return
+        }
     } else if !p.load(target, mut loaded)? {
         if target == "typing_extensions" && edge.member == "reveal_type" {
             m.bind_name(edge.alias, "@reveal")?
@@ -202,13 +216,17 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             let e = p.done.get(parent) ?? { fail Unsupported {} }
             if e.names.contains("__getattr__") {
                 let sig = e.functions.get("$parent:__getattr__") ?? { fail Unsupported {} }
-                require(sig.result == "*" && sig.params.len() == 1 && sig.params[0].typ == "str")?
+                require(sig.result == "*" && sig.params.len() == 1 && !sig.variadic() && sig.params[0].typ == "str")?
                 m.bind_name(edge.alias, "*")?
                 return
             }
         }
         m.missing_import(edge.row, target)
         m.bind_name(edge.alias, "*")?
+        return
+    } else if p.opening.contains(target) {
+        require(m.stub)?
+        deferred.push(edge.clone())
         return
     } else if !edge.member.is_empty() {
         let exports = p.done.get(target) ?? { fail Unsupported {} }
@@ -229,10 +247,22 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         }
         target = child.clone()
     }
+    if p.opening.contains(target) {
+        require(m.stub)?
+        let child = edge.clone()
+        child.target = target.clone()
+        child.member = ""
+        deferred.push(move child)
+        return
+    }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
 }
 
 fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 needs { std.sys.Fs } fails { Unsupported } {
+    if p.opening.lookup(id) is .Some(open) {
+        require(path.ends_with(".pyi") && std.path.normalize(open) == std.path.normalize(path))?
+        return p.indices.get(id) ?? { fail Unsupported {} }
+    }
     let previous = p.done.get(id) ?? {
         try { p.visit(id, package_name, path)? } catch {
             e => {
@@ -240,7 +270,7 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 
                 fail Unsupported { reason: e.reason.clone(), path: path.clone(), row: e.row, col: e.col }
             }
         }
-        return p.reports.len() - 1
+        return p.indices.get(id) ?? { fail Unsupported {} }
     }
     if std.path.normalize(previous.path) != std.path.normalize(path) {
         fail Unsupported { reason: "conflicting module paths", path: path.clone() }
@@ -315,6 +345,13 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     // Preserve resolution and first-failure order. Record each import group
     // backwards so reversing the full list restores source order.
+    let index = p.reports.len()
+    p.indices.insert(id.clone(), index)
+    p.reports.push(Report { diagnostics: diagnostics.clone(), imports: [] })
+    p.opening.insert(id.clone(), path.clone())
+    p.low.insert(id.clone(), index)
+    p.stack.push(id.clone())
+    let deferred = Vec.new<Import>()
     let children = Vec.new<u64>()
     edges.reverse()
     for edge in edges {
@@ -329,7 +366,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(binding != "@final" && binding != "@typing" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
         }
         let loaded = Vec.new<u64>()
-        try { p.resolve(edge, mut m, mut diagnostics, mut loaded)? } catch {
+        try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
         loaded.reverse()
@@ -343,6 +380,21 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if !m.typing_names.is_empty() { p.validate_typing(m.typing_names)? }
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
+    let _ = p.active.remove(id)
+    p.reports[index].imports = move children
+    if !deferred.is_empty() {
+        if p.pending.len() >= 64 { fail Unsupported { reason: "stub component limit" } }
+        let low = index
+        for edge in deferred {
+            let other = p.low.get(edge.target) ?? { fail Unsupported {} }
+            if other < low { low = other }
+        }
+        p.low.insert(id.clone(), low)
+        p.reports[index].diagnostics = move diagnostics
+        p.pending.insert(id.clone(), PendingStub { id: id.clone(), path: path.clone(), module: move m, body: move body, edges: move deferred })
+        if low == index { p.component(id)? }
+        return
+    }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
@@ -351,19 +403,124 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
         p.done.insert(id.clone(), move exports)
     }
-    // Completion is postorder: all direct dependencies already have layers.
+    p.reports[index].diagnostics = move c.diagnostics
+    p.reports[index].layer = p.layer(index)
+    require((p.stack.pop() ?? "") == id)?
+    let _ = p.opening.remove(id)
+    let _ = p.low.remove(id)
+}
+
+priv fn Project.layer(p: Project, index: u64) -> u64 {
     let layer: u64 = 0
-    for child in children {
+    for child in p.reports[index].imports {
+        // Completed descendants count; open component peers do not.
+        if p.opening.contains(p.reports[child].diagnostics.module_name) { continue }
         if p.reports[child].layer >= layer { layer = p.reports[child].layer + 1 }
     }
-    p.indices.insert(id.clone(), p.reports.len())
-    p.reports.push(Report { diagnostics: move c.diagnostics, imports: move children, layer })
-    let _ = p.active.remove(id)
+    layer
+}
+
+priv fn PendingStub.bind_edges(stub: PendingStub, table: Map<str, Exports>, indexing: bool) -> Module fails { Unsupported } {
+    let m = stub.module.clone()
+    for edge in stub.edges {
+        let e = table.get(edge.target) ?? { fail Unsupported {} }
+        if edge.member.is_empty() {
+            m.bind_module(e, edge.alias, true)?
+        } else {
+            if indexing && !e.names.contains(edge.member) { continue }
+            require(!e.hidden.contains(edge.member))?
+            m.link(e)?
+            m.bind(e, edge.member, edge.alias)?
+        }
+    }
+    m
+}
+
+priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Exports>) -> Exports fails { Unsupported } {
+    let m = stub.bind_edges(table, false)?
+    // Include private types reachable through another member's signature,
+    // but never introduce their spellings into this module's namespace.
+    for name in table.keys_view() {
+        m.link(table.get(name) ?? { fail Unsupported {} })?
+    }
+    let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
+    let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
+    require(c.diagnostics.entries.is_empty())?
+    c.exports(stub.id, stub.path)?
+}
+
+// Open DFS vertices remain on the stack until the earliest reachable
+// ancestor closes. Only stub-to-stub edges may be deferred.
+priv fn Project.component(mut p: Project, id: str) fails { Unsupported } {
+    let group = Vec.new<PendingStub>()
+    let table = Map.new<str, Exports>()
+    let layer: u64 = 0
+    loop {
+        let name = p.stack.pop() ?? { fail Unsupported {} }
+        let stub = p.pending.remove(name) ?? { fail Unsupported {} }
+        let index = p.indices.get(name) ?? { fail Unsupported {} }
+        let depth = p.layer(index)
+        if depth > layer { layer = depth }
+        table.insert(name.clone(), stub.module.index_stub(name, stub.path, Set.new<str>())?)
+        group.push(move stub)
+        if name == id { break }
+    }
+    // Resolve direct aliases and individual C3 orders before signatures.
+    // Two modules can each derive from a different class in the other.
+    let resolved = Map.new<str, u64>()
+    loop {
+        let changed = false
+        for stub in group {
+            let m = stub.bind_edges(table, true)?
+            let ready = linearize(mut m, true)?
+            let _ = stub_aliases(mut m, stub.body, true)?
+            let next = m.index_stub(stub.id, stub.path, ready)?
+            let old = table.get(stub.id) ?? { fail Unsupported {} }
+            let prior = resolved.get(stub.id) ?? 0
+            require(next.names.len() >= old.names.len() && ready.len() >= prior)?
+            if next.names.len() > old.names.len() || ready.len() > prior {
+                resolved.insert(stub.id.clone(), ready.len())
+                table.insert(stub.id.clone(), move next)
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    for stub in group {
+        if (resolved.get(stub.id) ?? 0) != stub.module.class_order.len() {
+            fail Unsupported { reason: "unresolved cyclic stub bases", path: stub.path.clone() }
+        }
+    }
+    // Only replace an index with checked declarations. Every successful
+    // round consumes at least one vertex; alias/base cycles cannot spin.
+    let ready = Set.new<str>()
+    while ready.len() < group.len() {
+        let start = ready.len()
+        for stub in group {
+            if ready.contains(stub.id) { continue }
+            let exports = p.check_stub(stub, table) ?? { continue }
+            table.insert(stub.id.clone(), move exports)
+            let _ = ready.insert(stub.id.clone())
+        }
+        if start == ready.len() { fail Unsupported { reason: "unresolved cyclic stub declarations" } }
+    }
+    // Never accept provisional results. Validate every active declaration
+    // from scratch against the same complete component before returning.
+    for stub in group {
+        let exports = p.check_stub(stub, table) ?? {
+            fail Unsupported { reason: "invalid cyclic stub declaration", path: stub.path.clone() }
+        }
+        p.done.insert(stub.id.clone(), move exports)
+        let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
+        p.reports[index].layer = layer
+        let _ = p.opening.remove(stub.id)
+        let _ = p.low.remove(stub.id)
+    }
 }
 
 // mypy 1.20.2 load_graph discovers roots first, then imports breadth-first.
 // sorted_components emits each ready layer in reverse discovery order.
-// Cycles have already failed during resolution.
+// Members of a validated stub component share one layer.
 priv fn Project.publish(mut p: Project, mut queue: Vec<u64>) {
     let seen = Set.new<u64>()
     let layers = Vec.new<Vec<u64>>()
@@ -437,6 +594,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         let id = if cli { entries[i].id.clone() } else { "" }
         queue.push(p.ensure(id, entries[i].package_name, paths[i])?)
     }
+    require(p.stack.is_empty() && p.pending.is_empty())?
     p.publish(mut queue)
     p
 }

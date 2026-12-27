@@ -282,7 +282,7 @@ reveal_type(read(key="count"))
         self.compare(prefix + GROUP + "def f(x: object) -> object: return int(1)\n",
                      error, unsupported=True)
         self.compare(prefix + "import api\n", error, unsupported=True,
-                     files={"api.pyi": GROUP + "def other(*args: int) -> None: ...\n"})
+                     files={"api.pyi": GROUP.replace(") ->", ", *args: int) ->")})
         self.compare(prefix + GROUP.replace("x: int", "x: list[int]") + IMPL,
                      error, unsupported=True)
         self.compare(prefix + GROUP + IMPL + "def use(a: int | str) -> None:\n    f(a, a)\n",

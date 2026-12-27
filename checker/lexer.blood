@@ -422,7 +422,7 @@ fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     t
 }
 
-priv fn Line.tuple_type(mut l: Line, nested: bool = false) -> str fails { Unsupported } {
+priv fn Line.tuple_type(mut l: Line, nested: bool = false, field: bool = false) -> str fails { Unsupported } {
     require(l.accept("["))?
     if !nested && l.accept("(") {
         require(l.accept(")") && l.accept("]"))?
@@ -431,8 +431,18 @@ priv fn Line.tuple_type(mut l: Line, nested: bool = false) -> str fails { Unsupp
     let fields = Vec.new<str>()
     loop {
         let item = if l.accept("None") { "None" } else { l.name()? }
+        if !nested && !field && l.peek() == "[" {
+            if item == "tuple" {
+                item = l.tuple_type(false, true)?
+            } else {
+                require(item == "type" && l.accept("["))?
+                let cls = l.name()?
+                require(l.accept("]"))?
+                item = "!type[$cls]"
+            }
+        }
         let comma = l.accept(",")
-        if !nested && fields.is_empty() && comma && l.accept("...") {
+        if !nested && !field && !item.contains("[") && fields.is_empty() && comma && l.accept("...") {
             require(l.accept("]"))?
             if l.accept("|") {
                 require(l.accept("None"))?

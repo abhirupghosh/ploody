@@ -59,6 +59,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 
 struct Variant { returns_self: bool = false, params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
+    class_object_self: bool = false,
     text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
@@ -322,6 +323,7 @@ fn Module.known(m: Module, t: str) -> bool {
         for p in sig.params { if !m.known(p.typ) { return false } }
         return m.known(sig.result)
     }
+    if t.starts_with("type[") && t.ends_with("]") { return m.class_argument(t[5..t.len() - 1].clone()) }
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
@@ -447,6 +449,10 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     if m.typed_dicts.contains(actual) && expected.starts_with("Mapping[") {
         return m.subtype("Mapping[str, object]", expected, overload)
     }
+    if actual.starts_with("type[") || expected.starts_with("type[") {
+        return actual.starts_with("type[") && expected.starts_with("type[") &&
+            m.subtype(actual[5..actual.len() - 1].clone(), expected[5..expected.len() - 1].clone(), overload)
+    }
     if expected.starts_with("tuple[") {
         if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected, overload) }
         if !actual.starts_with("tuple[") { return false }
@@ -553,6 +559,12 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let head = m.resolve_name(spelling)
         let args = tuple_fields(name, root.len() + 1)
         let parts = spelling.split(".")
+        if spelling == "type" && head == spelling && !m.bases.contains(head) {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let cls = m.aliases.get(args[0]) ?? args[0].clone()
+            if !m.class_argument(cls) || m.protocols.contains(cls) || m.tuple_bases.contains(cls) { return "" }
+            return "type[$cls]"
+        }
         let mapping = special_map_head(head)
         if !mapping.is_empty() {
             let arity: u64 = if head == "@typing.Counter" { 1 } else { 2 }
@@ -607,6 +619,11 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         let fields = tuple_fields(name)
         for item in mut fields {
             if m.private_members.contains(item) { return "" }
+            if item.starts_with("!type[") || item.starts_with("tuple[") {
+                item = m.resolve_name(item)
+                if item.is_empty() { return "" }
+                continue
+            }
             item = m.aliases.get(item) ?? item.clone()
             if !m.parameters(item).is_empty() || (item != "None" && !m.bases.contains(item)) { return "" }
         }

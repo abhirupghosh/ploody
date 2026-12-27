@@ -642,6 +642,13 @@ Dependencies and callers can use `tuple[T, ...]` and `tuple[T, ...] | None`
 with a simple builtin, nominal class name, `None` or imported `Any` as the
 element. Fixed tuples can also mix simple nominal class names with builtin
 fields. Each field keeps its defining module across imports.
+Fixed tuples also admit one level of fixed tuple fields and covariant
+`type[T]` fields for concrete, non-generic classes. A leading `type[Self]`
+in a stub instance method's tuple result follows the receiver. A named
+class remains fixed. A receiver-only `__reduce__` must return a pair of
+a class object and a fixed argument tuple. Callers can index the pair and
+invoke the imported class using its inherited constructor. The checker
+does not simulate pickling or assume the argument tuple fits that constructor.
 A repeated tuple accepts any compatible fixed tuple (including
 `tuple[()]` and singletons). It cannot promise a fixed length in reverse,
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
@@ -827,7 +834,8 @@ tuple results reached `Decimal.__pow__` at `99:16`. Power methods reached
 `Decimal.__rsub__` at `105:17`. Subtraction reached `Decimal.__float__`
 at `110:18`. Receiver-only conversions reached `Decimal.__complex__`
 at `118:20`. Complex conversion reached the first `Decimal.__round__`
-overload at `120:18`. Rounding now reaches `Decimal.__reduce__` at `172:19`,
+overload at `120:18`. Rounding reached `Decimal.__reduce__` at `172:19`.
+Class-object tuple returns now reach `Decimal.__copy__` at `173:17`,
 still before signature checking.
 The tuple/Sequence arm of `_DecimalNew` remains unsupported.
 This does not validate `DecimalTuple` or the earlier exception hierarchy.

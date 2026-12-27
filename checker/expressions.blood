@@ -88,6 +88,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     }
     let mapping = special_map(t)
     if mapping { t = t.replace("typing:", "collections.") }
+    if t.starts_with("type[") || (t.starts_with("tuple[") && t.contains("type[")) {
+        require(c.diagnostics.cli)?
+        let fields = tuple_fields(t, class_head(t).len() + 1)
+        for field in mut fields {
+            field = c.revealed(Value { typ: field.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        }
+        return applied(class_head(t), fields)
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
@@ -770,6 +778,12 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
         return applied(target, types)
     }
+    if sig.class_object_self {
+        require(c.module.class_argument(receiver))?
+        let fields = tuple_fields(sig.result)
+        fields[0] = "type[$receiver]"
+        return applied("tuple", fields)
+    }
     if sig.returns_self { return receiver.clone() }
     if !specialized && type_variable(sig.result) {
         return solutions.get(sig.result) ?? { fail Unsupported {} }
@@ -946,6 +960,12 @@ priv fn uniform_field(fields: Vec<str>) -> str fails { Unsupported } {
     fields[0].clone()
 }
 
+priv fn class_object_target(m: Module, typ: str) -> str fails { Unsupported } {
+    let target = typ[5..typ.len() - 1].clone()
+    require(target.contains(":") && m.class_argument(target) && !m.obligations.contains(target))?
+    target
+}
+
 priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64) -> Value fails { Unsupported } {
     let shape = tuple_shape(c.module, typ)
     require(!shape.is_empty())?
@@ -960,7 +980,17 @@ priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64,
     for i in 0..fields.len() {
         let reverse = fields.len() - i
         if index.literal == "$i" || index.literal == "-$reverse" {
-            return Value { typ: fields[i].clone(), row, col, end_row }
+            let field = fields[i].clone()
+            if field.starts_with("tuple[") && l.peek() == "[" {
+                return tuple_index(mut l, mut c, depth + 1, field, row, col)?
+            }
+            if field.starts_with("type[") && l.accept("(") {
+                let target = class_object_target(c.module, field)?
+                let args = call_arguments(mut l, mut c, depth + 1, target)?
+                end_row = l.tokens[l.pos - 1].row
+                field = c.call(target, args, row, col, end_row)?
+            }
+            return Value { typ: field, row, col, end_row }
         }
     }
     c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
@@ -2474,7 +2504,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
                 }
-                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || parts[1] == "__bool__") {
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || comparison_method(parts[1]) || numeric_method(parts[1]) || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                 }
@@ -2566,7 +2596,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
                 require(name == atom)?
                 target = c.variable(atom, name, target, row, col, false)?
-                require(target.starts_with("Callable["))?
+                if target.starts_with("type[") {
+                    target = class_object_target(c.module, target)?
+                } else { require(target.starts_with("Callable["))? }
             }
             if c.module.typed_dicts.contains(target) {
                 return typed_literal(mut l, mut c, depth, target, row, col, true)?

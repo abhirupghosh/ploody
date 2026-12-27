@@ -508,6 +508,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let variant_body = false
     let lines = logical_lines(src, mut d)?
     for l in move lines {
+        if !m.uses_list {
+            for i in 1..l.tokens.len() {
+                if l.tokens[i].value != "[" { continue }
+                let head = l.tokens[i - 1].value
+                if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
+                    m.uses_list = true
+                }
+            }
+        }
         if !m.uses_tuple {
             for i in 1..l.tokens.len() {
                 if l.tokens[i].value != "[" { continue }

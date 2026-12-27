@@ -28,6 +28,49 @@ class Reader(Protocol[Value]):
 """
 
 
+SEQUENCES = """Protocol = 0
+Generic = 0
+TypeVar = 0
+overload = 0
+Any = object()
+Element = TypeVar("Element", covariant=True)
+Key = TypeVar("Key")
+class Mapping(Generic[Key, Element]): ...
+class Iterable(Protocol[Element]):
+    def __iter__(self) -> Iterator[Element]: ...
+class Iterator(Iterable[Element], Protocol):
+    def __next__(self) -> Element: ...
+class Sequence(Iterable[Element]):
+    def __len__(self) -> int: ...
+    def __getitem__(self, index: Any) -> Element: ...
+"""
+
+BUILTINS = """from typing import (Sequence, TypeVar, Iterator, Iterable, Generic, overload)
+class object:
+    def __init__(self) -> None: ...
+class type: ...
+class dict: ...
+class int: ...
+class bool(int): ...
+class str: ...
+class float: ...
+class function: ...
+class ellipsis: ...
+Item = TypeVar('Item')
+class tuple(Generic[Item]): ...
+class list(Sequence[Item]):
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, values: Iterable[Item]) -> None: ...
+    def append(self, value: Item) -> None: ...
+    def __iter__(self) -> Iterator[Item]: ...
+    def __getitem__(self, index: int) -> Item: ...
+    def extend(self, values: Iterable[Item]) -> None: ...
+    def __len__(self) -> int: ...
+"""
+
+
 class Interfaces(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -47,6 +90,129 @@ class Interfaces(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr, run.stdout),
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
+
+    def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
+        self.write("tmp/typing.pyi", typing)
+        self.write("tmp/builtins.pyi", builtins)
+
+    def list_oracle(self, source):
+        from importlib.metadata import version
+        from mypy.build import BuildSource, build
+        from mypy.options import Options
+
+        self.assertEqual(version("mypy"), "1.20.2")
+        opts = Options()
+        opts.incremental = False
+        opts.cache_dir = os.devnull
+        opts.use_builtins_fixtures = True
+        opts.hide_error_codes = True
+        opts.reveal_verbose_types = True
+        opts.python_version = (3, 9)
+        result = build(sources=[BuildSource("main", "__main__", source)], options=opts,
+                       alt_lib_path=str(self.cwd / "tmp"))
+        return "".join(line + "\n" for line in result.errors)
+
+    def test_list_contract(self):
+        self.list_interfaces()
+        variance = ('main:4: note: "list" is invariant -- see '
+                    'https://mypy.readthedocs.io/en/stable/common_issues.html#variance\n'
+                    'main:4: note: Consider using "Sequence" instead, which is covariant\n')
+        for source, expected in (
+            ("from typing import List as Items\nx: Items[int]\ny: Items[float]\ny = x\n",
+             'main:4: error: Incompatible types in assignment (expression has type '
+             '"list[int]", variable has type "list[float]")\n' + variance),
+            ("import typing as t\nclass Base: pass\nclass Child(Base): pass\n"
+             "values: t.List[Base] = [Child(), 2]\nreveal_type(values)\n",
+             'main:4: error: List item 1 has incompatible type "int"; expected "Base"\n'
+             'main:5: note: Revealed type is "builtins.list[__main__.Base]"\n'),
+            ("from typing import List as Vector\nclass Point: pass\n"
+             "points = ([Point()])  # type: Vector[object]\n", ""),
+            ("from typing import List\ndef take(xs: List[str]) -> None: pass\n"
+             "take([])\ntake(['ok', 1])\n",
+             'main:4: error: List item 1 has incompatible type "int"; expected "str"\n'),
+            ("from typing import List\nx: List[int] = [True]\nx.append('bad')\n",
+             'main:3: error: Argument 1 to "append" of "list" has incompatible type '
+             '"str"; expected "int"\n'),
+            ("x: list[float] = [True, 1]\n", ""),
+        ):
+            with self.subTest(source=source):
+                self.check(source, expected)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    self.assertEqual(self.list_oracle(source), expected)
+
+    def test_reject_altered_interfaces_atomically(self):
+        source = "bad: int = 's'\nfrom typing import List\nx: List[int] = [1]\n"
+        for old, new in (
+            ("covariant=True", "contravariant=True"),
+            ("-> Iterator[Element]", "-> Iterable[Element]"),
+            ("-> Element", "-> int"),
+            ("index: Any", "index: Element"),
+            ("Sequence(Iterable", "Sequence(Iterator"),
+            ("overload = 0", ""), ("Generic = 0", ""), ("TypeVar = 0", ""),
+            ("Any = object()", "Any = 0"), ("class Mapping", "class Other"),
+        ):
+            with self.subTest(old=old):
+                self.list_interfaces(typing=SEQUENCES.replace(old, new))
+                self.check(source, unknown=True)
+        for suffix in ("List = 0", "class List: ...", "from elsewhere import List",
+                       "def unrelated(x: Missing) -> int: ...", "if True:\n    pass"):
+            with self.subTest(suffix=suffix):
+                self.list_interfaces(typing=SEQUENCES + suffix)
+                self.check(source, unknown=True)
+        for old, new in (
+            ("TypeVar('Item')", "TypeVar('Item', covariant=True)"),
+            ("TypeVar('Item')", "TypeVar('Other')"),
+            ("class list", "class Other"), ("Sequence[Item]", "Generic[Item]"),
+            ("-> Iterator[Item]", "-> Iterable[Item]"),
+            ("index: int", "index: str"), ("value: Item", "value: object"),
+            ("def append", "def add"), ("def extend", "def extra"),
+            (BUILTINS[BUILTINS.index("    @overload"):BUILTINS.index("    def append")], ""),
+            ("@overload", ""), ("Iterator, ", ""), ("class int: ...", ""),
+            ("class dict: ...", ""), ("class bool(int)", "class bool"), ("class float: ...", "class float: invalid"),
+            ("class type: ...", "class type: ...\nimport missing"),
+            ("class str: ...", "class str: ...\nclass str: ..."),
+        ):
+            with self.subTest(old=old):
+                self.list_interfaces(builtins=BUILTINS.replace(old, new))
+                self.check(source, unknown=True)
+                self.check("x: list[int] = [1]", unknown=True)
+
+    def test_list_shadowing_and_missing_dependencies(self):
+        source = "from typing import List\nx: List[int] = []\n"
+        self.write("stubs/typing.pyi", SEQUENCES)
+        self.check(source, unknown=True)
+        self.list_interfaces()
+        for program in (
+            "from typing import List\nclass List: pass\nx: List[int] = []",
+            "import typing as t\nt = 1\nx: t.List[int] = []",
+            "from typing import List as V\ndef f(V: int) -> None:\n    x: V[int] = []",
+            "class list: pass\n" + source,
+            "from typing import List\nx: List[Missing] = []",
+            "from typing import List\nx: List[bytes] = []",
+            "reveal_type(1)\n" + source + "x.append(*x)",
+        ):
+            with self.subTest(program=program):
+                self.check(program, unknown=True)
+        self.write("tmp/typing/__init__.py", "pass")
+        self.check(source, unknown=True)
+        self.write("builtins.pyi", BUILTINS)
+        self.check(source, unknown=True, cli=True)
+
+    @unittest.skipUnless(os.getenv("VERIFY_MYPY") == "1", "requires mypy 1.20.2")
+    def test_list_oracle_rejects_altered_targets(self):
+        for typing, builtins, bad in (
+            (SEQUENCES + "class List: ...", BUILTINS, "expects no type arguments"),
+            (SEQUENCES, BUILTINS.replace("class list", "class Other"), 'has no attribute "List"'),
+            (SEQUENCES, BUILTINS.replace("TypeVar('Item')", "TypeVar('Item', covariant=True)"),
+             "Cannot use a covariant type variable as a parameter"),
+            (SEQUENCES, BUILTINS.replace("value: Item", "value: str"), 'expected "str"'),
+            (SEQUENCES, BUILTINS.replace("def append", "def other"), 'has no attribute "append"'),
+        ):
+            source = "from typing import List\nx: List[int]\nx.append(1)\n"
+            with self.subTest(bad=bad):
+                self.list_interfaces(typing, builtins)
+                self.assertIn(bad, self.list_oracle(source))
+                self.check(source, unknown=True)
 
     def test_protocol_marker_does_not_prove_structural_semantics(self):
         for source in (

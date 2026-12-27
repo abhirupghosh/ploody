@@ -78,7 +78,7 @@ struct Module {
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
-    uses_tuple: bool = false,
+    uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,

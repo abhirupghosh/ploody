@@ -88,6 +88,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     }
     let mapping = special_map(t)
     if mapping { t = t.replace("typing:", "collections.") }
+    if container_type(t) && t.starts_with("list[") {
+        let item = container_args(t)[0].clone()
+        if c.module.bases.contains(item) {
+            let shown = c.revealed(Value { typ: item, row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+            let root = if c.diagnostics.cli { "list" } else { "builtins.list" }
+            return "$root[$shown]"
+        }
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
@@ -813,6 +821,7 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     // A contextual top type needs no inference or buffer conversions.
     let top = expected == "Any" || expected == "object"
     if top && atom == "bytearray" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
+        require(!c.module.supplied_builtins)?
         check_builtin(c, atom)?
         require(!c.module.excluded.contains(atom))?
         let row = l.tokens[start].row
@@ -822,6 +831,9 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     }
     let signed = atom == "-" || atom == "+"
     let v = expression(mut l, mut c, depth)?
+    if c.module.bases.contains(expected) && c.module.bases.contains(v.typ) &&
+        (l.pos == start + 1 || (l.pos == start + 3 && c.module.class_order.contains(atom) &&
+            l.tokens[start + 1].value == "(" && l.tokens[start + 2].value == ")")) { return v }
     if !expected.is_empty() && c.module.is_dynamic(v.typ) && (v.dynamic_item || l.pos == start + 1) { return v }
     require(l.pos == start + (if signed { 2 } else { 1 }))?
     if top && c.module.bases.contains(v.typ) { return v }
@@ -876,7 +888,9 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
             let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
             if infer { value = literal_join(c.module, value, item.typ)? }
             else if value != "Any" && !c.module.subtype(item.typ, value) {
-                let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"$value\""
+                let got = c.diagnostics.contrast(item.typ, value)
+                let want = c.diagnostics.contrast(value, item.typ)
+                let msg = "List item $index has incompatible type \"$got\"; expected \"$want\""
                 c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
             }
         }
@@ -1509,6 +1523,9 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
                 let typ = list_element(mut l, mut c, expected, depth + 1)?
                 return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
             }
+        }
+        if expected.starts_with("list[") && l.peek() == "(" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            return atom_value(mut l, mut c, depth + 1, diagnose, expected)?
         }
         if l.peek() == "[" || l.peek() == "{" {
             require(special_map(expected) || container_type(expected) || !abstract_set_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?

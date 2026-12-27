@@ -313,18 +313,35 @@ priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fa
     }
 }
 
-priv fn Project.validate_typing(p: Project, names: Set<str>) needs { std.sys.Fs } fails { Unsupported } {
-    if p.cli { return p.require_intrinsic("typing")? }
+priv fn Project.interface_path(p: Project, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
     let path = for root in p.roots {
-        let candidate = locate(root, "typing")?
+        let candidate = locate(root, name)?
         if !candidate.is_empty() { break candidate.clone() }
-    } else { locate(p.stub_root, "typing")? }
-    if path.is_empty() { return }
-    if !path.ends_with(".pyi") {
-        fail Unsupported { reason: "interface shadows intrinsic typing", path }
+    } else { locate(p.stub_root, name)? }
+    if !path.is_empty() && !path.ends_with(".pyi") {
+        fail Unsupported { reason: "interface shadows intrinsic $name", path }
+    }
+    path
+}
+
+priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
+    let backing = uses_list || names.contains("List")
+    if p.cli {
+        if backing { p.require_intrinsic("builtins")? }
+        if !names.is_empty() { p.require_intrinsic("typing")? }
+        return Set.new<str>()
+    }
+    let path = p.interface_path("typing")?
+    let builtin = if backing { p.interface_path("builtins")? } else { "" }
+    if path.is_empty() && builtin.is_empty() { return Set.new<str>() }
+    let definitions = ""
+    if backing {
+        require(!path.is_empty() && !builtin.is_empty())?
+        definitions = std.sys.Fs.read_text(builtin) ?? { fail Unsupported { reason: "cannot read interface", path: builtin } }
+        require(!definitions.is_empty())?
     }
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
-    try { validate_interface(src, names)? } catch {
+    try { validate_interface(src, names, definitions)? } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }
     }
 }
@@ -403,7 +420,17 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if m.uses_builtin_conversion || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
         m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
-    if !m.typing_names.is_empty() { p.validate_typing(m.typing_names)? }
+    if !m.typing_names.is_empty() || m.uses_list {
+        let classes = p.validate_typing(m.typing_names, m.uses_list)?
+        if !classes.is_empty() {
+            // A supplied interface replaces, rather than augments, native
+            // scalar declarations. Retain user classes from this module.
+            for name in ["int", "bool", "str", "float", "complex", "bytes", "object"] {
+                if !classes.contains(name) { let _ = m.bases.remove(name) }
+            }
+            m.supplied_builtins = true
+        }
+    }
     // A dependency named sys is not the checker's intrinsic module.
     if m.version_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let _ = p.active.remove(id)

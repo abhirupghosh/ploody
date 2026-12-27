@@ -402,6 +402,11 @@ test "dictionary inference keeps mutable nested arguments intact" {
     assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[builtins.dict[builtins.str, builtins.int]]]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[typing.Sequence[builtins.str]]]\"\n"
 }
 
+test "declared list elements contextualize later assignments" {
+    let src = "x: list[int]\nx = [True, 's']\nreveal_type(x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:12: error: List item 1 has incompatible type \"str\"; expected \"int\"  [list-item]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
 test "mixed delimiters join lines without inferring containers" {
     let d = new_diagnostics("m.py", "m", true)
     let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
@@ -409,7 +414,7 @@ test "mixed delimiters join lines without inferring containers" {
     assert lines.len() == 2 && lines[1].row == 6
     assert lines[0].tokens[7].row == 3 && lines[0].tokens[7].col == 3
     assert lines[0].tokens[11].value == "]" && lines[0].tokens[11].row == 5
-    for code in [src, "x = {}", "x = [1]", "x: list[int]", "reveal_type(1)\nx = a[0]"] {
+    for code in [src, "x = {}", "x = [1]", "x: list[Missing]", "reveal_type(1)\nx = a[0]"] {
         let result = try check_source(code, "m.py", true, false)
         assert result.is_err()
     }

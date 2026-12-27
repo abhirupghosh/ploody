@@ -1184,6 +1184,15 @@ if sys.version_info >= (3, 12):
         self.check("from items import values\nreveal_type(values)",
                    'main.py:2:13: note: Revealed type is "list[int]"\n')
         self.write("src/items.py", "values: list[int]")
+        self.check("from items import values\nreveal_type(values)",
+                   'main.py:2:13: note: Revealed type is "list[int]"\n')
+        self.write("src/items.py", "from typing import List\nclass Item: pass\nvalues: List[Item]")
+        self.check("from items import values\nreveal_type(values)",
+                   'main.py:2:13: note: Revealed type is "list[items.Item]"\n')
+        self.check("from items import values\nvalues.append(1)",
+                   'main.py:2:15: error: Argument 1 to "append" of "list" has incompatible type '
+                   '"int"; expected "Item"  [arg-type]\n')
+        self.write("src/items.py", "values: list[Missing]")
         self.check("from items import values", unsupported=True)
 
     def test_external_classes(self):

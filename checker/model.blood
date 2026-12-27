@@ -25,7 +25,11 @@ struct Signature {
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }
+struct DictItem { name: str, typ: str, required: bool }
+struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
+
 struct Module {
+    typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     uses_tuple: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
@@ -205,6 +209,24 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
             } else if !m.subtype(want.params[i].typ, got.params[i].typ) { return false }
         }
         return true
+    }
+    if m.typed_dicts.lookup(expected) is .Some(shape) {
+        if actual == expected { return true }
+        let source = m.typed_dicts.get(actual) ?? { return false }
+        // Writable fields are invariant, including whether deletion is permitted.
+        for item in shape.items {
+            let found = for other in source.items {
+                if item.name != other.name { continue }
+                if item.required != other.required { return false }
+                if !m.is_dynamic(other.typ) && !m.is_dynamic(item.typ) && !invariant_match(other.typ, item.typ) { return false }
+                break true
+            } else { false }
+            if !found { return false }
+        }
+        return true
+    }
+    if m.typed_dicts.contains(actual) && expected.starts_with("Mapping[") {
+        return m.subtype("Mapping[str, object]", expected)
     }
     if expected.starts_with("tuple[") {
         if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected) }

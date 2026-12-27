@@ -19,7 +19,7 @@ API = {
         "Line.take Line.type_name comment_type digit dotted identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
-        "Binding Context Module Param Signature callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
+        "Binding Context Module DictShape DictItem Param Signature callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "
         "new_module comparison_method ordering_operator Module.is_dynamic sequence_union "
         "Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.subtype"
     ),
@@ -29,7 +29,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "Context.type_error expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin builtin_exception",
+    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest instance_guard refine require_builtin builtin_exception",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

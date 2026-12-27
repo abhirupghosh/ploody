@@ -688,8 +688,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
         key = constructor_key(c.module, key)?
     }
-    // The builtin accepts any value, but never the hook's optional extra argument.
-    let sig = if target == "format" && !constructor && !c.module.functions.contains(target) {
+    let sig = if target == "typing:ForwardRef" {
+        // Only the argument's type matters. Never parse the string as an annotation.
+        require(args.len() <= 1 && (!named || args[0].keyword == "arg"))?
+        Signature { params: [Param { name: "arg", typ: "str" }], result: target.clone() }
+    } else if target == "format" && !constructor && !c.module.functions.contains(target) {
         check_builtin(c, target)?
         require(!c.module.excluded.contains(target) && args.len() <= 3)?
         require(args.len() < 3 || c.module.subtype(args[1].value.typ, "str"))?

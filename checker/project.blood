@@ -218,7 +218,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             return
         }
         // An unknown companion of an intrinsic stub import is not a missing module.
-        require(!m.stub || target != "typing_extensions")?
+        require(target != "typing_extensions" || (!m.stub && edge.member != "ForwardRef"))?
         if target == "copy" && (edge.member.is_empty() || edge.member == "copy" || edge.member == "deepcopy") {
             p.require_intrinsic(target)?
             if edge.member.is_empty() {
@@ -470,7 +470,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("builtins")?
     }
     if m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || m.uses_tuple ||
-        m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
+        m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
         m.supplied_mapping = p.validate_mapping(m.typing_names)?

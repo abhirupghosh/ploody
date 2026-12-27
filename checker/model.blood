@@ -154,7 +154,7 @@ fn scalar_iterable_item(t: str) -> str {
 
 fn typing_key(name: str, stub: bool) -> str {
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " Any AnyStr ChainMap Counter Deque DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " Any AnyStr ChainMap Counter Deque ForwardRef DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -354,7 +354,7 @@ fn Module.known(m: Module, t: str) -> bool {
         return true
     }
     if special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
-    if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
+    if t == "typing:ForwardRef" || t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
@@ -723,10 +723,14 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     let parts = name.split(".")
     if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
         let key = typing_key(parts[1], m.stub)
+        if key == "@typing.ForwardRef" {
+            return if m.typing_names.contains("ForwardRef") { "typing:ForwardRef" } else { "" }
+        }
         if key == "@typing.Deque" || key == "@typing.AnyStr" || !special_map_head(key).is_empty() { return key }
     }
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     let resolved = m.aliases.get(name) ?? name.clone()
+    if resolved == "@typing.ForwardRef" { return if m.private_members.contains(name) { "" } else { "typing:ForwardRef" } }
     if resolved == "@typing.Any" { return if m.private_members.contains(name) { "" } else { "*" } }
     if m.private_members.contains(name) && !stream_item(resolved).is_empty() { return "" }
     resolved

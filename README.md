@@ -737,6 +737,13 @@ unknown buffer types and dynamic write arguments are unsupported.
 re-exports retain the same covariant type. Calls, returns, iteration and
 `len` are checked; set literals, set operators and methods are unsupported.
 
+`typing.ForwardRef` is a nominal value type through direct and qualified
+imports, aliases and explicit stub re-exports. Its constructor checks one
+`str` argument (positional or `arg=`) without parsing or evaluating the
+contents. A quoted annotation like `"Widget"` still denotes the named type,
+not a reference object. Constructor options, introspection and evaluation
+methods are unsupported.
+
 `typing.Deque[T]` retains its invariant `collections.deque[T]` identity
 through aliases, qualified imports and explicit stub re-exports. It is not
 a `list[T]`. Calls, assignments, returns, iteration and `len` support one
@@ -1152,7 +1159,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.ForwardRef` import (47:16). The datetime caller is still unsupported.
+at the `typing.FrozenSet` import (48:15). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

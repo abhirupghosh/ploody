@@ -188,25 +188,32 @@ main.py:16:14: error: Argument 1 to "take" has incompatible type "str"; expected
 """)
 
     def test_tomli_w_compound_shapes(self):
-        # Guard probes only: replace elif with if and the all-generator with a typed call.
-        source = """def is_aot(v: str) -> bool: return v != ""
-def suitable(v: str) -> bool: return v != ""
-def write(v: str, inside_aot: bool, name: str, literals: list[str], tables: list[int]) -> None:
-""" + "\n" * 72 + """    if is_aot(v) and not suitable(v):
-        pass
-
-
+        # Isolated writer lines 71–81 with helper signatures, not a project run.
+        source = """from collections.abc import Mapping
+from typing import Any
+class Context: pass
+def is_aot(obj: Any) -> bool: return True
+def is_suitable_inline_table(obj: Mapping[str, Any], ctx: Context) -> bool: return True
+def write(table: Mapping[str, Any], ctx: Context, inside_aot: bool, name: str) -> None:
+""" + "\n" * 64 + """    literals = []
+    tables: list[tuple[str, Any, bool]] = []
+    for k, v in table.items():
+        if isinstance(v, Mapping):
+            tables.append((k, v, False))
+        elif is_aot(v) and not all(is_suitable_inline_table(t, ctx) for t in v):
+            tables.extend((k, t, True) for t in v)
+        else:
+            literals.append((k, v))
 
     if inside_aot or name and (literals or not tables):
         pass
 """
         self.check(source)
-        bad = source.replace("not suitable(v)", "not suitable(1)").replace("pass", "suitable(1)")
-        self.check(bad, "".join(
-            f'main.py:{loc}: error: Argument 1 to "suitable" has incompatible type '
-            '"int"; expected "str"  [arg-type]\n' for loc in ("76:35", "77:18", "82:18")
-        ))
-        self.check(source.replace("suitable(v)", "all(suitable(t) for t in v)"))
+        bad = source.replace("(t, ctx)", "(t, 1)").replace("        pass", "        is_suitable_inline_table(table, name)")
+        self.check(bad, """main.py:76:64: error: Argument 2 to "is_suitable_inline_table" has incompatible type "int"; expected "Context"  [arg-type]
+main.py:82:41: error: Argument 2 to "is_suitable_inline_table" has incompatible type "str"; expected "Context"  [arg-type]
+""")
+        self.check(bad.replace("for t in v):", "for t in v if t):"), None)
 
     def test_compound_boundaries(self):
         prefix = "bad: int = 'oops'\ndef run(x: object, b: bool, n: int) -> None:\n"

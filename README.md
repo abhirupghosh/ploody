@@ -101,11 +101,12 @@ initialization or implement `Final` inference.
 For simple module or checked function variables, use an initialized annotation
 such as `counts: dict[str, int] = {"red": 2}` or `xs: list[float] = [1, 2.5]`.
 Type arguments are unshadowed `bool`, `int`, `float`, `str`, `None` or `object`.
-Items must be single scalar literals. Empty containers, trailing commas and
+Items can be scalar literals or simple typed names. Empty containers with a
+matching annotation, trailing commas and
 later assignments of the same literal shape are supported. Errors identify the
 zero-based list item or dictionary entry (at its key).
 
-The same flat annotations work for parameters and return values, including
+The same annotations work for parameters and return values, including
 calls to imported functions. A matching parameter or return annotation supplies
 the type for a literal. Already typed lists and dicts are invariant: `[1]` can be
 passed to a `list[float]` parameter, but a `list[int]` variable cannot.
@@ -124,8 +125,18 @@ def scores(items: list[int], *, labels: dict[str, int]) -> dict[str, int]:
 result: dict[str, int] = scores([1], labels={"red": 2})
 ```
 
-Literals without a matching container context (including unknown keywords),
-standalone generic variable declarations in implementations, mutable defaults, nested containers,
+Nonempty dictionaries can also infer their key and value types independently.
+For example, `data = {"rows": [{"n": 1}]}` infers `dict[str, list[dict[str, int]]]`.
+Passing that name checks the inferred type. Passing a literal instead lets
+the parameter constrain nested dictionaries and lists, including empty ones.
+Dictionary keys stay scalar; values can be lists or mappings, and list
+annotations can contain mappings. An imported `Mapping[str, Any]` still
+checks outer keys and parses every nested item. In unannotated functions
+use `--check-untyped-defs` to check the body.
+
+Uncontextualized empty containers, standalone list inference, mixed joins
+requiring optional types or arbitrary protocols, literal arguments to unknown
+keywords, standalone generic variable declarations in implementations, mutable defaults,
 comprehensions, unpacking, indexing and mutation are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.

@@ -24,7 +24,7 @@ def compatible(actual, expected):
 
 
 class Containers(unittest.TestCase):
-    def check(self, source, expected="", dependency=None):
+    def check(self, source, expected="", dependency=None, *, flags=()):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
             if dependency:
@@ -32,7 +32,7 @@ class Containers(unittest.TestCase):
 
             def run(*args):
                 proc = subprocess.run(
-                    [*args, "main.py"], cwd=tmp, env=ENV,
+                    [*args, *flags, "main.py"], cwd=tmp, env=ENV,
                     capture_output=True, text=True, timeout=15,
                 )
                 return proc.returncode, proc.stdout, proc.stderr
@@ -388,13 +388,88 @@ class Containers(unittest.TestCase):
             'main.py:8:5: error: Argument 1 to "use" has incompatible type "dict[bool, int]"; expected "Mapping[int, int]"  [arg-type]\n',
         )
 
+    def test_unannotated_dictionary_callers(self):
+        self.check(
+            "from api import write, numbers\n"
+            "def test_write(tmp_path):\n"
+            "    data = {'testing': 'test\\ntest'}\n"
+            "    reveal_type(data)\n"
+            "    write(data)\n"
+            "    numbers(data)\n"
+            "    mixed = {'a': 1, 'b': 2.5, 'c': True}\n"
+            "    numbers(mixed)\n"
+            "    wrong = {1: 's'}\n"
+            "    write(wrong)\n"
+            "    write({1: [{'name': 'v'}]})\n"
+            "    write({'table': {'empty': {}, 'rows': [1, [], data]}})\n"
+            "    reveal_type({'x': [1, 's'], 'y': [2, 't']})\n"
+            "    reveal_type({'a': True, 'b': 2})\n",
+            'main.py:4:17: note: Revealed type is "dict[str, str]"\n'
+            'main.py:6:13: error: Argument 1 to "numbers" has incompatible type "dict[str, str]"; expected "Mapping[str, float]"  [arg-type]\n'
+            'main.py:10:11: error: Argument 1 to "write" has incompatible type "dict[int, str]"; expected "Mapping[str, Any]"  [arg-type]\n'
+            'main.py:11:12: error: Dict entry 0 has incompatible type "int": "list[Any]"; expected "str": "Any"  [dict-item]\n'
+            'main.py:13:17: note: Revealed type is "dict[str, list[object]]"\n'
+            'main.py:14:17: note: Revealed type is "dict[str, int]"\n',
+            "from typing import Mapping, Any\n"
+            "def write(obj: Mapping[str, Any], /) -> None: pass\n"
+            "def numbers(obj: Mapping[str, float]) -> None: pass\n",
+            flags=("--check-untyped-defs",),
+        )
+
+    def test_nested_context_and_invariance(self):
+        self.check(
+            "from api import read, rows\n"
+            "data = {'x': {'a': 1}}\n"
+            "read(data)\n"
+            "read({'x': {}, 'y': {'a': 1}})\n"
+            "read({'x': {1: 'bad'}})\n"
+            "rows(data={'x': [1, 's']})\n"
+            "items = {'x': [1]}\n"
+            "rows(items)\n"
+            "reveal_type(read({'x': {'k': 2}}))\n",
+            'main.py:5:13: error: Dict entry 0 has incompatible type "int": "str"; expected "str": "float"  [dict-item]\n'
+            'main.py:6:21: error: List item 1 has incompatible type "str"; expected "float"  [list-item]\n'
+            'main.py:8:6: error: Argument 1 to "rows" has incompatible type "dict[str, list[int]]"; expected "Mapping[str, list[float]]"  [arg-type]\n'
+            'main.py:9:13: note: Revealed type is "typing.Mapping[str, typing.Mapping[str, float]]"\n',
+            "from collections.abc import Mapping\n"
+            "def read(data: Mapping[str, Mapping[str, float]]) -> Mapping[str, Mapping[str, float]]:\n"
+            "    return data\n"
+            "def rows(data: Mapping[str, list[float]]) -> None: pass\n",
+        )
+
+    def test_context_through_lists_of_records(self):
+        self.check(
+            "from typing import Any, Mapping\n"
+            "def records(x: Mapping[str, list[dict[str, int]]]) -> None: pass\n"
+            "def loose(x: Mapping[str, list[dict[str, Any]]]) -> None: pass\n"
+            "records({'rows': [{}, {'n': True}]})\n"
+            "records({'rows': [{'n': 'bad'}]})\n"
+            "data = {'rows': [{'n': 1}]}\n"
+            "loose(data)\n"
+            "records(data)\n",
+            'main.py:5:20: error: Dict entry 0 has incompatible type "str": "str"; expected "str": "int"  [dict-item]\n',
+        )
+
+    def test_nested_failure_discards_output(self):
+        for value in ("{'a': {}}", "{'a': []}", "{'a': [1, None]}",
+                      "{'a': [*items]}", "{'x': {**data}}", "{'x': [unknown()]}",
+                      "{'x': [x for x in xs]}", "{[1]: 2}",
+                      "{'x': " + "[" * 70 + "1" + "]" * 70 + "}"):
+            with self.subTest(value=value):
+                self.check("bad: int = 'x'\nreveal_type(bad)\ndata = " + value, None)
+        self.check(
+            "from typing import Mapping, Any\n"
+            "def write(data: Mapping[str, Any]) -> None: pass\n"
+            "write({1: 2, 'x': [{'k': unknown()}]})", None,
+        )
+
     def test_unsupported_mapping(self):
         prefix = "from collections.abc import Mapping\n"
         for source in (
             "def f(x: Mapping[str, int]) -> None: pass",
             prefix + "def f(x: Mapping[str, Any]) -> None: pass",
             prefix + "def f(x: Mapping[str, Unknown]) -> None: pass",
-            prefix + "def f(x: Mapping[str, list[int]]) -> None: pass",
+            prefix + "def f(x: Mapping[str, list[Unknown]]) -> None: pass",
             prefix + "def f(x: Mapping[str]) -> None: pass",
             prefix + "def f(x: Mapping) -> None: pass",
             prefix + "def f(x: Mapping[str, int]) -> None:\n    x.clear()",

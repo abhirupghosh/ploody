@@ -25,6 +25,10 @@ fn validate_container(c: Context, typ: str) fails { Unsupported } {
         require_builtin(c, kind)?
     }
     for arg in container_args(typ) {
+        if container_type(arg) {
+            validate_container(c, arg)?
+            continue
+        }
         if arg == "Any" { require(c.module.dynamic)? }
         require_builtin(c, arg)?
     }

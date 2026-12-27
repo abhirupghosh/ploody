@@ -163,6 +163,48 @@ def run(probe) -> None:
                 self.project({"main.py": "import sys as cli\nprint(cli.argv)",
                               path: "argv: str = 'local'"}, unsupported=True)
 
+    def test_inferred_dictionary_through_reexport(self):
+        # Isolated caller with Tomli-W's argument and call coordinates, not a project check.
+        caller = "tests/test_style.py"
+        files = {
+            "tests/__init__.py": "",
+            caller: (
+                "import tomli_w\n" + "\n" * 275
+                + "def test_array_indent_override():\n"
+                '    data = {"k0": ["v1", "v2", ["v3", "v4"]]}\n'
+                "    assert (\n"
+                "        tomli_w.dumps(data, indent=2)\n"
+                "        == 'formatted'\n"
+                "    )\n" + "\n" * 9
+                + "    assert (\n"
+                "        tomli_w.dumps(data, indent=0)\n"
+                "        == 'compact'\n"
+                "    )\n"
+            ),
+            "tomli_w/__init__.py": 'from ._writer import dumps\n__all__ = ["dumps"]\n',
+        }
+        renamed = "".join(
+            f'{caller}:{row}:9: error: Unexpected keyword argument "indent" for "dumps"  [call-arg]\n'
+            f'{caller}:{row}:9: note: "dumps" defined in "tomli_w._writer"\n'
+            for row in (280, 293)
+        )
+        wrong_value = "".join(
+            f'{caller}:{row}:23: error: Argument 1 to "dumps" has incompatible type '
+            '"dict[str, list[Sequence[str]]]"; expected "Mapping[str, int]"  [arg-type]\n'
+            for row in (280, 293)
+        )
+        for value, name, expected in (
+            ("Any", "indent", ""), ("Any", "indent_width", renamed),
+            ("int", "indent", wrong_value),
+        ):
+            files["tomli_w/_writer.py"] = (
+                "from typing import Mapping, Any\n"
+                f"def dumps(obj: Mapping[str, {value}], /, *, {name}: int = 4) -> str:\n"
+                "    return ''\n"
+            )
+            self.project(files, expected, "--check-untyped-defs", caller, oracle=True)
+        self.project(files, "", caller, unsupported=True)
+
     def test_signed_keyword_through_reexport(self):
         # Tomli-W tests/test_invalid.py:22, isolated from the pytest context manager.
         caller = "tests/test_invalid.py"

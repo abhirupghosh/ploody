@@ -34,7 +34,8 @@ fn Context.revealed(c: Context, v: Value) -> str {
         return t.replace("IO[", "typing.IO[builtins.")
     }
     if container_type(t) || generator_type(t) {
-        if t.starts_with("Mapping[") || generator_type(t) { t = "typing.$t" }
+        if generator_type(t) { t = "typing.$t" }
+        t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
         for name in ["list", "dict", "int", "str", "bool", "float", "object", "bytes"] {
             t = t.replace(name, "builtins.$name")
@@ -255,45 +256,99 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     if constructor { target.clone() } else { sig.result.clone() }
 }
 
-fn scalar_literal(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
-    let atom = l.peek()
-    require(!atom.is_empty())?
-    require(quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None")?
+priv fn sequence_element(t: str) -> str {
+    if t == "str" { return "str" }
+    if t.starts_with("list[") { return container_args(t)[0].clone() }
+    if t.starts_with("Sequence[") { return t[9..t.len() - 1].clone() }
+    ""
+}
+
+priv fn literal_join(m: Module, a: str, b: str) -> str fails { Unsupported } {
+    if a.is_empty() || a == b { return b.clone() }
+    // Mutable containers with different specializations join at object.
+    // Don't invent a type for partial None or arbitrary shared protocols.
+    require(a != "None" && b != "None")?
+    if m.subtype(a, b) { return b.clone() }
+    if m.subtype(b, a) { return a.clone() }
+    if (a.starts_with("dict[") && b.starts_with("dict[")) ||
+        (a.starts_with("list[") && b.starts_with("list[")) { return "object" }
+    let left = sequence_element(a)
+    let right = sequence_element(b)
+    if !left.is_empty() && !right.is_empty() {
+        let item = literal_join(m, left, right)?
+        return "Sequence[$item]"
+    }
+    require((left.is_empty() && !container_type(a)) || (right.is_empty() && !container_type(b)))?
+    "object"
+}
+
+priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    if l.peek() == "{" || l.peek() == "[" {
+        return container_literal(mut l, mut c, depth, expected)?
+    }
     let start = l.pos
-    let v = expression(mut l, mut c, 0)?
-    require(l.pos == start + 1)?
+    let atom = l.peek()
+    let signed = atom == "-" || atom == "+"
+    let v = expression(mut l, mut c, depth)?
+    require(l.pos == start + (if signed { 2 } else { 1 }))?
+    require(container_type(v.typ) || " bool int float str None object ".contains(" ${v.typ} "))?
     v
 }
 
-fn container_literal(mut l: Line, mut c: Context, expected: str) fails { Unsupported } {
-    let mapping = !expected.starts_with("list[")
-    let open = if mapping { "{" } else { "[" }
+priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let mapping = l.accept("{")
+    if !mapping { require(l.accept("["))? }
     let close = if mapping { "}" } else { "]" }
-    require(l.accept(open))?
-    let args = container_args(expected)
+    let key = ""
+    let value = ""
+    if container_type(expected) {
+        let args = container_args(expected)
+        require(mapping == (args.len() == 2))?
+        if mapping { key = args[0].clone() }
+        value = args[args.len() - 1].clone()
+    } else if expected == "Any" {
+        key = "Any"
+        value = "Any"
+    } else if expected == "object" && l.peek() == close {
+        key = "Never"
+        value = "Never"
+    }
+    let infer = value.is_empty()
     let index: u64 = 0
-    loop {
-        if l.accept(close) { break }
-        let item = scalar_literal(mut l, mut c)?
-        let valid = c.module.subtype(item.typ, args[0])
+    while !l.accept(close) {
         if mapping {
-            require(l.accept(":"))?
-            let value = scalar_literal(mut l, mut c)?
-            if !valid || (args[1] != "Any" && !c.module.subtype(value.typ, args[1])) {
-                let msg = "Dict entry $index has incompatible type \"${item.typ}\": \"${value.typ}\"; expected \"${args[0]}\": \"${args[1]}\""
-                c.diagnostics.range_error(item.row, item.col, value.end_row, msg, "dict-item")
+            require(l.peek() != "{" && l.peek() != "[")?
+            let item = literal_item(mut l, mut c, depth + 1, "")?
+            require(!container_type(item.typ) && l.accept(":"))?
+            let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
+            if infer {
+                key = literal_join(c.module, key, item.typ)?
+                value = literal_join(c.module, value, v.typ)?
+            } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
+                (value != "Any" && !c.module.subtype(v.typ, value)) {
+                let msg = "Dict entry $index has incompatible type \"${item.typ}\": \"${v.typ}\"; expected \"$key\": \"$value\""
+                c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
             }
-        } else if !valid {
-            let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"${args[0]}\""
-            c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
+        } else {
+            let item = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
+            if infer { value = literal_join(c.module, value, item.typ)? }
+            else if value != "Any" && !c.module.subtype(item.typ, value) {
+                let msg = "List item $index has incompatible type \"${item.typ}\"; expected \"$value\""
+                c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
+            }
         }
         if l.accept(close) { break }
         require(l.accept(","))?
         index = index + 1
     }
+    require(!value.is_empty())?
+    let typ = if mapping { "dict[$key, $value]" } else { "list[$value]" }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
 }
 
-// A literal has no standalone type here. Only a bound parameter supplies context.
 fn literal_parameter(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
     let sig = m.functions.get(target) ?? { fail Unsupported {} }
     if keyword.is_empty() {
@@ -337,11 +392,8 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
         if l.peek() == "[" || l.peek() == "{" {
-            require(depth < 64 && container_type(expected))?
-            let col = l.column()?
-            let row = l.tokens[l.pos].row
-            container_literal(mut l, mut c, expected)?
-            return Value { typ: expected.replace("Mapping[", "dict["), row, col, end_row: l.tokens[l.pos - 1].row }
+            require(container_type(expected) || (expected.is_empty() && l.peek() == "{"))?
+            return container_literal(mut l, mut c, depth, expected)?
         }
         parse_value(mut l, mut c, depth, diagnose)?
     } catch {
@@ -657,7 +709,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             require(dynamic_member || (!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom")))?
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
-                let v = parse_value(mut l, mut c, depth + 1, true)?
+                let v = if l.peek() == "{" { expression(mut l, mut c, depth + 1)? }
+                    else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
                 let shown = c.revealed(v)

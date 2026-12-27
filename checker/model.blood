@@ -7,7 +7,7 @@ struct Param {
 struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
 struct Module {
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
-    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false,
@@ -19,11 +19,12 @@ fn new_module() -> Module {
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
-        values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
+        values: Map.new<str, Binding>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
     }
     m.bases.insert("object", "")
     m.bases.insert("int", "object")
     m.bases.insert("str", "object")
+    m.bases.insert("bytes", "object")
     m.bases.insert("float", "object")
     m.bases.insert("bool", "int")
     m.functions.insert("object", Signature { params: [], result: "object" })
@@ -49,6 +50,7 @@ fn Module.known(m: Module, t: str) -> bool {
         }
         return true
     }
+    if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     m.is_dynamic(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
 fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
@@ -81,7 +83,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     m.aliases.get(name) ?? name.clone()
 }
 
-struct Binding { declared: str, current: str, optional: bool = false, discard: bool = false }
+struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false }
 struct Context {
     module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
     assignments: Set<str>, scope: str = "", warn: bool

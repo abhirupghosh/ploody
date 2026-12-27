@@ -120,6 +120,25 @@ class Item: pass
 def visit(cb: Callable[[Item], int]) -> int: return cb(Item())
 """)
 
+    def test_generic_and_typed_dict_callback(self):
+        library = """from typing import Callable as Fn, TypeVar, TypedDict
+T = TypeVar("T")
+class Row(TypedDict):
+    n: int
+def identity(x: T) -> T: return x
+def visit(cb: Fn[[Row], int], row: Row) -> int: return cb(identity(row))
+"""
+        caller = """from library import Row as Item, visit, identity as echo
+def accept(x: object) -> bool: return True
+def read(x: Item) -> int: return x["n"]
+row = Item(n=1)
+reveal_type(visit(accept, row))
+reveal_type(visit(read, echo(row)))
+"""
+        self.check(caller, 'main.py:5:13: note: Revealed type is "int"\n'
+                           'main.py:6:13: note: Revealed type is "int"\n', library=library)
+        self.check(caller + "visit(echo, row)\n", None, library=library)
+
     def test_shadowing_interface(self):
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp, "stubs", "typing.pyi")

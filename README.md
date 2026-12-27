@@ -422,8 +422,17 @@ External stubs use the **same parser and checks** as local stubs, including
 simple functions, classes and module-level flat container annotations without
 initializers. There is no partial extraction from complex stubs. For example,
 with a dependency root pointing at mypy 1.20.2's `mypy/typeshed/stdlib`,
-`ensurepip.version` and `this.d` work, but `datetime` and `decimal` remain
-unsupported (both hit decorators during lexing, before declaration checks).
+`ensurepip.version` and `this.d` work. Complete `datetime`, `decimal`,
+`collections` and `types` interfaces still stop at unsupported typing imports.
+
+In stubs, `from typing import final` enables `@final` on classes. Subclassing
+one is an error even through a re-export. A builtin `@property` getter of
+the form `def size(self) -> int: ...` supplies a read-only instance member.
+The checker tracks both by declaring class, not the caller's local spelling.
+Shadowed decorators, supplied replacements for the corresponding intrinsic
+modules, setter pairs, stacks, calls and other active decorators (including
+`@overload` and `@abstractmethod`) are unsupported. The isolated getter
+tests use excerpts from `datetime` and `_bz2`, not complete dependencies.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

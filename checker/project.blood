@@ -239,6 +239,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let body = try { declarations(src, mut m, mut diagnostics)? } catch {
         e => fail e.context("unsupported declaration")
     }
+    if m.uses_property {
+        for root in p.roots { require(locate(root, "builtins")?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, "builtins")?.is_empty())? }
+    }
     if m.guarded_imports {
         // A project-local typing module cannot authorize a static-only suite.
         for root in p.roots { require(locate(root, "typing")?.is_empty())? }
@@ -256,6 +260,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // mypy checks independent dependencies in reverse discovery order.
     edges.reverse()
     for edge in edges {
+        // A dotted import also binds its top-level package in Python.
+        if m.uses_property { require(!edge.alias.starts_with("property."))? }
+        if (m.aliases.get("final") ?? "") == "@final" { require(!edge.alias.starts_with("final."))? }
         try { p.resolve(edge, mut m, mut diagnostics)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }

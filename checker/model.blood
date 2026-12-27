@@ -6,6 +6,7 @@ struct Param {
 }
 struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
 struct Module {
+    properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
@@ -16,6 +17,7 @@ struct Module {
 
 fn new_module() -> Module {
     let m = Module {
+        properties: Set.new<str>(), final_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
         imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),

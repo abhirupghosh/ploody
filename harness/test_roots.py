@@ -200,6 +200,90 @@ def area(c: Circle) -> float: ...
                 self.write("interfaces/shapes.pyi", declaration)
                 self.check("from shapes import Point\nPoint()", unsupported=True)
 
+    def test_final_stub_and_property(self):
+        self.write("interfaces/records.pyi", """from typing import final
+@final
+class Seal:
+    @property
+    def value(self) -> str: ...
+""")
+        self.write("src/api.py", "from records import Seal as S\n")
+        self.check('from api import S\ns = S()\nok: str = s.value')
+        self.check("""from api import S
+class Bad(S): pass
+s = S()
+s.value = 42
+reveal_type(s.value)
+bad: int = s.value
+""", 'main.py:2:1: error: Cannot inherit from final class "Seal"  [misc]\n'
+     'main.py:4:1: error: Property "value" defined in "Seal" is read-only  [misc]\n'
+     'main.py:4:11: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+     'main.py:5:13: note: Revealed type is "str"\n'
+     'main.py:6:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+
+    def test_inherited_property_interface_edit(self):
+        caller = """from readings import Sample
+class Child(Sample): pass
+def count(x: Child) -> int:
+    return x.size
+"""
+        for typ in ("int", "str", "int"):
+            self.write("interfaces/readings.pyi", f"""import sys
+class Sample:
+    if sys.version_info >= (3, 12):
+        @property
+        def size(self, /) -> {typ}: ...
+""")
+            self.check(caller, "" if typ == "int" else
+                       'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_unmodeled_decorators_are_atomic(self):
+        getter = "    @property\n    def size(self) -> int: ...\n"
+        stub = "class Sample:\n" + getter
+        sealed = "from typing import final\n@final\nclass Sample: ...\n"
+        self.write("interfaces/other.pyi", "property: int\nfinal: int\n")
+        for package in ("property", "final"):
+            self.write(f"interfaces/{package}/__init__.pyi", "")
+            self.write(f"interfaces/{package}/helpers.pyi", "")
+        caller = "bad: str = 1\nimport readings"
+        for source in (
+            "property: int\n" + stub, "class property: ...\n" + stub,
+            "from other import property\n" + stub,
+            "import property.helpers\n" + stub, "import final.helpers\n" + sealed,
+            "class Sample:\n    property: int\n" + getter,
+            stub + getter, stub + "    @property\n",
+            stub.replace("self", "self, x: int"), stub.replace("int", "Missing"),
+            stub.replace("@property", "@unknown"), stub.replace("@property", "@property()"),
+            stub.replace("@property", "@property\n    @abstractmethod"),
+            stub + "    @size.setter\n    def size(self, v: int) -> None: ...",
+            stub + "    @overload\n    def f(self) -> int: ...",
+            "from other import final\n@final\nclass Sample: ...",
+            "final: int\n" + sealed, "from other import final\n" + sealed,
+            sealed.replace("@final", "@final\n@type_check_only"),
+            sealed.replace("class Sample: ...", "def f() -> int: ..."),
+        ):
+            with self.subTest(source=source):
+                self.write("interfaces/readings.pyi", source)
+                self.check(caller, unsupported=True)
+        for module, source in (("typing", sealed), ("builtins", stub)):
+            self.write(f"interfaces/{module}.pyi", "class Replacement: ...")
+            self.write("interfaces/readings.pyi", source)
+            self.check(caller, unsupported=True)
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_typeshed_getter_probes(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        for module, owner, member, typ in (("datetime", "date", "year", "int"),
+                                           ("_bz2", "BZ2Decompressor", "eof", "bool")):
+            lines = (stdlib / f"{module}.pyi").read_text().splitlines()
+            start = lines.index(f"class {owner}:")
+            end = lines.index(f"    def {member}(self) -> {typ}: ...", start)
+            self.assertEqual(lines[end - 1], "    @property")
+            self.write("interfaces/probe.pyi", "\n".join([lines[start], *lines[end - 1:end + 1]]))
+            self.check(f"from probe import {owner}\nx = {owner}()\ny: str = x.{member}",
+                       f'main.py:3:10: error: Incompatible types in assignment (expression has type "{typ}", variable has type "str")  [assignment]\n')
+
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_typeshed(self):
         import mypy
@@ -230,7 +314,8 @@ def entries() -> dict[str, str]:
         self.check("from api import installed, entries\nreveal_type(entries())\nx: int = installed()",
                    'main.py:2:13: note: Revealed type is "dict[str, str]"\n'
                    'main.py:3:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
-        for source in ("from datetime import date, datetime, time", "from decimal import Decimal",
+        for source in ("from collections.abc import Mapping", "from types import MappingProxyType",
+                       "from datetime import date, datetime, time", "from decimal import Decimal",
                        "from datetime import time, timezone", "from datetime import date\ndate()",
                        "from decimal import Decimal\nDecimal()", "from datetime import nonexistent"):
             with self.subTest(source=source):

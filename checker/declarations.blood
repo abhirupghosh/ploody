@@ -50,7 +50,7 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && (name == "IO" || name == "Final") {
+        } else if from && (name == "IO" || name == "Final" || (m.stub && name == "final")) {
             m.guarded_imports = true
             require(!m.aliases.contains(name))?
             m.aliases.insert(name.clone(), "@$name")
@@ -231,6 +231,21 @@ priv fn static_exports(mut l: Line, mut m: Module) fails { Unsupported } {
     m.explicit = true
 }
 
+priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsupported } {
+    require(l.annotation.is_empty() && l.accept("def"))?
+    let member = l.name()?
+    let key = "$owner@$member"
+    require(!member.starts_with("__") && member != "property" && !m.attributes.contains(key))?
+    require(l.accept("("))?
+    let _ = l.name()?
+    if l.accept(",") { require(l.accept("/"))? }
+    require(l.accept(")") && l.accept("->"))?
+    let typ = l.annotation_type()?
+    require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+    m.attributes.insert(key.clone(), typ)
+    let _ = m.properties.insert(key)
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -241,7 +256,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let final_fields = Set.new<str>()
     let sentinel_row: u64 = 0
     let imported_sys = false
-    let lines = logical_lines(src, mut d)?
+    let decorator = ""
+    let decorator_indent: u64 = 0
+    let lines = logical_lines(src, mut d, m.stub)?
     for l in move lines {
         let row = l.row
         try {
@@ -295,6 +312,28 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 continue
             }
             allow_future = false
+            let sealed = decorator == "final"
+            if !decorator.is_empty() {
+                require(l.indent == decorator_indent)?
+                decorator = ""
+                if !sealed {
+                    property_getter(mut l, context.owner, mut m)?
+                    continue
+                }
+                require(head == "class")?
+            }
+            if head == "@" {
+                require(m.stub && l.annotation.is_empty() && l.tokens.len() == 2)?
+                decorator = l.tokens[1].value.clone()
+                decorator_indent = l.indent
+                if decorator == "property" {
+                    require(in_class && !m.attributes.contains("${context.owner}@property"))?
+                    m.uses_property = true
+                } else {
+                    require(root && decorator == "final" && (m.aliases.get("final") ?? "") == "@final")?
+                }
+                continue
+            }
             let version_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
             if (version_if && (root || in_class)) || (version_arm && (head == "elif" || head == "else")) {
                 require(l.annotation.is_empty() && !m.attributes.contains("${context.owner}@sys"))?
@@ -376,11 +415,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(root)?
                     let name = l.name()?
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
+                    if sealed { let _ = m.final_classes.insert(name.clone()) }
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
                         let first = l.name()?
                         base = l.qualified(first)?
                         require(l.accept(")"))?
+                        // Check finality in source order once imported bases have identities.
+                        let header = l.clone()
+                        header.pos = 0
+                        body.push(Statement { line: header, scope: "", conditional: false })
                         if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
                         require(base != "int" && base != "bool" && base != "str" && base != "float" && base != "bytes")?
                     }
@@ -501,7 +545,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending)?
+    require(!pending && decorator.is_empty())?
     for block in stack { require(!block.protected && (!block.handler || block.terminated))? }
     if m.explicit {
         require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?

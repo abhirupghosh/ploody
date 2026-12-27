@@ -1,0 +1,156 @@
+"""Overload contracts. VERIFY_MYPY=1 also checks against the pinned mypy."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+
+GROUP = """from typing import overload, Any
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+"""
+IMPL = "def f(x: object) -> object: return x\n"
+
+
+class Overloads(unittest.TestCase):
+    def compare(self, source, expected="", *, files=None, unsupported=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in (files or {}).items():
+                Path(tmp, name).write_text(content)
+            Path(tmp, "main.py").write_text(source)
+            Path(tmp, "empty.ini").write_text("[mypy]\n")
+
+            def run(*args):
+                p = subprocess.run([*args, "main.py"], env=ENV, cwd=tmp, text=True,
+                                   capture_output=True, timeout=20)
+                return p.returncode, p.stdout, p.stderr
+
+            status = int(": error:" in expected)
+            actual = run(ROOT.parent / "check", "--cli")
+            self.assertEqual(actual, (3, "", "UNSUPPORTED\n") if unsupported
+                             else (status, expected, "SUPPORTED\n"))
+            if os.getenv("VERIFY_MYPY") == "1":
+                self.assertEqual(run(MYPY, *FLAGS), (status, expected, ""))
+
+    def test_source(self):
+        self.compare(GROUP + """def f(x: int | str) -> int | str:
+    return x
+def use(a: Any, u: int | str) -> None:
+    reveal_type(f(a))
+    reveal_type(f(u))
+reveal_type(f(x="a"))
+reveal_type(f(True))
+""", """main.py:9:17: note: Revealed type is "Any"
+main.py:10:17: note: Revealed type is "int | str"
+main.py:11:13: note: Revealed type is "str"
+main.py:12:13: note: Revealed type is "int"
+""")
+
+    def test_implementation_is_not_a_fallback(self):
+        self.compare(GROUP + IMPL + "f(1.2)\n", """main.py:7:1: error: No overload variant of "f" matches argument type "float"  [call-overload]
+main.py:7:1: note: Possible overload variants:
+main.py:7:1: note:     def f(x: int) -> int
+main.py:7:1: note:     def f(x: str) -> str
+""")
+
+    def test_contract_and_body(self):
+        self.compare(GROUP + 'def f(x: int) -> int: return "bad"\n',
+                     """main.py:6:1: error: Overloaded function implementation does not accept all possible parameters of signature 2  [misc]
+main.py:6:1: error: Overloaded function implementation cannot produce return type of signature 2  [misc]
+main.py:6:30: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""")
+        self.compare(GROUP + "def f(x: object) -> int | str: ...\n",
+                     "main.py:6:1: error: Missing return statement  [empty-body]\n")
+        self.compare(GROUP, "main.py:2:2: error: An overloaded function outside a stub file must have an implementation  [no-overload-impl]\n")
+        self.compare(GROUP.split("@overload\ndef f(x: str)")[0] + IMPL,
+                     "main.py:2:2: error: Single overload definition, multiple required  [misc]\n")
+
+    def test_order(self):
+        self.compare(GROUP.replace("str", "bool") + IMPL,
+                     "main.py:5:1: error: Overloaded function signature 2 will never be matched: signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n")
+        self.compare(GROUP.replace("x: str", "x: object") + IMPL,
+                     "main.py:3:1: error: Overloaded function signatures 1 and 2 overlap with incompatible return types  [overload-overlap]\n")
+        self.compare(GROUP.replace("str", "object") + IMPL + "reveal_type(f(1))\n",
+                     'main.py:7:13: note: Revealed type is "int"\n')
+
+    def test_union_and_dynamic_ambiguity(self):
+        self.compare(GROUP.replace("int", "bool").replace("str", "int") + IMPL +
+                     "def use(a: Any, b: bool | int) -> None:\n    reveal_type(f(a))\n    reveal_type(f(b))\n",
+                     'main.py:8:17: note: Revealed type is "Any"\n'
+                     'main.py:9:17: note: Revealed type is "int"\n')
+        self.compare(GROUP.replace("-> str", "-> int") + IMPL +
+                     "a: Any\nreveal_type(f(a))\n",
+                     'main.py:8:13: note: Revealed type is "int"\n')
+
+    def test_dependencies(self):
+        self.compare("import api\n",
+                     'api.py:6:39: error: Incompatible return value type (got "float", expected "int | str")  [return-value]\n',
+                     files={"api.py": GROUP + "def f(x: object) -> int | str: return 0.5\n"})
+        for path, text in (("api.py", GROUP + IMPL), ("api.pyi", GROUP)):
+            with self.subTest(path=path):
+                self.compare('from api import f as pick\ns: str = pick("ok")\nn: int = pick(3)\n',
+                             files={path: text})
+        self.compare("from api import f\nreveal_type(f(1))\n",
+                     'api.pyi:6:1: error: An implementation for an overloaded function is not allowed in a stub file  [misc]\n'
+                     'main.py:2:13: note: Revealed type is "int"\n',
+                     files={"api.pyi": GROUP + "def f(x: object) -> object: ...\n"})
+        self.compare("import api\nreveal_type(api.read(1))\n",
+                     'main.py:2:13: note: Revealed type is "api.Item"\n',
+                     files={"api.pyi": """from typing import overload as variant
+class Item: ...
+@variant
+def read(key: int, /) -> Item: ...
+@variant
+def read(key: str, /) -> str: ...
+"""})
+
+    def test_method(self):
+        self.compare("""import typing as t
+class C:
+    @t.overload
+    def get(self, x: int) -> int:
+        ...
+    @t.overload
+    def get(self, x: str) -> str: pass
+    def get(self, x: object) -> object: return x
+a = C()
+reveal_type(a.get(x="a"))
+""", 'main.py:10:13: note: Revealed type is "str"\n')
+
+    def test_literals_and_defaults(self):
+        self.compare("""from typing import overload, Literal
+@overload
+def read(*, key: Literal["flag"] = ...) -> bool: ...
+@overload
+def read(*, key: Literal["count"]) -> int: ...
+def read(*, key: str = "flag") -> int: return 1
+reveal_type(read())
+reveal_type(read(key="count"))
+""", 'main.py:7:13: note: Revealed type is "bool"\nmain.py:8:13: note: Revealed type is "int"\n')
+
+    def test_atomic_failure(self):
+        self.compare(GROUP.replace("-> int: ...", "-> int: return 1") + IMPL, unsupported=True)
+        prefix = 'bad: str = 1\n'
+        error = 'main.py:1:12: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+        self.compare(prefix + GROUP + "def f(x: object) -> object: return int(1)\n",
+                     error, unsupported=True)
+        self.compare(prefix + "import api\n", error, unsupported=True,
+                     files={"api.pyi": GROUP + "def other(*args: int) -> None: ...\n"})
+        self.compare(prefix + GROUP.replace("x: int", "x: list[int]") + IMPL,
+                     error, unsupported=True)
+        self.compare(prefix + GROUP + IMPL + "def use(a: int | str) -> None:\n    f(a, a)\n",
+                     error + """main.py:9:5: error: No overload variant of "f" matches argument types "int | str", "int | str"  [call-overload]
+main.py:9:5: note: Possible overload variants:
+main.py:9:5: note:     def f(x: int) -> int
+main.py:9:5: note:     def f(x: str) -> str
+""",
+                     unsupported=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

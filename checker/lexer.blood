@@ -263,7 +263,7 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
     i + 1
 }
 
-fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, stub: bool = false) -> bool fails { Unsupported } {
+fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Unsupported } {
     let i: u64 = 0
     if line.open_quote != 0 {
         let last = line.tokens.len() - 1
@@ -333,7 +333,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, stub: bool = false
             i = i + 2
         } else {
             if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
-            let decorator = stub && b == 64 && line.tokens.is_empty()
+            let decorator = b == 64 && line.tokens.is_empty()
             if !decorator && !"()[]{}:,=+.*/|<>".contains(s[start..i]) {
                 if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
                 fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
@@ -357,13 +357,13 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
     if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
-fn logical_lines(src: str, mut d: Diagnostics, stub: bool = false) -> Vec<Line> fails { Unsupported } {
+fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
     let lines = Vec.new<Line>()
     let row: u64 = 0
     let l = Line { row: 1, indent: 0, tokens: [] }
     for s in src.lines() {
         row = row + 1
-        if scan(s, row, mut l, mut d, stub)? { continue }
+        if scan(s, row, mut l, mut d)? { continue }
         if !l.tokens.is_empty() {
             lines.push(move l)
         } else if !l.annotation.is_empty() {

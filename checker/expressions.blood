@@ -97,7 +97,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
-        for name in ["list", "dict", "tuple", "int", "str", "bool", "float", "object", "bytes"] {
+        for name in ["list", "dict", "tuple", "int", "str", "bool", "float", "complex", "object", "bytes"] {
             t = t.replace(name, "builtins.$name")
         }
         return t
@@ -113,7 +113,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return result
     }
-    if " int str bytes bool float object ".contains(" $t ") {
+    if " int str bytes bool float complex object ".contains(" $t ") {
         if c.diagnostics.cli { return t }
         return "builtins.$t"
     }
@@ -293,7 +293,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
         require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?
-        require(!" int bool float str bytes ".contains(" ${v.typ} "))?
+        require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
     }
     let before = c.diagnostics.entries.len()
     c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
@@ -508,8 +508,8 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
             require(!c.module.is_dynamic(t))?
             let covered = false
             for other in results {
-                // Numeric promotion to float is not nominal subtyping.
-                if other != t && other != "float" && c.module.subtype(t, other) { covered = true }
+                // Numeric promotion is not nominal subtyping.
+                if other != t && other != "float" && other != "complex" && c.module.subtype(t, other) { covered = true }
             }
             if !covered { minimal.push(t.clone()) }
         }
@@ -525,18 +525,22 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, args:
         let t = if c.module.is_dynamic(arg.value.typ) { "Any" } else { c.diagnostics.display(arg.value.typ) }
         types.push("\"$t\"")
     }
-    let noun = if args.len() == 1 { "type" } else { "types" }
-    let shown = std.text.join(types, ", ")
-    let msg = if args.is_empty() { "All overload variants of \"$name\" require at least one argument" }
-              else { "No overload variant of \"$name\" matches argument $noun $shown" }
-    c.diagnostics.error(row, col, msg, "call-overload")
-    c.diagnostics.add(Diagnostic { row, col, msg: "Possible overload variants:" })
+    overload_failure(mut c, name, types, row, col)
     let function_name = name.split("\"")[0].clone()
     for v in variants {
         let note = variant_note(c.diagnostics, v, function_name, offset)
         c.diagnostics.add(Diagnostic { row, col, msg: note })
     }
     "<error>"
+}
+
+priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, col: u64) {
+    let noun = if types.len() == 1 { "type" } else { "types" }
+    let shown = std.text.join(types, ", ")
+    let msg = if types.is_empty() { "All overload variants of \"$name\" require at least one argument" }
+              else { "No overload variant of \"$name\" matches argument $noun $shown" }
+    c.diagnostics.error(row, col, msg, "call-overload")
+    c.diagnostics.add(Diagnostic { row, col, msg: "Possible overload variants:" })
 }
 
 priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
@@ -570,6 +574,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     let constructor = c.module.bases.contains(class_head(target))
     if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
         !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
+        if target == "complex" {
+            require_builtin(c, target)?
+            require(!c.module.excluded.contains(target))?
+            return complex_call(mut c, args, row, col, end_row)?
+        }
         if target == "pow" && !constructor {
             check_builtin(c, target)?
             require(!c.module.excluded.contains(target))?
@@ -596,7 +605,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             if target == "@index" || target == "float" || target == "int" {
                 if target != "@index" { require_builtin(c, target)? }
                 if target == "float" && orderable(arg) { return "float" }
-                if arg.contains(":") && c.module.bases.contains(arg) {
+                if arg == "complex" || (arg.contains(":") && c.module.bases.contains(arg)) {
                     return numeric_conversion(mut c, target, args[0].value, row, col, end_row)?
                 }
             }
@@ -607,7 +616,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?
         return "str"
     }
-    if name == "int" || name == "str" || name == "bool" || name == "float" || name == "bytes" {
+    if name == "complex" || name == "int" || name == "str" || name == "bool" || name == "float" || name == "bytes" {
         if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
     }
     let key = target.clone()
@@ -1110,11 +1119,11 @@ priv fn literal_context(m: Module, expected: str) -> str {
     let arms = expected.split(" | ")
     let kept = Vec.new<str>()
     for arm in arms {
-        // Union simplification uses nominal ancestry, not int-to-float promotion.
+        // Union simplification uses nominal ancestry, not numeric promotion.
         let redundant = for other in arms {
             if other == arm { continue }
             if arm.starts_with("Literal[") {
-                if other != "float" && m.subtype(arm, other) { break true }
+                if other != "float" && other != "complex" && m.subtype(arm, other) { break true }
             } else if runtime_subclass(m, arm, other) { break true }
         } else { false }
         if redundant { continue }
@@ -1582,6 +1591,7 @@ priv fn builtin_power(mut c: Context, args: Vec<Argument>, row: u64, col: u64, e
     let base = args[0].value.typ.clone()
     let exponent = args[1].value.typ.clone()
     let modular = args.len() == 3 && args[2].value.typ != "None"
+    require(base != "complex" && exponent != "complex")?
     if orderable(base) {
         require(base != "str" && !modular)?
         if !binary_target(c.module, exponent, "__pow__")?.is_empty() { return "*" }
@@ -1629,6 +1639,12 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
     let a = left.typ.clone()
     let b = right.typ.clone()
     require(op != "%" || a != "str")?
+    if a == "complex" || b == "complex" {
+        require(op == "+" || op == "-" || op == "*" || op == "/" || op == "**")?
+        let other = if a == "complex" { b } else { a }
+        if " bool int float complex ".contains(" $other ") { return "complex" }
+        require(other.contains(":") && c.module.bases.contains(other))?
+    }
     let stem = binary_stem(op)?
     let forward = binary_target(c.module, a, "__${stem}__")?
     let reverse = binary_target(c.module, b, "__r${stem}__")?
@@ -1647,6 +1663,7 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
     let reflected = accepts_operand(c.module, reverse, a)?
     let use_reverse = reflected && (!direct || priority)
     if !direct && !reflected {
+        require(a != "complex" && b != "complex")?
         // Failed builtin powers would require rendering the numeric overload set.
         require(op != "**" || !orderable(a) || a == "str")?
         // Builtins cannot accept these nominal classes. With two failed candidates
@@ -2124,6 +2141,35 @@ priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, targ
     Value { void_call: typ == "None", predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
 }
 
+// Only the real component accepts SupportsComplex. A string must stand alone.
+priv fn complex_call(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() <= 2)?
+    let valid = true
+    let types = Vec.new<str>()
+    for i in 0..args.len() {
+        let arg = args[i].value.clone()
+        let t = arg.typ.clone()
+        require(!arg.void_call && (t == "None" || c.module.bases.contains(t)))?
+        types.push("\"${c.diagnostics.display(t)}\"")
+        if c.module.subtype(t, "complex") || (t == "str" && args.len() == 1) { continue }
+        if t.contains(":") {
+            require(tuple_shape(c.module, t).is_empty() && c.module.parameters(t).is_empty())?
+            if !method_target(c.module, t, "__float__")?.is_empty() ||
+                !method_target(c.module, t, "__index__")?.is_empty() ||
+                (i == 0 && !method_target(c.module, t, "__complex__")?.is_empty()) { continue }
+        }
+        valid = false
+    }
+    if valid { return "complex" }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, "complex", types, row, col)
+    for msg in ["    def complex(real: complex | SupportsComplex | SupportsFloat | SupportsIndex = ..., imag: complex | SupportsFloat | SupportsIndex = ...) -> complex",
+        "    def complex(real: str | SupportsComplex | SupportsFloat | SupportsIndex | complex) -> complex"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
 // For linked nominal classes the conversion protocols reduce to validated
 // receiver-only methods. An index suffices for both numeric constructors.
 priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
@@ -2137,8 +2183,8 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
     if target == "int" {
         if !method_target(c.module, typ, "__trunc__")?.is_empty() { return "int" }
         require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
-        c.diagnostics.error(row, col, "No overload variant of \"int\" matches argument type \"$display\"", "call-overload")
-        for msg in ["Possible overload variants:", "    def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int",
+        overload_failure(mut c, "int", ["\"$display\""], row, col)
+        for msg in ["    def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int",
             "    def int(str | bytes | bytearray, /, base: SupportsIndex) -> int"] {
             c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
         }
@@ -2152,6 +2198,7 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
 
 priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     if operand == "int" || operand == "bool" { return "int" }
+    if operand == "complex" { return if op == "abs" { "float" } else { "complex" } }
     if operand == "float" { return "float" }
     if c.module.bases.contains(operand) {
         let member = if op == "-" { "__neg__" } else if op == "+" { "__pos__" } else { "__abs__" }
@@ -2233,7 +2280,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     let callback_call = false
     let void_call = false
     if digit(atom.byte(0)) {
-        if atom.contains(".") { typ = "float" }
+        // The lexer keeps identifiers separate. Only an adjacent suffix is imaginary.
+        if l.peek() == "j" || l.peek() == "J" {
+            require(l.tokens[l.pos].row == row && l.tokens[l.pos].col == col + atom.len())?
+            l.pos = l.pos + 1
+            typ = "complex"
+        } else if atom.contains(".") { typ = "float" }
         else {
             require(atom.len() == 1 || !atom.starts_with("0"))?
             typ = "int"

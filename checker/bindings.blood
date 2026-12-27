@@ -126,7 +126,7 @@ fn Module.external(m: Module, id: str, name: str) -> str {
         for field in mut fields { field = m.external(id, field) }
         return applied("tuple", fields)
     }
-    if name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float None * ".contains(" $name ") { return name.clone() }
+    if name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float complex None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 

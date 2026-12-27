@@ -722,7 +722,7 @@ main.py:3:21: error: Argument 2 to "pick" has incompatible type "Literal['z']"; 
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
         for args, message in (
             ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:118:20: unsupported function signature"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:120:18: unsupported function signature"),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
@@ -2195,6 +2195,193 @@ def f(x: X) -> str:
             with self.subTest(expr=expr):
                 self.check(prefix + "from operator import index\ndef f(x: X, u: X | None) -> None:\n"
                            + f"    reveal_type(int(x))\n    {expr}\n", unsupported=True)
+
+    def test_complex_callers(self):
+        self.write("interfaces/number.pyi", """class Base:
+    def __complex__(self) -> complex: ...
+class Index:
+    def __index__(self) -> int: ...
+class Floating:
+    def __float__(self) -> float: ...
+def consume(x: complex) -> complex: ...
+""")
+        self.write("interfaces/values.pyi", """from number import Base
+class Child(Base): ...
+def value() -> Child: ...
+""")
+        self.check("""from values import Child, value
+from number import Index, Floating, consume
+def f(c: Child, i: Index, x: Floating, z: complex) -> complex:
+    reveal_type(c.__complex__())
+    reveal_type(complex(c))
+    reveal_type(complex(value()))
+    reveal_type(complex(x))
+    reveal_type(complex(i))
+    reveal_type(complex(c, x))
+    reveal_type(complex(x, i))
+    reveal_type(complex(z, z))
+    reveal_type(complex())
+    reveal_type(complex("2j"))
+    reveal_type(complex(1.2, True))
+    reveal_type(consume(complex(c)))
+    consume(True)
+    consume(1)
+    consume(1.5)
+    consume(c)
+    consume(x)
+    consume(i)
+    c.__complex__(1)
+    return 1.2
+""", """main.py:4:17: note: Revealed type is "complex"
+main.py:5:17: note: Revealed type is "complex"
+main.py:6:17: note: Revealed type is "complex"
+main.py:7:17: note: Revealed type is "complex"
+main.py:8:17: note: Revealed type is "complex"
+main.py:9:17: note: Revealed type is "complex"
+main.py:10:17: note: Revealed type is "complex"
+main.py:11:17: note: Revealed type is "complex"
+main.py:12:17: note: Revealed type is "complex"
+main.py:13:17: note: Revealed type is "complex"
+main.py:14:17: note: Revealed type is "complex"
+main.py:15:17: note: Revealed type is "complex"
+main.py:19:13: error: Argument 1 to "consume" has incompatible type "Child"; expected "complex"  [arg-type]
+main.py:20:13: error: Argument 1 to "consume" has incompatible type "Floating"; expected "complex"  [arg-type]
+main.py:21:13: error: Argument 1 to "consume" has incompatible type "Index"; expected "complex"  [arg-type]
+main.py:22:5: error: Too many arguments for "__complex__" of "Base"  [call-arg]
+""")
+
+    def test_complex_operator_parameters(self):
+        self.write("interfaces/custom.pyi", """class X:
+    def __add__(self, x: complex) -> str: ...
+    def __radd__(self, x: complex) -> int: ...
+""")
+        self.check("""from custom import X
+def f(x: X, z: complex) -> None:
+    reveal_type(z + x)
+    reveal_type(x + z)
+    reveal_type(x + 1.5)
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "str"
+""")
+
+    def test_complex_arithmetic(self):
+        self.check("""def f(z: complex, n: int, x: float) -> None:
+    a: complex = True
+    b: complex = 2
+    c: complex = x
+    reveal_type(1j)
+    reveal_type(-1.5J)
+    reveal_type(2 + 3j)
+    reveal_type(+z)
+    reveal_type(abs(z))
+    reveal_type(x - z)
+    reveal_type(z * n)
+    reveal_type(z / 2)
+    reveal_type(2 ** z)
+    reveal_type(z ** 2)
+    reveal_type(z + True)
+    bad: float = z
+    worse: int = z
+    wrong: complex = "s"
+def g(z: complex) -> float:
+    return z
+""", """main.py:5:17: note: Revealed type is "complex"
+main.py:6:17: note: Revealed type is "complex"
+main.py:7:17: note: Revealed type is "complex"
+main.py:8:17: note: Revealed type is "complex"
+main.py:9:17: note: Revealed type is "float"
+main.py:10:17: note: Revealed type is "complex"
+main.py:11:17: note: Revealed type is "complex"
+main.py:12:17: note: Revealed type is "complex"
+main.py:13:17: note: Revealed type is "complex"
+main.py:14:17: note: Revealed type is "complex"
+main.py:15:17: note: Revealed type is "complex"
+main.py:16:18: error: Incompatible types in assignment (expression has type "complex", variable has type "float")  [assignment]
+main.py:17:18: error: Incompatible types in assignment (expression has type "complex", variable has type "int")  [assignment]
+main.py:18:22: error: Incompatible types in assignment (expression has type "str", variable has type "complex")  [assignment]
+main.py:20:12: error: Incompatible return value type (got "complex", expected "float")  [return-value]
+""")
+
+    def test_complex_negative(self):
+        self.write("interfaces/number.pyi", """class C:
+    def __complex__(self) -> complex: ...
+class Integer:
+    def __int__(self) -> int: ...
+""")
+        self.check("""from number import C, Integer
+def f(x: C, i: Integer, z: complex) -> None:
+    reveal_type(complex(i))
+    complex(1, x)
+    complex("1", 2)
+    float(z)
+    int(z)
+    float(x)
+""", """main.py:3:17: error: No overload variant of "complex" matches argument type "Integer"  [call-overload]
+main.py:3:17: note: Possible overload variants:
+main.py:3:17: note:     def complex(real: complex | SupportsComplex | SupportsFloat | SupportsIndex = ..., imag: complex | SupportsFloat | SupportsIndex = ...) -> complex
+main.py:3:17: note:     def complex(real: str | SupportsComplex | SupportsFloat | SupportsIndex | complex) -> complex
+main.py:3:17: note: Revealed type is "Any"
+main.py:4:5: error: No overload variant of "complex" matches argument types "int", "C"  [call-overload]
+main.py:4:5: note: Possible overload variants:
+main.py:4:5: note:     def complex(real: complex | SupportsComplex | SupportsFloat | SupportsIndex = ..., imag: complex | SupportsFloat | SupportsIndex = ...) -> complex
+main.py:4:5: note:     def complex(real: str | SupportsComplex | SupportsFloat | SupportsIndex | complex) -> complex
+main.py:5:5: error: No overload variant of "complex" matches argument types "str", "int"  [call-overload]
+main.py:5:5: note: Possible overload variants:
+main.py:5:5: note:     def complex(real: complex | SupportsComplex | SupportsFloat | SupportsIndex = ..., imag: complex | SupportsFloat | SupportsIndex = ...) -> complex
+main.py:5:5: note:     def complex(real: str | SupportsComplex | SupportsFloat | SupportsIndex | complex) -> complex
+main.py:6:11: error: Argument 1 to "float" has incompatible type "complex"; expected "str | Buffer | SupportsFloat | SupportsIndex"  [arg-type]
+main.py:7:5: error: No overload variant of "int" matches argument type "complex"  [call-overload]
+main.py:7:5: note: Possible overload variants:
+main.py:7:5: note:     def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int
+main.py:7:5: note:     def int(str | bytes | bytearray, /, base: SupportsIndex) -> int
+main.py:8:11: error: Argument 1 to "float" has incompatible type "C"; expected "str | Buffer | SupportsFloat | SupportsIndex"  [arg-type]
+""")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_complex_decimal_slice(self):
+        import mypy
+        lines = (Path(mypy.__file__).parent / "typeshed/stdlib/decimal.pyi").read_text().splitlines()
+        methods = [line for line in lines if line.startswith(("    def __complex__(", "    def __float__("))]
+        self.assertEqual(len(methods), 2)
+        self.write("interfaces/shape.pyi", "\n".join(["class Decimal:", *methods, "class Price(Decimal): ..."]))
+        self.check("""from shape import Price
+def f(p: Price) -> complex:
+    reveal_type(p.__complex__())
+    reveal_type(complex(p, p))
+    bad: float = complex(p)
+    return complex(p)
+""", """main.py:3:17: note: Revealed type is "complex"
+main.py:4:17: note: Revealed type is "complex"
+main.py:5:18: error: Incompatible types in assignment (expression has type "complex", variable has type "float")  [assignment]
+""")
+
+    def test_complex_shadowing(self):
+        self.write("interfaces/shapes.pyi", "class X:\n    def __complex__(self) -> complex: ...\n")
+        self.check("""from shapes import X
+from typing import Callable
+def f(x: X, complex: Callable[[X], str]) -> str:
+    return complex(x)
+""")
+        self.check("""from shapes import X
+def f(x: X, complex: int) -> None:
+    complex(x)
+""", unsupported=True, oracle_code="operator")
+
+    def test_complex_boundaries(self):
+        prefix = 'from shapes import X\nbad: int = "s"\nreveal_type(1)\n'
+        for method in ("__complex__(self)", "__complex__(self) -> float", "__complex__(self) -> Any",
+                       "__complex__(self) -> None", "__complex__(self, n: int = 0) -> complex",
+                       "__complex__(self, *args: int) -> complex", "__complex__() -> complex"):
+            with self.subTest(method=method):
+                self.write("interfaces/shapes.pyi", f"from typing import Any\nclass X:\n    def {method}: ...\n")
+                self.check(prefix, unsupported=True)
+        self.write("interfaces/shapes.pyi", "class X:\n    def __complex__(self) -> complex: ...\n")
+        for expr in ("complex(x, 2, 3)", "complex(real=x)", "complex(u)", "complex([x])",
+                     "z < z", "z // 2", "2 % z", "z + x", "1 j", "1e2j", "1jj"):
+            with self.subTest(expr=expr):
+                self.check(prefix + "def f(x: X, z: complex, u: X | None) -> None:\n"
+                           + f"    reveal_type(complex(x))\n    {expr}\n", unsupported=True)
 
     def test_stub_unary_numeric(self):
         self.write("interfaces/quantity.pyi", """from typing import Self

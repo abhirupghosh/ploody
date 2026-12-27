@@ -25,6 +25,7 @@ fn numeric_method(name: str) -> bool {
 }
 
 fn conversion_result(name: str) -> str {
+    if name == "__complex__" { return "complex" }
     if name == "__float__" { return "float" }
     if name == "__int__" || name == "__index__" || name == "__trunc__" { return "int" }
     ""
@@ -102,7 +103,7 @@ fn new_module() -> Module {
         values: Map.new<str, Binding>(), bases: Map.new<str, Vec<str>>(), functions: Map.new<str, Signature>()
     }
     m.bases.insert("object", ["object"])
-    for name in ["int", "str", "bytes", "float"] {
+    for name in ["int", "str", "bytes", "float", "complex"] {
         m.bases.insert(name.clone(), [name.clone(), "object"])
     }
     m.bases.insert("bool", ["bool", "int", "object"])
@@ -503,7 +504,9 @@ priv fn Module.nominal(m: Module, actual: str, expected: str, overload: bool = f
     if !m.parameters(class_head(actual)).is_empty() { t = class_head(actual) }
     if t == expected { return true }
     for base in m.bases.get(t) ?? Vec.new<str>() {
-        if base == expected || (!overload && base == "int" && expected == "float") { return true }
+        if base == expected { return true }
+        if !overload && base == "int" && expected == "float" { return true }
+        if !overload && (base == "int" || base == "float") && expected == "complex" { return true }
     }
     false
 }
@@ -541,7 +544,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if head == "@typing.AbstractSet" || (parts.len() == 2 && parts[1] == "AbstractSet" && (m.aliases.get(parts[0]) ?? "") == "@typing") {
             if args.len() != 1 { return "" }
             let item = args[0].clone()
-            if !" bool int float str bytes object ".contains(" $item ") || m.aliases.contains(item) || !m.bases.contains(item) { return "" }
+            if !" bool int float complex str bytes object ".contains(" $item ") || m.aliases.contains(item) || !m.bases.contains(item) { return "" }
             return "typing:AbstractSet[$item]"
         }
         if args.len() != m.parameters(head).len() { return "" }
@@ -596,7 +599,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if m.private_members.contains(part) { return "" }
             // A linked alias may itself expand into several resolved arms.
             for arm in m.resolve_name(part).split(" | ") {
-                if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float bytes None ".contains(" $arm ") || arm.contains(":") ||
+                if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float complex bytes None ".contains(" $arm ") || arm.contains(":") ||
                     (m.stub && (part != arm || name == "$arm | None") && m.bases.contains(arm))) ||
                     (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
                 arms.push(arm.clone())

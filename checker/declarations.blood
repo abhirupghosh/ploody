@@ -428,25 +428,25 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = true
                 continue
             }
-            if context.iteration {
-                require(!context.terminated)?
-                if head == "return" || head == "raise" {
-                    stack[stack.len() - 1].terminated = true
-                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, branch_exit: true })
-                    continue
-                }
-                require(identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
-            }
-            if context.ordered {
+            if context.iteration || context.ordered {
                 require(!context.terminated)?
                 if head == "return" || head == "raise" {
                     require(!context.scope.is_empty() && l.annotation.is_empty())?
                     if context.handler { require(head == "return" && l.tokens.len() == 1)? }
                     stack[stack.len() - 1].terminated = true
-                    // Only the second exit of an exhaustive pair ends the function.
-                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: !context.other_terminated, branch_exit: true })
+                    // Exhausting both arms ends this iteration, not the zero-trip path.
+                    if context.other_terminated && context.iteration {
+                        stack[stack.len() - 2].terminated = true
+                    }
+                    let conditional = context.iteration || !context.other_terminated
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional, branch_exit: true })
                     continue
                 }
+            }
+            if context.iteration {
+                let arm = !context.ordered && (head == "if" || head == "else")
+                require(arm || identifier(head) || head == "for" || head == "yield" || head == "pass" || head == "assert")?
+            } else if context.ordered && (head != "for" || context.handler) {
                 require(head == "pass" || identifier(head))?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
@@ -468,14 +468,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 continue
             }
             if head == "for" {
-                require(!context.scope.is_empty() && (!context.conditional || context.iteration) && !m.stub)?
+                require(!context.scope.is_empty() && (!context.conditional || context.iteration || context.ordered) && !m.stub)?
                 require(l.annotation.is_empty() && l.tokens.len() >= 5 && identifier(l.tokens[1].value))?
                 require(l.tokens[2].value == "in" && l.tokens[l.tokens.len() - 1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
-                let child = context.clone()
-                child.conditional = true
-                child.iteration = true
-                stack.push(move child)
+                // A loop cannot consume an arm's else or inherit its sibling's exit.
+                stack.push(Block {
+                    indent: 0, owner: context.owner.clone(), scope: context.scope.clone(),
+                    conditional: true, iteration: true
+                })
                 pending = true
             } else if head == "with" {
                 require(!in_class && !m.stub && l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
@@ -532,8 +533,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require(!context.conditional && !m.stub)?
+                        if context.iteration || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || context.iteration) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?

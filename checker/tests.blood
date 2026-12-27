@@ -12,6 +12,14 @@ test "isinstance removes only the terminated path" {
     assert render_source(both, "m.py", true, false)? == "m.py:5:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
 }
 
+test "exhaustive exits in a loop leave the empty path reachable" {
+    let src = "def f(xs: list[int]) -> int:\n    for x in xs:\n        if x < 0:\n            return x\n        else:\n            raise ValueError\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Missing return statement  [return]\n"
+    assert render_source("$src    return 0\n", "m.py", true, false)?.is_empty()
+    let dead = try render_source("$src        pass\n", "m.py", true, false)
+    assert dead.is_err()
+}
+
 test "interpolation looks up fields and yields str, not a literal" {
     let src = "name = \"root\"\ndef describe(n: int) -> str:\n    return F'{{{name}}}: { n }'\nreveal_type(f\"{name}\")\nbad: int = f\"é{missing} {missing} {other}\"\n"
     assert render_source(src, "sample.py", true, false)? == "sample.py:4:13: note: Revealed type is \"str\"\nsample.py:5:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\nsample.py:5:16: error: Name \"missing\" is not defined  [name-defined]\nsample.py:5:36: error: Name \"other\" is not defined  [name-defined]\n"

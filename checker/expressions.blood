@@ -63,14 +63,14 @@ fn Context.revealed(c: Context, v: Value) -> str {
         }
         return t
     }
-    if t == "None" || t == "Literal[True]" || t == "Literal[False]" { return t }
+    if t == "None" || (t.starts_with("Literal[") && !t.contains(" | ")) { return decode_literals(t) }
     if t.contains(" | ") {
-        if c.diagnostics.cli { return t }
+        if c.diagnostics.cli { return decode_literals(t) }
         let result = ""
         for arm in t.split(" | ") {
             if !result.is_empty() { result.push(" | ") }
-            if arm != "None" { result.push("builtins.") }
-            result.push(arm)
+            if arm != "None" && !arm.starts_with("Literal[") { result.push("builtins.") }
+            result.push(decode_literals(arm))
         }
         return result
     }
@@ -267,6 +267,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if !check_types || !op.is_empty() { continue }
         let v = args[i].value.clone()
         let expected = sig.params[index].typ.clone()
+        v.contextualize(expected)
         if !c.module.subtype(v.typ, expected) {
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
@@ -345,7 +346,7 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     }
     let start = l.pos
     let atom = l.peek()
-    if quoted(atom) { return string_value(mut l, mut c, false, true)? }
+    if quoted(atom) { return string_value(mut l, mut c, true)? }
     // A contextual top type needs no inference or buffer conversions.
     let top = expected == "Any" || expected == "object"
     if top && atom == "bytearray" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
@@ -652,6 +653,19 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     expression(mut l, mut c, depth, expected)?
 }
 
+// Literal precision is contextual: unannotated bindings still infer str/int/bool.
+priv fn Value.contextualize(mut v: Value, expected: str) {
+    if !expected.contains("Literal[") { return }
+    if !v.literal.is_empty() { v.typ = literal_type(v.literal) }
+    if !v.alternatives.is_empty() {
+        let arms = Vec.new<str>()
+        for arm in v.alternatives {
+            arms.push(if arm.literal.is_empty() { arm.typ.clone() } else { literal_type(arm.literal) })
+        }
+        v.typ = std.text.join(arms, " | ")
+    }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
         if sequence_union(expected) || expected.starts_with("tuple[") {
@@ -668,29 +682,12 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             require(container_type(expected) || (expected.is_empty() && l.peek() == "{"))?
             return container_literal(mut l, mut c, depth, expected)?
         }
-        parse_value(mut l, mut c, depth, diagnose)?
+        let value = parse_value(mut l, mut c, depth, diagnose)?
+        value.contextualize(expected)
+        value
     } catch {
         e => fail l.problem(e, "unsupported expression")
     }
-}
-
-priv fn string_repr(content: str) -> str {
-    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
-    let result = quote.clone()
-    for c in content.chars() {
-        if c == 9 { result.push("\\t") }
-        else if c == 10 { result.push("\\n") }
-        else if c == 13 { result.push("\\r") }
-        else if c < 32 || c == 127 {
-            result.push("\\x")
-            std.text.push_hex_u64(mut result, c.to_u64(), 2)
-        } else {
-            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
-            result.push_scalar(c)
-        }
-    }
-    result.push(quote)
-    result
 }
 
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
@@ -1085,7 +1082,7 @@ priv fn starts_string(l: Line) -> bool {
     l.pos < l.tokens.len() && (quoted(l.tokens[l.pos].value) || !l.tokens[l.pos].fields.is_empty())
 }
 
-priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: bool = false) -> Value fails { Unsupported } {
+priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> Value fails { Unsupported } {
     let row = l.tokens[l.pos].row
     let col = l.column()?
     let decoded = ""
@@ -1097,7 +1094,7 @@ priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: 
             require(!static_only)?
             formatted = true
         }
-        if revealing && !formatted { decoded.push(l.tokens[l.pos].decoded) }
+        if !formatted { decoded.push(l.tokens[l.pos].decoded) }
         for field in l.tokens[l.pos].fields {
             // Mypy anchors the root expression at '{', but operands at their own spans.
             let subtract = !field.length.is_empty()
@@ -1139,7 +1136,7 @@ priv fn string_value(mut l: Line, mut c: Context, revealing: bool, static_only: 
         }
         l.pos = l.pos + 1
     }
-    let literal = if revealing && !formatted { string_repr(decoded) } else { "" }
+    let literal = if !formatted { string_repr(decoded) } else { "" }
     Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
 }
 
@@ -1238,7 +1235,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
-        let text = string_value(mut l, mut c, revealing)?
+        let text = string_value(mut l, mut c)?
         if !l.accept(".") { return text }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?

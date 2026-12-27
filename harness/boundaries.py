@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 API = {
     "support": "Unsupported require Unsupported.context",
     "diagnostics": (
-        "Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
+        "literal_type decode_literals Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.annotation_type Line.column Line.name Line.peek Line.problem Line.qualified "
-        "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan_annotation"
+        "Line Statement Line.accept Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line.take Line.type_name comment_type digit dotted identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
         "Binding Context Module Param Signature tuple_fields repeated_tuple repeated_item container_args container_type generator_item generator_type "

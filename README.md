@@ -644,16 +644,27 @@ Explicit imports resolve before checking for supplied replacements of
 intrinsic typing, abc and builtin bindings. Replacements still stop the
 check before body analysis. With `--explain-unsupported`, a local
 `from decimal import Decimal` without a search root stops at the import;
-with the above stdlib root it passes the repeated `digits` annotation
-and reaches `decimal.pyi:54:28` (the exponent's `Literal` union).
+with the above stdlib root, repeated-tuple support alone gets past
+`digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
+now reaches `decimal.pyi:60:40` (the second base of `DivisionByZero`).
+This is a declaration stop, not a successful check of `DecimalTuple`.
 Parsing the earlier exit signature does not validate it: the narrower
 nullable traceback slot is still unsupported at signature checking.
+
+Source and stub annotations accept `typing.Literal`, including direct and
+aliased imports, with strings, signed decimal integers, booleans and
+`None`. Multiple values form a union, and can appear alongside scalar
+types as in `int | Literal["n", "N", "F"]`. Assignments, returns and
+arguments check the allowed values across imports. For example, `True`
+does not satisfy `Literal[1]`, and an ordinary `str` variable does not
+satisfy `Literal["n"]` even if initialized to `"n"`. Bytes, enum members,
+computed parameters and nested `Literal` forms are unsupported.
 
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
 Assigning via an instance is an error; class writes are unsupported.
-The checker also recognizes imports of `Generic`, `Literal`, `NamedTuple`,
+The checker also recognizes imports of `Generic`, `NamedTuple`,
 `NoReturn`, `SupportsIndex`, `TypeVar` and `overload`,
 but does not implement their uses. These bindings are not substitutes for
 `Any`. Unknown typing names, replacement typing modules for these imports,

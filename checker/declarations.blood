@@ -86,13 +86,13 @@ priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     if from { require(l.accept("typing"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
-    let stub_forms = " ClassVar Generic Literal NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
+    let stub_forms = " ClassVar Generic NamedTuple NoReturn Self SupportsIndex TypeVar overload type_check_only "
     loop {
         let name = l.name()?
         if from && name == "Any" {
             require(!m.dynamic)?
             m.dynamic = true
-        } else if from && m.stub && stub_forms.contains(" $name ") {
+        } else if from && (name == "Literal" || (m.stub && stub_forms.contains(" $name "))) {
             // Reserve the intrinsic identity, not a value or an arbitrary type.
             m.guarded_imports = true
             let alias = if l.accept("as") { l.name()? } else { name.clone() }
@@ -159,6 +159,7 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
         }
         return false
     }
+    if typ.starts_with("Literal[") { return typ == literal_type(value) }
     if typ == "str" { return quoted(value) }
     if typ == "bool" { return value == "True" || value == "False" }
     if typ == "None" { return value == "None" }
@@ -167,7 +168,7 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
     (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
 }
 
-priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported } {
+priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
     // Stub methods can refer to a later class in a nullable annotation.
     if instance && l.pos + 2 < l.tokens.len() && identifier(l.peek()) &&
         l.tokens[l.pos + 1].value == "|" && l.tokens[l.pos + 2].value == "None" {
@@ -175,7 +176,7 @@ priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported }
         l.pos = l.pos + 2
         return "$name | None"
     }
-    l.annotation_type()?
+    l.annotation_type(m.aliases)?
 }
 
 priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str) -> str fails { Unsupported } {
@@ -215,7 +216,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
                 require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
                 "type[BaseException] | None"
-            } else { signature_type(mut l, instance || allocator)? }
+            } else { signature_type(mut l, m, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -225,7 +226,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             }
             let has_default = l.accept("=")
             if has_default {
-                require(literal_default(l.take()?, typ, m.stub))?
+                let value = if typ.contains("Literal[") && l.peek() != "..." { l.literal_value()? } else { l.take()? }
+                require(literal_default(value, typ, m.stub))?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
@@ -244,7 +246,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
-    let result = if l.accept("->") { signature_type(mut l, instance)? } else { "*" }
+    let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
@@ -330,7 +332,7 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
     let _ = l.name()?
     if l.accept(",") { require(l.accept("/"))? }
     require(l.accept(")") && l.accept("->"))?
-    let typ = l.annotation_type()?
+    let typ = l.annotation_type(m.aliases)?
     require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
     m.attributes.insert(key.clone(), typ)
     let _ = m.properties.insert(key)
@@ -369,6 +371,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_indent: u64 = 0
     let lines = logical_lines(src, mut d, m.stub)?
     for l in move lines {
+        if !m.guarded_imports {
+            for i in 2..l.tokens.len() {
+                if l.tokens[i - 2].value == "." && l.tokens[i - 1].value == "Literal" && l.tokens[i].value == "[" {
+                    m.guarded_imports = true
+                }
+            }
+        }
         if !m.uses_tuple {
             for i in 1..l.tokens.len() {
                 if l.tokens[i - 1].value == "tuple" && l.tokens[i].value == "[" { m.uses_tuple = true }
@@ -626,7 +635,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                             // Keep the nominal class for member lookup, and the fixed
                             // record separately for structural tuple operations.
                             require(sealed && !disjoint)?
-                            let shape = l.annotation_type()?
+                            let shape = l.annotation_type(m.aliases)?
                             require(shape.starts_with("tuple[") && !shape.contains(" | ") && tuple_fields(shape).len() >= 2)?
                             m.tuple_bases.insert(name.clone(), move shape)
                         } else {
@@ -749,7 +758,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(l.accept("["))?
                     let _ = m.class_vars.insert(key.clone())
                 }
-                let typ = l.annotation_type()?
+                let typ = l.annotation_type(m.aliases)?
                 require((!shared || l.accept("]")) && l.peek().is_empty())?
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
@@ -765,10 +774,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     if (m.aliases.get("Final") ?? "") == "@Final" && l.accept("Final") {
                         let _ = final_fields.insert(key.clone())
                         if l.accept("[") {
-                            m.attributes.insert(key.clone(), l.annotation_type()?)
+                            m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?)
                             require(l.accept("]"))?
                         }
-                    } else { m.attributes.insert(key.clone(), l.annotation_type()?) }
+                    } else { m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?) }
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
@@ -803,6 +812,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
     for alias in m.aliases.keys_view() {
         require(!m.public_names.contains(alias))?
+        let binding = m.aliases.get(alias) ?? ""
+        if binding == "@typing.Literal" || binding == "@typing" {
+            for owner in m.bases.keys_view() {
+                require(!m.attributes.contains("$owner@$alias") && !m.functions.contains("$owner@$alias"))?
+            }
+        }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
     }
     body

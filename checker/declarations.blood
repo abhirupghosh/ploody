@@ -582,7 +582,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d)?
+    // A closed forwarding stub cannot contain ignored or conditional declarations.
+    m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
+        if m.typing_facade && (l.indent != 0 || l.tokens.len() < 4 || l.peek() != "from" ||
+            l.tokens[1].value != "typing" || l.tokens[2].value != "import") {
+            m.typing_facade = false
+        }
         if !m.uses_sets {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value

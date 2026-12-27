@@ -223,9 +223,18 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:65:29: unsupported typing import", err)
-            self.assertIn("[supplied roots: unsupported sys declaration contract]", err)
+            self.assertIn("[supplied roots: unsupported sys.platform declaration at row 48]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
         changed = shutil.copytree(stdlib, self.cwd / "copy")
+        # Isolate the second fact on a disposable copy, not the unchanged run.
+        system = changed / "sys/__init__.pyi"
+        original = system.read_text()
+        system.write_text(original.replace("platform: LiteralString", "platform: str"))
+        code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
+        system.write_text(original)
+
         def private(root, visibility="hidden"):
             code, out, err = probe(root, "--explain-interface", "typing_extensions:_Alias")
             self.assertEqual((code, out), (3, ""))

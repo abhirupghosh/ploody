@@ -1159,6 +1159,10 @@ struct RootUnit {
 
 priv fn RootUnit.declarations(unit: RootUnit, target: Target, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
     let lines = contract_lines(unit.source, mut d)?
+    unit.select_declarations(move lines, target, mut d)?
+}
+
+priv fn RootUnit.select_declarations(unit: RootUnit, move lines: Vec<Line>, target: Target, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
     require(!d.has_errors)?
     let result = Vec.new<Line>()
     let body = false
@@ -1436,7 +1440,7 @@ fn deprecated_contract(src: str, target: Target) -> Set<str> fails { Unsupported
 // No ordinary declarations can hide in a forwarding peer. All paths must
 // terminate in a proved symbol, even when the import is unused.
 priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, target: Target) fails { Unsupported } {
-    let facade = !providers.contains(id)
+    let facade = id != "sys" && !providers.contains(id)
     if facade {
         let d = new_diagnostics("", "", false)
         let lines = unit.declarations(target, mut d)?
@@ -1466,29 +1470,73 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
     }
 }
 
+// The builtins root requires each primitive and container below. Imported
+// constructors must also resolve to the right provider, not just a spelling.
+priv fn provider_type(mut l: Line, imported: Set<str>, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 5)?
+    let name = l.name()?
+    if " object int str bool bytes float complex ".contains(" $name ") { return }
+    if name != "list" && name != "dict" && name != "tuple" {
+        require(imported.contains(name))?
+        if name == "Any" { return }
+    }
+    require(l.accept("["))?
+    provider_type(mut l, imported, depth + 1)?
+    if name == "Mapping" || name == "dict" || name == "tuple" {
+        require(l.accept(","))?
+        provider_type(mut l, imported, depth + 1)?
+    }
+    require(l.accept("]"))?
+}
+
 priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
-    require(unit.guards.is_empty() && unit.imports.is_empty())?
-    let system = unit.declarations(target, mut d)?
+    let lines = contract_lines(unit.source, mut d)?
+    // Establish facts before flattening selected suites. A branch cannot
+    // supply the version or platform needed to select itself.
+    let facts = Set.new<u64>()
     let version = false
     let has_platform = false
-    for l in move system {
-        require(l.indent == 0)?
-        if l.accept("platform") {
-            require(!has_platform && l.accept(":") && l.accept("str"))?
+    for l in lines {
+        if l.indent != 0 || !unit.selected.contains(l.row) { continue }
+        if l.peek() == "platform" {
+            if has_platform || !matches_line(l, "platform : str") {
+                fail Unsupported { reason: "unsupported sys.platform declaration at row ${l.row}" }
+            }
             has_platform = true
-        } else {
-            require(!version)?
-            for token in ["version_info", ":", "tuple", "[", "int", ",", "int", "]"] {
-                require(l.accept(token))?
+        } else if l.peek() == "version_info" {
+            if version || !matches_line(l, "version_info : tuple [ int , int ]") {
+                fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
             }
             version = true
-        }
-        require(l.peek().is_empty())?
+        } else { continue }
         if d.ignores.remove(l.row) is .Some(filter) { declaration_filter(filter)? }
+        let _ = facts.insert(l.row)
     }
-    require(version && d.ignores.is_empty())?
-    Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
+    require(version)?
+    let proved = Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
+    let selected = unit.select_declarations(move lines, proved, mut d)?
+    require(d.ignores.is_empty())?
+    let imported = Set.new<str>()
+    for l in move selected {
+        require(l.indent == 0)?
+        if facts.contains(l.row) { continue }
+        if unit.imports.lookup(l.row) is .Some(bindings) {
+            for identity in bindings {
+                if identity == "module:sys" { continue }
+                require(identity.starts_with("typing:"))?
+                let name = identity.split(":")[1].clone()
+                require(" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") && imported.insert(name))?
+            }
+            continue
+        }
+        let name = l.name()?
+        require(!" sys version_info platform object int str bool bytes float complex list dict tuple ".contains(" $name "))?
+        require(!name.starts_with("__") && l.accept(":"))?
+        provider_type(mut l, imported)?
+        require(l.peek().is_empty())?
+    }
+    proved
 }
 
 // Canonical identities are solved before this pass. Validate every provider
@@ -1496,7 +1544,9 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
     let proved = Target { equality_only: true }
     if units.lookup("sys") is .Some(system) {
-        proved = guard_target(system, target) ?? { fail Unsupported { reason: "unsupported sys declaration contract" } }
+        try { proved = guard_target(system, target)? } catch {
+            e => fail e.context("unsupported sys declaration contract")
+        }
     }
     let typing = root_contract(units, proved, "typing",
         "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping",
@@ -1514,7 +1564,6 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let forms = Set.new<str>()
     for id in units.keys_view() {
         let _ = forms.insert("module:$id")
-        if id == "sys" { continue }
         let unit = units.get(id) ?? { fail Unsupported {} }
         unit.verify(id, providers, proved)?
     }

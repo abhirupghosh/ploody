@@ -965,8 +965,9 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation already fails on the complete
-`sys` interface: its imports and declarations go beyond the supported
-version and platform contract. The later `no_type_check_decorator` import at 65:29 is the reported
+`sys` interface at `platform: LiteralString` (row 48). Only a copy with
+`platform: str` reaches the `version_info` rejection at row 343. The later
+`no_type_check_decorator` import at 65:29 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
 mypy accepts the writer. No writer or project parity is claimed.
@@ -1056,7 +1057,7 @@ A missing facade provides no operations. This is not an alternative
 custom-typeshed bootstrap for mypy, which requires sys and collections.abc.
 
 Inline filters never establish a declaration or resolve an import. The closed
-contract permits inert filters on verified sys fields and forwarding imports;
+contract permits inert filters on verified sys target facts and forwarding imports;
 the covariant `Mapping.get` overload requires `misc` on the default parameter's
 name line. These filters accept at most four codes (`assignment`, `override`,
 `misc`, `overload-cannot-match`) and 64 bytes including normalized comma
@@ -1387,7 +1388,16 @@ or `.startswith("prefix")`. No platform is inferred from the host. A
 platform condition without a target is unsupported. The reduced shared
 component additionally requires a checked `platform: str` declaration
 and supports only equality: its builtins prove neither `__ne__` nor
-`str.startswith`.
+`str.startswith`. Target facts must be unconditional: neither a selected
+nor an inactive arm can supply them. The provider can itself import
+`sys` and guard other fields. Additional fields require annotations
+without initializers, using checked scalar builtins, lists, dictionaries,
+pairs, or explicit imports resolving to verified `typing` declarations
+(`Any`, `Mapping`, `Sequence`, `Iterable`, `Iterator`, `Optional`). These
+fields do not authorize new consumer operations. The bundled mypy 1.20.2
+provider fails the initial fact check at `platform: LiteralString` (row 48);
+its `version_info: _version_info` is also not a checked pair.
+
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions
 and shadowed `sys` are unsupported. Only the closed component above can

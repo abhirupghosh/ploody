@@ -877,6 +877,70 @@ else:
             self.write(self.lib / "sys.pyi", invalid)
             self.check(None, platform="linux")
 
+    def test_target_provider_dependencies(self):
+        self.write("left.pyi", CLIENTS["left.pyi"].replace(
+            "sys.version_info >= (3, 12)", 'sys.platform == "linux"'))
+        system = """import sys
+from collections.abc import Sequence
+from typing import Mapping, Any, Optional, Iterator, Iterable
+version_info: tuple[int, int]
+platform: str
+streams: dict[str, Optional[Any]]
+entries: Iterator[tuple[str, int]]
+flags: Iterable[bool]
+argv: list[str]
+builtin_module_names: Sequence[str]
+if sys.platform == "linux":
+    paths: Mapping[str, list[str]]
+else:
+    from missing import Future
+if sys.version_info >= (3, 13):
+    unused: Missing
+"""
+        path = self.lib / "sys.pyi"
+        self.write(path, system)
+        self.check(platform="linux")
+        self.check(None, platform="win32")
+        self.check(None)
+        for old, new in (
+            ("import sys", "import sys as other"),
+            ("from collections.abc import Sequence", ""),
+            ("from collections.abc import Sequence", "from missing import Sequence"),
+            ("from typing import Mapping", "from typing import Sequence as Mapping"),
+            ("from typing import Mapping", "if sys.version_info >= (3, 13):\n    from typing import Mapping"),
+            ("platform: str", 'if sys.platform == "linux":\n    platform: str'),
+            ("platform: str", 'if sys.platform == "win32":\n    platform: str'),
+            ("version_info:", "if sys.version_info >= (3, 12):\n    version_info:"),
+            ("list[str]", "list[Missing]"),
+            ("Sequence[str]", "Sequence[str, int]"),
+            ("Mapping[str, list[str]]", "Mapping[str]"),
+            ("paths:", "platform:"),
+            ("(3, 13)", "(3, 12)"),
+        ):
+            with self.subTest(change=new):
+                self.write(path, system.replace(old, new))
+                self.check(None, platform="linux")
+        filtered = system.replace("platform: str", "platform: str  # type: ignore[assignment]")
+        self.write(path, filtered)
+        self.check(platform="linux")
+        for suffix in ("from missing import Unused  # type: ignore[misc]",
+                       "extra: Unknown  # type: ignore[override]",
+                       "extra: int  # type: ignore[assignment]",
+                       "from missing import Unused", "str: int", "tuple: int", "sys: str",
+                       "Sequence: str", "argv: int", "unused: Unknown", "unused: int = 1",
+                       "def unused() -> Missing: ...", "platform = argv"):
+            with self.subTest(extra=suffix):
+                self.write(path, system + suffix + "\n")
+                self.check(None, platform="linux")
+
+        self.write(path, system)
+        facade = "collections/abc.pyi"
+        for change in ("Sequence", "Mapping as Sequence"):
+            self.write(self.lib / facade, LIBRARY[facade].replace("Sequence as Sequence", change))
+            self.check(None, platform="linux")
+        self.write(self.lib / facade, LIBRARY[facade])
+        self.check(reverse=True, platform="linux")
+
     def test_selected_root_cycle(self):
         # typing -> relay -> abc -> typing. The forwarding peer is part
         # of the proof even though neither client imports it directly.

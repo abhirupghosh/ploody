@@ -639,6 +639,14 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     c.diagnostics.clone()
 }
 
+test "misc covers overload children on their own row, never the reverse" {
+    let d = new_diagnostics("m.pyi", "m", true)
+    let _ = logical_lines("\n\nx: int  # type: ignore[override,misc]\ny: int  # type: ignore[overload-cannot-match]\n", mut d)?
+    assert d.ignored(3, "overload-cannot-match") && d.ignored(3, "overload-overlap")
+    assert !d.ignored(3, "assignment") && !d.ignored(2, "overload-cannot-match")
+    assert !d.ignored(4, "misc") && !d.ignored(4, "overload-overlap")
+}
+
 test "bare dict is concrete with dynamic keys and values" {
     let src = "data: dict = {0: [{'a': []}]}\nreveal_type(data)\nreveal_type(data[0])\ndata = 1\n"
     assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[Any, Any]\"\nmain:3: note: Revealed type is \"Any\"\nmain:4: error: Incompatible types in assignment (expression has type \"int\", variable has type \"dict[Any, Any]\")\n"

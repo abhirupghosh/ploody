@@ -753,7 +753,18 @@ priv fn StubContract.header(mut m: StubContract, mut l: Line) fails { Unsupporte
     }
 }
 
-priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, ignore: str) fails { Unsupported } {
+// Closed contracts have no general diagnostic pass. Admit only the
+// code-specific vocabulary checked here, never a wildcard or a prefix.
+priv fn declaration_filter(filter: str) fails { Unsupported } {
+    require(filter.starts_with(",") && filter.len() <= 64)?
+    let codes = filter[1..filter.len() - 1].clone().split(",")
+    require(codes.len() <= 4)?
+    for code in codes {
+        require(code == "assignment" || code == "override" || code == "misc" || code == "overload-cannot-match")?
+    }
+}
+
+priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, mut d: Diagnostics) fails { Unsupported } {
     if m.generics && m.owner == "function" {
         require(m.signatures.remove("__name__") != .None && l.accept("__name__") && l.accept(":") && l.accept("str"))?
         return
@@ -774,11 +785,13 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, i
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
     m.free = ""
     let args = Vec.new<str>()
+    let default_row: u64 = 0
     loop {
         if l.accept("/") { args.push("/") }
         else {
             let prefix = if l.accept("**") { "**" } else { "" }
             let param = l.name()?
+            if param == "default" { default_row = l.tokens[l.pos - 1].row }
             let arg = "$prefix$param"
             if l.accept(":") { arg.push(":${m.contract_type(mut l, false)?}") }
             if l.accept("=") {
@@ -797,12 +810,15 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, i
     let actual = "${std.text.join(args, ",")}->$result"
     let variants = expected.split(";")
     require(actual == variants[0])?
-    if m.shared && m.owner == "Mapping" && name == "get" && result == "@1" {
-        require(ignore == ",misc,")?
-    }
-    if !ignore.is_empty() {
-        require((m.owner == "Sequence" && name == "__getitem__" && ignore == ",explicit-any,") ||
-            (m.owner == "Mapping" && name == "get" && result == "@1" && ignore == ",misc,"))?
+    if m.owner == "Mapping" && name == "get" && result == "@1" {
+        // The verified second overload uses the covariant slot as a
+        // parameter. mypy reports misc at the name, not the def or type.
+        if m.shared || d.ignores.contains(default_row) {
+            require(d.ignored(default_row, "misc"))?
+            declaration_filter(d.ignores.remove(default_row) ?? "")?
+        }
+    } else if m.owner == "Sequence" && name == "__getitem__" && d.ignores.contains(l.row) {
+        require((d.ignores.remove(l.row) ?? "") == ",explicit-any,")?
     }
     m.pending = ""
     if variants.len() > 1 {
@@ -1259,7 +1275,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
             }
             if l.peek() == "from" || l.peek() == "import" { m.imports(mut l)? }
             else if l.accept("class") { m.header(mut l)? }
-            else if l.peek() == "def" { m.method(mut l, false, "")? }
+            else if l.peek() == "def" { m.method(mut l, false, mut d)? }
             else { m.assignment(mut l)? }
         } else {
             require(!m.owner.is_empty() && (indent == 0 || l.indent == indent))?
@@ -1268,8 +1284,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                 require(!decorated && l.accept("overload") && m.symbols.contains("overload"))?
                 decorated = true
             } else {
-                let ignore = d.ignores.remove(l.row) ?? ""
-                m.method(mut l, decorated, ignore)?
+                m.method(mut l, decorated, mut d)?
                 decorated = false
             }
         }
@@ -1425,8 +1440,12 @@ priv fn RootUnit.verify(unit: RootUnit, id: str, providers: Map<str, Set<str>>, 
     if facade {
         let d = new_diagnostics("", "", false)
         let lines = unit.declarations(target, mut d)?
+        for l in lines {
+            require(l.indent == 0 && unit.imports.contains(l.row))?
+            // A filter on a forwarder cannot discharge its edge below.
+            if d.ignores.remove(l.row) is .Some(filter) { declaration_filter(filter)? }
+        }
         require(d.ignores.is_empty())?
-        for l in lines { require(l.indent == 0 && unit.imports.contains(l.row))? }
         if id == "collections.abc" { require(unit.exports.contains("Mapping"))? }
     }
     for row in unit.imports.keys_view() {
@@ -1451,7 +1470,6 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
     let d = new_diagnostics("", "", false)
     require(unit.guards.is_empty() && unit.imports.is_empty())?
     let system = unit.declarations(target, mut d)?
-    require(d.ignores.is_empty())?
     let version = false
     let has_platform = false
     for l in move system {
@@ -1467,8 +1485,9 @@ priv fn guard_target(unit: RootUnit, target: Target) -> Target fails { Unsupport
             version = true
         }
         require(l.peek().is_empty())?
+        if d.ignores.remove(l.row) is .Some(filter) { declaration_filter(filter)? }
     }
-    require(version)?
+    require(version && d.ignores.is_empty())?
     Target { platform: if has_platform { target.platform.clone() } else { "" }, equality_only: true }
 }
 

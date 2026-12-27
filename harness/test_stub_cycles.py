@@ -70,6 +70,28 @@ class StubCycles(unittest.TestCase):
             else:
                 self.assertEqual(oracle, (status, expected, ""))
 
+    def test_suppressed_overload_still_checks_the_whole_component(self):
+        group = """from typing import overload
+@overload
+def choose(x: int) -> A: ...
+@overload
+def choose(x: bool) -> A: ...  # type: ignore[misc]
+"""
+        self.write({**PAIR, "main.py": "from a import choose\nitem = choose(True)\nreveal_type(item.peer)\n",
+                    "early.py": 'value = 1\nreveal_type(value)\n'})
+        for code in ("misc", "override,misc", "overload-cannot-match"):
+            self.write({"a.pyi": PAIR["a.pyi"] + group.replace("[misc]", f"[{code}]")})
+            self.check(["main.py"], 'main.py:3:13: note: Revealed type is "b.B"\n')
+        for bad in (group.replace("[misc]", "[override]"), group.replace("[misc]", "[overload-overlap]"),
+                    group.replace("  # type: ignore[misc]", "").replace("@overload\ndef choose(x: bool)",
+                        "@overload  # type: ignore[misc]\ndef choose(x: bool)"),
+                    group.replace("bool) -> A", "bool) -> Missing")):
+            self.write({"a.pyi": PAIR["a.pyi"] + bad})
+            self.check(["early.py", "main.py"], None, invalid=True)
+        self.write({"a.pyi": PAIR["a.pyi"] + group,
+                    "b.pyi": PAIR["b.pyi"] + "def unused() -> Unknown: ...  # type: ignore[misc]\n"})
+        self.check(["early.py", "main.py"], None, invalid=True)
+
     def test_depth_and_pending_limits(self):
         for chain in (True, False):
             for count in (64, 65):

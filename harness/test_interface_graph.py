@@ -14,7 +14,7 @@ from common import ENV, FLAGS, MYPY, ROOT
 CHECK = ROOT.parent / "check"
 COMPARE = os.environ.get("VERIFY_MYPY") == "1"
 WRITER = os.environ.get("TOMLI_W_ROOT")
-SYS_FAILURE = "unsupported sys decorator use"
+ROOT_FAILURE = "unsupported typing declaration"
 REFUSAL = (3, "", "UNSUPPORTED\n")
 
 
@@ -209,8 +209,8 @@ def unrelated() -> Unknown: ...
                 self.assertIn(expected, err)
                 self.assertIn("builtins:tuple -> builtins:tuple", err)
 
-        # Platform inequality passes, but the complete sys provider does not.
-        next_failure = SYS_FAILURE
+        # The local sys walk passes; shared typing validation still fails.
+        next_failure = ROOT_FAILURE
         probe(stdlib, next_failure)
         root = shutil.copytree(stdlib, self.cwd / "copy")
         operators = root / "builtins.pyi"
@@ -300,7 +300,7 @@ def unrelated() -> Unknown: ...
             'view.py:4:13: note: Revealed type is "tuple[int, int, int]"\n'
             'view.py:5:13: note: Revealed type is "int"\n'
             'view.py:6:1: error: Tuple index out of range  [misc]\n', ""))
-        failures = dict.fromkeys(("linux", "win32"), f"450:1: {SYS_FAILURE}")
+        failures = dict.fromkeys(("linux", "win32"), f"4:1: {ROOT_FAILURE}")
         for target, failure in failures.items():
             cases = [(writer, "")]
             for filename, module in (("caller.py", "tomli_w"), ("client.py", "tomli_w._writer")):
@@ -320,7 +320,7 @@ def unrelated() -> Unknown: ...
                     cwd=WRITER, env=dict(ENV, MYPYPATH="src")), (int(bool(expected)), expected, ""))
                 self.assertEqual(probe(stdlib, target=target, source=source), REFUSAL)
                 self.assertEqual(probe(stdlib, "--explain-unsupported", target=target, source=source),
-                                 (3, "", f"UNSUPPORTED\n{stdlib}/sys/__init__.pyi:{failure}\n"))
+                                 (3, "", f"UNSUPPORTED\n{stdlib}/typing.pyi:{failure}\n"))
         for slot, origin in (("_decimal:Decimal", "decimal:Decimal"), ("decimal:MAX_PREC", "_decimal:MAX_PREC"),
                              ("collections.abc:Mapping", "typing:Mapping"), ("typing_extensions:Self", "typing:Self"),
                              ("typing_extensions:Concatenate", "typing:Concatenate"),
@@ -343,7 +343,7 @@ def unrelated() -> Unknown: ...
             code, out, err = probe(stdlib, "--explain-interface", slot)
             self.assertEqual((code, out), (3, ""))
             self.assertIn("typing_extensions.pyi:295:21: unsupported typing import", err)
-            self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 450]", err)
+            self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 4]", err)
             self.assertIn(f"[63 interfaces, {slot} -> {origin}]", err)
             if slot in ("typing_extensions:Concatenate", "typing_extensions:ParamSpecArgs"):
                 self.assertEqual("special form provider; local contract only" in err, origin == "typing:Concatenate")
@@ -358,13 +358,13 @@ def unrelated() -> Unknown: ...
         system.write_text(renamed)
         for target in ("linux", "win32"):
             self.assertEqual(probe(changed, "--explain-unsupported", target=target),
-                             (3, "", f"UNSUPPORTED\n{system}:{failures[target]}\n"))
+                             (3, "", f"UNSUPPORTED\n{changed}/typing.pyi:{failures[target]}\n"))
         system.write_text(renamed.replace("def coordinates(self) -> tuple[int, int, int]",
                                           "def coordinates(self) -> tuple[int, Missing, int]"))
         self.assertEqual(probe(changed, "--explain-unsupported", target="win32"),
                          (3, "", f"UNSUPPORTED\n{system}:401:1: unsupported sys record _Release\n"))
         self.assertEqual(probe(changed, "--explain-unsupported", target="linux"),
-                         (3, "", f"UNSUPPORTED\n{system}:{failures['linux']}\n"))
+                         (3, "", f"UNSUPPORTED\n{changed}/typing.pyi:{failures['linux']}\n"))
         for old, new, failure in (
             ("AsyncGenerator[Any, Any]", "AsyncGenerator[Any]", "464:1: unsupported sys record alias _Notify"),
             ("Callable, Sequence", "Callable as Other, Sequence", "464:1: unsupported sys record alias _Notify"),
@@ -404,13 +404,13 @@ def unrelated() -> Unknown: ...
         # operand is rejected even though the consuming signature is later.
         renamed_alias = original.replace("_ExitCode", "_Status")
         for target in failures:
-            for value, stop in (("bytes | None", "450:1: unsupported sys decorator use"),
-                                ("str | Undefined | None", "14:1: unsupported sys alias _Status")):
+            for value, stop in (("bytes | None", "typing.pyi:4:1: unsupported typing declaration"),
+                                ("str | Undefined | None", "sys/__init__.pyi:14:1: unsupported sys alias _Status")):
                 system.write_text(renamed_alias.replace("_Status: TypeAlias = str | int | None",
                                                         f"_Status: TypeAlias = {value}"))
                 self.assertEqual(probe(changed, target=target), REFUSAL)
                 self.assertEqual(probe(changed, "--explain-unsupported", target=target),
-                                 (3, "", f"UNSUPPORTED\n{system}:{stop}\n"))
+                                 (3, "", f"UNSUPPORTED\n{changed}/{stop}\n"))
         system.write_text(original)
 
         # Split just this forwarding edge on a copy, not on the writer replay.
@@ -419,7 +419,7 @@ def unrelated() -> Unknown: ...
         system.write_text(direct)
         for target in failures:
             self.assertEqual(probe(changed, "--explain-unsupported", target=target),
-                             (3, "", f"UNSUPPORTED\n{system}:451:1: unsupported sys decorator use\n"))
+                             (3, "", f"UNSUPPORTED\n{changed}/typing.pyi:{failures[target]}\n"))
         system.write_text(original)
         extension = changed / "typing_extensions.pyi"
         provider = extension.read_text()
@@ -515,7 +515,7 @@ def unrelated() -> Unknown: ...
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:AnnotationForm")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("typing_extensions.pyi:273:", err)
-        self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 450]", err)
+        self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 4]", err)
         for old, new in (("Mapping[str, object], metaclass=abc.ABCMeta", "Mapping[int, object], metaclass=abc.ABCMeta"),
                          ("def copy(self) -> Self", "def copy(self) -> Any"),
                          ("    Mapping as Mapping,", "    Sequence as Mapping,"),
@@ -527,7 +527,7 @@ def unrelated() -> Unknown: ...
                 code, out, err = probe(changed, "--explain-interface", "typing_extensions:_TypedDict")
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn("typing_extensions.pyi:233:25:", err)
-                self.assertIn(f"[supplied roots: {SYS_FAILURE} at row 450]", err)
+                self.assertIn(f"[supplied roots: {ROOT_FAILURE} at row 4]", err)
         extension.write_text(original.replace("    _Alias,", "    _Alias as _Alias,"))
         private(changed, "exported")
         extension.write_text(original)

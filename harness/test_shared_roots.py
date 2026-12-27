@@ -1710,6 +1710,94 @@ class _Alias:
     def __getitem__(self, typeargs: Any) -> Any: ...
 """.replace("_Alias", name)
 
+    def test_type_only_data_protocol(self):
+        typing = self.special_library() + self.private_declaration("_Alias")
+        self.write(self.lib / "typing.pyi", typing)
+        self.write(self.lib / "types.pyi", "class TracebackType: ...\nclass UnionType: ...\n")
+        path = self.lib / "sys.pyi"
+        source = """import sys
+from typing import Any, Callable, Protocol, type_check_only
+from builtins import object as _object
+from types import TracebackType
+version_info: tuple[int, int]
+platform: str
+@type_check_only
+class Event(Protocol):
+    code: int
+    trace: TracebackType | None
+    message: str | None
+    object: _object
+notify: Callable[[Event], Any]
+def dispatch(item: Event, /) -> Any: ...
+"""
+        builtin = self.lib / "builtins.pyi"
+        classes = LIBRARY["builtins.pyi"] + "class BaseException: ...\n"
+        self.write(builtin, classes)
+        actual = source.split("@type_check_only")[0] + """@type_check_only
+class UnraisableHookArgs(Protocol):
+    exc_type: type[BaseException]
+    exc_value: BaseException | None
+    exc_traceback: TracebackType | None
+    err_msg: str | None
+    object: _object
+
+unraisablehook: Callable[[UnraisableHookArgs], Any]
+
+def __unraisablehook__(unraisable: UnraisableHookArgs, /) -> Any: ...
+def addaudithook(hook: Callable[[str, tuple[Any, ...]], Any]) -> None: ...
+"""
+        renamed = (source.replace("Event", "Payload").replace("code", "status")
+                   .replace("Protocol, type_check_only", "Protocol as Base, type_check_only as marker")
+                   .replace("(Protocol)", "(Base)").replace("@type_check_only", "@marker"))
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                def check(stub, expected=""):
+                    self.write(path, stub)
+                    self.check(expected, platform=target, reverse=reverse)
+
+                check(source)
+                check(actual)
+                for bad in ("type[Missing]", "type[Any]", "type[TracebackType, int]"):
+                    check(actual.replace("type[BaseException]", bad), None)
+                for old in ("BaseException | None", "TracebackType | None", "str | None", "object: _object",
+                            "[UnraisableHookArgs]", "unraisable: UnraisableHookArgs", "tuple[Any, ...]"):
+                    check(actual.replace(old, "Missing"), None)
+                for path_bad, good, missing in (
+                    (builtin, classes, LIBRARY["builtins.pyi"]),
+                    (self.lib / "types.pyi", "class TracebackType: ...\nclass UnionType: ...\n",
+                     "class UnionType: ...\n"),
+                ):
+                    self.write(path_bad, missing)
+                    check(actual, None)
+                    self.write(path_bad, good)
+                    check(actual)
+                for use in ("import sys\nsys.__unraisablehook__(1)\n",
+                            "from sys import UnraisableHookArgs\nx = UnraisableHookArgs()\n"):
+                    self.write("main.py", use)
+                    check(actual, None)
+                self.write("main.py", CLIENTS["main.py"])
+                check(renamed)
+                for broken in (
+                    source.replace("@type_check_only", "@missing"),
+                    source.replace("(Protocol)", "(Any)"),
+                    source.replace("code: int", "code: Missing"),
+                    source.replace("object: _object", "object: object"),
+                    source.replace("object: _object", "object: Missing"),
+                    source.replace("message:", "code:"),
+                    source.replace("code: int", "code: int = 1"),
+                    source.replace("code: int", "def read(self) -> int: ..."),
+                    source.replace("[Event]", "[Missing]"),
+                    source.replace("item: Event", "item: Event[int]"),
+                    source + "late: Missing\n",
+                ):
+                    check(broken, None)
+                for broken in (typing.replace("Protocol: _SpecialForm", "Protocol = 0"),
+                               typing.replace("-> _FT", "-> Any")):
+                    self.write(self.lib / "typing.pyi", broken)
+                    check(source, None)
+                self.write(self.lib / "typing.pyi", typing)
+                check(source)
+
     def private_library(self, name="_Alias"):
         src = LIBRARY["typing.pyi"] + "Callable = 0\n" + self.private_declaration(name)
         self.write(self.lib / "typing.pyi", src)
@@ -2308,8 +2396,42 @@ class _Events(structseq[_Notify], tuple[_Notify, _Notify]):
 events: _Events
 """
         hooks = dependencies + alias + pair
+        setter = "def install(start: _Notify = ..., stop: _Notify = ...) -> None: ...\n"
+        contract = hooks + setter
         for target in ("linux", "win32"):
             for reverse in (False, True):
+                for valid in (contract, contract + "copy = install\n",
+                              hooks + "def put(fn: _Notify, /, *args: tuple[int, ...]) -> None: ...\nalias = put\n",
+                              contract.replace("_Notify", "_AsyncgenHook").replace(
+                        "install(start:", "set_asyncgen_hooks(firstiter:").replace("stop:", "finalizer:"),
+                        dependencies + alias.replace("[[AsyncGenerator[Any, Any]], None] | None", "[[str], int]") +
+                        "def apply(fn: _Notify, /) -> int: ...\n"):
+                    self.write(path, system + valid)
+                    self.check(platform=target, reverse=reverse)
+                for bad in (dependencies + setter + alias, contract + "late: Missing\n",
+                            hooks + "def put(*args: _Notify) -> None: ...\n",
+                            hooks + "def put(**kwargs: _Notify) -> None: ...\n",
+                            contract.replace(" = ...", " = 1") + "copy = install\n",
+                            contract + "copy = install\nsecond = copy\n",
+                            contract.replace("stop: _Notify", "stop: _Missing"),
+                            contract.replace("start: _Notify", "start: list[_Notify]"),
+                            contract.replace("start: _Notify", "start: _Notify | None"),
+                            contract.replace("start: _Notify", "start: _Notify[int]"),
+                            contract.replace("-> None:", "-> _Notify:"),
+                            contract.replace(" = ...", " = None"),
+                            contract.replace("stop: _Notify = ...", "stop: _Notify"),
+                            contract.replace("stop: _Notify", "start: _Notify"),
+                            contract.replace("AsyncGenerator[Any, Any]", "AsyncGenerator[Any]")):
+                    with self.subTest(target=target, reverse=reverse, mutation=bad):
+                        self.write(path, system + bad)
+                        self.check(None, platform=target, reverse=reverse)
+                self.write(path, system + contract)
+                for client in ("from sys import install\ninstall(1)\n", "from sys import install\ninstall()\n", "import sys\nsys.install(None)\n",
+                               "from sys import _Notify\nx: _Notify\n"):
+                    self.write("main.py", client)
+                    self.check(None, platform=target, reverse=reverse)
+                self.write("main.py", CLIENTS["main.py"])
+                self.check(platform=target, reverse=reverse)
                 for valid in (hooks + extended, extended + hooks,
                               hooks.replace("from typing import", "from collections.abc import"),
                               hooks.replace("_Notify", "_Handler").replace("_Events", "_Pair"),
@@ -3240,6 +3362,36 @@ platform: str
                     self.check(None, platform=target, reverse=reverse)
             self.write("main.py", CLIENTS["main.py"])
             for reverse in (False, True):
+                self.check(platform=target, reverse=reverse)
+
+    def test_repeated_tuple_callback(self):
+        self.special_library()
+        path = self.lib / "sys.pyi"
+        system = """import sys
+from typing import Any, Callable
+platform: str
+version_info: tuple[int, int]
+def register(hook: Callable[[str, tuple[Any, ...]], Any]) -> None: ...
+"""
+        for target in ("linux", "win32"):
+            for reverse in (False, True):
+                for valid in (system, system.replace("Any, ...", "list[int], ..."),
+                              system.replace("Any, ...", "int, bytes")):
+                    self.write(path, valid)
+                    self.check(platform=target, reverse=reverse)
+                for invalid in (
+                    system.replace("Any, ...", "Missing, ..."),
+                    system.replace("Any, ...", "..., int"),
+                    system.replace("Any, ...", "int, ..., str"),
+                    system.replace("tuple[Any", "dict[Any"),
+                    system.replace("Any, ...", "list[list[list[int]]], ..."),
+                    system.replace("]], Any]", "]], Missing]"),
+                    system + "late: Missing\n",
+                ):
+                    with self.subTest(target=target, reverse=reverse, invalid=invalid):
+                        self.write(path, invalid)
+                        self.check(None, platform=target, reverse=reverse)
+                self.write(path, system)
                 self.check(platform=target, reverse=reverse)
 
     def test_numeric_provider_defaults(self):

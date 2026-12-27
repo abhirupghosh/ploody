@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-ROOT_FAILURE = "sys/__init__.pyi:450:1: unsupported sys decorator use"
+ROOT_FAILURE = "typing.pyi:4:1: unsupported typing declaration"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")

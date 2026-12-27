@@ -977,19 +977,21 @@ On win32 it also validates `_WinVersion` (five tuple slots and five
 attribute-only getters). Both targets check the callback record locally,
 then pass the private union alias, inline string Literals and early exception
 annotations, the immutable set, forward namespace, numeric defaults,
-exception hook and variadic function alias. Both stop at
-`sys/__init__.pyi:450:1` (the decorator on a Protocol). Neither full
-root validates. The class getter permits no module hook, dynamic client
-attribute access or constructor. The later Protocol consumer at 460
-is not established by checking the ordinary paired-underscore functions.
+exception hook and variadic function alias. The local walk also checks
+the data Protocol, its callback and hook, the repeated tuple parameter
+and direct callback alias parameters. Both targets then stop at
+`typing.pyi:4:1` (`import collections`), before grounding the shared
+component. Neither root validates. The class getter permits no module
+hook, dynamic client attribute access or constructor.
 Reduced providers check up to 32 distinct inline string choices. A cycle
 requires core warmup; a provisional relative child cannot establish it.
 Class-object arguments require unshadowed, unconditional class declarations.
 An assignment can alias an earlier checked function or a package's own
 checked child. The alias depends on the source and its signature or module
-dependencies. The intact walk passes 438/440 locally. Only a projection
-reaches the child and alias at 513/515; it still fails component
-validation. None of this grants client access to these declarations.
+dependencies. The intact walk passes 438/440 and 513/515 locally, not
+the child module's full validation. None of this grants client access
+to these declarations. Reduced callback stubs are not a call oracle:
+a bad integer argument accepted there is rejected with real typeshed.
 
 Reduced providers check private union aliases of up to eight distinct
 scalar, None or earlier private union operands. The marker, operands

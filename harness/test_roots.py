@@ -46,6 +46,31 @@ class Roots(unittest.TestCase):
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
 
+    def test_dependency_failure_before_intrinsic_shadow(self):
+        self.write("interfaces/typing.pyi", "x: int\n")
+        self.write("interfaces/resource.pyi", "@unknown\nclass Resource: ...\n")
+        source = "from typing import Any\ndef f() -> None:\n    from resource import Resource\n"
+        for message in ("interfaces/resource.pyi:1:1: unsupported declaration",
+                        "interfaces/typing.pyi: interface shadows intrinsic typing"):
+            self.check(source, unsupported=True)
+            run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                  *self.args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+            self.write("interfaces/resource.pyi", "class Resource: ...\n")
+
+    @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
+    def test_real_local_decimal_lookup(self):
+        import mypy
+        stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
+        self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
+        for args, message in (
+            ([], "main.py:3:5: unsupported standard library import decimal"),
+            (["--dependency-root", stdlib], f"{stdlib}/decimal.pyi:53:27: unsupported declaration"),
+        ):
+            run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
+                                  *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+
     def test_instance_owners_across_imports(self):
         self.write("src/labels.py", "class Item:\n    value: str\n")
         self.write("src/counts.py", "class Item:\n    value: int\n")

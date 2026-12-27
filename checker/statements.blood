@@ -4,6 +4,25 @@ priv fn typing_binding(m: Module, name: str) -> bool {
     (m.dynamic && name == "Any") || ((name == "IO" || name == "Final" || name == "Mapping" || name == "Generator") && m.aliases.contains(name))
 }
 
+priv fn validate_exit(c: Context, owner: str, sig: Signature) fails { Unsupported } {
+    for i in 1..4 {
+        let typ = sig.params[i].typ.clone()
+        if typ == "object" { continue }
+        // No narrower traceback type can be proven without a linked identity.
+        let kind = i == 1 && typ == "type[BaseException] | None"
+        if !kind && !(i == 2 && typ == "BaseException | None") && typ != "object | None" {
+            fail Unsupported { reason: "unsupported exit parameter", row: sig.row, col: sig.col }
+        }
+        for name in ["type", "BaseException", "object"] {
+            if !typ.contains(name) { continue }
+            require_builtin(c, name)?
+            if name != "object" { require(!c.module.bases.contains(name) && !c.module.functions.contains(name))? }
+            require(!c.module.excluded.contains(name))?
+            require(!c.module.attributes.contains("$owner@$name") && !c.module.functions.contains("$owner@$name"))?
+        }
+    }
+}
+
 fn validate_container(c: Context, typ: str, owner: str = "") fails { Unsupported } {
     if sequence_union(typ) {
         for kind in ["tuple", "list"] {
@@ -838,10 +857,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" {
             let _ = required.insert(scope.clone())
         }
-        for param in mut sig.params {
-            param.typ = m.resolve_name(param.typ)
-        }
         for i in 0..sig.params.len() {
+            // Nullable exit slots have a protocol-specific domain, checked
+            // below once module and class shadows are known.
+            if m.stub && scope.ends_with("@__exit__") && i > 0 && sig.params[i].typ.ends_with(" | None") {
+                require(!typing_binding(m, sig.params[i].name))?
+                continue
+            }
+            sig.params[i].typ = m.resolve_name(sig.params[i].typ)
             let p = sig.params[i].clone()
             if !m.known(p.typ) {
                 if p.comment_row == 0 || !diagnostics.ignored(p.comment_row, "name-defined") {
@@ -892,6 +915,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
         validate_container(c, sig.result, owner)?
+        if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params { validate_container(c, param.typ, owner)? }
     }
     for key in c.module.attributes.keys() {

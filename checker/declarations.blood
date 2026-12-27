@@ -208,7 +208,11 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { signature_type(mut l, instance || allocator)? } else { "*" }
+            let typ = if !l.accept(":") { "*" }
+            else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
+                require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
+                "type[BaseException] | None"
+            } else { signature_type(mut l, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -255,7 +259,12 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract
             // Accept both exception and normal exit, without suppression.
             require(params.len() == 4 && result == "None")?
             for i in 1..4 {
-                require(!params[i].keyword_only && params[i].typ == "object")?
+                require(!params[i].keyword_only)?
+                if params[i].typ != "object" {
+                    require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
+                    require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
+                    m.nullable_exit = true
+                }
             }
         }
     } else { require(!method || result == "*" || result == "None")? }

@@ -21,6 +21,7 @@ struct Signature {
     abstract_method: bool = false, allocator: bool = false
 }
 struct Module {
+    nullable_exit: bool = false,
     uses_abc: bool = false,
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,

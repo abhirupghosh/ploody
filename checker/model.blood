@@ -106,6 +106,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
 
 struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false }
 struct Context {
+    truth_guards: Vec<str> = [],
     module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
     assignments: Set<str>, scope: str = "", warn: bool
 }

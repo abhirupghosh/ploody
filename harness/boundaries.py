@@ -29,7 +29,7 @@ API = {
         "Module.link Module.missing_import"
     ),
     "declarations": "declarations",
-    "expressions": "Context.type_error expression",
+    "expressions": "Context.type_error expression InstanceTest instance_guard refine require_builtin",
     "statements": "check_body",
     "project": "Project check_project",
     "main": "",

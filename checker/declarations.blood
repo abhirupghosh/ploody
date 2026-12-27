@@ -308,10 +308,11 @@ priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Un
 
 priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64) -> str fails { Unsupported } {
     let abstract_method = decorator == "@abc.abstractmethod"
-    let class_method = decorator == "classmethod"
+    let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
     let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
+    if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
     let instance = method && (truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
@@ -545,15 +546,15 @@ priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsuppor
 
 // Reserve only direct marker imports for decorators in this pass. Project
 // resolution still validates the whole edge, including module shadowing.
-priv fn reserve_disjoint(mut l: Line, mut m: Module) fails { Unsupported } {
+priv fn reserve_extension_decorators(mut l: Line, mut m: Module) fails { Unsupported } {
     require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
     if l.peek() == "*" { return }
     loop {
         let member = l.name()?
         let alias = if l.accept("as") { l.name()? } else { member.clone() }
-        if member == "disjoint_base" {
+        if member == "disjoint_base" || member == "deprecated" {
             require(!m.aliases.contains(alias))?
-            m.aliases.insert(alias.clone(), "@typing.disjoint_base")
+            m.aliases.insert(alias.clone(), "@typing.$member")
         }
         if !l.accept(",") { break }
     }
@@ -689,7 +690,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             let method_decorator = decorator.clone()
             let variant = decorator == "@typing.overload"
             if !decorator.is_empty() {
-                require(l.indent == decorator_indent && (in_class || (variant && root)) && head == "def")?
+                require(l.indent == decorator_indent && (in_class || (variant && root)))?
+                require(head == "def" || (head == "@" && decorator == "classmethod" && m.stub))?
                 decorator = ""
                 if m.stub && method_decorator == "property" {
                     property_getter(mut l, context.owner, mut m)?
@@ -700,9 +702,21 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 require(l.annotation.is_empty() && l.accept("@"))?
                 let first = l.name()?
                 let form = l.qualified(first)?
-                require(l.peek().is_empty())?
                 decorator_indent = l.indent
                 let binding = m.aliases.get(form) ?? ""
+                if binding == "@typing.deprecated" {
+                    require(m.stub && in_class && form == first)?
+                    let key = "${context.owner}@$first"
+                    require(!m.attributes.contains(key) && !m.functions.contains(key))?
+                    require(l.accept("(") && quoted(l.peek()))?
+                    let _ = l.take()?
+                    let _ = l.accept(",")
+                    require(l.accept(")") && l.peek().is_empty())?
+                    decorator = if method_decorator == "classmethod" { "classmethod.deprecated" } else { binding.clone() }
+                    group = ""
+                    continue
+                }
+                require(method_decorator.is_empty() && l.peek().is_empty())?
                 let qualified = form == "$first.overload" && (m.aliases.get(first) ?? "") == "@typing"
                 if binding == "@typing.overload" || qualified {
                     require((root || in_class) && !sealed && !type_only && !disjoint)?
@@ -1058,7 +1072,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 } else {
                     if root && m.stub && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
                         let probe = l.clone()
-                        reserve_disjoint(mut probe, mut m)?
+                        reserve_extension_decorators(mut probe, mut m)?
                     }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }

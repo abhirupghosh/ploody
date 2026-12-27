@@ -1001,6 +1001,13 @@ use the constructor signature and return the called class, including
 subclasses. A second constructor in the same class, other return types,
 and source implementations are unsupported.
 
+In dependency stubs, a direct unshadowed import of
+`typing_extensions.deprecated` (also under an alias) accepts one literal
+string on a typed, non-dunder instance method or immediately below
+`@classmethod`. This preserves the signature under mypy's default flags;
+no deprecation warnings are emitted. Other stacks, source decorators of
+this kind and optional decorator arguments remain unsupported.
+
 In source and dependency stubs, a bare `@classmethod` can decorate a typed
 method with an unannotated class parameter. Stubs require an inline
 ellipsis. Source bodies are checked, including constructor arguments in
@@ -1120,10 +1127,10 @@ Explicit positional calls on typed variables use the nearest signature.
 This does not implement implicit dispatch: `hash(x)` and comparison
 operators on those instances remain unsupported. Separate isolated probes
 use five date factories, three `date.__sub__` variants and four
-`timedelta` division variants. With the unmodified mypy 1.20.2 stdlib
-root, parsing passes those declarations but stops at the stacked
-`@deprecated` on `datetime.utcfromtimestamp` (285:5), before resolving
-imports or checking signatures. The datetime caller is still unsupported.
+`timedelta` division variants and two deprecated datetime factories.
+With the unmodified mypy 1.20.2 stdlib root, parsing passes these
+declarations but import resolution stops in `typing_extensions.pyi`
+at the `typing.Deque` import (45:11). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

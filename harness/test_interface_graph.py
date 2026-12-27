@@ -232,6 +232,13 @@ def unrelated() -> Unknown: ...
         system.write_text(original.replace("platform: LiteralString", "platform: str"))
         code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
         self.assertEqual((code, out), (3, ""))
+        self.assertIn("[supplied roots: guarded builtins cannot establish sys.version_info]", err)
+        # Changing just the release getter breaks the local shape again,
+        # before the independent builtins proof can even start.
+        system.write_text(system.read_text().replace("def releaselevel(self) -> _ReleaseLevel:",
+                                                     "def releaselevel(self) -> str:"))
+        code, out, err = probe(changed, "--explain-interface", "typing_extensions:cast")
+        self.assertEqual((code, out), (3, ""))
         self.assertIn("[supplied roots: unsupported sys.version_info declaration at row 343]", err)
         system.write_text(original)
 

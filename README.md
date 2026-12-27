@@ -966,7 +966,9 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 validated module. The selected `typing_extensions:cast` re-export resolves
 to `typing:cast`. Shared-root validation already fails on the complete
 `sys` interface at `platform: LiteralString` (row 48). Only a copy with
-`platform: str` reaches the `version_info` rejection at row 343. The later
+`platform: str` reaches the version record and stops because guarded
+builtins cannot independently establish it. Changing just the release
+getter on that copy instead breaks the local declaration at row 343. The later
 `no_type_check_decorator` import at 65:29 is the reported
 declaration location, not evidence that earlier imports passed validation.
 The interface query reports both failures;
@@ -1397,8 +1399,8 @@ pairs, or explicit imports resolving to verified `typing` declarations
 fields do not authorize new consumer operations.
 
 In addition to `version_info: tuple[int, int]`, a reduced provider can
-annotate `version_info` with an earlier unconditional private class. Its
-only base must be `tuple[int, int, int, str, int]`, with exactly the
+annotate `version_info` with an earlier unconditional private class. The
+simple form has only one base, `tuple[int, int, int, str, int]`, with exactly the
 uninitialized fields `major`, `minor`, `micro`, `releaselevel`, `serial`
 in slot order and with matching types. The supplied builtins and typing
 contracts must prove the scalar types, generic tuple and comparisons;
@@ -1407,10 +1409,16 @@ may use target guards. Shared version guards decline `!=` because the
 reduced contracts lack `__ne__`. This proves guard selection only, not
 field access or construction.
 
-The bundled mypy 1.20.2 provider still fails at `platform: LiteralString`
-(row 48). Even with that annotation reduced to `str` on a copy, row 343
-refers to a decorated structseq with another base, a release-level alias,
-guarded match metadata and properties, not the reduced record above.
+The second form uses the mypy 1.20.2 wheel's two aliases, decorated
+class and binding verbatim **in a reduced library**. The checker resolves
+the mixin to `structseq[Any]` and the fourth slot to the four release
+literals. Five unconditional property getters must agree with the slots;
+the 3.10 guard may supply only matching `__match_args__`. The mixin's
+covariance, count fields and constructor, the property initializer and
+both class decorators require checked peers. This form excludes guarded
+module-level declarations in builtins, typing and _typeshed, and guarded
+forwarders of the proof's dependencies. It does not validate the wheel's
+entire peer modules or its complete sys provider.
 
 Only selected declarations and imports enter the project; their bodies are
 checked normally. All lines must still lex. Aliased guards, computed versions

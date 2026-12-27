@@ -951,6 +951,106 @@ else:
             self.write(self.lib / peer, LIBRARY[peer])
         self.check()
 
+    def test_structseq_version_provider(self):
+        typing = self.special_library()
+        typing = typing[:typing.index("if sys.version_info >= (3, 11)")] + """Self: _SpecialForm
+TypeAlias: _SpecialForm
+_FT = TypeVar("_FT", bound=Callable[..., Any] | type)
+def type_check_only(func_or_cls: _FT) -> _FT: ...
+""" + typing[typing.index("Key = TypeVar"):]
+        builtins = LIBRARY["builtins.pyi"] + """from typing import Callable, Any
+class property:
+    def __init__(self, fget: Callable[..., Any]) -> None: ...
+"""
+        protocols = LIBRARY["_typeshed.pyi"] + """from typing import Generic, Final, Any, Self
+class structseq(Generic[V]):
+    n_fields: Final[int]
+    n_unnamed_fields: Final[int]
+    n_sequence_fields: Final[int]
+    def __new__(cls, sequence: Iterable[V], dict: dict[str, Any] = ...) -> Self: ...
+"""
+        facade = "from typing import TypeAlias as TypeAlias\n"
+        for name, text in (("typing", typing), ("builtins", builtins), ("_typeshed", protocols),
+                           ("typing_extensions", facade)):
+            self.write(self.lib / f"{name}.pyi", text)
+        imports = """import sys
+from _typeshed import structseq
+from typing import Any, Final, Literal, final, type_check_only
+from typing_extensions import TypeAlias
+"""
+        slots = ("major", "minor", "micro", "releaselevel", "serial")
+        record = """_Base: TypeAlias = structseq[Any]
+_Level: TypeAlias = Literal["alpha", "beta", "candidate", "final"]
+@final
+@type_check_only
+class _Record(_Base, tuple[int, int, int, _Level, int]):
+    if sys.version_info >= (3, 10):
+        __match_args__: Final = """ + repr(slots) + "\n"
+        for slot in slots:
+            result = "_Level" if slot == "releaselevel" else "int"
+            record += f"    @property\n    def {slot}(self) -> {result}: ...\n"
+        system = imports + record + "version_info: _Record\n"
+        path = self.lib / "sys.pyi"
+        self.write(path, system)
+        self.check()
+        for old, new in (
+            ("structseq[Any]", "structseq[int]"), ("_Base, tuple", "Missing, tuple"),
+            ("_Level, int]", "str, int]"), ('"candidate"', '"preview"'),
+            ("_Level:", "if sys.version_info >= (3, 10):\n    _Level:"),
+            ("@final\n", ""), ("@type_check_only", "@final"),
+            ("(3, 10)", "(3, 13)"), ("'minor'", "'major'"),
+            ("__match_args__: Final", "minor: Final"),
+            ("@property", "@unknown"), ("-> _Level", "-> str"),
+            ("serial(self)", "serial(self, value: int)"),
+            ("major(self)", "major(cls)"), ("-> int", "-> bool"),
+            ("version_info:", "property: int\nversion_info:"),
+            ("import sys", ""), ("from _typeshed import structseq", ""),
+            ("import Any,", "import"), ("Literal, final", "Literal"),
+        ):
+            with self.subTest(change=(old, new)):
+                self.write(path, system.replace(old, new))
+                self.check(None)
+        self.write(path, system)
+        for name, original, altered in (
+            ("builtins", builtins, LIBRARY["builtins.pyi"]),
+            ("builtins", builtins, builtins.replace("fget: Callable[..., Any]", "fget: int")),
+            ("_typeshed", protocols, LIBRARY["_typeshed.pyi"]),
+            ("_typeshed", protocols, protocols.replace("Generic[V]", "Generic[K]")),
+            ("_typeshed", protocols, protocols.replace("Final[int]", "Final[str]")),
+            ("_typeshed", protocols, protocols.replace("-> Self", "-> Any")),
+            ("_typeshed", protocols, protocols + "    def __ge__(self, other: object) -> bool: ...\n"),
+            ("typing", typing, typing.replace("-> _FT", "-> Any")),
+            ("typing_extensions", facade, "from typing import TypeAlias\n"),
+        ):
+            with self.subTest(peer=name):
+                self.write(self.lib / f"{name}.pyi", altered)
+                self.check(None)
+                self.write(self.lib / f"{name}.pyi", original)
+        self.check(reverse=True)
+
+        if os.getenv("VERIFY_MYPY") == "1":
+            import ast
+            import mypy
+
+            # Preserve both aliases, decorators, metadata guard and getters
+            # verbatim from the wheel. Only the surrounding peers are reduced.
+            src = (Path(mypy.__file__).parent / "typeshed/stdlib/sys/__init__.pyi").read_text()
+            rows = src.splitlines(keepends=True)
+            declarations = []
+            for node in ast.parse(src).body:
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and (
+                        node.target.id in {"_UninstantiableStructseq", "_ReleaseLevel", "version_info"}):
+                    start = node
+                elif isinstance(node, ast.ClassDef) and node.name == "_version_info":
+                    start = node.decorator_list[0]
+                else:
+                    continue
+                declarations.extend(rows[start.lineno - 1:node.end_lineno])
+            self.write(path, imports + "".join(declarations))
+            self.check()
+            self.write("left.pyi", CLIENTS["left.pyi"].replace(">=", "=="))
+            self.check(reverse=True)
+
     def test_target_provider_dependencies(self):
         self.write("left.pyi", CLIENTS["left.pyi"].replace(
             "sys.version_info >= (3, 12)", 'sys.platform == "linux"'))

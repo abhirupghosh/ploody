@@ -660,11 +660,23 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             expected = "metaclass=ABCMeta"
         }
     } else if m.module_name == "_typeshed" {
-        require(owner == "SupportsKeysAndGetItem")?
-        expected = "Protocol[@0,@1]"
-        variance = "=+"
-        m.signatures.insert("keys", "self->Iterable[@0]")
-        m.signatures.insert("__getitem__", "self,__key:@0->@1")
+        if m.shared && owner == "structseq" {
+            for dep in ["Generic", "Final", "Any", "Self", "Iterable"] {
+                require(m.symbols.contains(dep) && !m.variance.contains(dep))?
+            }
+            expected = "Generic[@0]"
+            variance = "+"
+            for field in ["n_fields", "n_unnamed_fields", "n_sequence_fields"] {
+                m.signatures.insert(field.clone(), "Final[int]")
+            }
+            m.signatures.insert("__new__", "cls,sequence:Iterable[@0],dict:dict[str,Any]=...->Self")
+        } else {
+            require(owner == "SupportsKeysAndGetItem")?
+            expected = "Protocol[@0,@1]"
+            variance = "=+"
+            m.signatures.insert("keys", "self->Iterable[@0]")
+            m.signatures.insert("__getitem__", "self,__key:@0->@1")
+        }
     } else if m.generics {
         if owner == "object" { m.signatures.insert("__init__", "self->None") }
         else if owner == "type" { m.signatures.insert("__init__", "self,x:object->None") }
@@ -704,6 +716,9 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
         m.signatures.insert("__mul__", "self,x:int->list[@0]")
         m.signatures.insert("__contains__", "self,item:object->bool")
         m.signatures.insert("append", "self,item:@0->None")
+    } else if m.shared && owner == "property" {
+        for dep in ["Callable", "Any"] { require(m.symbols.contains(dep) && !m.variance.contains(dep))? }
+        m.signatures.insert("__init__", "self,fget:Callable[...,Any]->None")
     } else if owner == "tuple" {
         if m.shared {
             for op in ["__lt__", "__le__", "__gt__", "__ge__"] {
@@ -765,6 +780,13 @@ priv fn declaration_filter(filter: str) fails { Unsupported } {
 }
 
 priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, mut d: Diagnostics) fails { Unsupported } {
+    if m.owner == "structseq" && l.peek() != "def" {
+        let field = l.name()?
+        require(!decorated && !m.variance.contains(field) && l.accept(":"))?
+        let expected = m.signatures.remove(field) ?? { fail Unsupported {} }
+        require(expected == "Final[int]" && m.contract_type(mut l, false)? == expected)?
+        return
+    }
     if m.generics && m.owner == "function" {
         require(m.signatures.remove("__name__") != .None && l.accept("__name__") && l.accept(":") && l.accept("str"))?
         return
@@ -1518,7 +1540,94 @@ priv fn version_record(lines: Vec<Line>, binding: Line, selected: Set<u64>, mut 
     false
 }
 
-priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) -> Target fails { Unsupported } {
+priv fn string_slots(mut l: Line, names: Vec<str>, close: str) fails { Unsupported } {
+    for i in 0..names.len() {
+        require(i == 0 || l.accept(","))?
+        require(quoted(l.take()?) && l.tokens[l.pos - 1].decoded == names[i])?
+    }
+    require(l.accept(close) && l.peek().is_empty())?
+}
+
+// The mixed base contributes metadata and construction only. The tuple
+// supplies every comparison. Prove the unguarded slots before checking
+// the optional-at-runtime pattern metadata, never the reverse.
+priv fn struct_version(lines: Vec<Line>, binding: Line, unit: RootUnit, mut facts: Set<u64>) fails { Unsupported } {
+    require(binding.tokens.len() == 3)?
+    let name = binding.tokens[2].value.clone()
+    require(private_name(name) && matches_line(binding, "version_info : $name"))?
+    let mixin = ""
+    let level = ""
+    for line in lines {
+        if line.row >= binding.row { break }
+        if line.indent != 0 || !unit.selected.contains(line.row) || line.peek() != "class" { continue }
+        let head = line.clone()
+        if !head.accept("class") || !head.accept(name) { continue }
+        require(head.accept("("))?
+        mixin = head.name()?
+        require(head.accept(",") && head.accept("tuple") && head.accept("["))?
+        for _ in 0..3 { require(head.accept("int") && head.accept(","))? }
+        level = head.name()?
+        require(private_name(mixin) && private_name(level) && mixin != level)?
+        break
+    }
+    require(!mixin.is_empty() && !level.is_empty())?
+    let deps = Set.new<str>()
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        require(l.row < binding.row)?
+        if l.indent != 0 || !unit.selected.contains(l.row) { continue }
+        if unit.imports.lookup(l.row) is .Some(bindings) {
+            for identity in bindings { let _ = deps.insert(identity.clone()) }
+            continue
+        }
+        if l.peek() == mixin || l.peek() == level {
+            let alias = l.name()?
+            require(l.accept(":") && l.accept("TypeAlias") && l.accept("="))?
+            if alias == mixin {
+                require(deps.contains("_typeshed:structseq") && deps.contains("typing:Any"))?
+                require(matches_line(l, "$alias : TypeAlias = structseq [ Any ]"))?
+            } else {
+                require(deps.contains("typing:Literal") && l.accept("Literal") && l.accept("["))?
+                string_slots(mut l, ["alpha", "beta", "candidate", "final"], "]")?
+            }
+            require(deps.contains("typing:TypeAlias") && deps.insert(alias))?
+            let _ = facts.insert(l.row)
+            continue
+        }
+        if l.peek() != "class" || l.tokens.len() < 2 || l.tokens[1].value != name { continue }
+        require(deps.contains(mixin) && deps.contains(level) && i >= 2)?
+        for dep in ["module:sys", "typing:Final", "typing:final", "typing:type_check_only"] {
+            require(deps.contains(dep))?
+        }
+        require(lines[i - 2].indent == 0 && matches_line(lines[i - 2], "@ final"))?
+        require(lines[i - 1].indent == 0 && matches_line(lines[i - 1], "@ type_check_only"))?
+        require(matches_line(l, "class $name ( $mixin , tuple [ int , int , int , $level , int ] ) :"))?
+        let fields: Vec<str> = ["major", "minor", "micro", "releaselevel", "serial"]
+        let end = i + 3 + 2 * fields.len()
+        require(end < lines.len() && lines[end].indent == 0 && lines[end].row <= binding.row)?
+        let indent = lines[i + 1].indent
+        require(indent > 0)?
+        for j in 0..fields.len() {
+            let marker = lines[i + 3 + j * 2]
+            let getter = lines[i + 4 + j * 2]
+            let result = if fields[j] == "releaselevel" { level.clone() } else { "int" }
+            require(marker.indent == indent && matches_line(marker, "@ property"))?
+            require(getter.indent == indent && matches_line(getter, "def ${fields[j]} ( self ) -> $result : ..."))?
+        }
+        let guard = lines[i + 1].clone()
+        require(matches_line(guard, "if sys . version_info >= ( 3 , 10 ) :"))?
+        require(guard.accept("if") && target_condition(mut guard, Target { equality_only: true })?)?
+        let args = lines[i + 2].clone()
+        require(args.indent > indent && args.accept("__match_args__") && args.accept(":") &&
+            args.accept("Final") && args.accept("=") && args.accept("("))?
+        string_slots(mut args, fields, ")")?
+        for j in (i - 2)..end { let _ = facts.insert(lines[j].row) }
+        return
+    }
+    fail Unsupported {}
+}
+
+priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>, mut descriptors: bool) -> Target fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(unit.source, mut d)?
     // Establish facts before flattening selected suites. A branch cannot
@@ -1535,16 +1644,31 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) 
             has_platform = true
         } else if l.peek() == "version_info" {
             let pair = matches_line(l, "version_info : tuple [ int , int ]")
-            if version || (!pair && !version_record(lines, l, unit.selected, mut facts)) {
-                fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
+            if version { fail Unsupported {} }
+            if !pair && !version_record(lines, l, unit.selected, mut facts) {
+                try { struct_version(lines, l, unit, mut facts)? } catch {
+                    _ => fail Unsupported { reason: "unsupported sys.version_info declaration at row ${l.row}" }
+                }
+                descriptors = true
             }
             if !pair {
                 // The later root contracts prove tuple's generic base, scalar
                 // types and operators. Don't let the record select its own proof.
+                for id in ["builtins", "typing", "_typeshed"] {
+                    if !descriptors && id == "_typeshed" { continue }
+                    let peer = units.get(id) ?? { fail Unsupported {} }
+                    if !peer.guards.is_empty() {
+                        fail Unsupported { reason: "guarded $id cannot establish sys.version_info" }
+                    }
+                }
                 for id in units.keys_view() {
                     let peer = units.get(id) ?? { fail Unsupported {} }
-                    if id == "builtins" || id == "typing" || peer.exports.contains("Generic") || peer.exports.contains("TypeVar") {
-                        require(peer.guards.is_empty())?
+                    if peer.guards.is_empty() { continue }
+                    require(!peer.exports.contains("Generic") && !peer.exports.contains("TypeVar"))?
+                    if descriptors {
+                        for symbol in ["structseq", "Any", "Self", "Final", "Literal", "Callable", "TypeAlias", "final", "type_check_only"] {
+                            require(!peer.exports.contains(symbol))?
+                        }
                     }
                 }
             }
@@ -1564,6 +1688,9 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) 
         if unit.imports.lookup(l.row) is .Some(bindings) {
             for identity in bindings {
                 if identity == "module:sys" { continue }
+                if descriptors && (identity == "_typeshed:structseq" || identity == "typing:Literal" ||
+                    identity == "typing:TypeAlias" || identity == "typing:Final" || identity == "typing:final" ||
+                    identity == "typing:type_check_only") { continue }
                 require(identity.starts_with("typing:"))?
                 let name = identity.split(":")[1].clone()
                 require(" Any Mapping Sequence Iterable Iterator Optional ".contains(" $name ") && imported.insert(name))?
@@ -1572,7 +1699,7 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) 
         }
         let name = l.name()?
         require(!" sys version_info platform object int str bool bytes float complex list dict tuple ".contains(" $name "))?
-        require(!name.starts_with("__") && l.accept(":"))?
+        require((!descriptors || name != "property") && !name.starts_with("__") && l.accept(":"))?
         provider_type(mut l, imported)?
         require(l.peek().is_empty())?
     }
@@ -1583,8 +1710,9 @@ priv fn guard_target(unit: RootUnit, target: Target, units: Map<str, RootUnit>) 
 // against the same closure; never publish provisional forms or guard facts.
 fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
     let proved = Target { equality_only: true }
+    let descriptors = false
     if units.lookup("sys") is .Some(system) {
-        try { proved = guard_target(system, target, units)? } catch {
+        try { proved = guard_target(system, target, units, mut descriptors)? } catch {
             e => fail e.context("unsupported sys declaration contract")
         }
     }
@@ -1595,6 +1723,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     let protocols = root_contract(units, proved, "_typeshed", "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     let builtins = root_contract(units, proved, "builtins",
         "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
+    require(!descriptors || (builtins.contains("property") && protocols.contains("structseq")))?
     let providers = Map.new<str, Set<str>>()
     providers.insert("typing", typing.clone())
     providers.insert("abc", move abc)

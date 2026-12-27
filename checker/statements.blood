@@ -998,6 +998,9 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                 }
             }
         }
+        for name in members.get(owner) ?? Vec.new<str>() {
+            if m.overrides.contains("$owner@$name") { require(overridden.contains(name))? }
+        }
         if !m.stub && !owner.contains(":") {
             let plain = true
             for name in members.get(owner) ?? Vec.new<str>() {
@@ -1555,6 +1558,10 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
 }
 
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
+    // Declaration-time guesses for extension imports never authorize use.
+    for alias in m.extension_decorators.keys_view() {
+        require((m.aliases.get(alias) ?? "") == (m.extension_decorators.get(alias) ?? ""))?
+    }
     let _ = linearize(mut m)?
     if m.stub { body = stub_aliases(mut m, body)? }
     let vars = Map.new<str, Binding>()

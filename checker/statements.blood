@@ -88,6 +88,7 @@ fn assignment(mut l: Line, mut c: Context, conditional: bool) fails { Unsupporte
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
             } else if !c.module.is_dynamic(binding.declared) {
+                require(!c.module.is_dynamic(v.typ))?
                 binding.current = v.typ.clone()
             }
         }
@@ -208,6 +209,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         c.module.attributes.insert(key.clone(), typ)
     }
     let ended = Set.new<str>()
+    let fresh = Vec.new<str>()
+    let saved = Vec.new<Binding>()
+    let protected = false
+    let handler = false
     for stmt in move body {
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
@@ -240,6 +245,45 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             for name in names {
                 c.diagnostics.missing_import(l.row, name)
             }
+            continue
+        }
+        // Only the normal path reaches the continuation. The handler sees
+        // pre-try locals because even the first assignment could have failed.
+        if !stmt.guard && l.peek() == "try" {
+            protected = true
+            continue
+        }
+        if !stmt.guard && l.peek() == "except" {
+            require_builtin(c, "ValueError")?
+            require(!c.module.functions.contains("ValueError") && !c.module.bases.contains("ValueError"))?
+            for key in fresh {
+                saved.push(c.vars.remove(key) ?? { fail Unsupported {} })
+            }
+            protected = false
+            handler = true
+            continue
+        }
+        if protected {
+            let key = "${c.scope}:${l.peek()}"
+            require(!c.vars.contains(key))?
+            fresh.push(move key)
+        }
+        if stmt.early_exit {
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(sig.result == "None")?
+            if handler {
+                for i in 0..fresh.len() {
+                    c.vars.insert(fresh[i].clone(), saved[i].clone())
+                }
+                fresh = []
+                saved = []
+                handler = false
+            }
+            continue
+        }
+        if stmt.guard && stmt.ordered && c.scope.is_empty() {
+            require_builtin(c, "__name__")?
+            require(!c.module.functions.contains("__name__") && !c.module.bases.contains("__name__"))?
             continue
         }
         if stmt.guard {
@@ -320,7 +364,8 @@ fn assertion(mut l: Line, mut c: Context) fails { Unsupported } {
     while depth > 0 && l.accept(")") { depth = depth - 1 }
     if l.accept("==") {
         let right = expression(mut l, mut c, depth)?
-        require(equality_scalar(left.typ) && equality_scalar(right.typ))?
+        require((equality_scalar(left.typ) || c.module.is_dynamic(left.typ)) &&
+            (equality_scalar(right.typ) || c.module.is_dynamic(right.typ)))?
     } else {
         // A predicate call, not a truth test that refines a local binding.
         require(call && left.typ == "bool")?

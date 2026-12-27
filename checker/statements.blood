@@ -272,6 +272,66 @@ priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+priv fn compatible_override(m: Module, child: Signature, parent: Signature) fails { Unsupported } {
+    require(child.params.len() == parent.params.len() && m.subtype(child.result, parent.result))?
+    for i in 1..parent.params.len() {
+        let p = parent.params[i].clone()
+        let q = child.params[i].clone()
+        require(p.positional_only || (!q.positional_only && p.name == q.name))?
+        require(p.keyword_only == q.keyword_only && (!p.has_default || q.has_default))?
+        require(m.subtype(p.typ, q.typ))?
+    }
+}
+
+// Resolve after linking: an override in a different module has the same
+// obligation as a local one, and a later subclass may re-abstract it.
+priv fn check_methods(mut m: Module) fails { Unsupported } {
+    let abstract_owners = Set.new<str>()
+    let methods = Map.new<str, Vec<str>>()
+    for key in m.functions.keys_view() {
+        if !key.contains("@") { continue }
+        let parts = key.split("@")
+        if parts[1].starts_with("__") { continue }
+        let names = methods.get(parts[0]) ?? Vec.new<str>()
+        names.push(parts[1].clone())
+        methods.insert(parts[0].clone(), move names)
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if sig.abstract_method { let _ = abstract_owners.insert(parts[0].clone()) }
+    }
+    if methods.len() == 0 { return }
+    for owner in m.bases.keys_view() {
+        let missing = Vec.new<str>()
+        let seen = Set.new<str>()
+        let current = owner.clone()
+        while !current.is_empty() {
+            let names = methods.get(current) ?? Vec.new<str>()
+            for name in names {
+                if !seen.insert(name.clone()) { continue }
+                let sig = m.functions.get("$current@$name") ?? { fail Unsupported {} }
+                if sig.abstract_method { missing.push(name.clone()) }
+                if current != owner || owner.contains(":") { continue }
+                let base = m.bases.get(owner) ?? { fail Unsupported {} }
+                while !base.is_empty() {
+                    require(!m.attributes.contains("$base@$name"))?
+                    if m.functions.lookup("$base@$name") is .Some(parent) {
+                        compatible_override(m, sig, parent)?
+                        break
+                    }
+                    base = m.bases.get(base) ?? { fail Unsupported {} }
+                }
+                // Ordinary methods are limited to an abstract interface and its overrides.
+                require(!base.is_empty() || abstract_owners.contains(owner))?
+            }
+            current = m.bases.get(current) ?? { fail Unsupported {} }
+        }
+        if !missing.is_empty() {
+            require(!m.final_classes.contains(owner))?
+            missing.sort()
+            m.obligations.insert(owner.clone(), move missing)
+        }
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
     for name in m.imported_bases {
         let base = m.bases.get(name) ?? { fail Unsupported {} }
@@ -329,6 +389,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         m.functions.insert(scope.clone(), move sig)
     }
+    check_methods(mut m)?
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
     for stmt in body {
@@ -359,13 +420,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if key.contains(":") { continue }
         let parts = key.split("@")
         let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
-        require(!c.module.private_members.contains(typ))?
+        require(!c.module.functions.contains(key) && !c.module.private_members.contains(typ))?
         typ = c.module.resolve_name(typ)
         require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))?
         validate_container(c, typ)?
         let base = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
         while base != "object" {
-            require(!c.module.attributes.contains("$base@${parts[1]}"))?
+            require(!c.module.attributes.contains("$base@${parts[1]}") && !c.module.functions.contains("$base@${parts[1]}"))?
             base = c.module.bases.get(base) ?? { fail Unsupported {} }
         }
         c.module.attributes.insert(key.clone(), typ)
@@ -387,6 +448,19 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             c.vars.insert(frame.key, frame.after)
         }
         if l.peek() == "class" {
+            let owner = l.tokens[1].value.clone()
+            if c.module.stub && c.module.obligations.lookup(owner) is .Some(missing) {
+                let explicit = false
+                for name in missing {
+                    if c.module.functions.contains("$owner@$name") { explicit = true }
+                }
+                if !explicit {
+                    let col = l.tokens[0].col
+                    let attrs = std.text.join(missing, "\", \"")
+                    c.diagnostics.error(l.row, col, "Class ${c.diagnostics.module_name}.$owner has abstract attributes \"$attrs\"", "misc")
+                    c.diagnostics.add(Diagnostic { row: l.row, col, msg: "If it is meant to be abstract, add 'abc.ABCMeta' as an explicit metaclass" })
+                }
+            }
             let base = c.module.bases.get(l.tokens[1].value) ?? { fail Unsupported {} }
             if c.module.final_classes.contains(base) {
                 require(!c.module.stub)?

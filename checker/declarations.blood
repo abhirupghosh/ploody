@@ -40,6 +40,28 @@ priv fn version_condition(mut l: Line) -> bool fails { Unsupported } {
     !equal
 }
 
+priv fn abc_import(mut l: Line, mut m: Module) fails { Unsupported } {
+    m.uses_abc = true
+    let from = l.accept("from")
+    if from { require(l.accept("abc"))? }
+    require(l.accept("import"))?
+    loop {
+        let name = l.name()?
+        require(if from { name == "abstractmethod" || name == "ABC" } else { name == "abc" })?
+        let alias = if l.accept("as") { l.name()? } else { name.clone() }
+        require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+        if !from {
+            m.aliases.insert(alias.clone(), "@abc")
+            m.aliases.insert("$alias.abstractmethod", "@abc.abstractmethod")
+            m.aliases.insert("$alias.ABC", "abc:ABC")
+        } else if name == "ABC" { m.aliases.insert(alias.clone(), "abc:ABC") }
+        else { m.aliases.insert(alias.clone(), "@abc.abstractmethod") }
+        if !from || !l.accept(",") { break }
+    }
+    require(l.peek().is_empty())?
+    m.bases.insert("abc:ABC", "object")
+}
+
 priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
     let from = l.accept("from")
     if from { require(l.accept("typing"))? }
@@ -126,12 +148,25 @@ fn literal_default(value: str, typ: str, stub: bool) -> bool {
     (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
 }
 
-fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str fails { Unsupported } {
+priv fn signature_type(mut l: Line, instance: bool) -> str fails { Unsupported } {
+    // Stub methods can refer to a later class in a nullable annotation.
+    if instance && l.pos + 2 < l.tokens.len() && identifier(l.peek()) &&
+        l.tokens[l.pos + 1].value == "|" && l.tokens[l.pos + 2].value == "None" {
+        let name = l.name()?
+        l.pos = l.pos + 2
+        return "$name | None"
+    }
+    l.annotation_type()?
+}
+
+fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, abstract_method: bool) -> str fails { Unsupported } {
     let name = l.name()?
     let method = !owner.is_empty()
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    require(!method || protocol || name == "__init__")?
-    let key = if protocol { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
+    let instance = method && !name.starts_with("__")
+    require(!abstract_method || instance)?
+    require(!method || instance || protocol || name == "__init__")?
+    let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
     require(l.accept("("))?
     let params = Vec.new<Param>()
@@ -153,7 +188,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { l.annotation_type()? } else { "*" }
+            let typ = if l.accept(":") { signature_type(mut l, instance)? } else { "*" }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -180,12 +215,16 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
-    let result = if l.accept("->") { l.annotation_type()? } else { "*" }
+    let result = if l.accept("->") { signature_type(mut l, instance)? } else { "*" }
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
     }
-    if protocol {
+    if instance {
+        require(result != "*")?
+        for p in params { require(p.typ != "*")? }
+        if m.stub { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
+    } else if protocol {
         require((m.bases.get(owner) ?? "") == "object")?
         if name == "__enter__" {
             require(params.len() == 1 && result != "*")?
@@ -197,7 +236,7 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, row: l.tokens[0].row, col: l.tokens[0].col })
+    m.functions.insert(key.clone(), Signature { params, result, abstract_method, row: l.tokens[0].row, col: l.tokens[0].col })
     key
 }
 
@@ -321,21 +360,32 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
             }
             allow_future = false
             let sealed = decorator == "final"
+            let abstract_method = decorator == "@abc.abstractmethod"
             if !decorator.is_empty() {
                 require(l.indent == decorator_indent)?
                 decorator = ""
-                if !sealed {
+                if !sealed && !abstract_method {
                     property_getter(mut l, context.owner, mut m)?
                     continue
                 }
-                require(head == "class")?
+                require(if sealed { head == "class" } else { head == "def" && in_class })?
             }
             if head == "@" {
-                require(m.stub && l.annotation.is_empty() && l.tokens.len() == 2)?
-                decorator = l.tokens[1].value.clone()
+                require(m.stub && l.annotation.is_empty() && l.accept("@"))?
+                let first = l.name()?
+                decorator = l.qualified(first)?
+                require(l.peek().is_empty())?
                 decorator_indent = l.indent
-                if decorator == "property" {
-                    require(in_class && !m.attributes.contains("${context.owner}@property"))?
+                let binding = m.aliases.get(decorator) ?? ""
+                if in_class {
+                    let key = "${context.owner}@$first"
+                    require(!m.attributes.contains(key) && !m.functions.contains(key))?
+                }
+                if binding == "@abc.abstractmethod" {
+                    require(in_class)?
+                    decorator = binding.clone()
+                } else if decorator == "property" {
+                    require(in_class && binding.is_empty())?
                     m.uses_property = true
                 } else {
                     require(root && decorator == "final" && (m.aliases.get("final") ?? "") == "@final")?
@@ -459,7 +509,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
-                    child.scope = try { function(mut l, context.owner, mut m, mut d)? } catch {
+                    child.scope = try { function(mut l, context.owner, mut m, mut d, abstract_method)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
                     }
                 } else {
@@ -520,7 +570,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 if root && head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys" {
                     imported_sys = true
                 }
-                if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                if root && m.stub && l.tokens.len() > 1 && l.tokens[1].value == "abc" {
+                    abc_import(mut l, mut m)?
+                } else if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
                     if context.imports_only { m.guarded_imports = true }
                     try { typing_import(mut l, mut m)? } catch {
                         e => fail l.problem(e, "unsupported typing import")

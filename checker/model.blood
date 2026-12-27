@@ -4,8 +4,10 @@ struct Param {
     name: str, typ: str, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
 }
-struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
+struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0, abstract_method: bool = false }
 struct Module {
+    uses_abc: bool = false,
+    obligations: Map<str, Vec<str>>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, uses_property: bool = false,
     attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
     imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
@@ -17,6 +19,7 @@ struct Module {
 
 fn new_module() -> Module {
     let m = Module {
+        obligations: Map.new<str, Vec<str>>(),
         class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
@@ -99,6 +102,10 @@ fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
+    if name.ends_with(" | None") {
+        let head = m.resolve_name(name[0..name.len() - 7].clone())
+        return "$head | None"
+    }
     let parts = name.split(".")
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
     m.aliases.get(name) ?? name.clone()

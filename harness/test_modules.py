@@ -344,6 +344,8 @@ class Right(Root):
     def __init__(self, x: int) -> None: ...
     @classmethod
     def create(cls) -> Self: ...
+    @classmethod
+    def fixed(cls) -> Root: ...
 """, "api.pyi": """import base as ns
 from base import Right as R
 class Leaf(ns.Left, R): ...
@@ -358,11 +360,15 @@ reveal_type(x.f())
 reveal_type(x.value)
 reveal_type(Leaf.create())
 Leaf("x")
+reveal_type(Child.create())
+reveal_type(Child.fixed())
 """}
         self.project(files, """main.py:7:13: note: Revealed type is "int"
 main.py:8:13: note: Revealed type is "int"
 main.py:9:13: note: Revealed type is "api.Leaf"
 main.py:10:6: error: Argument 1 to "Leaf" has incompatible type "str"; expected "int"  [arg-type]
+main.py:11:13: note: Revealed type is "main.Child"
+main.py:12:13: note: Revealed type is "base.Root"
 """, oracle=True)
 
     def test_stub_common_bound(self):

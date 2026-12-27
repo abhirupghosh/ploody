@@ -11,7 +11,7 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
     require(key != "@invalid_class")?
     require(alias != "__all__" && alias != "Any")?
     if !alias.contains(".") {
-        let strict_alias = key == "@typing.Type" || key == "@typing.Text" || key == "@typing.FrozenSet" || key == "@typing.Set" || key == "@typing.ForwardRef" || key == "@typing.Deque" || key == "@typing.AnyStr" || !special_map_head(key).is_empty()
+        let strict_alias = key == "@typing.cast" || key == "@typing.Type" || key == "@typing.Text" || key == "@typing.FrozenSet" || key == "@typing.Set" || key == "@typing.ForwardRef" || key == "@typing.Deque" || key == "@typing.AnyStr" || !special_map_head(key).is_empty()
         if strict_alias || key == "@IO" || key == "@typing.TextIO" || key == "@typing.BinaryIO" || key == "@typing.AbstractSet" {
             require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
             if strict_alias { require(m.unshadowed_typing_name(alias))? }

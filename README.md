@@ -953,8 +953,19 @@ With `--platform linux`, the writer reaches 63 supplied headers, not mypy's sema
 `_decimal:MAX_PREC`, and `collections.abc:Mapping` through a star to
 `typing:Mapping`. The queries `typing_extensions:_Alias` and
 `typing_extensions:_SpecialForm` report hidden **local** contracts, not a
-validated module. Native checking declines the `cast` import at 63:10;
+validated module. The selected `typing_extensions:cast` re-export resolves
+to `typing:cast`. Native checking declines `no_type_check` at 64:19;
 mypy accepts the writer. No writer or project parity is claimed.
+
+In the reduced shared library, `cast` needs an identity overload decorator
+with a callable bound, an invariant type variable and three ordered
+overloads (type, str, object). A marker assignment alone is insufficient.
+Only a checked component can supply the operation to Python callers,
+directly or through aliases and re-exports. Two positional arguments are
+supported: a simple type name (also quoted or qualified) and an expression
+checked independently of the requested result. Ordinary functions named
+`cast` retain their own signatures. This does not enable arbitrary type
+expressions or keyword casts.
 
 The checker validates identity decorators, type variables and private
 class bodies before projecting signatures into callers. The subset covers
@@ -1324,7 +1335,7 @@ use five date factories, three `date.__sub__` variants and four
 `timedelta` division variants and two deprecated datetime factories.
 With the unmodified mypy 1.20.2 stdlib root, parsing passes these
 declarations but import resolution stops in `typing_extensions.pyi`
-at the `typing.cast` import (63:10). The datetime caller is still unsupported.
+at the `typing.no_type_check` import (64:19). The datetime caller is still unsupported.
 
 At module and class scope, after a plain `import sys`, the checker selects
 `if`/`elif`/`else` suites comparing `sys.version_info` on the left with

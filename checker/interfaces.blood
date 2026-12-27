@@ -520,6 +520,7 @@ priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupport
 priv fn StubContract.assignment(mut m: StubContract, mut l: Line) fails { Unsupported } {
     let name = l.name()?
     require(m.symbols.insert(name.clone()) && l.accept("="))?
+    require(!m.shared || name != "cast")?
     if l.accept("TypeVar") {
         // abc's Type[Any] uses the builtin type alias, never a local variable.
         require(name != "Type" && name != "TypeVar")?
@@ -988,6 +989,81 @@ priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses 
     result
 }
 
+// A local proof lets declaration parsing continue even when the surrounding
+// component is unsupported. Only contract_module can publish these rows.
+struct CastContract {
+    rows: Map<u64, str> = Map.new<u64, str>(), variable: str = ""
+}
+
+fn cast_contract(src: str, selected: Set<u64>) -> CastContract fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(src, mut d)?
+    let proof = CastContract {}
+    let variables = Set.new<str>()
+    let bounds = Map.new<str, u64>()
+    let decorator = false
+    let any = false
+    let callable = false
+    let factory = false
+    let variants: u64 = 0
+    let next: u64 = 0
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if !selected.is_empty() && !selected.contains(l.row) { continue }
+        let t = l.tokens
+        if t.len() < 2 { continue }
+        if l.indent != 0 {
+            require(l.peek() != "def" || t[1].value != "cast")?
+            continue
+        }
+        if d.ignores.contains(l.row) {
+            require(l.peek() != "def" || t[1].value != "cast")?
+            continue
+        }
+        if matches_line(l, "Callable : _SpecialForm") || matches_line(l, "Callable = 0") { callable = true }
+        if matches_line(l, "class Any : ...") || matches_line(l, "Any = object ( )") { any = true }
+        if matches_line(l, "class TypeVar :") || matches_line(l, "TypeVar = 0") { factory = true }
+        if factory && t.len() > 4 && identifier(t[0].value) && quoted(t[4].value) && t[4].decoded == t[0].value {
+            if matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} )") {
+                let _ = variables.insert(t[0].value.clone())
+            }
+            if callable && any && private_name(t[0].value) && matches_line(l, "${t[0].value} = TypeVar ( ${t[4].value} , bound = Callable [ ... , Any ] )") {
+                bounds.insert(t[0].value.clone(), l.row)
+            }
+        }
+        require(l.peek() != "async" || t.len() < 3 || t[2].value != "cast")?
+        if t.len() == 11 && identifier(t[3].value) && matches_line(l, "def overload ( ${t[3].value} : ${t[5].value} ) -> ${t[5].value} : ...") {
+            require(!decorator && (i == 0 || lines[i - 1].peek() != "@"))?
+            let row = bounds.get(t[5].value) ?? { fail Unsupported {} }
+            proof.rows.insert(row, t[5].value.clone())
+            proof.rows.insert(l.row, "overload")
+            decorator = true
+        }
+        if l.peek() != "def" || t[1].value != "cast" { continue }
+        require(any && decorator && i > 0 && variants < 3 && (variants == 0 || i == next))?
+        let marker = lines[i - 1].clone()
+        require(marker.indent == 0 && matches_line(marker, "@ overload") &&
+            (i < 2 || lines[i - 2].indent != 0 || lines[i - 2].peek() != "@"))?
+        require(i + 1 == lines.len() || lines[i + 1].indent == 0)?
+        let arg = if variants == 1 { "str" } else { "object" }
+        let result = "Any"
+        if variants == 0 {
+            require(t.len() > 7 && variables.contains(t[7].value))?
+            proof.variable = t[7].value.clone()
+            arg = "type [ ${proof.variable} ]"
+            result = proof.variable.clone()
+        }
+        require(matches_line(l, "def cast ( typ : $arg , val : Any ) -> $result : ..."))?
+        proof.rows.insert(marker.row, "")
+        proof.rows.insert(l.row, if variants == 2 { "cast" } else { "" })
+        variants = variants + 1
+        next = i + 2
+    }
+    require(variants == 3)?
+    for row in proof.rows.keys_view() { require(!d.ignores.contains(row))? }
+    proof
+}
+
 fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -996,7 +1072,7 @@ fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fa
     candidates.classes
 }
 
-priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false) -> Set<str> fails { Unsupported } {
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, shared: bool = false, cast: CastContract = CastContract {}) -> Set<str> fails { Unsupported } {
     require(src.len() <= 65536)?
     let d = new_diagnostics("", "", false)
     let lines = logical_lines(src, mut d)?
@@ -1009,6 +1085,17 @@ priv fn contract_module(module_name: str, src: str, required: str, generics: boo
     for l in move lines {
         require(l.annotation.is_empty())?
         for token in l.tokens { require(token.annotation.is_empty())? }
+        if cast.rows.lookup(l.row) is .Some(symbol) {
+            require(!decorated && m.signatures.len() == 0)?
+            if symbol == "cast" {
+                require(m.symbols.contains("overload") && (m.variance.get(cast.variable) ?? "") == "invariant")?
+            } else if !symbol.is_empty() {
+                require(m.symbols.contains("Callable") && !m.variance.contains("Callable"))?
+            }
+            if !symbol.is_empty() { require(m.symbols.insert(symbol.clone()))? }
+            m.owner = ""
+            continue
+        }
         if private.rows.lookup(l.row) is .Some(symbol) {
             require(!decorated && m.signatures.len() == 0 && !private.classes.is_empty())?
             if symbol == "type_check_only" { require(m.symbols.contains("Callable") && !m.variance.contains("Callable"))? }
@@ -1264,9 +1351,9 @@ priv fn root_lines(src: str) -> Vec<Line> fails { Unsupported } {
 // abc.ABCMeta, abc needs typing.Type/Any/TypeVar, and their scalar and
 // tuple annotations need builtins, which itself imports typing. Nothing
 // escapes this function until every provider and reverse edge is checked.
-fn shared_interfaces(sources: Map<str, str>, private: Set<str>, mut target: Target) -> Set<str> fails { Unsupported } {
+fn shared_interfaces(sources: Map<str, str>, private: Set<str>, cast: CastContract, mut target: Target) -> Set<str> fails { Unsupported } {
     let typing = contract_module("typing", sources.get("typing") ?? "",
-        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true)?
+        "ABCMeta Type Any TypeVar Generic Protocol Tuple Union Optional overload Iterable Iterator Sequence Mapping", false, true, cast)?
     let _ = contract_module("abc", sources.get("abc") ?? "",
         "Type Any TypeVar ABCMeta ABC", false, true)?
     let _ = contract_module("_typeshed", sources.get("_typeshed") ?? "",
@@ -1302,7 +1389,7 @@ fn shared_interfaces(sources: Map<str, str>, private: Set<str>, mut target: Targ
         require(typing.contains(name))?
         let _ = forms.insert(name.clone())
     }
-    for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple"] {
+    for name in ["Any", "Literal", "Final", "TYPE_CHECKING", "Callable", "Optional", "Union", "Mapping", "Tuple", "cast"] {
         if typing.contains(name) { let _ = forms.insert(name.clone()) }
     }
     forms

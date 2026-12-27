@@ -12,7 +12,7 @@ struct Project {
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     contracts: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
-    private_typing: Set<str> = Set.new<str>(),
+    verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
     interfaces: Map<str, InterfaceIndex> = Map.new<str, InterfaceIndex>(),
     identities: Map<str, str> = Map.new<str, str>(),
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
@@ -447,7 +447,11 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
             let _ = p.private_typing.insert(name.clone())
         }
     }
-    p.shared = shared_interfaces(sources, p.private_typing, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
+    let cast = if provider.functions.contains("cast") && (p.identities.get("typing:cast") ?? "") == "typing:cast" {
+        cast_contract(provider.source, provider.selected) ?? CastContract {}
+    } else { CastContract {} }
+    p.verified_cast = !cast.variable.is_empty()
+    p.shared = shared_interfaces(sources, p.private_typing, cast, mut p.target) ?? { fail Unsupported { reason: "unproven standard library component", path: origin } }
 }
 
 priv fn Project.require_intrinsic(p: Project, name: str) needs { std.sys.Fs } fails { Unsupported } {
@@ -601,6 +605,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let m = new_module()
     m.stub = path.ends_with(".pyi")
     m.resolved = true
+    m.verified_cast = p.verified_cast
     m.private_typing = p.private_typing.clone()
     let display = if p.cli { path.clone() } else if id.is_empty() { "main" } else {
         let relative = std.path.relative(p.roots[0], path)
@@ -668,6 +673,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
+        if p.verified_cast && p.interfaces.contains(id) {
+            require((m.aliases.get(edge.alias) ?? "") != "*")?
+        }
         loaded.reverse()
         for child in loaded { children.push(child) }
     }
@@ -685,6 +693,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
         for name in m.typing_names.items_view() {
+            if name == "@module" && m.verified_cast && m.typing_names.contains("cast") { continue }
             require(p.shared.contains(name))?
             if m.private_typing.contains(name) {
                 let key = "typing:$name"
@@ -797,6 +806,10 @@ priv fn Project.verify_identities(p: Project, exports: Exports) fails { Unsuppor
     for name in exports.names.keys_view() {
         if name.contains(".") { continue }
         let key = exports.names.get(name) ?? { fail Unsupported {} }
+        if key == "@typing.cast" {
+            require(p.shared.contains("cast") && (p.identities.get("${exports.id}:$name") ?? "") == "typing:cast")?
+            continue
+        }
         if !exports.bases.contains(key) && !exports.functions.contains(key) { continue }
         let slot = "${exports.id}:$name"
         let identity = p.identities.get(slot) ?? { fail Unsupported {} }

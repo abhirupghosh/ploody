@@ -3392,6 +3392,28 @@ main.py:23:16: error: Dict entry 0 has incompatible type "type[Event]": "int"; e
 main.py:24:15: error: Incompatible types in assignment (expression has type "dict[Event, int]", variable has type "dict[type[Event], bool]")  [assignment]
 """)
 
+    def test_mapping_fields_with_functional_record(self):
+        self.write("interfaces/items.pyi", """class Key: ...
+class Derived(Key): ...
+class Base:
+    ids: dict[type[Key], int]
+    names: dict[Key, str]
+class Child(Base): ...
+""")
+        self.check("""from items import Child, Derived
+from typing import TypedDict
+Row = TypedDict("Row", {"": int, "name": str})
+def f(x: Child, key: Derived, row: Row) -> None:
+    x.ids[Derived] = row[""]
+    x.names[key] = row["name"]
+    row[""] = x.ids[Derived]
+    row["name"] = x.names[key]
+    row[""] = x.names[key]
+    x.ids[Derived] = row["name"]
+""", """main.py:9:15: error: Value of "" has incompatible type "str"; expected "int"  [typeddict-item]
+main.py:10:22: error: Incompatible types in assignment (expression has type "str", target has type "int")  [assignment]
+""")
+
     def test_mapping_annotations(self):
         self.write("interfaces/items.pyi", """class Note: ...
 class Special(Note): ...

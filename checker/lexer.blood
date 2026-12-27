@@ -1,9 +1,18 @@
 namespace checker
 
-struct Token { value: str, row: u64, col: u64, end_row: u64, end_col: u64, annotation: str = "" }
+struct FieldArgument { name: str, col: u64 }
+struct Field {
+    name: str, row: u64, col: u64, name_col: u64,
+    call: bool = false, args: Vec<FieldArgument> = [], member: str = "",
+    indexed: bool = false, length: str = "", arg_col: u64 = 0
+}
+struct Token {
+    value: str, row: u64, col: u64, end_row: u64, end_col: u64,
+    annotation: str = "", decoded: str = "", fields: Vec<Field> = []
+}
 struct Line {
     row: u64, indent: u64, tokens: Vec<Token>,
-    pos: u64 = 0, annotation: str = "", closers: Vec<u8> = [], doc_quote: u8 = 0
+    pos: u64 = 0, annotation: str = "", closers: Vec<u8> = [], open_quote: u8 = 0
 }
 
 fn letter(b: u8) -> bool {
@@ -73,34 +82,193 @@ fn triple_at(s: str, i: u64, quote: u8) -> bool {
     i + 3 <= s.len() && s.byte(i) == quote && s.byte(i + 1) == quote && s.byte(i + 2) == quote
 }
 
-// A docstring owns its physical lines until the matching triple quote.
-fn scan_doc(s: str, start: u64, row: u64, mut line: Line) -> u64 fails { Unsupported } {
+priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
+    require(at + 1 < s.len())?
+    let b = s.byte(at + 1)
+    let end = at + 2
+    if b == 92 || b == 39 || b == 34 {
+        decoded.push(s[at + 1..end])
+    } else if b == 'x' || b == 'u' || b == 'U' {
+        let width: u64 = if b == 'x' { 2 } else if b == 'u' { 4 } else { 8 }
+        require(end + width <= s.len())?
+        let code: u32 = 0
+        for i in end..end + width {
+            let digit = std.enc.hex_nibble(s.byte(i)) ?? { fail Unsupported {} }
+            code = code * 16 + digit.to_u32()
+        }
+        require(code <= 127)?
+        decoded.push_scalar(code)
+        end = end + width
+    } else {
+        let code: u32 = match b {
+            'a' => 7
+            'b' => 8
+            't' => 9
+            'n' => 10
+            'v' => 11
+            'f' => 12
+            'r' => 13
+            _ => fail Unsupported {}
+        }
+        decoded.push_scalar(code)
+    }
+    end
+}
+
+// The last token owns even comment and delimiter bytes until its closing quote.
+priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line) -> u64 fails { Unsupported } {
+    let last = line.tokens.len() - 1
+    let quote = line.open_quote
+    let formatted = !quoted(line.tokens[last].value)
     let i = start
+    let run = i
     loop {
-        if i == s.len() { break }
-        if triple_at(s, i, line.doc_quote) {
-            i = i + 3
-            line.doc_quote = 0
+        if i == s.len() {
+            if !triple { fail Unsupported { reason: "unterminated string", row, col: i + 1 } }
+            line.tokens[last].decoded.push(s[run..i])
+            line.tokens[last].decoded.push("\n")
             break
         }
-        if s.byte(i) == 92 {
-            i = i + 1
-            require(i < s.len() && (s.byte(i) == 92 || s.byte(i) == 39 || s.byte(i) == 34))?
+        if s.byte(i) == quote && (!triple || triple_at(s, i, quote)) {
+            if formatted && line.tokens[last].fields.is_empty() {
+                fail Unsupported { reason: "unsupported f-string", row: line.tokens[last].row, col: line.tokens[last].col }
+            }
+            line.tokens[last].decoded.push(s[run..i])
+            i = i + if triple { 3 } else { 1 }
+            line.open_quote = 0
+            break
         }
-        require(s.byte(i) != 0)?
+        if s.byte(i) == 0 { fail Unsupported { reason: "null byte", row, col: i + 1 } }
+        if formatted && (s.byte(i) == 123 || s.byte(i) == 125) {
+            if i + 1 < s.len() && s.byte(i + 1) == s.byte(i) {
+                i = i + 2
+            } else {
+                if s.byte(i) != 123 { fail Unsupported { reason: "unsupported f-string", row, col: i + 1 } }
+                i = replacement(s, i, row, false, mut line.tokens[last].fields) ?? {
+                    fail Unsupported { reason: "unsupported f-string", row, col: i + 1 }
+                }
+            }
+        } else if s.byte(i) == 92 {
+            line.tokens[last].decoded.push(s[run..i])
+            if triple && i + 1 == s.len() {
+                // A backslash joins physical lines without adding a decoded newline.
+                i = i + 1
+                break
+            }
+            i = escape(s, i, mut line.tokens[last].decoded) ?? {
+                fail Unsupported { reason: "unsupported string escape", row, col: i + 1 }
+            }
+            run = i
+        } else { i = i + 1 }
+    }
+    line.tokens[last].value.push(s[start..i])
+    line.tokens[last].end_row = row
+    line.tokens[last].end_col = i + 1
+    i
+}
+
+priv fn spaces(s: str, start: u64) -> u64 {
+    let i = start
+    loop {
+        if i >= s.len() || s.byte(i) != 32 { return i }
         i = i + 1
     }
-    line.tokens[0].value.push(s[start..i])
-    line.tokens[0].end_row = row
-    line.tokens[0].end_col = i + 1
+}
+
+priv fn name_end(s: str, start: u64) -> u64 fails { Unsupported } {
+    let i = start
+    loop {
+        if i >= s.len() || !(letter(s.byte(i)) || digit(s.byte(i))) { break }
+        i = i + 1
+    }
+    require(identifier(s[start..i]))?
     i
+}
+
+priv fn decimal_end(s: str, start: u64) -> u64 fails { Unsupported } {
+    let i = start
+    loop {
+        if i >= s.len() || !digit(s.byte(i)) { break }
+        i = i + 1
+    }
+    require(i > start)?
+    i
+}
+
+// Only the outer field can introduce a spec. A nested width may subtract len(name).
+priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<Field>) -> u64 fails { Unsupported } {
+    let first = spaces(s, brace + 1)
+    let i = name_end(s, first)?
+    let field = Field { name: s[first..i].clone(), row, col: brace + 1, name_col: first + 1 }
+    i = spaces(s, i)
+    if i < s.len() && s.byte(i) == 40 {
+        field.call = true
+        i = spaces(s, i + 1)
+        loop {
+            if i < s.len() && s.byte(i) == 41 { break }
+            let arg = i
+            i = name_end(s, arg)?
+            field.args.push(FieldArgument { name: s[arg..i].clone(), col: arg + 1 })
+            i = spaces(s, i)
+            if i >= s.len() || s.byte(i) != 44 { break }
+            i = spaces(s, i + 1)
+        }
+        require(i < s.len() && s.byte(i) == 41)?
+        i = spaces(s, i + 1)
+    }
+    if i < s.len() && s.byte(i) == 46 {
+        let start = spaces(s, i + 1)
+        i = name_end(s, start)?
+        field.member = s[start..i].clone()
+        i = spaces(s, i)
+    } else if !field.call && i < s.len() && s.byte(i) == 91 {
+        let index = spaces(s, i + 1)
+        i = decimal_end(s, index)?
+        require(i == index + 1 || s.byte(index) != 48)?
+        i = spaces(s, i)
+        require(i < s.len() && s.byte(i) == 93)?
+        field.indexed = true
+        i = spaces(s, i + 1)
+    }
+    if nested && i < s.len() && s.byte(i) == 45 {
+        i = spaces(s, i + 1)
+        require(i + 4 <= s.len() && s[i..i + 4] == "len(")?
+        let arg = spaces(s, i + 4)
+        i = name_end(s, arg)?
+        field.length = s[arg..i].clone()
+        field.arg_col = arg + 1
+        i = spaces(s, i)
+        require(i < s.len() && s.byte(i) == 41)?
+        i = spaces(s, i + 1)
+    }
+    fields.push(move field)
+    if !nested && i < s.len() && s.byte(i) == 58 {
+        i = i + 1
+        let spec = i
+        if i < s.len() && s.byte(i) == 62 { i = i + 1 }
+        if i < s.len() && s.byte(i) == 123 {
+            i = replacement(s, i, row, true, mut fields)?
+        } else if i < s.len() && digit(s.byte(i)) {
+            i = decimal_end(s, i)?
+        }
+        if i < s.len() && s.byte(i) == 46 {
+            i = decimal_end(s, i + 1)?
+            require(i < s.len() && s.byte(i) < 128 && "gf%".contains(s[i..i + 1]))?
+            i = i + 1
+        }
+        if i == spec && i < s.len() && s.byte(i) == 103 { i = i + 1 }
+        require(i > spec)?
+    }
+    require(i < s.len() && s.byte(i) == 125)?
+    i + 1
 }
 
 fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Unsupported } {
     let i: u64 = 0
-    if line.doc_quote != 0 {
-        line.tokens[0].value.push("\n")
-        i = scan_doc(s, i, row, mut line)?
+    if line.open_quote != 0 {
+        let last = line.tokens.len() - 1
+        line.tokens[last].value.push("\n")
+        i = scan_string(s, i, row, true, mut line)?
     }
     loop {
         if i == s.len() { break }
@@ -111,13 +279,21 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
         }
         if b == 35 {
             let comment = s[i + 1..s.len()].trim()
-            if comment.starts_with("type:") { type_comment(comment, row, mut line, mut d)? }
-            require(!comment.starts_with("mypy:") && !comment.contains("coding:"))?
+            if comment.starts_with("type:") {
+                type_comment(comment, row, mut line, mut d) ?? { fail Unsupported { reason: "unsupported type comment", row, col: i + 1 } }
+            }
+            if comment.starts_with("mypy:") || comment.contains("coding:") {
+                fail Unsupported { reason: "unsupported directive", row, col: i + 1 }
+            }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) { fail Unsupported {} }
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) {
+            fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
+        }
         if b == 92 {
-            require(i + 1 == s.len() && !line.tokens.is_empty())?
+            if i + 1 != s.len() || line.tokens.is_empty() {
+                fail Unsupported { reason: "unsupported line continuation", row, col: i + 1 }
+            }
             return true
         }
         if line.tokens.is_empty() { line.indent = i }
@@ -135,42 +311,49 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
                     i = i + 1
                 }
             }
+        } else if b == 39 || b == 34 || ((b == 102 || b == 70) && i < s.len() && (s.byte(i) == 39 || s.byte(i) == 34)) {
+            // Retain the prefix so formatted expressions cannot become static literals.
+            let at = if b == 39 || b == 34 { start } else { i }
+            line.open_quote = s.byte(at)
+            let triple = triple_at(s, at, line.open_quote)
+            i = at + if triple { 3 } else { 1 }
+            line.tokens.push(Token { value: s[start..i].clone(), row, col: start + 1, end_row: row, end_col: i + 1 })
+            i = scan_string(s, i, row, triple, mut line)?
+            continue
         } else if letter(b) {
             loop {
                 if i == s.len() || !(digit(s.byte(i)) || letter(s.byte(i))) { break }
                 i = i + 1
             }
-        } else if b == 39 || b == 34 {
-            if triple_at(s, start, b) {
-                require(line.tokens.is_empty())?
-                line.doc_quote = b
-                line.tokens.push(Token { value: s[start..start + 3].clone(), row, col: start + 1, end_row: row, end_col: start + 4 })
-                i = scan_doc(s, start + 3, row, mut line)?
-                continue
-            }
-            loop {
-                require(i < s.len() && s.byte(i) != 0 && s.byte(i) != 92)?
-                if s.byte(i) == b { break }
-                i = i + 1
-            }
-            i = i + 1
-        } else if b == 45 && i < s.len() && s.byte(i) == 62 {
+        } else if b == 45 {
+            if i < s.len() && s.byte(i) == 62 { i = i + 1 }
+        } else if (b == 33 || b == 60 || b == 61 || b == 62) && i < s.len() && s.byte(i) == 61 {
             i = i + 1
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
-            require(b < 128 && "()[]{}:,=+.*/".contains(s[start..i]))?
+            if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
+            if !"()[]{}:,=+.*/|<>".contains(s[start..i]) {
+                if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
+                fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
+            }
         }
         if b == 40 { line.closers.push(41) }
         else if b == 91 { line.closers.push(93) }
         else if b == 123 { line.closers.push(125) }
         else if b == 41 || b == 93 || b == 125 {
-            let expected = line.closers.pop() ?? { fail Unsupported {} }
-            require(b == expected)?
+            let expected = line.closers.pop() ?? { fail Unsupported { reason: "unmatched delimiter", row, col: i } }
+            if b != expected { fail Unsupported { reason: "mismatched delimiter", row, col: i } }
         }
         line.tokens.push(Token { value: s[start..i].clone(), row, col: start + 1, end_row: row, end_col: i + 1 })
     }
-    line.doc_quote != 0 || !line.closers.is_empty()
+    line.open_quote != 0 || !line.closers.is_empty()
+}
+
+// Detached comment text has no source-relative columns.
+fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Unsupported } {
+    let more = scan(text, comment.row, mut comment, mut d) ?? { fail Unsupported { reason: "unsupported type comment" } }
+    if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
 fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
@@ -191,8 +374,20 @@ fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported 
         }
         l = Line { row: row + 1, indent: 0, tokens: [] }
     }
-    require(l.tokens.is_empty())?
+    if !l.tokens.is_empty() {
+        if l.open_quote != 0 {
+            let last = l.tokens.len() - 1
+            fail Unsupported { reason: "unterminated triple-quoted string", row: l.tokens[last].row, col: l.tokens[last].col }
+        }
+        fail Unsupported { reason: "unfinished logical line", row: l.tokens[0].row, col: l.tokens[0].col }
+    }
     lines
+}
+
+// Use the current physical token, or the construct start after consuming the line.
+fn Line.problem(l: Line, e: Unsupported, reason: str) -> Unsupported {
+    let i: u64 = if l.pos < l.tokens.len() { l.pos } else { 0 }
+    e.context(reason, l.tokens[i].row, l.tokens[i].col)
 }
 
 fn Line.peek(l: Line) -> str {
@@ -215,12 +410,44 @@ fn Line.take(mut l: Line) -> str fails { Unsupported } {
     value
 }
 fn Line.name(mut l: Line) -> str fails { Unsupported } {
-    let n = l.take()?
-    require(identifier(n))?
-    n
+    if !identifier(l.peek()) { fail Unsupported { reason: "expected identifier" } }
+    l.take()?
 }
-fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
+fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
+    require(" int str bool float object None ".contains(" $t "))?
+    t
+}
+
+fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
+    let kind = l.name()?
+    require((kind == "list" || kind == "dict") && l.accept("["))?
+    let args = scalar_parameter(mut l)?
+    if kind == "dict" {
+        require(l.accept(","))?
+        let value = scalar_parameter(mut l)?
+        args.push(", $value")
+    }
+    require(l.accept("]"))?
+    "$kind[$args]"
+}
+
+fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
+    let t = l.take()?
+    if unions && l.peek() == "|" {
+        let seen = Set.new<str>()
+        let result = ""
+        loop {
+            require(t == "int" || t == "str" || t == "bool" || t == "float" || t == "None")?
+            require(seen.insert(t.clone()))?
+            result.push(t)
+            if !l.accept("|") { return result }
+            require(t != "None")?
+            result.push(" | ")
+            t = l.take()?
+        }
+    }
     if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?
@@ -245,7 +472,10 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
     name
 }
 
-struct Statement { line: Line, scope: str, conditional: bool, guard: bool = false }
+struct Statement {
+    line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
+    early_exit: bool = false, attribute: str = "", inferred: bool = false
+}
 
 fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
     let col = comment.column()?

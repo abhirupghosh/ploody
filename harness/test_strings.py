@@ -1,0 +1,322 @@
+"""String diagnostics and fail-closed controls; VERIFY_MYPY=1 adds mypy 1.20.2."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import ENV, FLAGS, MYPY, ROOT
+
+
+class Strings(unittest.TestCase):
+    def check(self, source, expected="", unsupported=False, site=None, oracle_code=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "main.py").write_text(source)
+            status = int(": error:" in expected)
+
+            def run(*args):
+                p = subprocess.run([*args, "main.py"], cwd=tmp, env=ENV,
+                                   text=True, capture_output=True, timeout=15)
+                return p.returncode, p.stdout, p.stderr
+
+            native = (ROOT.parent / "check", "--cli")
+            if unsupported:
+                self.assertEqual(run(*native), (3, "", "UNSUPPORTED\n"))
+                if site:
+                    self.assertEqual(run(*native, "--explain-unsupported"),
+                                     (3, "", f"UNSUPPORTED\nmain.py:{site}\n"))
+                    return  # Malformed source: no mypy parity claim.
+            else:
+                self.assertEqual(run(*native), (status, expected, "SUPPORTED\n"))
+            if os.getenv("VERIFY_MYPY") == "1":
+                Path(tmp, "empty.ini").write_text("[mypy]\n")
+                result = run(MYPY, *FLAGS)
+                if oracle_code:
+                    self.assertEqual((result[0], result[2]), (1, ""))
+                    self.assertIn(f"[{oracle_code}]", result[1])
+                else:
+                    self.assertEqual(result, (status, expected, ""))
+
+    def test_tomli_w_shapes(self):
+        self.check(r'''
+escapes: dict[str, str] = {
+    "\u0008": "\\b", "\u000A": "\\n", "\u000C": "\\f",
+    "\u000D": "\\r", "\u0022": '\\"', "\u005C": "\\\\",
+}
+result: str = '"""\n'
+def message() -> str:
+    return """line
+# type: ignore ] )
+end"""
+reveal_type(result)
+reveal_type(message())
+''', 'main.py:11:13: note: Revealed type is "str"\n'
+     'main.py:12:13: note: Revealed type is "str"\n')
+
+    def test_format_fields(self):
+        self.check(r'''
+def show(name: str, widths: list[int], elapsed: float) -> str:
+    suffix = " s"
+    header = f"{name:>{widths[0]}} | {name}"
+    value = f"{elapsed:{widths[1]-len(suffix)}.3g}{suffix}"
+    percent = f"{elapsed:.2%}"
+    return F"""\
+[table]
+{{ {name} = 0 }}
+{header:>{widths[0]}} {value} {percent}
+"""
+names: list[str] = ["a"]
+width = 8
+text: str = f"{names[0]:>{width}}"
+reveal_type(text)
+''', 'main.py:15:13: note: Revealed type is "str"\n')
+
+    def test_field_locations_and_types(self):
+        self.check('''n = 1
+s = "text"
+xs: list[int] = [1]
+bad: int = f"""é{missing}
+{{raw}} {missing} {n:>{width}}
+{s:>{unknown[0]}}"""
+a = f"{n:>{n[0]}}"
+b = f"{n:{xs[1]-len(n)}.3g}"
+c = f"{n:{s[0]-len(absent)}.3g}"
+d = f"{n:{bad_width[1]-len(s)}.3g}"
+e = f"{outer:>{inner}}"
+reveal_type(f"""{n}
+{s}""")
+''', '''main.py:4:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:4:18: error: Name "missing" is not defined  [name-defined]
+main.py:5:9: error: Name "missing" is not defined  [name-defined]
+main.py:5:23: error: Name "width" is not defined  [name-defined]
+main.py:6:6: error: Name "unknown" is not defined  [name-defined]
+main.py:7:11: error: Value of type "int" is not indexable  [index]
+main.py:8:21: error: Argument 1 to "len" has incompatible type "int"; expected "Sized"  [arg-type]
+main.py:9:10: error: Unsupported operand types for - ("str" and "int")  [operator]
+main.py:9:20: error: Name "absent" is not defined  [name-defined]
+main.py:10:11: error: Name "bad_width" is not defined  [name-defined]
+main.py:11:7: error: Name "outer" is not defined  [name-defined]
+main.py:11:15: error: Name "inner" is not defined  [name-defined]
+main.py:12:13: note: Revealed type is "str"
+''')
+
+    def test_resolved_field_calls(self):
+        functions = '''def format_key_part(k: str) -> str: return k
+def format_literal(v: int, ctx: str) -> str: return ctx
+'''
+        self.check(functions + r'''def render(k: str, v: int, ctx: str) -> str:
+    return f"{format_key_part(k)} = {format_literal(v, ctx)}\n"
+reveal_type(render("key", 1, "ctx"))
+''', 'main.py:5:13: note: Revealed type is "str"\n')
+        self.check(functions + '''k = 1
+v = "v"
+ctx = 1
+a = f"{format_key_part(k)} = {format_literal(v, ctx)}"
+b = f"{format_literal(v)}"
+c = f"{format_literal(missing, v)}"
+d = f"{format_key_part(k, v)}"
+e = f"{k:>{format_key_part(k)}}"
+''', '''main.py:6:24: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+main.py:6:46: error: Argument 1 to "format_literal" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:49: error: Argument 2 to "format_literal" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:7: error: Missing positional argument "ctx" in call to "format_literal"  [call-arg]
+main.py:7:23: error: Argument 1 to "format_literal" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:23: error: Name "missing" is not defined  [name-defined]
+main.py:9:7: error: Too many arguments for "format_key_part"  [call-arg]
+main.py:9:24: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+main.py:10:28: error: Argument 1 to "format_key_part" has incompatible type "int"; expected "str"  [arg-type]
+''')
+
+    def test_type_metadata(self):
+        self.check('''def show(obj: object) -> str:
+    return f"Object of type '{type(obj).__qualname__}' is not TOML serializable"
+def label(x: int | None) -> str:
+    return type(x).__name__
+x = "text"
+name: str = type(x).__module__
+reveal_type(type(1).__qualname__)
+reveal_type(type(None).__module__)
+reveal_type(f"{type(x).__name__:>{type(x).__qualname__}}")
+''', ''.join(f'main.py:{row}:13: note: Revealed type is "str"\n' for row in (7, 8, 9)))
+
+    def test_type_operands_and_results(self):
+        self.check('''def typed(n: int) -> int: return n
+def wrong(n: int) -> int:
+    return type(n).__name__
+x = "text"
+a: int = type(x).__module__
+b = typed(type(x).__name__)
+c = type(typed(x)).__name__
+d = type(absent).__qualname__
+e = f"""é
+{type(missing).__qualname__}"""
+''', '''main.py:3:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:5:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:6:11: error: Argument 1 to "typed" has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:16: error: Argument 1 to "typed" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:10: error: Name "absent" is not defined  [name-defined]
+main.py:10:7: error: Name "missing" is not defined  [name-defined]
+''')
+
+    def test_type_metadata_fails_closed(self):
+        self.check("n = 1\nx = type(object=n).__name__\n",
+                   unsupported=True, oracle_code="call-overload")
+        self.check("def nothing() -> None: pass\nx = type(nothing()).__name__\n",
+                   unsupported=True, oracle_code="func-returns-value")
+        for expr, code in [
+            ("type(n).bogus", "attr-defined"),
+            ("type().__name__", "call-overload"),
+            ("type(n, n).__name__", "call-overload"),
+        ]:
+            for value in (expr, 'f"{' + expr + '}"'):
+                with self.subTest(value=value):
+                    self.check(f"n = 1\nx = {value}\n", unsupported=True, oracle_code=code)
+        for value in ("type(n).__qualname__", 'f"{type(n).__qualname__}"'):
+            for prefix, code in [
+                ("type = 1\nx = ", "operator"),
+                ("def type(x: int) -> str: return ''\nx = ", "attr-defined"),
+                ("def f(type: int) -> str: return ", "operator"),
+            ]:
+                with self.subTest(value=value, prefix=prefix):
+                    self.check(f"n = 1\n{prefix}{value}\n", unsupported=True, oracle_code=code)
+        self.check("n = 1\ndef f() -> str:\n    x = type(n).__name__\n"
+                   "    type = 1\n    return x\n", unsupported=True, oracle_code="used-before-def")
+        self.check("def type(x: int) -> str: return ''\nn = 1\n"
+                   "s: str = type(n)\nt = f'{type(n)}'\n")
+
+    def test_metadata_publication(self):
+        prefix = 'n = 1\nreveal_type(type(n).__name__)\nx = f"{type(missing).__qualname__}"\n'
+        expected = ('main.py:2:13: note: Revealed type is "str"\n'
+                    'main.py:3:13: error: Name "missing" is not defined  [name-defined]\n')
+        self.check(prefix, expected)
+        self.check(prefix + "int(1)\n", expected, unsupported=True)
+
+    def test_instance_members(self):
+        self.check('''class Card:
+    def __init__(self, name: str) -> None:
+        local = name
+        self.caption: str = local
+        self.size: int = 10
+        self.text: str = f"{self.caption:>{self.size}}"
+def render(card: Card) -> str:
+    return card.text
+value: str = render(Card("hello"))
+''')
+        self.check('''class Label:
+    title: str
+    def __init__(this, width: int) -> None:
+        this.width = width
+        this.title = "title"
+        this.code: int = "bad"
+
+class Child(Label): pass
+def take(n: int) -> None: pass
+def render(label: Child) -> int:
+    reveal_type(label.title)
+    reveal_type(label.width)
+    take(label.title)
+    return label.title
+item = Child(4)
+out: int = f"{item.title:>{item.width}}"
+''', ('main.py:6:26: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+      'main.py:11:17: note: Revealed type is "str"\n'
+      'main.py:12:17: note: Revealed type is "int"\n'
+      'main.py:13:10: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+      'main.py:14:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n'
+      'main.py:16:12: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'))
+        self.check('''class Label:
+    title: str
+def show(label: Label, text: str) -> str:
+    return f"{text:>{label.title-len(text)}}"
+''', 'main.py:4:21: error: Unsupported operand types for - ("str" and "int")  [operator]\n')
+
+    def test_unresolved_instance_members_are_atomic(self):
+        prefix = 'class Tag:\n    name: str\nt = Tag()\nreveal_type(t.name)\nbad: int = t.name\n'
+        for read in ("t.missing", 'f"{t.missing}"', 'f"{t:>{t.missing}}"'):
+            with self.subTest(read=read):
+                self.check(prefix + "x = " + read, unsupported=True, oracle_code="attr-defined")
+        for declaration, code in (
+            ("class Tag:\n    name: str\n    name: int", "no-redef"),
+            ("class Base:\n    name: str\nclass Tag(Base):\n    name: int", "assignment"),
+        ):
+            self.check(declaration + '\nt = Tag()\nx = f"{t.name}"', unsupported=True, oracle_code=code)
+        for read in ("t.name", 'f"{t.name}"'):
+            self.check('from typing import Any\ndef show(t: Any) -> str: return ' + read, unsupported=True)
+        self.check('reveal_type(1)\nx = f"""first\n{n:>{n.x}}"""', unsupported=True, oracle_code="name-defined")
+        self.check('''class Rebound:
+    def __init__(self, source: object) -> None:
+        source = 1
+        self.field = source
+''', unsupported=True)
+        self.check('class Bad:\n    def __init__(self) -> None:\n        self.n: int = int(1)', unsupported=True)
+
+    def test_reject_unchecked_fields(self):
+        for field in ("{n:>{}}", "{n:{n}", "{n:{n:{n}}}", "{n:unknown}", "{n:.g}",
+                      "{n:>{n[01]}}", "{n:{n-len(s, n)}}", "{n:{n-other(s)}}",
+                      "{n:>{n.x.y}}", "{n:>{n()()}}", "{n:>{n[i]}}", "{n:\n>2}",
+                      "{f(g(n))}", "{f(n=1)}", "{f(n,,s)}", "{type(n).__name__.upper()}"):
+            with self.subTest(field=field):
+                self.check('reveal_type(1)\nx = f"""first\n' + field + '"""\n',
+                           unsupported=True, site="3:1: unsupported f-string")
+
+    def test_decoded_reveals(self):
+        for spelling, value in [
+            (r'''"\a\b\t\n\v\f\r\\\"'"''', "\a\b\t\n\v\f\r\\\"'"),
+            (r"'\x00\u0022\U0000005C\x7f'", '\0"\\\x7f'),
+            (r"'it\'s'", "it's"),
+            ('"""a\n\\"""b"""', 'a\n"""b'),
+            ("'''a\n\né'''", "a\n\né"),
+            ('"""\\\n[table]\n"""', "[table]\n"),
+            ("'''a\\\\\nb'''", "a\\\nb"),
+            ("''''''", ""),
+        ]:
+            with self.subTest(spelling=spelling):
+                self.check(f"reveal_type({spelling})\n",
+                           f'main.py:1:13: note: Revealed type is "Literal[{value!r}]?"\n')
+
+    def test_values_and_following_code_are_checked(self):
+        self.check(
+            "def take(x: int, y: str) -> None: pass\n"
+            "take('''# type: ignore\né''', 1)\n"
+            "def wrong() -> int:\n    return \"\\t\"\n"
+            "x: int = \"\"\"a\nb\"\"\"\n"
+            "y: int = '\\u000A'\n",
+            'main.py:2:6: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:3:8: error: Argument 2 to "take" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:5:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n'
+            + "".join(f'main.py:{row}:10: error: Incompatible types in assignment '
+                      '(expression has type "str", variable has type "int")  [assignment]\n'
+                      for row in (6, 8)),
+        )
+
+    def test_closing_line_ignore(self):
+        self.check("x: int = '''a\nb''' # type: ignore[assignment]\n"
+                   "xs: list[int] = ['''a\nb'''] # type: ignore[list-item]\n")
+
+    def test_valid_but_unsupported(self):
+        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' 'b'", r"'\101'",
+                        r"'\N{SPACE}'", r"'\u2603'", "'a\\\nb'"]:
+            with self.subTest(literal=literal):
+                self.check(f"reveal_type(1)\nx = {literal}\n",
+                           'main.py:1:13: note: Revealed type is "Literal[1]?"\n',
+                           unsupported=True)
+
+    def test_malformed_or_unsupported_discards_output(self):
+        for literal, site in [
+            ("'''a\nb", "2:5: unterminated triple-quoted string"),
+            ("'a", "2:7: unterminated string"),
+            ("'a\\", "2:7: unsupported string escape"),
+            ("'''a\nb\\x0'''", "3:2: unsupported string escape"),
+            (r"'\u00X8'", "2:6: unsupported string escape"),
+            (r"'\UFFFFFFFF'", "2:6: unsupported string escape"),
+            (r"'\q'", "2:6: unsupported string escape"),
+            ("'''a\n\0'''", "3:1: null byte"),
+            ("'''a\nb''' @", "3:6: unsupported token '@'"),
+        ]:
+            with self.subTest(literal=literal):
+                self.check(f"reveal_type(1)\nx = {literal}", unsupported=True, site=site)
+
+
+if __name__ == "__main__":
+    unittest.main()

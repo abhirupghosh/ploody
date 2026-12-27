@@ -1,7 +1,7 @@
 namespace checker
 
 struct Project {
-    roots: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Diagnostics>, discovered: u64 = 0, note_order: u64 = 0, note_index: u64 = 0,
     has_errors: bool = false, output: str = ""
@@ -49,10 +49,27 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
         require(parts.len() == 1)?
         return false
     }
+    let external = p.dependencies.contains(root)
     for part in parts {
         let id = dotted(parent, part)
         let path = locate(root, id)?
-        if path.is_empty() { return false }
+        if path.is_empty() {
+            // mypy can find a child in a different package tree. Neither
+            // merge packages nor publish a false import-not-found.
+            for other in p.roots {
+                if other != root && !locate(other, id)?.is_empty() {
+                    fail Unsupported { reason: "split package $id" }
+                }
+            }
+            return false
+        }
+        if external && path.ends_with(".py") {
+            let marker = std.path.join(root, "${parts[0]}/py.typed")
+            require(id != parts[0] || path.ends_with("/__init__.py"))?
+            let _ = std.sys.Fs.read_text(marker) ?? {
+                fail Unsupported { reason: "dependency lacks type information", path: path.clone() }
+            }
+        }
         let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
         if id != name && !package_file { return false }
         if id == name || !p.active.contains(id) {
@@ -64,12 +81,17 @@ fn Project.load(mut p: Project, name: str) -> bool needs { std.sys.Fs } fails { 
     true
 }
 
-struct Import { row: u64, target: str, member: str, alias: str, reexport: bool }
+struct Import { row: u64, col: u64, target: str, member: str, alias: str, reexport: bool }
 
 fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsupported } {
     let from = l.accept("from")
     let base = if from { l.import_path(package_name)? } else { "" }
     require(l.accept("import"))?
+    if from && l.accept("*") {
+        require(l.peek().is_empty())?
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target: base, member: "*", alias: "", reexport: true })
+        return
+    }
     loop {
         let first = l.name()?
         let name = if from { first.clone() } else { l.qualified(first)? }
@@ -78,15 +100,58 @@ fn imports(mut l: Line, package_name: str, mut edges: Vec<Import>) fails { Unsup
         let reexport = renamed && alias == name
         let target = if from { base.clone() } else { name.clone() }
         let member = if from { name.clone() } else { "" }
-        edges.push(Import { row: l.row, target, member, alias, reexport })
+        edges.push(Import { row: l.row, col: l.tokens[0].col, target, member, alias, reexport })
         if !l.accept(",") { break }
     }
     require(l.peek().is_empty())?
 }
 
+priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
+    require(exports.explicit && !exports.names.contains("__getattr__"))?
+    require(!member.starts_with("__") && member != "Any" && member != "typing")?
+    // Common characters bound matching blocks from above. Decline possible
+    // mypy spelling hints (ratio > .75) instead of dropping them.
+    for name in exports.names.keys_view() {
+        let total = name.len() + member.len()
+        if 8 * name.len() <= 3 * total || 8 * member.len() <= 3 * total { continue }
+        require(member.len() < 200)?
+        let common: u64 = 0
+        for i in 0..member.len() {
+            if name.contains(member[i..i + 1]) { common = common + 1 }
+        }
+        require(8 * common <= 3 * total)?
+    }
+}
+
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
-    if m.stub && !edge.reexport { let _ = m.hidden.insert(edge.alias.clone()) }
+    if target == "sys" {
+        for root in p.roots {
+            if !p.dependencies.contains(root) { require(locate(root, target)?.is_empty())? }
+        }
+        if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
+    }
+    if edge.member == "*" {
+        require(!m.stub && p.load(target)?)?
+        let exports = p.done.get(target) ?? { fail Unsupported {} }
+        require(exports.explicit && !exports.names.contains("__getattr__"))?
+        m.link(exports)?
+        for name in exports.names.keys_view() {
+            if exports.public_names.contains(name) {
+                require((exports.names.get(name) ?? "") != "@module")?
+                m.bind(exports, name, name)?
+            } else {
+                let _ = m.excluded.insert(name.clone())
+            }
+        }
+        for name in exports.public_names.items_view() {
+            if !exports.names.contains(name) { let _ = m.excluded.insert(name.clone()) }
+        }
+        return
+    }
+    if m.stub && !edge.reexport && !m.public_names.contains(edge.alias) {
+        let _ = m.hidden.insert(edge.alias.clone())
+    }
     if !edge.member.is_empty() && p.active.contains(target) {
         // A package initializer can import a sibling before it finishes.
         target = dotted(target, edge.member)
@@ -96,8 +161,13 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             m.bind_name(edge.alias, "@reveal")?
             return
         }
+        if target == "sys" && edge.member.is_empty() {
+            m.bind_name(edge.alias, "@sys")?
+            m.bind_name("${edge.alias}.argv", "@argv")?
+            return
+        }
         let top = target.split(".")[0].clone()
-        require(!stdlib_module(top))?
+        if stdlib_module(top) { fail Unsupported { reason: "unsupported standard library import $target" } }
         // External stubs are not ordinary project modules. Do not report them missing.
         if !p.cli { require(locate(p.stub_root, top)?.is_empty())? }
         let parts = target.split(".")
@@ -118,31 +188,45 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let exports = p.done.get(target) ?? { fail Unsupported {} }
         if exports.names.contains(edge.member) {
             if exports.hidden.contains(edge.member) {
-                d.private_access(edge.row, 1, target, edge.member)
+                d.private_access(edge.row, edge.col, target, edge.member)
             }
             m.link(exports)?
             m.bind(exports, edge.member, edge.alias)?
             return
         }
-        target = dotted(target, edge.member)
-        require(p.load(target)?)?
+        let child = dotted(target, edge.member)
+        if !p.load(child)? {
+            missing_member(exports, edge.member)?
+            d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
+            m.bind_name(edge.alias, "*")?
+            return
+        }
+        target = child.clone()
     }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
 }
 
 fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
     let previous = p.done.get(id) ?? {
-        p.visit(id, package_name, path)?
+        try { p.visit(id, package_name, path)? } catch {
+            e => {
+                if !e.path.is_empty() { fail e }
+                fail Unsupported { reason: e.reason.clone(), path: path.clone(), row: e.row, col: e.col }
+            }
+        }
         return
     }
-    require(std.path.normalize(previous.path) == std.path.normalize(path))?
+    if std.path.normalize(previous.path) != std.path.normalize(path) {
+        fail Unsupported { reason: "conflicting module paths", path: path.clone() }
+    }
 }
 
 fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { std.sys.Fs } fails { Unsupported } {
-    require(p.active.len() < 64 && p.active.insert(id.clone()))?
+    if p.active.len() >= 64 { fail Unsupported { reason: "import depth limit" } }
+    if !p.active.insert(id.clone()) { fail Unsupported { reason: "cyclic import" } }
     p.discovered = p.discovered + 1
     let order = p.discovered
-    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
+    let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read source" } }
     let m = new_module()
     m.stub = path.ends_with(".pyi")
     m.resolved = true
@@ -152,25 +236,43 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let module_name = if id.is_empty() { "__main__" } else { id.clone() }
     let diagnostics = new_diagnostics(display, module_name, p.cli)
-    let body = declarations(src, mut m, mut diagnostics)?
+    let body = try { declarations(src, mut m, mut diagnostics)? } catch {
+        e => fail e.context("unsupported declaration")
+    }
+    if m.guarded_imports {
+        // A project-local typing module cannot authorize a static-only suite.
+        for root in p.roots { require(locate(root, "typing")?.is_empty())? }
+        if !p.cli { require(locate(p.stub_root, "typing")?.is_empty())? }
+    }
     let edges = Vec.new<Import>()
     for stmt in body {
         let l = stmt.line.clone()
         if l.peek() == "import" || l.peek() == "from" {
-            imports(mut l, package_name, mut edges)?
+            try { imports(mut l, package_name, mut edges)? } catch {
+                e => fail l.problem(e, "unsupported import syntax")
+            }
         }
     }
     // mypy checks independent dependencies in reverse discovery order.
     edges.reverse()
-    for edge in edges { p.resolve(edge, mut m, mut diagnostics)? }
-    let c = check_body(m, body, diagnostics, p.warn, p.check_untyped)?
+    for edge in edges {
+        try { p.resolve(edge, mut m, mut diagnostics)? } catch {
+            e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
+        }
+    }
+    let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
+        e => fail e.context("unsupported class or function signature")
+    }
     // The first discovered importer owns the help note, not the first dependency printed.
     if c.diagnostics.missing && (p.note_order == 0 || order < p.note_order) {
         p.note_order = order
         p.note_index = p.reports.len()
     }
     if c.diagnostics.has_errors { p.has_errors = true }
-    if !id.is_empty() { p.done.insert(id.clone(), c.exports(id, path)?) }
+    if !id.is_empty() {
+        let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
+        p.done.insert(id.clone(), move exports)
+    }
     p.reports.push(move c.diagnostics)
     let _ = p.active.remove(id)
 }
@@ -195,18 +297,30 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>) -> Project needs { std.sys.Fs } fails { Unsupported } {
     let roots = Vec.new<str>()
     let entries = Vec.new<Entry>()
     for path in paths {
-        let info = entry(path)?
+        let info = entry(path) ?? { fail Unsupported { reason: "cannot determine module name", path: path.clone() } }
         let tmp = std.path.join(info.root, "tmp")
         let root = if !cli && exists(tmp)? { tmp.clone() } else { info.root.clone() }
         if !roots.contains(root) { roots.push(root.clone()) }
         entries.push(move info)
     }
+    for root in sources {
+        if !roots.contains(root) { roots.push(root.clone()) }
+    }
+    for root in dependencies {
+        require(!roots.contains(root))?
+        roots.push(root.clone())
+    }
+    for root in roots {
+        if sources.contains(root) || dependencies.contains(root) {
+            let _ = std.sys.Fs.list(root) ?? { fail Unsupported { reason: "cannot read search root", path: root.clone() } }
+        }
+    }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { roots, stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], active: Set.new<str>(), done: Map.new<str, Exports>() }
     for i in 0..paths.len() {
         let id = if cli { entries[i].id.clone() } else { "" }
         p.ensure(id, entries[i].package_name, paths[i])?

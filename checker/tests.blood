@@ -1,5 +1,15 @@
 namespace checker
 
+test "identifiers exclude hard keywords but not soft keywords or longer names" {
+    let words = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"
+    for word in words.split(" ") {
+        assert !identifier(word)
+        assert identifier("${word}_")
+    }
+    for name in ["match", "case", "type", "_", "x2"] { assert identifier(name) }
+    assert !identifier("2x") && !identifier("a.b")
+}
+
 test "the target selects a single declaration, independent of the host" {
     let src = "import sys\nif sys.platform == 'win32':\n    def f() -> str: ...\nelif sys.version_info >= (3, 12):\n    def f() -> int: ...\n"
     for platform in ["linux", "win32"] {

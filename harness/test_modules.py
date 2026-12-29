@@ -16,6 +16,23 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_repeated_imports_across_roots(self):
+        files = {
+            "app/main.py": "from api import value, label\nx: int = value\ny: str = label\n",
+            "lib/api.py": 'value: int = 1\nlabel: str = "x"\n',
+        }
+        self.project(files, "", "app/main.py", "lib/api.py")
+        files["app/api.py"] = files["lib/api.py"]
+        self.project(files, "", "app/main.py", "lib/api.py", unsupported=True)
+        del files["app/api.py"]
+        files["lib/api.py"] = 'value: str = "1"\nlabel: str = "x"\n'
+        self.project(
+            files,
+            'app/main.py:2:10: error: Incompatible types in assignment '
+            '(expression has type "str", variable has type "int")  [assignment]\n',
+            "app/main.py", "lib/api.py",
+        )
+
     def test_upstream(self):
         cases = json.loads((ROOT / "modules.json").read_text())
         self.assertEqual(len({case["name"] for case in cases}), 11)

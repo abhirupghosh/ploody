@@ -16,6 +16,13 @@ HERE = Path(__file__).resolve().parent
 REV = "75f792effaedaa5f054a84f856755f29f3151838"
 ARCHIVE = "91a02271ab2229f5358ce44dfb3e053e17ce8f2632a31cc3335d9bff9646f442"
 
+EDITS = (
+    ("broken", "repaired", "tests/test_main.py",
+     b"add_numbers(2, 3)", b'add_numbers("2", 3)'),
+    ("api_broken", "api_repaired", "src/add_number/main.py",
+     b"def add_numbers(first: float,", b"def add_numbers(first: bool,"),
+)
+
 
 def run(root, *cmd):
     result = subprocess.run(
@@ -25,11 +32,16 @@ def run(root, *cmd):
     return dict(exit=result.returncode, stdout=result.stdout, stderr=result.stderr)
 
 
-def measure(root, checker):
+def manifest(root):
     files = {str(p.relative_to(root)): sha256(p.read_bytes()).hexdigest()
              for p in sorted(root.rglob("*")) if p.is_file() and p.suffix in {".py", ".pyi"}}
     if len(files) != 4:
         raise SystemExit(f"Unexpected manifest: {files}")
+    return files
+
+
+def measure(root, checker):
+    files = manifest(root)
 
     def native(*paths):
         result = run(root, checker, "--cli", *paths)
@@ -73,10 +85,8 @@ def replay(work, checker):
         if states[repair] != states["original"]:
             raise SystemExit(f"{repair}: did not restore all hashes and results")
 
-    experiment("broken", "repaired", "tests/test_main.py",
-               b"add_numbers(2, 3)", b'add_numbers("2", 3)')
-    experiment("api_broken", "api_repaired", "src/add_number/main.py",
-               b"def add_numbers(first: float,", b"def add_numbers(first: bool,")
+    for edit in EDITS:
+        experiment(*edit)
     oracle = states["api_broken"]["mypy"]
     if oracle["exit"] != 1 or not any(
         line.startswith("tests/test_main.py:") and 'Argument 1 to "add_numbers"' in line
@@ -84,6 +94,13 @@ def replay(work, checker):
     ):
         raise SystemExit("Missing reference diagnostic in the unchanged caller")
     return states
+
+
+def verify_projects(states):
+    for phase, state in states.items():
+        oracle = state["mypy"]
+        if oracle["stderr"] or state["project"] != {**oracle, "stderr": "SUPPORTED\n"}:
+            raise SystemExit(f"Project mismatch: {phase}")
 
 
 def main():
@@ -103,10 +120,9 @@ def main():
     if actual != expected:
         sys.stderr.writelines(difflib.unified_diff(expected.splitlines(True), actual.splitlines(True)))
         raise SystemExit("Starter observations changed")
+    verify_projects(states)
     for phase, state in states.items():
         oracle = state["mypy"]
-        if oracle["stderr"] or state["project"] != {**oracle, "stderr": "SUPPORTED\n"}:
-            raise SystemExit(f"Project mismatch: {phase}")
         print(f"{phase}: exact project diagnostics, exit {oracle['exit']}")
 
 

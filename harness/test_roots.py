@@ -114,6 +114,54 @@ class Roots(unittest.TestCase):
                 self.write("site/parcel-stubs/__init__.pyi", body)
                 self.check(client, unsupported=True)
 
+    def test_import_fallback(self):
+        self.write("site/catalog/py.typed", "")
+        self.write("site/catalog/data.py", """title: str = "alpha"
+parts: tuple[int, int, str] = (1, 2, "alpha")
+""")
+        facade = """from __future__ import annotations
+__all__ = ["label", "parts"]
+try:
+    from .data import title as label
+    from .data import parts
+except ImportError:
+    label = "unknown"
+    parts = (0, 0, "unknown")
+"""
+        path = "site/catalog/__init__.py"
+        self.write(path, facade)
+        source = "from catalog import label, parts\n"
+        self.check(source + "reveal_type(label)\nreveal_type(parts)\nx: int = label\n",
+                   'main.py:2:13: note: Revealed type is "str"\n'
+                   'main.py:3:13: note: Revealed type is "tuple[int, int, str]"\n'
+                   'main.py:4:10: error: Incompatible types in assignment '
+                   '(expression has type "str", variable has type "int")  [assignment]\n')
+        for change in (
+            facade.replace("ImportError", "Exception"),
+            facade.replace("label =", "other ="),
+            facade.replace("label", "ImportError"),
+            facade.replace("from .data import parts", "from .data import parts, parts"),
+            facade.replace("from .data import parts", "from .missing import parts"),
+            facade.replace("from .data import parts", "from .data import *"),
+            facade.replace("label =", "label = 1\n    label ="),
+            facade.replace("label =", "label = make_label() or"),
+            facade.replace("(0, 0,", '(0, "bad",'),
+            facade + "finally:\n    pass\n",
+            facade + "label = 1\n",
+        ):
+            with self.subTest(change=change):
+                self.write(path, change)
+                self.check(source, unsupported=True)
+        self.write(path, facade)
+        for data in (
+            "raise RuntimeError()\n",
+            'from typing import Final\ntitle: Final[str] = "alpha"\n'
+            'parts: tuple[int, int, str] = (1, 2, "alpha")\n',
+        ):
+            with self.subTest(data=data):
+                self.write("site/catalog/data.py", data)
+                self.check(source, unsupported=True)
+
     def test_verified_ordered_dict_callers(self):
         self.write("site/collections/__init__.pyi", ORDERED_DICT)
         self.check("""from collections import OrderedDict as OD

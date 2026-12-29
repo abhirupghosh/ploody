@@ -5,14 +5,17 @@
 [PyPA packaging #853](https://github.com/pypa/packaging/pull/853).**
 These are specific workloads, not estimates of general Python coverage.
 
-ploody is a native Python type checker written in Blood.
-It checks a small subset without running your Python. Keep mypy as the
-authority: unsupported means no answer, and a supported result can still be wrong.
+ploody is an **experimental Python type checker** written in
+[Blood](https://github.com/anomalyco/blood). It reads Python source without
+running it. Try it on small examples; keep mypy as your authority. Even a
+supported result can be wrong. It follows some [imports](#import-roots),
+but does not check arbitrary Python projects.
 
 ## Try a Linux archive
 
 If you have a candidate and its checksum from a trusted source, on Linux
-x86-64 with glibc 2.34+ run:
+x86-64 with glibc 2.34+ run these commands from the directory containing
+both files. Otherwise, [build from source](#try-it-from-source).
 
 ```sh
 sha256sum -c ploody-linux-x86_64.tar.gz.sha256 &&
@@ -21,29 +24,111 @@ cd ploody-linux-x86_64 &&
 ./ploody --cli examples/clean.py
 ```
 
-See the [quick start](QUICKSTART.md) (README.md inside the archive) for
+Expect `SUPPORTED` and exit 0. See the [quick start](QUICKSTART.md) (README.md inside the archive) for
 installation, intentional errors and unsupported input.
 
-## Run the demo from source
+## Try it from source
 
-Linux x86-64, glibc 2.34+, GNU Make, Clang 16+ (as `clang`), a C
-development environment, curl, tar, gzip, cmp and sha256sum. For example,
-on Ubuntu 24.04 install `build-essential clang curl ca-certificates`.
-From this directory:
+On **Ubuntu 24.04 x86-64**, with network access:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y git build-essential clang curl ca-certificates
+git clone https://github.com/abhirupghosh/ploody.git
+cd ploody
 make demo
 ```
 
-The first build downloads and verifies Blood v0.0.23 into `.tools/`.
-The demo checks three examples, then prints two intentional errors: an
-Animal cannot be assigned to a Cat or passed to a function expecting one.
-The demo succeeds when those diagnostics match. The resulting `./check`
-doesn't need Python, Blood or a network connection.
+The first build downloads Blood v0.0.23 into `.tools/` and checks the archive's
+SHA-256. The demo should print `Clean, error and unsupported checks passed`,
+then show [a short Python file](examples/demo.py) and **two intentional errors**.
+Every Cat is an Animal, but not every Animal is a Cat. Line 7 assigns an Animal
+to a Cat variable (`[assignment]`); line 8 passes one to `adopt` (`[arg-type]`).
+`make demo` succeeds when the examples behave as expected.
 
-Run **`make test`** with CPython 3.12 for Blood checks, lint, unit tests,
-CLI smoke tests and a byte-for-byte comparison with the [frozen score](score.json),
-including six separate controls. It also replays the [module checkpoint](harness/README.md#module-checkpoint). See [pilot results](RESULTS.md) for scope.
+For other Linux x86-64 setups, use glibc 2.34+, GNU Make, Clang 16+ as `clang`,
+a C development environment, curl, tar, gzip, cmp and sha256sum.
+See [manual build instructions](#manual-build).
+Once built, `./check` needs neither Python nor Blood nor network access.
+
+## Read a result
+
+Pass one or more explicit `.py` or `.pyi` files to `--cli`. Use `./check` in the source checkout or
+`./ploody` in the extracted archive. Diagnostics go to stdout
+without a summary. Read the marker on stderr **and** the exit code: empty
+stdout alone does not mean clean.
+
+```sh
+checker=./check  # use checker=./ploody inside the archive
+for file in examples/clean.py examples/demo.py examples/unsupported.py; do
+    echo "$file"
+    status=0
+    "$checker" --cli "$file" || status=$?
+    echo "exit $status"
+done
+```
+
+| Example | stderr | Exit | Meaning |
+| --- | --- | ---: | --- |
+| [clean.py](examples/clean.py) | `SUPPORTED` | 0 | No errors under ploody's rules |
+| [demo.py](examples/demo.py) | `SUPPORTED` | 1 | Type errors; read stdout |
+| [unsupported.py](examples/unsupported.py) | `UNSUPPORTED` | 3 | No result; check with mypy |
+
+The last example fails on `items[0]`, not its `list[int]` annotation.
+Try `"$checker" --cli --explain-unsupported examples/unsupported.py`
+to see where checking stopped. An unreadable file, unknown option or conflicting
+module paths can also give exit 3. Check your invocation
+before reporting missing support. There is no syntax-error reporting mode.
+
+**Exit 0 can include notes.** After setting `checker` above, try this in a
+temporary directory:
+
+```sh
+work=$(mktemp -d)
+printf 'x = None\nx = 1\nreveal_type(x)\n' > "$work/main.py"
+"$checker" --cli "$work/main.py"
+echo "exit $?"
+```
+
+Expect a note on line 3 (`Revealed type is "int"`), `SUPPORTED` and exit 0.
+If any dependency is unsupported, the whole check returns exit 3 instead
+of partial diagnostics. Don't count it as clean or as a type error.
+
+## Reproduce the evidence
+
+Run these independently from the source checkout root after `make demo` (not from the archive):
+
+| Command | Additional requirements | What to expect |
+| --- | --- | --- |
+| `make test` | CPython 3.12 as `python3.12` | Blood checks, lint, unit and smoke tests, then the [frozen score](score.json): 28/46 exact matches and six separate controls |
+| `make challenge` | [uv](https://docs.astral.sh/uv/) and network access | [PyPA packaging #853](https://github.com/pypa/packaging/pull/853): **expected nonzero exit** on the parent probe (1/16 vs frozen 0/16); see [why it stops](CONTRIBUTING.md#replay-a-real-change) |
+| `make crossfile` | uv, CPython 3.12 and network access | [Tomli-W](evidence/crossfile/README.md) remains unsupported. **Expected nonzero exit** because two other [screening results changed](CONTRIBUTING.md#inspect-the-cross-file-replay). |
+
+These are **development examples, not blind tests** or estimates of Python
+coverage. The 46 cases come from one basic mypy test file. Of 18 misses,
+17 returned unsupported in both modes. The remaining case matched the output
+but earned no credit because cache metadata was not verified. Neither cache
+case earns a point.
+
+`make test` also replays [11 selected module cases](harness/modules.json) and
+[10 supplemental inference and reveal cases](harness/reveals.json). These are
+separate regression checks, not scores for entire upstream suites.
+The packaging challenge is a comparison with the [frozen pilot](evidence/raw.json),
+not a passing test for this revision. Only the initializer is supported
+in isolation; the package as a whole still returns `UNSUPPORTED`.
+
+For a broader view, see the [8,022-node fixture inventory](harness/suite/README.md).
+It lists unsupported, unadapted and skipped cases alongside matches. Those
+results are for the revisions named there, not a fresh score for this build,
+and compare fixture output only, not CLI behavior.
+
+None of these commands measures speed. In the **original single-file** [mypy repository pilot](repository.json),
+ploody rejected the whole project and [112 of 113 individual roots](coverage.json).
+That run cannot establish a project speedup. See the
+[pilot results](RESULTS.md) for what the [five-line trials](paired.json) measure.
+
+**Want to help?** [Contributing](CONTRIBUTING.md) shows how to inspect a
+mismatch, report a public example or add a regression test.
 
 ## String reads
 
@@ -429,7 +514,8 @@ visibility. Negative tests mutate temporary checker copies.
 
 ## Rebuild a candidate
 
-Check out the commit in the archive's REVISION file. With the source build
+For an existing archive, check out the commit in its `REVISION` file.
+Start with a clean Git checkout; tracked changes block packaging. With the source build
 dependencies above plus Git, Bash, GNU coreutils, GNU tar and diffutils,
 run `make test-package`. It builds committed HEAD twice in separate temporary
 directories, downloads and verifies Blood each time, smoke-tests each extracted
@@ -441,11 +527,13 @@ For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
 Clang 18.1.3); system linker, libc and compression tool changes can affect
 the digest. Run `make test` separately before handing off a new revision.
 
-## First contributor challenge: 5 → 1 → 5
+## Packaging reference: 5 → 1 → 5
 
-Run **`make challenge`** with [uv](https://docs.astral.sh/uv/) and network
-access. It downloads two checksum-pinned packaging snapshots into a temporary
-directory, applies the real changes to metadata, tags and version, then reverts.
+The following table is historical. **`make challenge` stops on the first difference**
+and does not reach patch or revert on this checker. With [uv](https://docs.astral.sh/uv/)
+and network access, it downloads two checksum-pinned packaging snapshots into
+a temporary directory. The full replay is designed to apply changes to
+metadata, tags and version, then revert them.
 The pinned mypy 1.20.2 reference uses Python 3.12 defaults, not project settings.
 
 | State | mypy errors | Frozen pilot files supported |
@@ -491,22 +579,8 @@ The [mypy fixture license](harness/MYPY-LICENSE), [Blood MIT license](licenses/B
 and [third-party notices](licenses/THIRD-PARTY-NOTICES.md) apply to their
 respective upstream materials. Packaging source is fetched, not bundled.
 
-## CLI
+## Checker options
 
-```sh
-./smoke.sh
-./check --cli examples/clean.py
-./check --cli examples/demo.py       # exit 1: incompatible assignment and argument
-./check --cli examples/unsupported.py # exit 3: not supported, NOT a clean result
-./check --cli /path/to/your.py
-./check --cli main.py other.py       # explicit roots
-```
-
-The CLI takes one or more .py or .pyi files. Standard output has ordered diagnostics and no summary.
-Standard error is a separate, mandatory support marker. SUPPORTED with exit 0 means
-no errors under this prototype's rules; exit 1 means errors. UNSUPPORTED with exit 3
-means no result (including unreadable files, malformed input, unrecognized options,
-unsupported constructs or conflicting module paths). There is no syntax-error reporting mode.
 Use --fixture instead of --cli for the unit fixture's main module/line-only format.
 Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
@@ -1798,7 +1872,7 @@ alternates order, checks exact diagnostics and exit status every run, and verifi
 both states again with fresh caches. It measures process startup through exit,
 including GNU time overhead, with monotonic wall time and GNU time maximum RSS.
 Percentiles use nearest rank. Both tools run as single processes. Only mypy caches.
-The raw samples and summaries are in small_bench.json.
+See the [raw samples and summaries](small_bench.json).
 
 This deliberately simple input exercises the **harness**, not equivalent amounts
 of analysis. In particular, mypy loads stubs, runs a full frontend and maintains a

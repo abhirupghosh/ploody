@@ -647,9 +647,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     }
     let constructor = c.module.bases.contains(class_head(target))
     if constructor && c.module.classes.lookup(target) is .Some(spec) && spec.partial && !spec.scalar_inputs.is_empty() {
-        require(!anonymous && args.len() <= 1)?
+        let path = target == "pathlib:Path"
+        require(!anonymous && (path || args.len() <= 1))?
         for arg in args {
-            require(arg.keyword.is_empty() || arg.keyword == "value")?
+            require(arg.keyword.is_empty() || (!path && arg.keyword == "value"))?
             require(!arg.value.void_call && spec.scalar_inputs.contains(arg.value.typ))?
         }
         return target.clone()
@@ -2164,6 +2165,11 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
+        if c.diagnostics.cli && name == "__file__" && target == name {
+            check_builtin(c, name)?
+            require(!c.module.excluded.contains(name))?
+            return "str"
+        }
         require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.bases.contains(atom) && !c.module.functions.contains(atom))?
         require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
         c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
@@ -2346,10 +2352,21 @@ priv fn binary_stem(op: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
+// A selected provider can define the same qualified name.
+priv fn intrinsic_path(m: Module, typ: str) -> bool {
+    if typ != "pathlib:Path" { return false }
+    let spec = m.classes.get(typ) ?? { return false }
+    spec.partial && !spec.scalar_inputs.is_empty()
+}
+
 priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
     require(!left.void_call && !right.void_call)?
     let a = left.typ.clone()
     let b = right.typ.clone()
+    if op == "/" && (intrinsic_path(c.module, a) || intrinsic_path(c.module, b)) {
+        require((a == "str" || a == "pathlib:Path") && (b == "str" || b == "pathlib:Path"))?
+        return "pathlib:Path"
+    }
     require(op != "%" || a != "str")?
     if a == "complex" || b == "complex" {
         require(op == "+" || op == "-" || op == "*" || op == "/" || op == "**")?
@@ -3334,6 +3351,19 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
+    while intrinsic_path(c.module, value.typ) && l.accept(".") {
+        let member = l.name()?
+        let result = "pathlib:Path"
+        if member == "read_bytes" {
+            require(l.accept("(") && l.accept(")"))?
+            result = "bytes"
+            if l.accept(".") {
+                require(l.accept("decode") && l.accept("(") && l.accept(")"))?
+                result = "str"
+            }
+        } else { require(member == "parent")? }
+        value = Value { typ: result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
     if l.peek() == "[" && c.module.bases.contains(class_head(value.typ)) {
         let target = method_target(c.module, value.typ, "__getitem__")?
         if c.module.functions.lookup(target) is .Some(sig) && (!sig.declaration_only || !sig.variants.is_empty()) {
@@ -3521,7 +3551,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         // Leave chainable operations to the postfix parser.
         if l.peek() == "." {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && string_suffix(l)) {
+            if intrinsic_path(c.module, binding.current) || c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && string_suffix(l)) {
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
                 return Value { typ: receiver, row, col, end_row: row }
             }

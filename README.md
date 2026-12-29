@@ -1402,6 +1402,13 @@ with Python 3.12, including argument and assignment errors. Without the
 variable the tests run offline, including atomic refusal and restoration.
 
 Explicit dependency failures still precede unsupported implicit bindings.
+When no pathlib provider is found, the CLI supports `from pathlib import Path`
+and `import pathlib` (including aliases). It checks positional str and Path
+segments, `.parent`, path joins with `/`, and `.read_bytes()` optionally
+followed by `.decode()` without arguments. Unshadowed `__file__` reads have
+type str. No filesystem operation is executed. Other Path members, arbitrary
+PathLike inputs and unsupported argument forms return unsupported.
+
 When no module is found, CLI `from decimal import Decimal` uses a limited
 nominal interface, including aliases and function-local imports. It supports
 construction with no arguments or one scalar value (str, int, bool, float

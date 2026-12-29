@@ -2775,17 +2775,20 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     conditional_result(yes, no, l.tokens[start].row, l.tokens[start].col)?
 }
 
-// With only non-narrowing Boolean predicates, both precedence levels
-// have the same result and neither changes the environment of the next test.
+// A top-level bool name narrows on the short-circuit path. Refuse reads
+// of that name until the remaining predicates have been checked.
 priv fn boolean_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let value = comparison(mut l, mut c, depth, revealing)?
+    let guarded = depth == 0 && value.typ == "bool" && !value.name.is_empty() && l.pos == start + 1 && l.peek() == "and"
+    if guarded { c.truth_guards.push(value.name.clone()) }
     while l.accept("and") || l.accept("or") {
-        require(value.typ == "bool" && (value.predicate || value.method_result))?
+        require(guarded || (value.typ == "bool" && (value.predicate || value.method_result)))?
         let next = comparison(mut l, mut c, depth, revealing)?
         require(next.typ == "bool" && (next.predicate || next.method_result))?
         value = Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: next.end_row, predicate: true }
     }
+    if guarded { let _ = c.truth_guards.pop() ?? { fail Unsupported {} } }
     value
 }
 
@@ -2846,6 +2849,22 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         typ = "<error>"
     }
     Value { typ, row: left.row, col: left.col, end_row: right.end_row, predicate: true }
+}
+
+priv fn string_replace(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    require(!c.module.supplied_builtins)?
+    for i in 1..3 {
+        if i == 2 { require(l.accept(","))? }
+        let arg = expression(mut l, mut c, depth + 1, "str")?
+        require(!arg.void_call)?
+        if !c.module.subtype(arg.typ, "str") {
+            let got = c.diagnostics.display(arg.typ)
+            c.type_error(arg, "str", "Argument $i to \"replace\" of \"str\" has incompatible type \"$got\"; expected \"str\"", "arg-type")?
+        }
+    }
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].row }
 }
 
 priv fn string_join(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
@@ -3538,6 +3557,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 }
                 if parts[1] == "join" && receiver == "str" {
                     return string_join(mut l, mut c, depth, row, col)?
+                }
+                if parts[1] == "replace" && receiver == "str" {
+                    return string_replace(mut l, mut c, depth, row, col)?
                 }
                 if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || iteration_method(parts[1]) || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
                     let method = method_target(c.module, receiver, parts[1])?

@@ -81,6 +81,41 @@ class Strings(unittest.TestCase):
                 self.check(f'def f(s: str) -> None:\n    reveal_type(s in s)\n    {expr}\n',
                            'main.py:2:17: note: Revealed type is "bool"\n', unsupported=True)
 
+    def test_guarded_replacement(self):
+        self.check('''def normalize(text: str, *, enabled: bool) -> str:
+    change = enabled and ":" in text
+    if change:
+        prefix = "new"
+        text = text.replace(":", "-",)
+    else:
+        prefix = "old"
+    reveal_type(change)
+    return prefix + text
+''', 'main.py:8:17: note: Revealed type is "bool"\n')
+
+    def test_replacement_types(self):
+        self.check('''def edit(s: str, n: int, flag: bool) -> str:
+    change = flag and n in s
+    reveal_type(s.replace(1, n))
+    return s.replace(n, "z")
+''', 'main.py:2:23: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:3:17: note: Revealed type is "str"\n'
+            'main.py:3:27: error: Argument 1 to "replace" of "str" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:3:30: error: Argument 2 to "replace" of "str" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:4:22: error: Argument 1 to "replace" of "str" has incompatible type "int"; expected "str"  [arg-type]\n')
+
+    def test_replacement_atomic_refusal(self):
+        prefix = "def f(s: str, flag: bool) -> None:\n    bad: int = s\n"
+        error = 'main.py:2:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        self.check(prefix, error)
+        for tail in ('if flag:\n        s = s.replace("x", "y", 2)',
+                     'if flag:\n        s = "other"',
+                     'out = s.replace(*("x", "y"))',
+                     'out = flag and s', 'out = flag and flag',
+                     'out = flag if flag and "x" in s else s'):
+            with self.subTest(tail=tail):
+                self.check(prefix + "    " + tail + "\n", error, unsupported=True)
+
     def test_case_chain(self):
         self.check('''def fold(s: str) -> str:
     reveal_type("MiX".lower())

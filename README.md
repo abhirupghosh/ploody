@@ -368,6 +368,12 @@ and checks each body statement. Lists yield elements, dictionaries and
 mappings yield keys, strings yield strings, bytes yield integers and
 typed streams yield their line type. A named string supports `encode()`.
 
+Named strings also support `replace(old, new)` with two positional string
+arguments. A top-level conjunction can start with a Boolean name followed
+by a predicate such as `enabled and ':' in text`. The predicate must not
+read the tested name. A branch can update a string parameter from its own
+value, as in `s = s.replace(":", "-")`.
+
 Named strings and string literals support `join` with one positional
 argument: a typed list, a list of scalar literals, a typed generator or a
 generator expression. The result stays `str` even on an argument error.

@@ -27,6 +27,15 @@ test "identifiers exclude hard keywords but not soft keywords or longer names" {
     assert !identifier("2x") && !identifier("a.b")
 }
 
+test "timeit uses the original callable signature and returns float" {
+    let m = new_module()
+    m.aliases.insert("measure", "@timeit:timeit")
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations("def task() -> None: pass\nx: float = measure(task, number=2)\nmeasure(1)\n", mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.diagnostics.render() == "m.py:3:9: error: Argument 1 to \"timeit\" has incompatible type \"int\"; expected \"str | Callable[[], object]\"  [arg-type]\n"
+}
+
 test "partial scalar constructors preserve nominal identity" {
     let m = new_module()
     m.bases.insert("lib:Amount", ["lib:Amount", "object"])

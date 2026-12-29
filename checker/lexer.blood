@@ -601,6 +601,7 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
     let kind = l.annotation_head(aliases)?
     if kind == "@typing.Callable" {
         let _ = l.name()?
+        if l.peek() != "[" && depth == 0 { return kind }
         require(l.accept("["))?
         if identifier(l.peek()) {
             require(depth == 0)?

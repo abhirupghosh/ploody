@@ -31,6 +31,52 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_timeit_callbacks(self):
+        for module in ("typing", "collections.abc"):
+            with self.subTest(module=module):
+                self.check(f"""from {module} import Callable as Fn
+import timeit
+def measure(work: Fn, count: int) -> float:
+    return timeit.timeit(work, number=count)
+def job() -> None: pass
+reveal_type(timeit.timeit(job))
+""", 'main.py:6:13: note: Revealed type is "float"\n')
+        self.check("""from typing import Callable as Fn
+from timeit import timeit as measure
+def f(func: Fn[[], str], count: int) -> float:
+    return measure(number=count, stmt=func)
+def task(i: int = 1) -> None: pass
+def tick() -> float: return 1.0
+x: float = measure(task, "pass", tick, 10)
+y: float = measure()
+""")
+        self.check("""import timeit as t
+def task(i: int) -> None: pass
+t.timeit(task, number="n")
+t.timeit(stmt=1)
+""", 'main.py:3:10: error: Argument 1 to "timeit" has incompatible type '
+            '"Callable[[int], None]"; expected "str | Callable[[], object]"  [arg-type]\n'
+            'main.py:3:23: error: Argument "number" to "timeit" has incompatible type '
+            '"str"; expected "int"  [arg-type]\n'
+            'main.py:4:15: error: Argument "stmt" to "timeit" has incompatible type '
+            '"int"; expected "str | Callable[[], object]"  [arg-type]\n')
+
+        self.check("""import timeit
+def f() -> str: return "x"
+timeit.timeit(timer=f)
+""", 'main.py:3:21: error: Argument "timer" to "timeit" has incompatible type '
+            '"Callable[[], str]"; expected "Callable[[], float]"  [arg-type]\n')
+
+    def test_timeit_atomic_refusal(self):
+        self.check("""import timeit as timer
+def work(timer: int) -> float:
+    return timer.timeit()
+""", None)
+        for call in ('repeat("x")', 'timeit(lambda: 1)', 'timeit("x", globals=None)',
+                     'timeit("x", stmt="y")', 'timeit(extra=1)', 'timeit(*args)'):
+            with self.subTest(call=call):
+                self.check(f'import timeit\nx: int = "bad"\ntimeit.{call}\n', None)
+
     def test_forwarding(self):
         source = """from typing import Callable as Fn, ParamSpec as Params, TypeVar
 P = Params("P")

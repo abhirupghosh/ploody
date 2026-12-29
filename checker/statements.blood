@@ -1790,6 +1790,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             let annotation = sig.params[i].typ.clone()
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
+            if sig.params[i].typ == "@typing.Callable" {
+                require(diagnostics.cli && !m.private_members.contains(annotation))?
+                sig.params[i].typ = "Callable[..., *]"
+            }
             let p = sig.params[i].clone()
             if type_variable(p.typ) {
                 require(!p.has_default)?

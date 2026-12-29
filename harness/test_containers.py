@@ -781,6 +781,52 @@ def gen_table_chunks(
                    'main.py:12:20: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]\n'
                    'main.py:17:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]\n')
 
+    def test_generator_pair_scope(self):
+        self.check('''from typing import Mapping
+def render(rows: Mapping[str, int], value: bytes, pairs: list[tuple[str, int]]) -> str:
+    text = ", ".join(f"{rows} = {value}" for rows, value in rows.items())
+    reveal_type(rows)
+    reveal_type(value)
+    text = "".join(value for (key, value) in pairs)
+    return text
+''', '''main.py:4:17: note: Revealed type is "typing.Mapping[str, int]"
+main.py:5:17: note: Revealed type is "bytes"
+main.py:6:20: error: Generator has incompatible item type "int"; expected "str"  [misc]
+''')
+
+    def test_generator_pair_consumers(self):
+        self.check('''from typing import Generator
+def take(xs: Generator[int, None, None]) -> None: pass
+def run(rows: dict[str, int], names: list[str]) -> bool:
+    take((n for k, n in rows.items()))
+    names.extend(k for [k, n] in rows.items())
+    return all(k for k, n in rows.items())
+''')
+        self.check('''from typing import Mapping
+def render(rows: Mapping) -> str:
+    return ", ".join(
+        f"{k} = {v}"
+        for k, v in rows.items()
+    )
+''')
+
+    def test_generator_pair_receiver(self):
+        self.check('''def rows(n: int) -> dict[str, int]:
+    return {"x": n}
+def render() -> str:
+    return "".join(k for k, v in rows("x").items())
+''', 'main.py:4:39: error: Argument 1 to "rows" has incompatible type "str"; expected "int"  [arg-type]\n')
+
+    def test_generator_pair_atomic_refusal(self):
+        for clause in ("k, k in xs.items()", "k, *v in xs.items()", "k, (v, w) in xs.items()",
+                       "k, v, w in xs.items()", "k, v in xs.items(1)", "k, v in xs",
+                       "k, v in xs.values()", "k, v in xs.items() if k",
+                       "k, v in xs.items() for w in xs", "k, v in triples"):
+            with self.subTest(clause=clause):
+                self.check("def run(xs: dict[str, int], triples: list[tuple[str, int, int]]) -> str:\n"
+                           "    bad: str = 1\n"
+                           f"    return ''.join(k for {clause})\n", None)
+
     def test_generator_expression_scope(self):
         self.check('''def f(sep: str, xs: list[str], nums: list[int], x: int) -> str:
     sep.join(x for x in xs)

@@ -47,6 +47,34 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_frozen_membership(self):
+        self.check('''from typing import FrozenSet
+letters = frozenset("abc") - frozenset("x")
+def check(s: str, codes: FrozenSet[int]) -> bool:
+    if s in letters:
+        return 1 not in codes
+    return "a" in letters
+reveal_type("a" in letters)
+reveal_type(3 not in frozenset(range(4)))
+bad: str = "a" in letters
+''', '''main.py:7:13: note: Revealed type is "bool"
+main.py:8:13: note: Revealed type is "bool"
+main.py:9:12: error: Incompatible types in assignment (expression has type "bool", variable has type "str")  [assignment]
+''')
+
+    def test_frozen_membership_refusal(self):
+        prefix = 'reveal_type("a" in frozenset("abc"))\n'
+        self.check(prefix + '''def check(x: object, letters: frozenset[str]) -> None:
+    if x in letters:
+        reveal_type(x)
+''', None, rejected_oracle='''main.py:1:13: note: Revealed type is "bool"
+main.py:4:21: note: Revealed type is "str"
+''')
+        for tail in ('1 not in frozenset("abc")', 'unknown() in frozenset("abc")',
+                     '"x" in frozenset(unknown())'):
+            with self.subTest(tail=tail):
+                self.check(prefix + "ok = " + tail + "\n", None)
+
     def test_set_predicates(self):
         self.check('''letters = frozenset("abc")
 def check(s: str, nums: set[int], m: dict[int, str]) -> bool:

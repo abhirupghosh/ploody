@@ -2811,7 +2811,12 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
                 require(key == "Any" || key == left.typ)?
             }
         }
-        if mapping || mapping_proxy(right.typ) {
+        let frozen = right.typ.starts_with("frozenset[")
+        if frozen {
+            // A wider probe may narrow in the true branch; we don't model that flow.
+            require(concrete_set(right.typ) && scalar_iterable_item(right.typ) == left.typ)?
+        }
+        if mapping || frozen || mapping_proxy(right.typ) {
             return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
         }
         if c.module.bases.contains(class_head(right.typ)) {

@@ -68,7 +68,6 @@ main.py:11:11: error: Argument "word" to "size" has incompatible type "int"; exp
 """, None)
         self.check(prefix + tail + "work(1)\nint(1)\n", None)
 
-||||||| 97ac990
     def test_class_defaults(self):
         self.check("""from __future__ import annotations
 class Marker: pass

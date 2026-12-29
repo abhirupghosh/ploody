@@ -34,6 +34,15 @@ test "the target selects a single declaration, independent of the host" {
     }
 }
 
+test "alternate initializers share a declaration but not a value" {
+    let src = "def pick(flag: bool) -> str:\n    if flag:\n        x = 'left'\n    else:\n"
+    assert render_source("${src}        x = 'right'\n    return x\n", "m.py", true, false)? == ""
+    let bad = render_source("${src}        x = 1\n    return x\n", "m.py", true, false)?
+    assert bad == "m.py:5:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+    let sibling = try render_source("${src}        x = x\n    return x\n", "m.py", true, false)
+    assert sibling.is_err()
+}
+
 test "object identity supplies an integer key for dictionary guards and reads" {
     let src = "def lookup(x: object, cache: dict[int, str]) -> int:\n    key = id(x)\n    if key in cache:\n        return cache[key]\n    return key\n"
     assert render_source(src, "m.py", true, false)? == "m.py:4:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"

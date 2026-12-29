@@ -976,6 +976,12 @@ signatures before inferring calls, including through imports. A marker
 alone is insufficient. This contract does not enable container operations
 or arithmetic. CLI mode still rejects replacement interfaces.
 
+When no module is supplied, the CLI supports `from types import MappingProxyType`
+with two covariant scalar arguments. A proxy wraps one typed mapping or
+nonempty inferred dict. It supports membership, indexing, key iteration
+and length, but not indexed writes or dict assignment. Empty literals,
+custom mapping protocols and proxy-specific methods remain unsupported.
+
 `typing.ChainMap[K, V]` uses two invariant scalar types from the same
 subset as `AbstractSet`. A chain is not a dict. A read-only `Mapping`
 view can widen its values but not its keys. Construction accepts one or

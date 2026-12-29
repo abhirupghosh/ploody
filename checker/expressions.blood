@@ -111,6 +111,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
         return applied(root, args)
     }
+    if mapping_proxy(t) { return t.replace("@types:", "types.") }
     let mapping = special_map(t)
     if mapping { t = t.replace("typing:", "collections.") }
     if container_type(t) && t.starts_with("list[") {
@@ -1843,6 +1844,10 @@ priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str
 }
 
 priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) -> str fails { Unsupported } {
+    let proxy = head == "@types:MappingProxyType"
+    if proxy && l.peek() == "mapping" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+        l.pos = l.pos + 2
+    }
     let factory = ""
     if head == "typing:defaultdict" {
         factory = l.name()?
@@ -1858,7 +1863,9 @@ priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) 
         if counted && (layer.typ == "str" || layer.typ == "bytes") {
             args.push(if layer.typ == "str" { "str" } else { "int" })
         } else {
-            require(layer.typ.starts_with("dict[") || special_map(layer.typ) || (counted && layer.typ.starts_with("list[")))?
+            require(!layer.typ.contains(" | ") && (layer.typ.starts_with("dict[") || special_map(layer.typ) ||
+                (proxy && layer.typ.starts_with("Mapping[")) || (counted && layer.typ.starts_with("list["))))?
+            require(head != "typing:ChainMap" || !mapping_proxy(layer.typ))?
             let pair = container_args(layer.typ)
             for arg in pair { require(" bool int float str bytes object ".contains(" $arg "))? }
             args.push(pair[0].clone())
@@ -1912,6 +1919,10 @@ priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, clos
     expression(mut l, mut c, depth)?
 }
 
+priv fn readonly_mapping(t: str) -> bool {
+    t.starts_with("Mapping[") || mapping_proxy(t)
+}
+
 priv fn mapping_index(mut l: Line, mut c: Context, receiver: str, depth: u64, statement: bool = false) -> str fails { Unsupported } {
     require(!receiver.contains(" | "))?
     let view = c.module.mapping_view(receiver)
@@ -1919,7 +1930,7 @@ priv fn mapping_index(mut l: Line, mut c: Context, receiver: str, depth: u64, st
     let key = mapping_key(mut l, mut c, depth + 1, args[0], "]")?
     require(!key.void_call && l.accept("]"))?
     // A write needs __setitem__, not a call to __getitem__.
-    if statement && receiver.starts_with("Mapping[") && l.peek() == "=" { return "" }
+    if statement && readonly_mapping(receiver) && l.peek() == "=" { return "" }
     if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
         let got = c.diagnostics.display(key.typ)
         let expected = c.diagnostics.display(args[0])
@@ -1949,7 +1960,7 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         require(l.accept("="))?
         let value = expression(mut l, mut c, 0, item)?
         require(!value.void_call)?
-        if typ.starts_with("Mapping[") {
+        if readonly_mapping(typ) {
             let owner = c.diagnostics.display(typ)
             c.diagnostics.range_error(l.row, l.tokens[0].col, value.end_row, "Unsupported target for indexed assignment (\"$owner\")", "index")
         } else if !c.module.subtype(value.typ, item) {
@@ -2711,6 +2722,9 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         require(!c.module.supplied_builtins && l.accept("in"))?
         let right = set_expression(mut l, mut c, depth, revealing)?
         require(!left.void_call && !right.void_call)?
+        if mapping_proxy(right.typ) {
+            return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
+        }
         if c.module.bases.contains(class_head(right.typ)) {
             let target = method_target(c.module, right.typ, "__contains__")?
             if !target.is_empty() {
@@ -3410,7 +3424,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
             if l.accept("(") {
-                if receiver.starts_with("Mapping[") && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
+                if readonly_mapping(receiver) && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
                     let _ = call_arguments(mut l, mut c, depth, "")?
                     let end_row = l.tokens[l.pos - 1].row
                     let owner = c.diagnostics.display(receiver)

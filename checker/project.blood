@@ -340,6 +340,12 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             return
         }
     } else if !p.load(target, mut loaded)? {
+        if p.cli && target == "types" && edge.member == "MappingProxyType" {
+            p.require_intrinsic("builtins")?
+            p.require_intrinsic("collections")?
+            m.bind_name(edge.alias, "@types.MappingProxyType")?
+            return
+        }
         if target == "typing_extensions" && edge.member == "reveal_type" {
             m.bind_name(edge.alias, "@reveal")?
             return

@@ -34,6 +34,18 @@ test "the target selects a single declaration, independent of the host" {
     }
 }
 
+test "mapping proxies widen both slots but do not supply mutable mappings" {
+    let m = new_module()
+    let proxy = applied(special_map_head("@types.MappingProxyType"), ["str", "int"])
+    assert m.subtype(proxy, "@types:MappingProxyType[object, float]")
+    assert !m.subtype(proxy, "@types:MappingProxyType[str, bool]")
+    assert m.subtype(proxy, "Mapping[str, float]")
+    assert !m.subtype(proxy, "Mapping[object, int]")
+    assert !m.subtype(proxy, "dict[str, int]")
+    assert !m.subtype("dict[str, int]", proxy)
+    assert !mapping_proxy("types:MappingProxyType[str, int]")
+}
+
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
     let m = new_module()
     assert m.subtype("tuple[()]", "tuple[int, ...]")

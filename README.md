@@ -900,6 +900,11 @@ except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
 use the element type, and `len` returns `int`. Slices, starred shapes,
 repeated tuples of tuples and variable-length tuple bases are unsupported.
 
+In CLI mode, a non-variadic function parameter in Python source can use
+bare `tuple`. It means `tuple[Any, ...]`: elements are dynamic, but
+non-tuples still fail argument checks. The implicit element type does not
+bring `Any` into scope for other annotations.
+
 The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
 fixed tuples, including contextual literals. Truth tests, `len`, iteration

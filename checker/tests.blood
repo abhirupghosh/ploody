@@ -1,5 +1,14 @@
 namespace checker
 
+test "bare tuple parameters keep the container constraint" {
+    let src = "def f(x: tuple) -> None: pass\nf(())\nf((1, 'x'))\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let bad = render_source("${src}f(1)\n", "m.py", true, false)?
+    assert bad == "m.py:4:3: error: Argument 1 to \"f\" has incompatible type \"int\"; expected \"tuple[Any, ...]\"  [arg-type]\n"
+    let unsupported = try render_source("${src}def g(y: tuple[Any, ...]) -> None: pass\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
 test "ord and hex check each argument before returning the builtin result" {
     assert render_source("s: str = hex(ord('a'))\n", "m.py", true, false)? == ""
     let bad = render_source("hex(ord(1))\n", "m.py", true, false)?

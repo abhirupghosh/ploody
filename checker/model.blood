@@ -54,10 +54,11 @@ fn comparison_method(name: str) -> bool {
 }
 
 struct Param {
+    index_input: bool = false,
     default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
     name: str, typ: str, type_col: u64 = 0, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false,
-    variadic: bool = false
+    variadic: bool = false, bare_tuple: bool = false
 }
 
 // Signatures store the item type. Only the local binding collects items.
@@ -86,11 +87,12 @@ struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 // Arguments on a base edge are expressed in the child's parameters.
 struct ClassSpec {
     params: Vec<str> = [], arguments: Vec<str> = [],
-    // A partial intrinsic has no complete callable or inheritance contract.
+    // Partial intrinsics cannot inherit a constructor or serve as bases.
     partial: bool = false, scalar_inputs: Vec<str> = []
 }
 
 struct Module {
+    import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.
     class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
     final_fields: Set<str> = Set.new<str>(),

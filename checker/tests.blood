@@ -1,5 +1,14 @@
 namespace checker
 
+test "bare tuple parameters keep the container constraint" {
+    let src = "def f(x: tuple) -> None: pass\nf(())\nf((1, 'x'))\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let bad = render_source("${src}f(1)\n", "m.py", true, false)?
+    assert bad == "m.py:4:3: error: Argument 1 to \"f\" has incompatible type \"int\"; expected \"tuple[Any, ...]\"  [arg-type]\n"
+    let unsupported = try render_source("${src}def g(y: tuple[Any, ...]) -> None: pass\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
 test "ord and hex check each argument before returning the builtin result" {
     assert render_source("s: str = hex(ord('a'))\n", "m.py", true, false)? == ""
     let bad = render_source("hex(ord(1))\n", "m.py", true, false)?
@@ -25,6 +34,24 @@ test "identifiers exclude hard keywords but not soft keywords or longer names" {
     }
     for name in ["match", "case", "type", "_", "x2"] { assert identifier(name) }
     assert !identifier("2x") && !identifier("a.b")
+}
+
+test "partial classes need their own constructor signature" {
+    let m = new_module()
+    m.bases.insert("lib:Clock", ["lib:Clock", "object"])
+    m.classes.insert("lib:Clock", ClassSpec { partial: true })
+    m.aliases.insert("Clock", "lib:Clock")
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations("Clock()\n", mut m, mut d)?
+    let refused = try check_body(m.clone(), body, d.clone(), false)
+    assert refused.is_err()
+    m.functions.insert("lib:Clock", Signature {
+        params: [Param { name: "cls", typ: "lib:Clock" }, Param { name: "hour", typ: "int", index_input: true, has_default: true }],
+        result: "lib:Clock", declaration_only: true
+    })
+    let calls = declarations("x: Clock = Clock()\nClock('x')\n", mut m, mut d)?
+    let c = check_body(m, calls, d, false)?
+    assert c.diagnostics.render() == "m.py:2:7: error: Argument 1 to \"Clock\" has incompatible type \"str\"; expected \"SupportsIndex\"  [arg-type]\n"
 }
 
 test "timeit uses the original callable signature and returns float" {

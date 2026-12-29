@@ -702,6 +702,13 @@ it does not load typeshed. A narrow set of guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+A source module can wrap `from` imports in one `try` / `except ImportError`
+after optional future annotations and a static `__all__`. The handler must
+assign the same names once each, using strings, integers, booleans or flat
+tuples of those literals. Every import must resolve to a checked, non-final
+value of exactly the fallback type. Missing providers, other statements
+and general exception handling are not covered by this rule.
+
 In fixture mode, a supplied typing interface must be a closed stub. The first
 project match wins over the library root; there is no fallback on failure.
 The checker validates all declarations before using annotation markers for
@@ -899,6 +906,11 @@ A repeated tuple accepts any compatible fixed tuple (including
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
 use the element type, and `len` returns `int`. Slices, starred shapes,
 repeated tuples of tuples and variable-length tuple bases are unsupported.
+
+In CLI mode, a non-variadic function parameter in Python source can use
+bare `tuple`. It means `tuple[Any, ...]`: elements are dynamic, but
+non-tuples still fail argument checks. The implicit element type does not
+bring `Any` into scope for other annotations.
 
 The two-arm built-in union `tuple | list` (either order) means
 `tuple[Any, ...] | list[Any]`, not `Any`. It accepts typed lists and
@@ -1098,11 +1110,13 @@ typing runtime or typeshed. There is no support for most methods, plugins, cache
 
 ### Import roots
 
-When no module is supplied, CLI `from datetime import ...` supports
-`date`, `datetime`, `time` and `tzinfo` as nominal types, including aliases,
+When no module is supplied, CLI datetime imports support
+`date`, `datetime`, `time`, `timezone` and `tzinfo` as nominal types, including aliases,
 re-exports and `isinstance` guards. A `datetime` is a `date`, not a `time`.
 Calendar and clock components are read-only integers; the clock's `tzinfo`
-is `datetime.tzinfo | None`. Constructors, subclass definitions and methods
+is `datetime.tzinfo | None`. The `time` constructor accepts integer clock
+components, an optional `tzinfo` (including `timezone.utc`) and keyword-only
+`fold`. Unproven index protocols, other constructors, subclasses and methods
 are outside this partial interface. A supplied module takes precedence,
 even if its declarations cannot be checked.
 
@@ -1364,9 +1378,14 @@ For a src layout, pass repeatable directories **before** the input files:
 ```
 
 Inferred file roots come first, then source roots, then dependency roots,
-in order within each group. The first regular top-level package wins; split
-packages are unsupported. These flags don't enumerate files or change fixture
-mode. Every imported source goes through normal body checking. External
+in order within each group. After source lookup, a complete installed
+`name-stubs/__init__.pyi` in any dependency root takes precedence over
+runtime implementations. Relative imports keep the logical package name;
+children must resolve inside that stub tree. Partial packages (`partial` in
+`py.typed`), missing initializers, competing stub providers and unresolved
+stub dependencies are unsupported, not merged with runtime code. Otherwise
+the first regular top-level package wins; split packages are unsupported.
+These flags don't enumerate files or change fixture mode. Every imported source goes through normal body checking. External
 directories accept supported `.pyi` interfaces or regular packages with a
 top-level `py.typed` marker for `.py` files. An unmarked implementation
 stops the check (unsupported, not mypy's `import-untyped` diagnostic).

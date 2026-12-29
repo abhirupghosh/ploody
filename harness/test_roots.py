@@ -34,7 +34,8 @@ class Roots(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False, platform=None):
+    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False, platform=None,
+              installed_roots=False):
         self.write("main.py", source)
         target = ["--platform", platform] if platform is not None else []
         result = subprocess.run([ROOT.parent / "check", "--cli", *self.args, *target, "main.py"],
@@ -45,6 +46,8 @@ class Roots(unittest.TestCase):
         if COMPARE and (not unsupported or oracle_code or oracle_clean):
             # A trailing path separator would treat the project as a site package.
             env = dict(os.environ, MYPYPATH="src:interfaces", PYTHONPATH=str(self.cwd / "site"))
+            if installed_roots:
+                env.update(MYPYPATH="src", PYTHONPATH=os.pathsep.join(str(self.cwd / root) for root in ("interfaces", "site")))
             ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, *target, "--no-incremental", "main.py"],
                                  cwd=self.cwd, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(ref.stderr, "")
@@ -53,6 +56,111 @@ class Roots(unittest.TestCase):
                 self.assertIn(f"[{oracle_code}]", ref.stdout)
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
+
+    def test_installed_stub_package(self):
+        self.write("site/parcel/__init__.py", "def size(x): return 'runtime'\n")
+        self.write("site/parcel-stubs/__init__.pyi", "from .core import size as size\n")
+        self.write("site/parcel-stubs/core.pyi", "def size(x: int) -> int: ...\n")
+        client = "from parcel import size\nreveal_type(size(1))\n"
+        note = 'main.py:2:13: note: Revealed type is "int"\n'
+        self.check(client, note)
+        self.check(client.replace("parcel", "parcel.core"), note)
+        self.check('from parcel import size\nsize("x")\n',
+                   'main.py:2:6: error: Argument 1 to "size" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.write("site/parcel-stubs/nested/__init__.pyi", "from ..core import size as size\n")
+        self.check(client.replace("parcel", "parcel.nested"), note)
+        self.write("site/parcel-stubs/py.typed", "")
+        self.write("site/parcel/py.typed", "")
+        self.check(client, note)
+        self.write("src/parcel.py", "def size(x: int) -> str: return 'local'\n")
+        self.check(client, note.replace('"int"', '"str"'))
+
+    def test_installed_stub_across_roots(self):
+        self.write("interfaces/parcel/__init__.py", "value = 'runtime'\n")
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        # Both roots model installed packages, not a MYPYPATH override.
+        self.check("from parcel import value\nreveal_type(value)\n",
+                   'main.py:2:13: note: Revealed type is "int"\n', installed_roots=True)
+        self.write("interfaces/parcel-stubs/__init__.pyi", "value: str\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+
+    def test_installed_stub_obligations(self):
+        self.write("site/parcel-stubs/__init__.pyi", "import helper\nvalue: int\n")
+        self.write("site/helper.pyi", "import absent_provider\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+        self.write("site/helper.pyi", "x: int\n")
+        self.check("from parcel import value\nx: int = value\n")
+        self.write("site/parcel.pyi", "value: str\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+
+    def test_installed_stub_refusals(self):
+        client = "reveal_type(1)\nimport parcel\n"
+        self.write("site/parcel/__init__.py", "value = 1\n")
+        self.check(client, unsupported=True, oracle_code="import-untyped")
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        self.write("site/parcel-stubs/py.typed", "partial\n")
+        self.check(client, 'main.py:1:13: note: Revealed type is "Literal[1]?"\n',
+                   unsupported=True, oracle_clean=True)
+        (self.cwd / "site/parcel-stubs/__init__.pyi").unlink()
+        self.check(client, unsupported=True)
+        self.write("site/parcel-stubs/py.typed", "")
+        self.check(client, unsupported=True)
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        self.write("site/parcel/extra.py", "value = 1\n")
+        self.check(client.replace("import parcel", "import parcel.extra"), unsupported=True)
+        for body in ("value: Unknown\n", "import absent_provider\n",
+                     "from .extra import value as value\n", "from . import missing as missing\n"):
+            with self.subTest(body=body):
+                self.write("site/parcel-stubs/__init__.pyi", body)
+                self.check(client, unsupported=True)
+
+    def test_import_fallback(self):
+        self.write("site/catalog/py.typed", "")
+        self.write("site/catalog/data.py", """title: str = "alpha"
+parts: tuple[int, int, str] = (1, 2, "alpha")
+""")
+        facade = """from __future__ import annotations
+__all__ = ["label", "parts"]
+try:
+    from .data import title as label
+    from .data import parts
+except ImportError:
+    label = "unknown"
+    parts = (0, 0, "unknown")
+"""
+        path = "site/catalog/__init__.py"
+        self.write(path, facade)
+        source = "from catalog import label, parts\n"
+        self.check(source + "reveal_type(label)\nreveal_type(parts)\nx: int = label\n",
+                   'main.py:2:13: note: Revealed type is "str"\n'
+                   'main.py:3:13: note: Revealed type is "tuple[int, int, str]"\n'
+                   'main.py:4:10: error: Incompatible types in assignment '
+                   '(expression has type "str", variable has type "int")  [assignment]\n')
+        for change in (
+            facade.replace("ImportError", "Exception"),
+            facade.replace("label =", "other ="),
+            facade.replace("label", "ImportError"),
+            facade.replace("from .data import parts", "from .data import parts, parts"),
+            facade.replace("from .data import parts", "from .missing import parts"),
+            facade.replace("from .data import parts", "from .data import *"),
+            facade.replace("label =", "label = 1\n    label ="),
+            facade.replace("label =", "label = make_label() or"),
+            facade.replace("(0, 0,", '(0, "bad",'),
+            facade + "finally:\n    pass\n",
+            facade + "label = 1\n",
+        ):
+            with self.subTest(change=change):
+                self.write(path, change)
+                self.check(source, unsupported=True)
+        self.write(path, facade)
+        for data in (
+            "raise RuntimeError()\n",
+            'from typing import Final\ntitle: Final[str] = "alpha"\n'
+            'parts: tuple[int, int, str] = (1, 2, "alpha")\n',
+        ):
+            with self.subTest(data=data):
+                self.write("site/catalog/data.py", data)
+                self.check(source, unsupported=True)
 
     def test_verified_ordered_dict_callers(self):
         self.write("site/collections/__init__.pyi", ORDERED_DICT)
@@ -2135,11 +2243,48 @@ def change(x: time, y: datetime) -> None:
 main.py:4:5: error: Property "year" defined in "date" is read-only  [misc]
 """)
 
+    def test_datetime_time_constructor(self):
+        self.write("src/events.py", """from datetime import date, datetime, time
+def record(value: time) -> time:
+    return value
+""")
+        self.check("""from datetime import time as Clock, timezone as Zone, tzinfo
+from events import record
+import datetime as dt
+def build(zone: tzinfo | None) -> Clock:
+    utc: tzinfo = Zone.utc
+    record(Clock())
+    record(Clock(0, 1, 2, 3, None, fold=1))
+    record(Clock(hour=True, tzinfo=zone))
+    reveal_type(dt.timezone.utc)
+    reveal_type(dt.time(tzinfo=utc))
+    return record(Clock(23, 59, 59, tzinfo=Zone.utc))
+""", """main.py:9:17: note: Revealed type is "datetime.timezone"
+main.py:10:17: note: Revealed type is "datetime.time"
+""")
+        self.check("""from datetime import time, timezone
+time(tzinfo="x")
+time(0, 0, 0, 0, 1)
+time("x", fold="a")
+time(1, hour=2)
+time(1, 2, 3, 4, timezone.utc, 0)
+time(foo=1)
+""", """main.py:2:13: error: Argument "tzinfo" to "time" has incompatible type "str"; expected "tzinfo | None"  [arg-type]
+main.py:3:18: error: Argument 5 to "time" has incompatible type "int"; expected "tzinfo | None"  [arg-type]
+main.py:4:6: error: Argument 1 to "time" has incompatible type "str"; expected "SupportsIndex"  [arg-type]
+main.py:4:16: error: Argument "fold" to "time" has incompatible type "str"; expected "int"  [arg-type]
+main.py:5:1: error: "time" gets multiple values for keyword argument "hour"  [misc]
+main.py:6:1: error: Too many positional arguments for "time"  [misc]
+main.py:7:1: error: Unexpected keyword argument "foo" for "time"  [call-arg]
+main.py:7:1: note: "time" defined in "datetime"
+""")
+
     def test_datetime_atomic(self):
-        prefix = 'from datetime import date, time\nbad: str = 1\nreveal_type(1)\n'
-        for stmt in ("date()", "time()", "reveal_type(date)", "class Child(date): pass",
-                     "def f(x: date) -> None:\n    x.isoformat()", "from datetime import timezone",
-                     "from datetime import nonexistent", "import datetime"):
+        prefix = 'from datetime import date, time, timezone\nbad: str = 1\nreveal_type(1)\n'
+        for stmt in ("date()", "timezone()", "class Child(time): pass", "reveal_type(date)", "class Child(date): pass",
+                     "def f(x: date) -> None:\n    x.isoformat()", "time(tzinfo=timezone.max)",
+                     "from datetime import nonexistent", "import datetime as dt\ndt.timedelta()",
+                     "def f(x: object) -> None:\n    time(x)"):
             with self.subTest(stmt=stmt):
                 self.check(prefix + stmt, unsupported=True)
 
@@ -2149,8 +2294,19 @@ main.py:4:5: error: Property "year" defined in "date" is read-only  [misc]
 def read(day: date) -> str:
     return day.year
 """)
+        self.write("interfaces/datetime.pyi", """from typing import ClassVar
+class timezone:
+    utc: ClassVar[str]
+class time:
+    def __init__(self, *, tzinfo: str) -> None: ...
+""")
+        self.check("""from datetime import time, timezone
+reveal_type(timezone.utc)
+time(tzinfo=timezone.utc)
+""", 'main.py:2:13: note: Revealed type is "str"\n')
         self.write("interfaces/datetime.pyi", "@unknown\nclass date: ...\n")
         self.check("from datetime import date", unsupported=True)
+        self.check("from datetime import time, timezone\ntime(tzinfo=timezone.utc)", unsupported=True)
 
     def test_grouped_intrinsics(self):
         self.write("interfaces/api.pyi", """from abc import (ABC, abstractmethod as required,)

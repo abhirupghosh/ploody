@@ -145,7 +145,9 @@ Single- and triple-quoted f-strings produce `str`. Both quote styles,
 uppercase F, doubled braces and the ordinary string escapes below work.
 Each replacement must fit on one physical line. The checker looks up ASCII
 names, including those inside widths, and checks decimal indexing on
-strings and typed lists. Calls to resolved functions with positional name
+strings and typed lists. Outer fields also accept named integer indices
+and explicit `!r`, `!s` and `!a` conversions, as in `f"{text[pos]!r}"`.
+Calls to resolved functions with positional name
 arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature
 checking. A nested width may subtract `len(name)`, as in
 `f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
@@ -153,7 +155,7 @@ checking. A nested width may subtract `len(name)`, as in
 Specs support optional right alignment, decimal or nested widths and
 decimal precision ending in `g`, `f` or `%`, or a single presentation code
 from `bcdoxXneEfFgGs%`. This checks operands, not
-runtime formatting validity. Other expressions and specs, conversions,
+runtime formatting validity. Other expressions and specs, nested conversions,
 debug syntax, raw prefixes, field-free strings and unresolved forward
 references remain unsupported. F-strings are not static literals for
 annotations, defaults or exports. Bytes fields decline rather than dropping
@@ -684,8 +686,9 @@ Replay the focused comparisons after building with
 
 The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
-statement, and bare or code-specific inline `# type: ignore`. An ignore can
-suppress a diagnostic within its expression span, not an unsupported construct.
+statement, and bare or code-specific inline `# type: ignore`. Codes can contain
+Python keywords, as in `# type: ignore[no-any-return]`. An ignore can suppress
+a diagnostic within its expression span, not an unsupported construct.
 File-wide ignores, arbitrary type expressions and general syntax recovery are
 not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
 

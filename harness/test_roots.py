@@ -4994,6 +4994,23 @@ out: bool = format(1, 2)
     return f"{format(x)}"
 """, unsupported=True, oracle_code="operator")
 
+    def test_converted_field_in_typed_package(self):
+        self.write("site/vendor/py.typed", "")
+        self.write("site/vendor/__init__.py", "from .impl import describe\n")
+        body = '''from typing import Any
+def number(x: Any) -> int:
+    return x  # type: ignore[no-any-return]
+def describe(text: str, pos: int) -> str:
+    return f"{text[pos]!r}"
+'''
+        self.write("site/vendor/impl.py", body)
+        source = 'import vendor\nlabel: str = vendor.describe("abc", pos=1)\n'
+        self.check(source)
+        self.check(source.replace("pos=1", 'pos="bad"'),
+                   'main.py:2:41: error: Argument "pos" to "describe" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.write("site/vendor/impl.py", body.replace("text[pos]", "text[pos+1]"))
+        self.check(source + "reveal_type(label)\n", unsupported=True)
+
     def test_format_boundaries(self):
         prefix = 'from custom import X\nbad: int = "s"\nreveal_type(1)\n'
         for signature in ("self) -> str", "self, s: int) -> str", "self, s: str) -> int",
@@ -5010,7 +5027,8 @@ class X:
         self.write("interfaces/custom.pyi", """class X:
     def __format__(self, s: str, /) -> str: ...
 """)
-        for expr in ('f"{x!r}"', 'f"{x:unknown}"', 'f"{x:{x:{x}}}"', 'format(*args)',
+        self.check('from custom import X\ndef show(x: X) -> str: return f"{x!r}"\n')
+        for expr in ('f"{x=!r}"', 'f"{x:unknown}"', 'f"{x:{x:{x}}}"', 'format(*args)',
                      'x.__format__(*args)', 'format(x, "s", 1, 2)'):
             with self.subTest(expr=expr):
                 self.check(prefix + "def f(x: X, args: tuple[str]) -> None:\n"

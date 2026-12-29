@@ -61,7 +61,8 @@ def run() -> None:
         api.take(result)
 '''
         self.project(source, "main.py:5:18: " + ERROR)
-        self.project(source + '        assert result == f"{result!r}"\n', None)
+        self.project(source + '        assert result == f"{result!r}"\n', "main.py:5:18: " + ERROR)
+        self.project(source + '        assert result == f"{result=!r}"\n', None)
 
     def test_checked_header_and_nested_body(self):
         self.project(MANAGER + """from api import start, take

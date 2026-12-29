@@ -145,7 +145,9 @@ Single- and triple-quoted f-strings produce `str`. Both quote styles,
 uppercase F, doubled braces and the ordinary string escapes below work.
 Each replacement must fit on one physical line. The checker looks up ASCII
 names, including those inside widths, and checks decimal indexing on
-strings and typed lists. Outer fields also accept named integer indices
+strings, typed lists and tuples. Fixed tuples check bounds and use the
+selected element type; repeated tuples use their element type. Outer
+string and list fields also accept named integer indices
 and explicit `!r`, `!s` and `!a` conversions, as in `f"{text[pos]!r}"`.
 Calls to resolved functions with positional name
 arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature

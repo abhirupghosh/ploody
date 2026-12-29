@@ -320,6 +320,31 @@ reveal_type(message())
 ''', 'main.py:11:13: note: Revealed type is "str"\n'
      'main.py:12:13: note: Revealed type is "str"\n')
 
+    def test_tuple_format_fields(self):
+        self.check('''from typing import Any
+def render(s: str, dims: tuple[int, str], sizes: tuple[int, ...], loose: tuple[Any, ...]) -> str:
+    reveal_type(f"{s:>{dims[0]}} {dims[1]:>{sizes[12]}}")
+    return f"{s:{loose[1]-len(s)}.3g}"
+def bad(s: str, dims: tuple[int, str], n: int) -> str:
+    a = f"{s:>{dims[2]}}"
+    b = f"{s:{dims[1]-len(n)}.3g}"
+    c = f"{dims[5]:>{dims[3]}}"
+    return f"{s:{dims[4]-len(s)}.3g}"
+''', '''main.py:3:17: note: Revealed type is "str"
+main.py:6:15: error: Tuple index out of range  [misc]
+main.py:7:14: error: Unsupported operand types for - ("str" and "int")  [operator]
+main.py:7:27: error: Argument 1 to "len" has incompatible type "int"; expected "Sized"  [arg-type]
+main.py:8:11: error: Tuple index out of range  [misc]
+main.py:9:18: error: Tuple index out of range  [misc]
+''')
+        self.check('''def table(labels: tuple[str, str], widths: tuple[int, int]) -> str:
+    return f"{labels[0]:>{widths[0]}} | {labels[1]:>{widths[1]}}"
+''')
+        self.check('''def show(widths: tuple[int, bytes], s: str) -> str:
+    reveal_type(f"{s:>{widths[0]}}")
+    return f"{s:>{widths[1]}}"
+''', oracle_code="str-bytes-safe", unsupported=True)
+
     def test_format_fields(self):
         self.check(r'''
 def show(name: str, widths: list[int], elapsed: float) -> str:

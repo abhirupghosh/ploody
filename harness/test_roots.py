@@ -2195,11 +2195,48 @@ def change(x: time, y: datetime) -> None:
 main.py:4:5: error: Property "year" defined in "date" is read-only  [misc]
 """)
 
+    def test_datetime_time_constructor(self):
+        self.write("src/events.py", """from datetime import date, datetime, time
+def record(value: time) -> time:
+    return value
+""")
+        self.check("""from datetime import time as Clock, timezone as Zone, tzinfo
+from events import record
+import datetime as dt
+def build(zone: tzinfo | None) -> Clock:
+    utc: tzinfo = Zone.utc
+    record(Clock())
+    record(Clock(0, 1, 2, 3, None, fold=1))
+    record(Clock(hour=True, tzinfo=zone))
+    reveal_type(dt.timezone.utc)
+    reveal_type(dt.time(tzinfo=utc))
+    return record(Clock(23, 59, 59, tzinfo=Zone.utc))
+""", """main.py:9:17: note: Revealed type is "datetime.timezone"
+main.py:10:17: note: Revealed type is "datetime.time"
+""")
+        self.check("""from datetime import time, timezone
+time(tzinfo="x")
+time(0, 0, 0, 0, 1)
+time("x", fold="a")
+time(1, hour=2)
+time(1, 2, 3, 4, timezone.utc, 0)
+time(foo=1)
+""", """main.py:2:13: error: Argument "tzinfo" to "time" has incompatible type "str"; expected "tzinfo | None"  [arg-type]
+main.py:3:18: error: Argument 5 to "time" has incompatible type "int"; expected "tzinfo | None"  [arg-type]
+main.py:4:6: error: Argument 1 to "time" has incompatible type "str"; expected "SupportsIndex"  [arg-type]
+main.py:4:16: error: Argument "fold" to "time" has incompatible type "str"; expected "int"  [arg-type]
+main.py:5:1: error: "time" gets multiple values for keyword argument "hour"  [misc]
+main.py:6:1: error: Too many positional arguments for "time"  [misc]
+main.py:7:1: error: Unexpected keyword argument "foo" for "time"  [call-arg]
+main.py:7:1: note: "time" defined in "datetime"
+""")
+
     def test_datetime_atomic(self):
-        prefix = 'from datetime import date, time\nbad: str = 1\nreveal_type(1)\n'
-        for stmt in ("date()", "time()", "reveal_type(date)", "class Child(date): pass",
-                     "def f(x: date) -> None:\n    x.isoformat()", "from datetime import timezone",
-                     "from datetime import nonexistent", "import datetime"):
+        prefix = 'from datetime import date, time, timezone\nbad: str = 1\nreveal_type(1)\n'
+        for stmt in ("date()", "timezone()", "class Child(time): pass", "reveal_type(date)", "class Child(date): pass",
+                     "def f(x: date) -> None:\n    x.isoformat()", "time(tzinfo=timezone.max)",
+                     "from datetime import nonexistent", "import datetime as dt\ndt.timedelta()",
+                     "def f(x: object) -> None:\n    time(x)"):
             with self.subTest(stmt=stmt):
                 self.check(prefix + stmt, unsupported=True)
 
@@ -2209,8 +2246,19 @@ main.py:4:5: error: Property "year" defined in "date" is read-only  [misc]
 def read(day: date) -> str:
     return day.year
 """)
+        self.write("interfaces/datetime.pyi", """from typing import ClassVar
+class timezone:
+    utc: ClassVar[str]
+class time:
+    def __init__(self, *, tzinfo: str) -> None: ...
+""")
+        self.check("""from datetime import time, timezone
+reveal_type(timezone.utc)
+time(tzinfo=timezone.utc)
+""", 'main.py:2:13: note: Revealed type is "str"\n')
         self.write("interfaces/datetime.pyi", "@unknown\nclass date: ...\n")
         self.check("from datetime import date", unsupported=True)
+        self.check("from datetime import time, timezone\ntime(tzinfo=timezone.utc)", unsupported=True)
 
     def test_grouped_intrinsics(self):
         self.write("interfaces/api.pyi", """from abc import (ABC, abstractmethod as required,)

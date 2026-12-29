@@ -1094,11 +1094,13 @@ typing runtime or typeshed. There is no support for most methods, plugins, cache
 
 ### Import roots
 
-When no module is supplied, CLI `from datetime import ...` supports
-`date`, `datetime`, `time` and `tzinfo` as nominal types, including aliases,
+When no module is supplied, CLI datetime imports support
+`date`, `datetime`, `time`, `timezone` and `tzinfo` as nominal types, including aliases,
 re-exports and `isinstance` guards. A `datetime` is a `date`, not a `time`.
 Calendar and clock components are read-only integers; the clock's `tzinfo`
-is `datetime.tzinfo | None`. Constructors, subclass definitions and methods
+is `datetime.tzinfo | None`. The `time` constructor accepts integer clock
+components, an optional `tzinfo` (including `timezone.utc`) and keyword-only
+`fold`. Unproven index protocols, other constructors, subclasses and methods
 are outside this partial interface. A supplied module takes precedence,
 even if its declarations cannot be checked.
 

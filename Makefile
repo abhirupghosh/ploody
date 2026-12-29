@@ -25,6 +25,7 @@ boundaries: $(BLOOD)
 
 test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
+	$(PYTHON) -m unittest discover -s evidence
 	./smoke.sh
 	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check

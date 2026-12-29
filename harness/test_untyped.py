@@ -14,6 +14,24 @@ ERROR = 'error: Argument 1 to "take" has incompatible type "str"; expected "int"
 
 
 class UntypedBodies(unittest.TestCase):
+    def test_return_filters_in_provider(self):
+        api = """from typing import Any
+def take(x: Any) -> int:
+    return x  # type: ignore[no-any-return]
+"""
+        flags = ("--warn-return-any",)
+        self.project("take(1)", flags, "", dependency=api)
+        self.project("take(1)", flags,
+                     'api.py:3:5: error: Returning Any from function declared to return "int"  [no-any-return]\n'
+                     'api.py:3:5: note: Error code "no-any-return" not covered by "type: ignore" comment\n',
+                     dependency=api.replace("no-any-return", "return-value"))
+        self.project("take(1)", flags,
+                     'api.py:3:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n'
+                     'api.py:3:12: note: Error code "return-value" not covered by "type: ignore" comment\n',
+                     dependency=api.replace("return x", 'return "wrong"'))
+        self.project("take(1)", flags, None,
+                     dependency=api.replace("return x", "reveal_type(x)\n    return int(1)"))
+
     def project(self, source, flags, expected, *, dependency=API, reference=None):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "api.py").write_text(dependency)

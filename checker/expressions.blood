@@ -3017,6 +3017,12 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                 if !field.member.is_empty() { value = attribute_type(c, value, field.member)? }
             }
             if field.indexed {
+                if !field.index_name.is_empty() {
+                    let index = field_name(mut c, field.index_name, field.row, field.index_col, mut seen)?
+                    if value == "str" && " str float bytes object None ".contains(" $index ") {
+                        invalid_string_index(mut c, field.row, field.index_col, field.row, index)
+                    } else { require(index == "int" || index == "bool" || index == "<error>")? }
+                }
                 let site = if subtract { field.name_col } else { field.col }
                 value = field_item(mut c, value, field.row, site)?
             }

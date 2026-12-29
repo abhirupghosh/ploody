@@ -4,7 +4,8 @@ struct FieldArgument { name: str, col: u64 }
 struct Field {
     name: str, row: u64, col: u64, name_col: u64,
     call: bool = false, args: Vec<FieldArgument> = [], member: str = "",
-    indexed: bool = false, length: str = "", arg_col: u64 = 0
+    indexed: bool = false, index_name: str = "", index_col: u64 = 0,
+    length: str = "", arg_col: u64 = 0
 }
 struct Token {
     value: str, row: u64, col: u64, end_row: u64, end_col: u64,
@@ -19,11 +20,15 @@ fn letter(b: u8) -> bool {
     b == 95 || (65 <= b && b <= 90) || (97 <= b && b <= 122)
 }
 fn digit(b: u8) -> bool { 48 <= b && b <= 57 }
-fn identifier(s: str) -> bool {
+fn identifier_shape(s: str) -> bool {
     if s.is_empty() || !letter(s.byte(0)) { return false }
     for i in 1..s.len() {
         if !letter(s.byte(i)) && !digit(s.byte(i)) { return false }
     }
+    true
+}
+fn identifier(s: str) -> bool {
+    if !identifier_shape(s) { return false }
     match s.len() {
         2 => s != "as" && s != "if" && s != "in" && s != "is" && s != "or",
         3 => s != "and" && s != "def" && s != "del" && s != "for" && s != "not" && s != "try",
@@ -53,7 +58,8 @@ fn record_ignore(text: str, row: u64, mut d: Diagnostics) fails { Unsupported } 
     for item in codes {
         let code = item.trim()
         require(!code.is_empty())?
-        for part in code.split("-") { require(identifier(part))? }
+        // Diagnostic codes are not Python names: a segment may be a keyword.
+        for part in code.split("-") { require(identifier_shape(part))? }
         filter.push("$code,")
     }
     d.ignores.insert(row, filter.clone())
@@ -235,8 +241,14 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
         i = spaces(s, i)
     } else if !field.call && i < s.len() && s.byte(i) == 91 {
         let index = spaces(s, i + 1)
-        i = decimal_end(s, index)?
-        require(i == index + 1 || s.byte(index) != 48)?
+        if !nested && index < s.len() && letter(s.byte(index)) {
+            i = name_end(s, index)?
+            field.index_name = s[index..i].clone()
+            field.index_col = index + 1
+        } else {
+            i = decimal_end(s, index)?
+            require(i == index + 1 || s.byte(index) != 48)?
+        }
         i = spaces(s, i)
         require(i < s.len() && s.byte(i) == 93)?
         field.indexed = true
@@ -252,6 +264,11 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
         i = spaces(s, i)
         require(i < s.len() && s.byte(i) == 41)?
         i = spaces(s, i + 1)
+    }
+    if !nested && i + 1 < s.len() && s.byte(i) == 33 {
+        let conversion = s.byte(i + 1)
+        require(conversion == 'r' || conversion == 'a' || conversion == 's')?
+        i = i + 2
     }
     fields.push(move field)
     if !nested && i < s.len() && s.byte(i) == 58 {

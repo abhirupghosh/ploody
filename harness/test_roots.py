@@ -34,7 +34,8 @@ class Roots(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False, platform=None):
+    def check(self, source, output="", *, unsupported=False, oracle_code=None, oracle_clean=False, platform=None,
+              installed_roots=False):
         self.write("main.py", source)
         target = ["--platform", platform] if platform is not None else []
         result = subprocess.run([ROOT.parent / "check", "--cli", *self.args, *target, "main.py"],
@@ -45,6 +46,8 @@ class Roots(unittest.TestCase):
         if COMPARE and (not unsupported or oracle_code or oracle_clean):
             # A trailing path separator would treat the project as a site package.
             env = dict(os.environ, MYPYPATH="src:interfaces", PYTHONPATH=str(self.cwd / "site"))
+            if installed_roots:
+                env.update(MYPYPATH="src", PYTHONPATH=os.pathsep.join(str(self.cwd / root) for root in ("interfaces", "site")))
             ref = subprocess.run([sys.executable, "-m", "mypy", *FLAGS, *target, "--no-incremental", "main.py"],
                                  cwd=self.cwd, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(ref.stderr, "")
@@ -53,6 +56,63 @@ class Roots(unittest.TestCase):
                 self.assertIn(f"[{oracle_code}]", ref.stdout)
             else:
                 self.assertEqual((ref.returncode, ref.stdout), (code, output))
+
+    def test_installed_stub_package(self):
+        self.write("site/parcel/__init__.py", "def size(x): return 'runtime'\n")
+        self.write("site/parcel-stubs/__init__.pyi", "from .core import size as size\n")
+        self.write("site/parcel-stubs/core.pyi", "def size(x: int) -> int: ...\n")
+        client = "from parcel import size\nreveal_type(size(1))\n"
+        note = 'main.py:2:13: note: Revealed type is "int"\n'
+        self.check(client, note)
+        self.check(client.replace("parcel", "parcel.core"), note)
+        self.check('from parcel import size\nsize("x")\n',
+                   'main.py:2:6: error: Argument 1 to "size" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.write("site/parcel-stubs/nested/__init__.pyi", "from ..core import size as size\n")
+        self.check(client.replace("parcel", "parcel.nested"), note)
+        self.write("site/parcel-stubs/py.typed", "")
+        self.write("site/parcel/py.typed", "")
+        self.check(client, note)
+        self.write("src/parcel.py", "def size(x: int) -> str: return 'local'\n")
+        self.check(client, note.replace('"int"', '"str"'))
+
+    def test_installed_stub_across_roots(self):
+        self.write("interfaces/parcel/__init__.py", "value = 'runtime'\n")
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        # Both roots model installed packages, not a MYPYPATH override.
+        self.check("from parcel import value\nreveal_type(value)\n",
+                   'main.py:2:13: note: Revealed type is "int"\n', installed_roots=True)
+        self.write("interfaces/parcel-stubs/__init__.pyi", "value: str\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+
+    def test_installed_stub_obligations(self):
+        self.write("site/parcel-stubs/__init__.pyi", "import helper\nvalue: int\n")
+        self.write("site/helper.pyi", "import absent_provider\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+        self.write("site/helper.pyi", "x: int\n")
+        self.check("from parcel import value\nx: int = value\n")
+        self.write("site/parcel.pyi", "value: str\n")
+        self.check("reveal_type(1)\nimport parcel\n", unsupported=True)
+
+    def test_installed_stub_refusals(self):
+        client = "reveal_type(1)\nimport parcel\n"
+        self.write("site/parcel/__init__.py", "value = 1\n")
+        self.check(client, unsupported=True, oracle_code="import-untyped")
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        self.write("site/parcel-stubs/py.typed", "partial\n")
+        self.check(client, 'main.py:1:13: note: Revealed type is "Literal[1]?"\n',
+                   unsupported=True, oracle_clean=True)
+        (self.cwd / "site/parcel-stubs/__init__.pyi").unlink()
+        self.check(client, unsupported=True)
+        self.write("site/parcel-stubs/py.typed", "")
+        self.check(client, unsupported=True)
+        self.write("site/parcel-stubs/__init__.pyi", "value: int\n")
+        self.write("site/parcel/extra.py", "value = 1\n")
+        self.check(client.replace("import parcel", "import parcel.extra"), unsupported=True)
+        for body in ("value: Unknown\n", "import absent_provider\n",
+                     "from .extra import value as value\n", "from . import missing as missing\n"):
+            with self.subTest(body=body):
+                self.write("site/parcel-stubs/__init__.pyi", body)
+                self.check(client, unsupported=True)
 
     def test_import_fallback(self):
         self.write("site/catalog/py.typed", "")
@@ -5042,6 +5102,23 @@ out: bool = format(1, 2)
     return f"{format(x)}"
 """, unsupported=True, oracle_code="operator")
 
+    def test_converted_field_in_typed_package(self):
+        self.write("site/vendor/py.typed", "")
+        self.write("site/vendor/__init__.py", "from .impl import describe\n")
+        body = '''from typing import Any
+def number(x: Any) -> int:
+    return x  # type: ignore[no-any-return]
+def describe(text: str, pos: int) -> str:
+    return f"{text[pos]!r}"
+'''
+        self.write("site/vendor/impl.py", body)
+        source = 'import vendor\nlabel: str = vendor.describe("abc", pos=1)\n'
+        self.check(source)
+        self.check(source.replace("pos=1", 'pos="bad"'),
+                   'main.py:2:41: error: Argument "pos" to "describe" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.write("site/vendor/impl.py", body.replace("text[pos]", "text[pos+1]"))
+        self.check(source + "reveal_type(label)\n", unsupported=True)
+
     def test_format_boundaries(self):
         prefix = 'from custom import X\nbad: int = "s"\nreveal_type(1)\n'
         for signature in ("self) -> str", "self, s: int) -> str", "self, s: str) -> int",
@@ -5058,7 +5135,8 @@ class X:
         self.write("interfaces/custom.pyi", """class X:
     def __format__(self, s: str, /) -> str: ...
 """)
-        for expr in ('f"{x!r}"', 'f"{x:unknown}"', 'f"{x:{x:{x}}}"', 'format(*args)',
+        self.check('from custom import X\ndef show(x: X) -> str: return f"{x!r}"\n')
+        for expr in ('f"{x=!r}"', 'f"{x:unknown}"', 'f"{x:{x:{x}}}"', 'format(*args)',
                      'x.__format__(*args)', 'format(x, "s", 1, 2)'):
             with self.subTest(expr=expr):
                 self.check(prefix + "def f(x: X, args: tuple[str]) -> None:\n"

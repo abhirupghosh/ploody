@@ -145,7 +145,9 @@ Single- and triple-quoted f-strings produce `str`. Both quote styles,
 uppercase F, doubled braces and the ordinary string escapes below work.
 Each replacement must fit on one physical line. The checker looks up ASCII
 names, including those inside widths, and checks decimal indexing on
-strings and typed lists. Calls to resolved functions with positional name
+strings and typed lists. Outer fields also accept named integer indices
+and explicit `!r`, `!s` and `!a` conversions, as in `f"{text[pos]!r}"`.
+Calls to resolved functions with positional name
 arguments, such as `f"{format_literal(v, ctx)}"`, use normal signature
 checking. A nested width may subtract `len(name)`, as in
 `f"{elapsed:{widths[1]-len(suffix)}.3g}"`.
@@ -153,7 +155,7 @@ checking. A nested width may subtract `len(name)`, as in
 Specs support optional right alignment, decimal or nested widths and
 decimal precision ending in `g`, `f` or `%`, or a single presentation code
 from `bcdoxXneEfFgGs%`. This checks operands, not
-runtime formatting validity. Other expressions and specs, conversions,
+runtime formatting validity. Other expressions and specs, nested conversions,
 debug syntax, raw prefixes, field-free strings and unresolved forward
 references remain unsupported. F-strings are not static literals for
 annotations, defaults or exports. Bytes fields decline rather than dropping
@@ -606,7 +608,10 @@ comparison before replacing the unsupported baseline.
 
 **Cross-file development replay:** `make crossfile` reproduces [Tomli-W](evidence/crossfile/README.md)'s
 0 → 3 → 0 mypy errors after a keyword rename and restoration. Ploody returns
-unsupported in every state; only an empty initializer passes individually.
+unsupported in every state. The historical run enabled untyped body checks
+only for mypy. [`make crossfile-matched`](evidence/crossfile/MATCHED.md) enables
+them for both: the two package files and empty test initializer pass individually,
+but neither caller file does.
 
 ## License
 
@@ -681,8 +686,9 @@ Replay the focused comparisons after building with
 
 The checker handles simple per-parameter
 type comments, function signatures on the header or before the first body
-statement, and bare or code-specific inline `# type: ignore`. An ignore can
-suppress a diagnostic within its expression span, not an unsupported construct.
+statement, and bare or code-specific inline `# type: ignore`. Codes can contain
+Python keywords, as in `# type: ignore[no-any-return]`. An ignore can suppress
+a diagnostic within its expression span, not an unsupported construct.
 File-wide ignores, arbitrary type expressions and general syntax recovery are
 not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
 
@@ -1361,9 +1367,14 @@ For a src layout, pass repeatable directories **before** the input files:
 ```
 
 Inferred file roots come first, then source roots, then dependency roots,
-in order within each group. The first regular top-level package wins; split
-packages are unsupported. These flags don't enumerate files or change fixture
-mode. Every imported source goes through normal body checking. External
+in order within each group. After source lookup, a complete installed
+`name-stubs/__init__.pyi` in any dependency root takes precedence over
+runtime implementations. Relative imports keep the logical package name;
+children must resolve inside that stub tree. Partial packages (`partial` in
+`py.typed`), missing initializers, competing stub providers and unresolved
+stub dependencies are unsupported, not merged with runtime code. Otherwise
+the first regular top-level package wins; split packages are unsupported.
+These flags don't enumerate files or change fixture mode. Every imported source goes through normal body checking. External
 directories accept supported `.pyi` interfaces or regular packages with a
 top-level `py.typed` marker for `.py` files. An unmarked implementation
 stops the check (unsupported, not mypy's `import-untyped` diagnostic).

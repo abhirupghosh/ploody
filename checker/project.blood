@@ -24,6 +24,7 @@ struct Project {
     opening: Map<str, str> = Map.new<str, str>(),
     pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
     roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    installed_reports: Vec<u64> = [],
     locations: Map<str, str> = Map.new<str, str>(),
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Report>, indices: Map<str, u64>,
@@ -43,8 +44,53 @@ fn locate(root: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported 
     ""
 }
 
+// Keep the logical package name for bindings and relative imports. Only
+// the filesystem prefix changes, for both header discovery and checking.
+priv fn Project.stub_package(p: Project, top: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+    let directory = ""
+    for root in p.dependencies {
+        let candidate = std.path.join(root, "$top-stubs")
+        if !exists(candidate)? { continue }
+        for source in p.roots {
+            if !p.dependencies.contains(source) && !locate(source, top)?.is_empty() { return "" }
+        }
+        if !directory.is_empty() || stdlib_module(top) {
+            fail Unsupported { reason: "ambiguous stub package $top", path: candidate }
+        }
+        let marker = "$candidate/py.typed"
+        if exists(marker)? {
+            let content = std.sys.Fs.read_text(marker) ?? { fail Unsupported { reason: "cannot read stub marker", path: marker } }
+            if content.trim() == "partial" { fail Unsupported { reason: "partial stub package", path: marker } }
+        }
+        if !exists("$candidate/__init__.pyi")? {
+            fail Unsupported { reason: "missing stub package initializer", path: candidate }
+        }
+        directory = candidate.clone()
+    }
+    if !directory.is_empty() {
+        for root in p.dependencies {
+            if locate(root, top)?.ends_with(".pyi") { fail Unsupported { reason: "ambiguous interface root $top" } }
+        }
+    }
+    directory
+}
+
+priv fn stub_path(directory: str, top: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+    if name == top { return "$directory/__init__.pyi" }
+    let suffix = name[top.len() + 1..name.len()].clone().replace(".", "/")
+    let prefix = std.path.join(directory, suffix)
+    if exists("$prefix/__init__.pyi")? {
+        require(!exists("$prefix.pyi")?)?
+        return "$prefix/__init__.pyi"
+    }
+    if exists("$prefix.pyi")? { return "$prefix.pyi" }
+    ""
+}
+
 priv fn Project.supplied(p: Project, name: str, peer: bool) -> str needs { std.sys.Fs } fails { Unsupported } {
     let top = name.split(".")[0].clone()
+    let directory = p.stub_package(top)?
+    if !directory.is_empty() { return stub_path(directory, top, name)? }
     let root = ""
     let local = false
     for candidate in p.roots {
@@ -173,20 +219,31 @@ fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs {
     let parts = name.split(".")
     let parent = ""
     // Only the top-level module chooses a search root. Do not merge packages.
-    let root = for candidate in p.roots {
-        if !import_path(mut p.locations, candidate, parts[0])?.is_empty() { break candidate.clone() }
-    } else {
-        // Missing parent packages need package-discovery and stub metadata.
-        require(parts.len() == 1)?
-        return false
+    let directory = p.stub_package(parts[0])?
+    let root = directory.clone()
+    if directory.is_empty() {
+        root = for candidate in p.roots {
+            if !import_path(mut p.locations, candidate, parts[0])?.is_empty() { break candidate.clone() }
+        } else {
+            // Missing parent packages need package-discovery and stub metadata.
+            require(parts.len() == 1)?
+            return false
+        }
     }
     let external = p.dependencies.contains(root)
     for part in parts {
         let id = dotted(parent, part)
-        let path = import_path(mut p.locations, root, id)?
+        let path = if directory.is_empty() { import_path(mut p.locations, root, id)? } else {
+            let stub = stub_path(directory, parts[0], id)?
+            if stub.is_empty() { fail Unsupported { reason: "missing installed stub $id", path: directory.clone() } }
+            stub
+        }
         if path.is_empty() {
             // mypy can find a child in a different package tree. Neither
             // merge packages nor publish a false import-not-found.
+            for dependency in p.dependencies {
+                require(!exists(std.path.join(dependency, "${parts[0]}-stubs"))?)?
+            }
             for other in p.roots {
                 if other != root && !import_path(mut p.locations, other, id)?.is_empty() {
                     fail Unsupported { reason: "split package $id" }
@@ -202,10 +259,15 @@ fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs {
             }
         }
         let package_file = path.ends_with("/__init__.py") || path.ends_with("/__init__.pyi")
-        if id != name && !package_file { return false }
+        if id != name && !package_file {
+            require(directory.is_empty())?
+            return false
+        }
         if id == name || !p.active.contains(id) {
             let package_name = if package_file { id.clone() } else { parent.clone() }
-            loaded.push(p.ensure(id, package_name, path)?)
+            let index = p.ensure(id, package_name, path)?
+            if !directory.is_empty() { p.installed_reports.push(index) }
+            loaded.push(index)
         }
         parent = id.clone()
     }
@@ -895,6 +957,7 @@ priv fn Project.verify_ordered_dict(p: Project, direct: bool) needs { std.sys.Fs
 priv fn Project.verify_extension(mut p: Project, edge: Import, mut loaded: Vec<u64>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     if !p.cli { return p.require_intrinsic(target)? }
+    require(p.stub_package(target)?.is_empty())?
     let path = ""
     for root in p.roots {
         let candidate = locate(root, target)?
@@ -1574,6 +1637,17 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         }
     }
     require(p.stack.is_empty() && p.pending.is_empty())?
+    // Installed dependencies can have diagnostics suppressed by mypy.
+    // Do not publish a caller checked against an unresolved interface.
+    let seen = Set.new<u64>()
+    while !p.installed_reports.is_empty() {
+        let index = p.installed_reports.pop() ?? { fail Unsupported {} }
+        if !seen.insert(index) { continue }
+        if p.reports[index].diagnostics.has_errors {
+            fail Unsupported { reason: "unproven installed stub dependency", path: p.reports[index].diagnostics.path.clone() }
+        }
+        for child in p.reports[index].imports { p.installed_reports.push(child) }
+    }
     p.publish(mut queue)
     p
 }

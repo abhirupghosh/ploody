@@ -7,16 +7,69 @@ fn Module.missing_import(mut m: Module, row: u64, name: str) {
     m.missing.insert(row, move names)
 }
 
+priv fn Module.bind_product(mut m: Module, alias: str, key: str, form: str) fails { Unsupported } {
+    require(!m.aliases.contains(alias) && m.unshadowed_typing_name(alias))?
+    require(!alias.starts_with("__") && !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
+    m.aliases.insert(alias.clone(), key.clone())
+    let _ = m.typing_names.insert(form.clone())
+}
+
 fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
-    require(alias != "__all__")?
+    require(key != "@invalid_class")?
+    if key == "@typing.LiteralString" && m.special.lookup(key) is .Some(form) {
+        m.bind_product(alias, key, form)?
+        return
+    }
+    require(alias != "__all__" && alias != "Any")?
+    if !alias.contains(".") {
+        let strict_alias = (key.starts_with("@typing.") && m.decorators.contains(key.split(".")[1])) ||
+            key == "@typing.cast" || key == "@typing.Type" || key == "@typing.Text" || key == "@typing.FrozenSet" ||
+            key == "@typing.Set" || key == "@typing.ForwardRef" || key == "@typing.Deque" || key == "@typing.AnyStr" ||
+            !special_map_head(key).is_empty()
+        if strict_alias || key == "@IO" || key == "@typing.TextIO" || key == "@typing.BinaryIO" || key == "@typing.AbstractSet" {
+            require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+            if strict_alias { require(m.unshadowed_typing_name(alias))? }
+            if key == "@IO" { require(alias == "IO")? }
+            else { require(!" list dict tuple IO Mapping Generator Final Any ".contains(" $alias "))? }
+        } else {
+            require(key != "@TYPE_CHECKING" && key != "@Final" && key != "@Mapping" && key != "@Generator" && key != "@final" && key != "@typing" && !key.starts_with("@typing."))?
+        }
+    }
     require(!m.bases.contains(alias) && !m.functions.contains(alias))?
     require((m.aliases.get(alias) ?? key.clone()) == key)?
     m.aliases.insert(alias.clone(), key.clone())
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    if e.supplied_generic { let _ = m.typing_names.insert("TypeVar") }
+    for k in e.protocols.keys_view() {
+        m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.classes.keys_view() {
+        m.classes.insert(k.clone(), e.classes.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.upper_bounds.keys_view() {
+        m.upper_bounds.insert(k.clone(), e.upper_bounds.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.constraints.keys_view() {
+        m.constraints.insert(k.clone(), e.constraints.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.variance.keys_view() {
+        m.variance.insert(k.clone(), e.variance.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.typed_dicts.keys_view() {
+        m.typed_dicts.insert(k.clone(), e.typed_dicts.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.final_fields.items_view() { let _ = m.final_fields.insert(k.clone()) }
+    for k in e.class_vars.items_view() { let _ = m.class_vars.insert(k.clone()) }
+    for k in e.properties.items_view() { let _ = m.properties.insert(k.clone()) }
+    for k in e.disjoint_classes.items_view() { let _ = m.disjoint_classes.insert(k.clone()) }
+    for k in e.final_classes.items_view() { let _ = m.final_classes.insert(k.clone()) }
     for k in e.attributes.keys_view() {
         m.attributes.insert(k.clone(), e.attributes.get(k) ?? { fail Unsupported {} })
+    }
+    for k in e.tuple_bases.keys_view() {
+        m.tuple_bases.insert(k.clone(), e.tuple_bases.get(k) ?? { fail Unsupported {} })
     }
     for k in e.bases.keys_view() {
         m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
@@ -28,15 +81,35 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
 
 fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsupported } {
     let key = e.names.get(name) ?? { fail Unsupported {} }
+    if m.special.lookup(key) is .Some(form) {
+        require(e.typing_names.contains(form))?
+        m.bind_product(alias, key, form)?
+        return
+    }
+    // Only a verified typing import can carry an intrinsic through a facade.
+    // The ordinary name binder still rejects arbitrary typing markers.
+    if alias == name && e.typing_names.contains(name) && key == typing_key(name, true) {
+        require(!m.aliases.contains(alias) && !m.public_names.contains(alias) && m.unshadowed_typing_name(alias))?
+        if name == "Any" {
+            require(!m.dynamic)?
+            m.dynamic = true
+        } else {
+            m.aliases.insert(alias.clone(), key.clone())
+        }
+        let _ = m.typing_names.insert(name.clone())
+        return
+    }
     m.bind_name(alias, key)?
-    let typ = e.values.get(name) ?? { return }
-    m.values.insert(alias.clone(), move typ)
+    let binding = e.values.get(name) ?? { return }
+    m.values.insert(alias.clone(), move binding)
 }
 
-fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported } {
+fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = false) fails { Unsupported } {
     m.link(e)?
     m.bind_name(alias, "@module")?
     for name in e.names.keys_view() {
+        // A cyclic namespace must not recursively expand a.b.a.b...
+        if direct && name.contains(".") { continue }
         let qualified = dotted(alias, name)
         if e.hidden.contains(name.split(".")[0]) {
             m.private_members.insert(qualified.clone(), e.id.clone())
@@ -48,45 +121,169 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str) fails { Unsupported
 // Keep nominal identities across aliases and re-exports, even for private
 // types that appear only inside another module's function signature.
 fn Module.external(m: Module, id: str, name: str) -> str {
-    // Union annotations contain only builtins, never module-local names.
-    if name.contains(" | ") { return name.clone() }
+    if name.contains("[") && !m.parameters(class_head(name)).is_empty() {
+        let head = class_head(name)
+        let args = tuple_fields(name, head.len() + 1)
+        for arg in mut args { arg = m.external(id, arg) }
+        return applied(m.external(id, head), args)
+    }
+    if name.starts_with("type[") && name.ends_with("]") {
+        let cls = m.external(id, name[5..name.len() - 1].clone())
+        return "type[$cls]"
+    }
+    if name.starts_with("Callable[") {
+        let sig = callback(name)
+        for p in mut sig.params { p.typ = m.external(id, p.typ) }
+        sig.result = m.external(id, sig.result)
+        return sig.callback_type()
+    }
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for arm in name.split(" | ") { arms.push(m.external(id, arm)) }
+        return std.text.join(arms, " | ")
+    }
+    if name.starts_with("Literal[") || name == "<error>" || name == "#forwarded" { return name.clone() }
+    let element = iterator_item(name)
+    if !element.is_empty() { return "typing:Iterator[${m.external(id, element)}]" }
+    let member = membership_item(name)
+    if !member.is_empty() { return "typing:Container[${m.external(id, member)}]" }
+    if name.starts_with("dict[") && name != "dict[Any, Any]" {
+        let args = container_args(name)
+        return "dict[${m.external(id, args[0])}, ${args[1]}]"
+    }
+    if container_type(name) && name.starts_with("list[") {
+        let item = container_args(name)[0].clone()
+        if item.starts_with("type[") || m.bases.contains(item) { return "list[${m.external(id, item)}]" }
+    }
+    if repeated_tuple(name) {
+        let item = repeated_item(name)
+        if item == "Any" { return name.clone() }
+        let external = m.external(id, item)
+        return "tuple[$external, ...]"
+    }
+    if name == "@typing.NoReturn" || name == "@typing.TextIO" || name == "@typing.BinaryIO" { return name.clone() }
     if name == "Any" && m.dynamic { return "*" }
-    if container_type(name) || name.contains(":") || " object int bool str float None * ".contains(" $name ") { return name.clone() }
+    if name.starts_with("tuple[") {
+        if name == "tuple[()]" { return name.clone() }
+        let fields = tuple_fields(name)
+        for field in mut fields { field = m.external(id, field) }
+        return applied("tuple", fields)
+    }
+    if !scalar_iterable_item(name).is_empty() || name.starts_with("IO[") || generator_type(name) || container_type(name) || name.contains(":") || " object int bool str bytes float complex None * ".contains(" $name ") { return name.clone() }
     "$id:$name"
 }
 
-fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
-    let e = Exports {
-        explicit: c.module.explicit, public_names: c.module.public_names.clone(),
-        id: id.clone(), hidden: c.module.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, str>(),
-        attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, str>()
+priv fn Module.empty_exports(m: Module, id: str, path: str) -> Exports {
+    Exports {
+        supplied_generic: m.supplied_generic,
+        tuple_bases: Map.new<str, str>(),
+        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
+        explicit: m.explicit, public_names: m.public_names.clone(),
+        id: id.clone(), hidden: m.hidden.clone(), path: path.clone(), names: Map.new<str, str>(), bases: Map.new<str, Vec<str>>(),
+        attributes: Map.new<str, str>(), functions: Map.new<str, Signature>(), values: Map.new<str, Binding>()
     }
+}
+
+priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) fails { Unsupported } {
+    for key in m.upper_bounds.keys_view() {
+        let bound = m.upper_bounds.get(key) ?? { fail Unsupported {} }
+        e.upper_bounds.insert(key.clone(), m.external(id, bound))
+    }
+    for key in m.constraints.keys_view() {
+        let values = m.constraints.get(key) ?? { fail Unsupported {} }
+        for value in mut values { value = m.external(id, value) }
+        e.constraints.insert(key.clone(), move values)
+    }
+    e.typing_names = m.typing_names.clone()
+    e.typing_facade = m.typing_facade && (!m.aliases.contains("sys") || m.target_guard)
+    if m.dynamic { e.names.insert("Any", "@typing.Any") }
+    for alias in m.aliases.keys_view() {
+        if direct && alias.contains(".") { continue }
+        let key = m.aliases.get(alias) ?? { fail Unsupported {} }
+        if key.starts_with("@abc") || key == "abc:ABC" { continue }
+        if key.starts_with("type[") || key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
+        e.names.insert(alias.clone(), key.clone())
+    }
+}
+
+// A name is not a proof of its bases. Empty orders permit annotations
+// during component indexing, never inheritance or publication.
+fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports fails { Unsupported } {
+    require(m.pending_bounds.is_empty())?
+    let e = m.empty_exports(id, path)
+    for name in m.class_order {
+        e.names.insert(name.clone(), "$id:$name")
+        let order = Vec.new<str>()
+        if ready.contains(name) {
+            order = m.bases.get(name) ?? { fail Unsupported {} }
+            for base in mut order { base = m.external(id, base) }
+        }
+        e.bases.insert("$id:$name", move order)
+    }
+    for name in m.functions.keys_view() {
+        if name != "object" && !name.starts_with("#") && !name.contains("@") && !name.contains(":") {
+            e.names.insert(name.clone(), "$id:$name")
+        }
+    }
+    m.export_aliases(id, mut e, true)?
+    e
+}
+
+fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
+    let e = c.module.empty_exports(id, path)
+    e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
+        if c.module.protocols.lookup(name) is .Some(requirements) {
+            e.protocols.insert(key.clone(), requirements.clone())
+        }
+        if c.module.classes.lookup(name) is .Some(info) {
+            let spec = info.clone()
+            for arg in mut spec.arguments { arg = c.module.external(id, arg) }
+            e.classes.insert(key.clone(), move spec)
+        }
+        if c.module.typed_dicts.lookup(name) is .Some(record) {
+            let shape = record.clone()
+            for item in mut shape.items { item.typ = c.module.external(id, item.typ) }
+            e.typed_dicts.insert(key.clone(), move shape)
+        }
+        if c.module.tuple_bases.lookup(name) is .Some(shape) {
+            e.tuple_bases.insert(key.clone(), shape.clone())
+        }
+        if c.module.disjoint_classes.contains(name) { let _ = e.disjoint_classes.insert(key.clone()) }
+        if c.module.final_classes.contains(name) { let _ = e.final_classes.insert(key.clone()) }
         if !key.contains(":") { continue }
         if key != name { e.names.insert(name.clone(), key.clone()) }
-        let base = c.module.bases.get(name) ?? { fail Unsupported {} }
-        e.bases.insert(key.clone(), c.module.external(id, base))
+        let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+        require(!order.is_empty())?
+        for base in mut order { base = c.module.external(id, base) }
+        e.bases.insert(key.clone(), move order)
     }
     for name in c.module.attributes.keys_view() {
+        if c.module.final_fields.contains(name) { let _ = e.final_fields.insert(c.module.external(id, name)) }
+        if c.module.class_vars.contains(name) { let _ = e.class_vars.insert(c.module.external(id, name)) }
+        if c.module.properties.contains(name) { let _ = e.properties.insert(c.module.external(id, name)) }
         let typ = c.module.attributes.get(name) ?? { fail Unsupported {} }
         e.attributes.insert(c.module.external(id, name), c.module.external(id, typ))
     }
     for name in c.module.functions.keys_view() {
-        if name == "object" { continue }
+        if name == "object" || name.starts_with("#") || name.contains("@#") { continue }
         let key = c.module.external(id, name)
         // Protocol methods travel with the nominal class, not as module members.
         if key != name && !name.contains("@") { e.names.insert(name.clone(), key.clone()) }
         let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+        for variant in mut sig.variants {
+            variant.result = c.module.external(id, variant.result)
+            for param in mut variant.params { param.typ = c.module.external(id, param.typ) }
+        }
         sig.result = c.module.external(id, sig.result)
         for param in mut sig.params {
+            if name.ends_with("@__exit__") && param.typ.ends_with(" | None") { continue }
             param.typ = c.module.external(id, param.typ)
         }
         e.functions.insert(key.clone(), move sig)
     }
-    for alias in c.module.aliases.keys_view() {
-        e.names.insert(alias.clone(), c.module.aliases.get(alias) ?? { fail Unsupported {} })
-    }
+    c.module.export_aliases(id, mut e, false)?
     for k in c.vars.keys_view() {
         if !k.starts_with(":") { continue }
         let name = k[1..k.len()].clone()
@@ -94,14 +291,27 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
         e.names.insert(name.clone(), "$id:$name")
         // A flow-narrowed value is not the type visible to another module.
         if !binding.optional && binding.declared != "<error>" {
-            e.values.insert(name.clone(), c.module.external(id, binding.declared))
+            let typ = c.module.external(id, binding.declared)
+            let projected = if binding.projected.is_empty() { "" } else { c.module.external(id, binding.projected) }
+            e.values.insert(name.clone(), Binding { declared: typ.clone(), current: typ, final_name: binding.final_name.clone(), projected })
         }
     }
     e
 }
 
 struct Exports {
+    supplied_generic: bool = false, typing_facade: bool = false,
+    typing_names: Set<str> = Set.new<str>(),
+    final_fields: Set<str> = Set.new<str>(),
+    protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    upper_bounds: Map<str, str> = Map.new<str, str>(),
+    variance: Map<str, str> = Map.new<str, str>(),
+    classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
+    typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
+    tuple_bases: Map<str, str>,
+    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>,
     explicit: bool, public_names: Set<str>,
-    id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, str>,
-    attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, str>
+    id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, Vec<str>>,
+    attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, Binding>
 }

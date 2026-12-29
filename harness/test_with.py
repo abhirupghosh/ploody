@@ -90,6 +90,34 @@ with acquire() as item:
     take(item)
 """, "main.py:4:10: " + ERROR, stub, stub=True)
 
+    def test_nullable_exit_slots(self):
+        stub = """class Session:
+    def __enter__(self) -> str: ...
+    def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: object) -> None: ...
+def take(n: int) -> None: ...
+"""
+        source = """from api import Session, take
+with Session() as item:
+    take(item)
+"""
+        for api in (stub, stub.replace("tb: object", "tb: object | None")):
+            self.project(source, "main.py:3:10: " + ERROR, api, stub=True)
+            self.project(source.replace("take(item)", "take(1)"), "", api, stub=True)
+        for api in (
+            stub.replace("type[BaseException]", "BaseException"),
+            stub.replace("v: BaseException", "v: Exception"),
+            stub.replace("tb: object", "tb: str | None"),
+            stub.replace("tb: object", "tb: Missing | None"),
+            stub.replace("t: type", "*, t: type"),
+            stub.replace(" -> None: ...", " -> bool: ..."),
+            stub.replace("type[BaseException]", "type[Exception]"),
+            stub.replace("    def __enter__", "    type: str\n    def __enter__"),
+            stub + "class BaseException: ...\n",
+            stub + "class type: ...\n",
+        ):
+            with self.subTest(api=api):
+                self.project("bad: str = 1\n" + source, None, api, stub=True)
+
     def test_no_partial_diagnostics(self):
         prefix = 'from api import Session, take\ntake("bad")\n'
         prelude = "from typing import Any\n" + prefix + "unknown: Any = 1\nresult = 1\n"
@@ -101,6 +129,23 @@ with acquire() as item:
         self.project(prefix + 'with Session():\n    take("bad")\n    int(1)\n', None)
         self.project(prefix + 'with Session():\n', None)
         self.project('import absent\n' + prefix + 'with absent.start():\n    pass\n', None)
+
+    def test_exception_class_arguments(self):
+        api = API.replace("key: int", "key: object")
+        source = """from api import start, take
+def run():
+    with start(RuntimeError) as item:
+        take(item)
+    with start(key=IndexError):
+        take(1)
+"""
+        flags = ("--check-untyped-defs",)
+        self.project(source, "main.py:4:14: " + ERROR, api, flags)
+        self.project(source, None, API, flags)
+        self.project(source + "        int(1)\n", None, api, flags)
+        self.project(source + "    IndexError = 1\n", None, api, flags)
+        self.project("from api import take\nRuntimeError = 'bad'\ntake(RuntimeError)\n",
+                     "main.py:3:6: " + ERROR)
 
     def test_protocol_required(self):
         for api in (

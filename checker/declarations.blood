@@ -1,29 +1,261 @@
 namespace checker
 
 struct Block {
+    conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
-    ordered: bool = false, allows_else: bool = false,
-    protected: bool = false, handler: bool = false, returned: bool = false
+    iteration: bool = false, ordered: bool = false, allows_else: bool = false,
+    target_arm: bool = false, matched: bool = false, inactive: bool = false,
+    protected: bool = false, handler: bool = false, terminated: bool = false, prior_terminated: bool = false
 }
 
-priv fn typing_import(mut l: Line, mut m: Module) fails { Unsupported } {
+// Only an exhaustive final arm can also terminate its parent.
+priv fn terminate(mut stack: Vec<Block>) -> bool {
+    let i = stack.len() - 1
+    loop {
+        stack[i].terminated = true
+        if stack[i].allows_else || !stack[i].prior_terminated { break }
+        i = i - 1
+        if !stack[i].conditional { break }
+    }
+    stack[i].conditional
+}
+
+priv fn close_loop(closed: Block, mut stack: Vec<Block>, mut body: Vec<Statement>) {
+    if closed.while_header == 0 || closed.ordered || closed.protected || closed.handler { return }
+    let i = closed.while_header - 1
+    if body[i].branch_exit { body[i].conditional = terminate(mut stack) }
+}
+
+priv fn abc_import(mut l: Line, mut m: Module) fails { Unsupported } {
+    m.uses_abc = true
     let from = l.accept("from")
-    if from { require(l.accept("typing"))? }
+    if from { require(l.accept("abc"))? }
     require(l.accept("import"))?
     let grouped = from && l.accept("(")
     loop {
         let name = l.name()?
-        if from && name == "Any" {
-            m.dynamic = true
-        } else {
-            require(name == (if from { "TYPE_CHECKING" } else { "typing" }))?
-            let alias = if l.accept("as") { l.name()? } else { name.clone() }
-            require(!m.aliases.contains(alias))?
-            m.aliases.insert(alias.clone(), "@$name")
-        }
+        require(if from { name == "abstractmethod" || name == "ABC" } else { name == "abc" })?
+        let alias = if l.accept("as") { l.name()? } else { name.clone() }
+        require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+        if !from {
+            m.aliases.insert(alias.clone(), "@abc")
+            m.aliases.insert("$alias.abstractmethod", "@abc.abstractmethod")
+            m.aliases.insert("$alias.ABC", "abc:ABC")
+        } else if name == "ABC" { m.aliases.insert(alias.clone(), "abc:ABC") }
+        else { m.aliases.insert(alias.clone(), "@abc.abstractmethod") }
         if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
     }
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
+    m.bases.insert("abc:ABC", ["abc:ABC", "object"])
+}
+
+priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails { Unsupported } {
+    let from = l.accept("from")
+    if from { require(l.accept("typing"))? }
+    require(l.accept("import"))?
+    let grouped = from && l.accept("(")
+    let reserved = " list dict tuple IO Mapping Generator Final Any "
+    loop {
+        let name = l.name()?
+        if inactive {
+            // Check syntax without resolving or publishing a future version's names.
+            require(from && l.accept("as") && l.name()? == name)?
+            if !l.accept(",") || (grouped && l.peek() == ")") { break }
+            continue
+        }
+        let _ = m.typing_names.insert(if from { name.clone() } else { "@module" })
+        if from && name == "cast" { require(m.verified_cast)? }
+        let nominal = from && m.private_typing.contains(name)
+        let form = if name == "Final" { "@Final" } else { "@typing.$name" }
+        let product = from && m.special.contains(form)
+        let key = if product { form.clone() } else if nominal { "typing:$name" }
+            else if !from { "@typing" }
+            else if m.decorators.contains(name) { "@typing.$name" }
+            else { typing_key(name, m.stub) }
+        require(!key.is_empty())?
+        let renamed = l.accept("as")
+        let alias = if renamed { l.name()? } else { name.clone() }
+        require(!m.aliases.contains(alias) && !alias.starts_with("__"))?
+        if !from {
+            require(name == "typing" && !reserved.contains(" $alias ") && !m.bases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@typing")
+        } else {
+            if name == "Any" {
+                require(alias == name && !m.dynamic)?
+                m.dynamic = true
+            } else {
+                if product {
+                    require(alias == name || !" list dict tuple IO Mapping Generator Any int bool str bytes float complex object type ".contains(" $alias "))?
+                } else if !nominal && !key.starts_with("@typing.") && name != "TYPE_CHECKING" { require(alias == name)? }
+                else { require(!reserved.contains(" $alias "))? }
+                m.aliases.insert(alias.clone(), key.clone())
+            }
+        }
+        if m.stub && (!renamed || alias != name) { let _ = m.hidden.insert(alias.clone()) }
+        if !from || !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
+priv fn upper_bound(mut l: Line, mut m: Module) -> str fails { Unsupported } {
+    let root = l.name()?
+    let head = l.qualified(root)?
+    if !m.bound_references.contains(root) { m.bound_references.insert(root.clone(), l.row) }
+    if !l.accept("[") { return head }
+    if l.accept("...") {
+        require(l.accept(",") && l.accept("Any") && m.dynamic && l.accept("]"))?
+        m.bound_references.insert("Any", l.row)
+        return "$head[..., Any]"
+    }
+    require(head == "type")?
+    let item = l.name()?
+    let cls = l.qualified(item)?
+    require(l.accept("]"))?
+    if !m.bound_references.contains(item) { m.bound_references.insert(item.clone(), l.row) }
+    "!type[$cls]"
+}
+
+priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
+    let name = l.name()?
+    require(l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
+    require(name != "dict" && name != "list" && name != "tuple" && name != "Any" && !m.bases.contains(name) && !m.functions.contains(name))?
+    require(l.accept("="))?
+    let factory = l.name()?
+    if m.resolve_name(factory) == "@typing" {
+        require(l.accept("."))?
+        let member = l.name()?
+        require(member == "TypeVar" || member == "ParamSpec")?
+        factory = "typing.$member"
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec")? }
+    require(l.accept("("))?
+    require(quoted(l.peek()))?
+    let label = l.tokens[l.pos].decoded.clone()
+    let _ = l.take()?
+    if factory == "typing.ParamSpec" || m.resolve_name(factory) == "@typing.ParamSpec" {
+        require(label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
+        let _ = m.typing_names.insert("ParamSpec")
+        m.aliases.insert(name.clone(), "&${d.module_name}:$name")
+        return
+    }
+    let key = "%${d.module_name}:$name"
+    if l.accept(",") && l.peek() != ")" {
+        let first = l.name()?
+        if l.accept("=") {
+            if first == "bound" {
+                require(name == label)?
+                let bound = upper_bound(mut l, mut m)?
+                m.pending_bounds.insert(key.clone(), bound)
+            } else {
+                require((first == "covariant" || first == "contravariant") && l.accept("True"))?
+                m.variance.insert(key.clone(), first)
+            }
+            let _ = l.accept(",")
+        } else {
+            let values: Vec<str> = [first]
+            while l.accept(",") && l.peek() != ")" { values.push(l.name()?) }
+            require(values.len() >= 2 && values.len() <= 8 && name == label)?
+            for value in values {
+                require(m.bases.contains(value) && !m.aliases.contains(value) && !m.classes.contains(value))?
+            }
+            m.constraints.insert(key.clone(), move values)
+        }
+    }
+    require(l.accept(")") && l.peek().is_empty())?
+    let _ = m.typing_names.insert("TypeVar")
+    if label != name {
+        require(identifier(label) && !d.ignored(l.row, "misc"))?
+        d.error(l.row, l.tokens[0].col, "String argument 1 \"$label\" to $factory(...) does not match variable name \"$name\"", "misc")
+        m.invalid_factories.push(l.row)
+        m.aliases.insert(name.clone(), "@invalid_class")
+    } else { m.aliases.insert(name.clone(), key) }
+}
+
+priv fn typing_form(m: Module, name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" { return "@typing.${parts[1]}" }
+    m.aliases.get(name) ?? ""
+}
+
+priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported } {
+    let shape = m.typed_dicts.get(owner) ?? { fail Unsupported {} }
+    require(l.annotation.is_empty())?
+    if l.accept("pass") || (m.stub && l.accept("...")) {
+        require(l.peek().is_empty())?
+        return
+    }
+    let name = l.name()?
+    require(!name.starts_with("__") && l.accept(":"))?
+    let _ = dict_item(mut l, m, mut shape, name)?
+    require(l.peek().is_empty())?
+    m.typed_dicts.insert(owner.clone(), move shape)
+}
+
+// Return whether the field overrides the declaration's totality.
+priv fn dict_item(mut l: Line, m: Module, mut shape: DictShape, name: str) -> bool fails { Unsupported } {
+    for field in shape.items { require(field.name != name)? }
+    let required = shape.total
+    let wrapper = false
+    if identifier(l.peek()) {
+        let probe = l.clone()
+        let first = probe.name()?
+        let form = typing_form(m, probe.qualified(first)?)
+        if form == "@typing.Required" || form == "@typing.NotRequired" {
+            require(probe.accept("["))?
+            l.pos = probe.pos
+            required = form == "@typing.Required"
+            wrapper = true
+        }
+    }
+    let typ = l.annotation_type(m.aliases)?
+    require(!wrapper || l.accept("]"))?
+    shape.items.push(DictItem { name: name.clone(), typ, required })
+    wrapper
+}
+
+priv fn dict_total(mut l: Line) -> bool fails { Unsupported } {
+    if !l.accept(",") || l.peek() == ")" { return true }
+    require(l.accept("total") && l.accept("="))?
+    let total = !l.accept("False")
+    if total { require(l.accept("True"))? }
+    let _ = l.accept(",")
+    total
+}
+
+priv fn functional_dict(mut l: Line, mut m: Module) fails { Unsupported } {
+    let name = l.name()?
+    require(!m.bases.contains(name) && !m.functions.contains(name) && !m.aliases.contains(name))?
+    require(l.annotation.is_empty() && l.accept("="))?
+    let first = l.name()?
+    let factory = l.qualified(first)?
+    require(typing_form(m, factory) == "@typing.TypedDict")?
+    if !m.extension_factories.contains(factory) { m.uses_typing_dict = true }
+    require(l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+    let _ = l.take()?
+    require(l.accept(",") && l.accept("{"))?
+    let shape = DictShape {}
+    let overrides = Set.new<str>()
+    while !l.accept("}") {
+        require(quoted(l.peek()))?
+        let key = l.tokens[l.pos].decoded
+        require(!key.contains("\"") && string_repr(key) == "'$key'")?
+        let _ = l.take()?
+        require(l.accept(":"))?
+        if dict_item(mut l, m, mut shape, key)? { let _ = overrides.insert(key.clone()) }
+        if l.accept("}") { break }
+        require(l.accept(","))?
+    }
+    shape.total = dict_total(mut l)?
+    require(l.accept(")") && l.peek().is_empty())?
+    for item in mut shape.items {
+        if !overrides.contains(item.name) { item.required = shape.total }
+        // Functional fields are expressions: mypy does not interpret every
+        // annotation (notably infix unions) as a type in this position.
+        require((identifier(item.typ) || item.typ == "None") && m.known(item.typ))?
+    }
+    let _ = m.typing_names.insert("TypedDict")
+    m.class_order.push(name.clone())
+    m.bases.insert(name.clone(), ["object"])
+    m.typed_dicts.insert(name.clone(), move shape)
 }
 
 fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
@@ -62,30 +294,71 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
     result
 }
 
-// Only accept defaults whose compatibility is known without evaluating expressions.
-fn literal_default(value: str, typ: str, stub: bool) -> bool {
-    if stub && value == "..." { return true }
-    if typ.contains(" | ") {
-        for arm in typ.split(" | ") {
-            if literal_default(value, arm, stub) { return true }
-        }
-        return false
+// Capture only literal evidence here. Imports and later classes are not bound yet.
+priv fn default_value(mut l: Line, mut p: Param, placeholder: bool) fails { Unsupported } {
+    if placeholder && l.accept("...") { return }
+    p.default_col = l.column()?
+    p.default_row = l.tokens[l.pos].row
+    let start = l.pos
+    if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
+    let token = l.peek()
+    if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
+        let _ = l.take()?
+        p.default_type = "float"
+        return
     }
-    if typ == "str" { return quoted(value) }
-    if typ == "bool" { return value == "True" || value == "False" }
-    if typ == "None" { return value == "None" }
-    if !digit(value.byte(0)) { return false }
-    if value.contains(".") { return typ == "float" }
-    (typ == "int" || typ == "float") && (value.len() == 1 || !value.starts_with("0"))
+    l.pos = start
+    let value = l.literal_value()?
+    p.default_type = if value == "None" { "None" } else { literal_type(value) }
 }
 
-fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str fails { Unsupported } {
+priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
+    // Stub methods can refer to a later class in a nullable annotation.
+    if instance && l.pos + 2 < l.tokens.len() && identifier(l.peek()) &&
+        l.tokens[l.pos + 1].value == "|" && l.tokens[l.pos + 2].value == "None" {
+        let name = l.name()?
+        l.pos = l.pos + 2
+        return "$name | None"
+    }
+    l.annotation_type(m.aliases, 0, m.stub)?
+}
+
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64) -> str fails { Unsupported } {
+    let abstract_method = decorator == "@abc.abstractmethod"
+    let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
+    let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
+    if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
-    require(!method || protocol || name == "__init__")?
-    let key = if protocol { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
-    require(!m.functions.contains(key) && (method || !m.bases.contains(key)))?
+    let truth = method && m.stub && name == "__bool__"
+    let hook = method && m.stub && iteration_method(name)
+    if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
+    let instance = method && (hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
+    let allocator = method && m.stub && name == "__new__"
+    require(!abstract_method || instance)?
+    require(!class_method || (instance && !name.starts_with("__")))?
+    require(!method || instance || protocol || allocator || name == "__init__")?
+    let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
+    if decorator == "@typing.override" {
+        require(instance && !name.starts_with("__") && m.overrides.insert(key.clone()))?
+    }
+    if getter {
+        require(instance && property_name(name) && !m.attributes.contains(key) && l.annotation.is_empty())?
+        require(!m.functions.contains(key))?
+        // The body needs a scope, but the public member is never a method.
+        key = "$owner@#$name"
+    }
+    let variant = decorator_row != 0
+    let continuing = key == group
+    require(method || !m.bases.contains(key))?
+    if variant || continuing {
+        if name.starts_with("__") {
+            let op = binary_operator(name)
+            require(m.stub && method && variant && (name == "__getitem__" || name == "__call__" || name == "__round__" || op == "-" || op == "/" || op == "//"))?
+        }
+        require(!abstract_method && !class_method && l.annotation.is_empty())?
+    }
     require(l.accept("("))?
     let params = Vec.new<Param>()
     let names = Set.new<str>()
@@ -100,13 +373,26 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
                 require(l.accept(","))?
                 if l.accept(")") { break }
             }
-            if l.accept("*") {
-                require(!keyword_only && l.accept(","))?
+            let variadic = false
+            if l.accept("**") {
                 keyword_only = true
+                variadic = true
+            } else if l.accept("*") {
+                require(!keyword_only)?
+                if l.accept(",") { keyword_only = true }
+                else { variadic = true }
+            }
+            if variadic {
+                require(!variant && !continuing && l.annotation.is_empty())?
+                require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
             require(names.insert(arg.clone()))?
-            let typ = if l.accept(":") { l.annotation_type()? } else { "*" }
+            let typ = if !l.accept(":") { "*" }
+            else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
+                require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
+                "type[BaseException] | None"
+            } else { signature_type(mut l, m, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
             if !token.annotation.is_empty() {
@@ -115,42 +401,106 @@ fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics) -> str f
                 comment_row = token.row
             }
             let has_default = l.accept("=")
-            if has_default {
-                require(literal_default(l.take()?, typ, m.stub))?
+            let param = Param { name: arg, typ, type_col: token.col, comment_row, keyword_only, has_default, variadic }
+            if variadic {
+                require(!has_default && comment_row == 0)?
+                if keyword_only {
+                    params.push(move param)
+                    let _ = l.accept(",")
+                    require(l.accept(")"))?
+                    break
+                }
+                keyword_only = true
+            } else if has_default {
+                default_value(mut l, mut param, m.stub || variant)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
-            params.push(Param { name: arg, typ, comment_row, keyword_only, has_default })
+            params.push(move param)
             if l.accept(")") { break }
             require(l.accept(","))?
             if l.accept(")") { break }
         }
     }
-    // Apply the legacy convention after parsing any explicit slash.
+    // Mypy also treats comparison and arithmetic operands as positional without a slash.
     for p in mut params {
-        if p.name.starts_with("__") && !p.name.ends_with("__") { p.positional_only = true }
+        if (hook && name != "__call__") || (method && (comparison_method(name) || !binary_operator(name).is_empty())) || (p.name.starts_with("__") && !p.name.ends_with("__")) {
+            p.positional_only = true
+        }
     }
     if method {
         require(!params.is_empty() && params[0].typ == "*" && !params[0].keyword_only && !params[0].has_default)?
         params[0].typ = owner.clone()
     }
-    let result = if l.accept("->") { l.annotation_type()? } else { "*" }
+    let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
+    if getter {
+        require(params.len() == 1 && params[0].comment_row == 0)?
+        m.attributes.insert("$owner@$name", result.clone())
+        let _ = m.properties.insert("$owner@$name")
+    }
+    let result_col = l.tokens[l.pos - 1].col
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
         result = signature_comment(l, mut params, mut d)?
     }
-    if protocol {
-        require((m.bases.get(owner) ?? "") == "object")?
+    let conversion = if truth { "bool" } else { conversion_result(name) }
+    if method && !conversion.is_empty() {
+        require(m.stub && decorator.is_empty() && params.len() == 1 && result == conversion)?
+        m.uses_builtin_protocol = true
+    }
+    if instance || allocator {
+        require(result != "*")?
+        if allocator { require(identifier(result) && result != "None")? }
+        for p in params { require(p.typ != "*")? }
+        if m.stub && !variant { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
+    } else if protocol {
+        let direct = m.bases.get(owner) ?? { fail Unsupported {} }
+        require(direct.len() == 1 && direct[0] == "object")?
         if name == "__enter__" {
             require(params.len() == 1 && result != "*")?
         } else {
             // Accept both exception and normal exit, without suppression.
             require(params.len() == 4 && result == "None")?
             for i in 1..4 {
-                require(!params[i].keyword_only && params[i].typ == "object")?
+                require(!params[i].keyword_only)?
+                if params[i].typ != "object" {
+                    require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
+                    require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
+                    m.nullable_exit = true
+                }
             }
         }
     } else { require(!method || result == "*" || result == "None")? }
-    m.functions.insert(key.clone(), Signature { params, result, row: l.tokens[0].row, col: l.tokens[0].col })
+    let row = l.tokens[0].row
+    let col = l.tokens[0].col
+    if method && !m.class_binding_rows.contains("$owner@$name") {
+        m.class_binding_rows.insert("$owner@$name", row)
+    }
+    let variants = Vec.new<Variant>()
+    if continuing {
+        let previous = m.functions.get(key) ?? { fail Unsupported {} }
+        require(previous.declaration_only)?
+        variants = previous.variants.clone()
+    } else if m.functions.lookup(key) is .Some(first) {
+        require(decorator.is_empty() && !variant && (!method || !name.starts_with("__")))?
+        require(first.row != 0 && first.variants.is_empty() && !first.declaration_only &&
+                !first.abstract_method && !first.class_method)?
+        if name != "_" {
+            d.error(row, col, "Name \"$name\" already defined on line ${first.row}", "no-redef")
+        }
+        // Keep the first callable visible, even inside a later definition.
+        // Each later body still needs its own parameters, locals and return type.
+        key = if method { "$owner@#$row" } else { "#$row" }
+    }
+    if variant {
+        for p in params { require(p.typ != "*" && p.comment_row == 0)? }
+        variants.push(Variant { params, result, row, col, decorator_row })
+        m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
+    } else {
+        let empty_body = (continuing || getter || (class_method && !m.stub)) && l.pos + 2 == l.tokens.len() &&
+            (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
+        require(!continuing || !m.stub || empty_body)?
+        m.functions.insert(key.clone(), Signature { params, result, result_col, abstract_method, allocator, class_method, row, col, variants, empty_body })
+    }
     key
 }
 
@@ -192,21 +542,121 @@ priv fn static_exports(mut l: Line, mut m: Module) fails { Unsupported } {
     m.explicit = true
 }
 
-fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
+// Only passive metadata: protocol hooks affect implicit operations, and
+// object fields like __dict__ would require override checks.
+priv fn property_name(name: str) -> bool {
+    if !name.starts_with("__") { return name != "property" }
+    " __name__ __qualname__ __closure__ __code__ __defaults__ __kwdefaults__ __globals__ __builtins__ ".contains(" $name ") ||
+        " __self__ __func__ __objclass__ __wrapped__ __signature__ __text_signature__ __type_params__ ".contains(" $name ")
+}
+
+priv fn property_getter(mut l: Line, owner: str, mut m: Module) fails { Unsupported } {
+    require(l.annotation.is_empty() && l.accept("def"))?
+    let member = l.name()?
+    let key = "$owner@$member"
+    require(property_name(member) && !m.attributes.contains(key))?
+    require(l.accept("("))?
+    let _ = l.name()?
+    if l.accept(",") { require(l.accept("/"))? }
+    require(l.accept(")") && l.accept("->"))?
+    let typ = l.annotation_type(m.aliases)?
+    require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+    m.attributes.insert(key.clone(), typ)
+    m.class_binding_rows.insert(key.clone(), l.row)
+    let _ = m.properties.insert(key)
+}
+
+// Reserve direct decorator and factory imports for the declaration pass. Project
+// resolution still validates the whole edge, including module shadowing.
+priv fn reserve_extension_forms(mut l: Line, mut m: Module, mut candidates: Map<str, str>) fails { Unsupported } {
+    require(l.accept("from") && l.accept("typing_extensions") && l.accept("import"))?
+    if l.peek() == "*" { return }
+    let grouped = l.accept("(")
+    loop {
+        let member = l.name()?
+        let alias = if l.accept("as") { l.name()? } else { member.clone() }
+        if member == "TypedDict" && m.special.contains("@typing.TypedDict") {
+            require(!m.aliases.contains(alias) && m.extension_factories.insert(alias.clone()))?
+            m.aliases.insert(alias.clone(), "@typing.TypedDict")
+        }
+        if m.decorators.contains(member) {
+            require(!candidates.contains(alias) && !m.aliases.contains(alias))?
+            candidates.insert(alias.clone(), "@typing.$member")
+        }
+        if m.stub && (member == "disjoint_base" || member == "deprecated") {
+            require(!m.aliases.contains(alias))?
+            m.aliases.insert(alias.clone(), "@typing.$member")
+        }
+        if !l.accept(",") || (grouped && l.peek() == ")") { break }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+}
+
+fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>()) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
     let pending = false
     let first_line = true
     let allow_future = true
+    let sentinel_row: u64 = 0
+    let imported_sys = false
+    let candidates = Map.new<str, str>()
+    let qualified_names = Map.new<str, Set<str>>()
+    let pending_final = false
+    let pending_disjoint = false
+    let pending_type_only = false
+    let decorator = ""
+    let decorator_indent: u64 = 0
+    let group = ""
+    let decorator_row: u64 = 0
+    let variant_body = false
     let lines = logical_lines(src, mut d)?
+    // Only the target selector may accompany explicit typing re-exports.
+    m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {
+        if checked.contains(l.row) {
+            require(m.stub && !pending && !pending_final && !pending_type_only && !pending_disjoint && decorator.is_empty())?
+            let _ = d.ignores.remove(l.row)
+            continue
+        }
+        if !m.uses_sets || !m.uses_builtin_protocol {
+            for i in 1..l.tokens.len() {
+                let head = l.tokens[i - 1].value
+                if l.tokens[i].value == "in" && l.peek() != "for" { m.uses_builtin_protocol = true }
+                if l.tokens[i].value == "(" && (head == "chr" || head == "range" ||
+                    (i >= 2 && l.tokens[i - 2].value == "." && case_method(head))) {
+                    m.uses_builtin_protocol = true
+                }
+                if (head == "set" || head == "frozenset") && (l.tokens[i].value == "[" || l.tokens[i].value == "(") {
+                    m.uses_sets = true
+                }
+            }
+        }
+        if !m.uses_tuple {
+            for i in 1..l.tokens.len() {
+                if l.tokens[i].value != "[" { continue }
+                let head = l.tokens[i - 1].value
+                if head == "tuple" || (m.aliases.get(head) ?? "") == "@typing.Tuple" ||
+                    (head == "Tuple" && i >= 3 && l.tokens[i - 2].value == "." &&
+                        (m.aliases.get(l.tokens[i - 3].value) ?? "") == "@typing") {
+                    m.uses_tuple = true
+                }
+            }
+        }
         let row = l.row
         try {
+            if variant_body {
+                require(l.indent > decorator_indent && l.tokens.len() == 1 && l.annotation.is_empty())?
+                require(l.peek() == "..." || l.peek() == "pass")?
+                variant_body = false
+                continue
+            }
             let suite_start = first_line || pending
             first_line = false
             if l.peek() == "from" && l.tokens.len() > 1 && l.tokens[1].value == "__future__" {
                 require(allow_future && l.indent == 0)?
+                m.typing_facade = false
                 future_annotations(mut l, mut m)?
                 continue
             }
@@ -216,68 +666,263 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 pending = false
             }
             let allows_else = false
+            let all_terminated = false
             let needs_handler = false
+            let target_arm = false
+            let matched = false
             loop {
                 if l.indent >= stack[stack.len() - 1].indent { break }
                 let closed = stack.pop() ?? { fail Unsupported {} }
+                close_loop(closed, mut stack, mut body)
                 if closed.protected {
                     needs_handler = true
                     require(l.indent == stack[stack.len() - 1].indent && l.peek() == "except")?
                 }
-                require(!closed.handler || closed.returned)?
+                if closed.handler && !closed.ordered { body[body.len() - 1].handler_end = true }
                 allows_else = closed.allows_else
+                target_arm = closed.target_arm
+                matched = closed.matched
+                all_terminated = closed.terminated && (closed.prior_terminated || closed.protected)
             }
             let context = stack[stack.len() - 1].clone()
-            require(l.indent == context.indent)?
-            let root = stack.len() == 1
-            let in_class = context.scope.is_empty() && !context.owner.is_empty()
+            // Only the arm itself may consume a following elif/else, never its children.
+            context.target_arm = false
             let head = l.peek()
+            let target_if = head == "if" && imported_sys && l.tokens.len() > 1 && l.tokens[1].value == "sys"
+            let continuation = target_arm && (head == "elif" || head == "else")
+            let sys_import = head == "import" && l.tokens.len() == 2 && l.tokens[1].value == "sys"
+            if m.typing_facade {
+                let forwarding = head == "from" && l.tokens.len() >= 4 && l.tokens[1].value == "typing" && l.tokens[2].value == "import"
+                if context.inactive {
+                    m.typing_facade = forwarding && l.indent == context.indent && l.annotation.is_empty()
+                    if m.typing_facade {
+                        m.typing_facade = try { typing_import(mut l, mut m, true)?; true } catch {
+                            Unsupported {} => false
+                        }
+                    }
+                } else {
+                    m.typing_facade = forwarding || (sys_import && !imported_sys && l.indent == 0) ||
+                        (l.indent == 0 && (target_if || continuation))
+                }
+            }
+            if context.inactive { continue }
+            for i in 2..l.tokens.len() {
+                if l.tokens[i - 1].value == "." {
+                    let qualifier = l.tokens[i - 2].value.clone()
+                    let members = qualified_names.get(qualifier) ?? Set.new<str>()
+                    let _ = members.insert(l.tokens[i].value.clone())
+                    qualified_names.insert(qualifier, members)
+                }
+            }
+            require(!context.terminated)?
+            require(l.indent == context.indent)?
+            let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
+            // A static stub export table is metadata, not a list operation.
+            let export_table = m.stub && root && l.peek() == "__all__" &&
+                l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "["
+            if !m.uses_list && !export_table {
+                for i in 1..l.tokens.len() {
+                    if l.tokens[i].value != "[" { continue }
+                    let head = l.tokens[i - 1].value
+                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
+                        m.uses_list = true
+                    }
+                }
+            }
+            let in_class = context.scope.is_empty() && !context.owner.is_empty()
+            if head != "def" && head != "@" { group = "" }
+            if context.conflict {
+                require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
+                continue
+            }
+            // Keep the assignment in the body so it is checked and exported normally.
+            if root && !m.stub && head == "TYPE_CHECKING" && l.annotation.is_empty() &&
+                l.tokens.len() == 3 && l.tokens[1].value == "=" && l.tokens[2].value == "False" {
+                sentinel_row = row
+            }
             if context.imports_only { require(head == "from" || head == "import")? }
             if suite_start && !context.conditional && quoted(head) {
                 require(l.annotation.is_empty())?
-                for token in l.tokens { require(quoted(token.value))? }
-                continue
+                let docstring = true
+                for token in l.tokens { if !quoted(token.value) { docstring = false } }
+                if docstring { continue }
             }
             allow_future = false
-            if context.protected {
-                require(identifier(head) && l.tokens.len() >= 3 && l.tokens[1].value == "=")?
-                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+            if in_class && m.typed_dicts.contains(context.owner) {
+                dict_field(mut l, mut m, context.owner)?
+                continue
+            }
+            if in_class && m.protocols.contains(context.owner) {
+                require(head == "def" || (l.tokens.len() >= 3 && l.tokens[1].value == ":"))?
+            }
+            let sealed = pending_final
+            let type_only = pending_type_only
+            let disjoint = pending_disjoint
+            if sealed || type_only || disjoint {
+                require(l.indent == decorator_indent && (head == "class" || head == "@"))?
+            }
+            let method_decorator = decorator.clone()
+            let variant = decorator == "@typing.overload"
+            if !decorator.is_empty() {
+                require(l.indent == decorator_indent && (in_class || (variant && root)))?
+                require(head == "def" || (head == "@" && decorator == "classmethod" && m.stub))?
+                decorator = ""
+                if m.stub && method_decorator == "property" {
+                    property_getter(mut l, context.owner, mut m)?
+                    continue
+                }
+            }
+            if head == "@" {
+                require(l.annotation.is_empty() && l.accept("@"))?
+                let first = l.name()?
+                let form = l.qualified(first)?
+                decorator_indent = l.indent
+                let binding = m.aliases.get(form) ?? ""
+                if candidates.lookup(form) is .Some(expected) {
+                    require(binding.is_empty())?
+                    m.extension_decorators.insert(form.clone(), expected.clone())
+                    binding = expected
+                }
+                if form == "$first.override" && (m.aliases.get(first) ?? "") == "@typing" && m.decorators.contains("override") {
+                    binding = "@typing.override"
+                }
+                // Suppressing checks needs a different body and call policy.
+                if binding == "@typing.no_type_check" { fail Unsupported { reason: "unsupported no_type_check decorator" } }
+                if binding == "@typing.deprecated" {
+                    require(m.stub && in_class && form == first)?
+                    let key = "${context.owner}@$first"
+                    require(!m.attributes.contains(key) && !m.functions.contains(key))?
+                    require(l.accept("(") && quoted(l.peek()))?
+                    let _ = l.take()?
+                    let _ = l.accept(",")
+                    require(l.accept(")") && l.peek().is_empty())?
+                    decorator = if method_decorator == "classmethod" { "classmethod.deprecated" } else { binding.clone() }
+                    group = ""
+                    continue
+                }
+                require(method_decorator.is_empty() && l.peek().is_empty())?
+                let qualified = form == "$first.overload" && (m.aliases.get(first) ?? "") == "@typing"
+                if binding == "@typing.override" {
+                    require(in_class && !sealed && !type_only && !disjoint)?
+                    require(!m.attributes.contains("${context.owner}@$first") && !m.functions.contains("${context.owner}@$first"))?
+                    let _ = m.typing_names.insert("override")
+                    decorator = binding.clone()
+                    group = ""
+                    continue
+                }
+                if binding == "@typing.overload" || qualified {
+                    require((root || in_class) && !sealed && !type_only && !disjoint)?
+                    require(!in_class || (!m.attributes.contains("${context.owner}@$first") && !m.functions.contains("${context.owner}@$first")))?
+                    let _ = m.typing_names.insert("overload")
+                    decorator = "@typing.overload"
+                    decorator_row = row
+                    continue
+                }
+                if !m.stub && !(in_class && (form == "property" || form == "classmethod") && binding.is_empty()) {
+                    fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
+                }
+                group = ""
+                if root {
+                    if binding == "@final" {
+                        require(!sealed)?
+                        pending_final = true
+                    } else if binding == "@typing.disjoint_base" {
+                        require(!disjoint)?
+                        pending_disjoint = true
+                    } else {
+                        require(!type_only && binding == "@typing.type_check_only")?
+                        pending_type_only = true
+                    }
+                } else {
+                    require(in_class)?
+                    let key = "${context.owner}@$first"
+                    require(!m.attributes.contains(key) && !m.functions.contains(key))?
+                    if binding == "@abc.abstractmethod" { decorator = binding.clone() }
+                    else {
+                        require((form == "property" || form == "classmethod") && binding.is_empty())?
+                        decorator = form.clone()
+                        if form == "classmethod" { m.uses_classmethod = true }
+                        else { m.uses_property = true }
+                    }
+                }
+                continue
+            }
+            pending_disjoint = false
+            pending_final = false
+            pending_type_only = false
+            if (target_if && (root || in_class)) || continuation {
+                let key = "${context.owner}@sys"
+                require(l.annotation.is_empty() && !m.attributes.contains(key) && !m.functions.contains(key))?
+                let _ = l.take()?
+                let selected = head == "else" || target_condition(mut l, target)?
+                require(l.accept(":") && l.peek().is_empty())?
+                m.target_guard = true
+                let prior = !target_if && matched
+                stack.push(Block {
+                    indent: 0, owner: context.owner.clone(), scope: "", conditional: false,
+                    target_arm: head != "else", matched: prior || selected, inactive: prior || !selected
+                })
+                pending = true
+                continue
+            }
+            let jump = head == "break" || head == "continue"
+            if jump {
+                require(context.while_header != 0 && l.tokens.len() == 1 && l.annotation.is_empty())?
+                if head == "break" { body[context.while_header - 1].branch_exit = false }
+            }
+            let handler_arm = context.handler && (head == "if" || head == "elif" || head == "else")
+            if context.protected || (context.handler && !handler_arm) {
+                require(l.annotation.is_empty())?
+                let exits = jump || head == "raise" || head == "return"
+                require(exits || head == "pass" || identifier(head))?
+                if exits { let _ = terminate(mut stack) }
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, branch_exit: exits })
                 continue
             }
             if head == "try" || head == "except" {
-                require(!context.scope.is_empty() && !context.conditional && !m.stub && l.annotation.is_empty())?
+                require(!context.scope.is_empty() && !m.stub && l.annotation.is_empty())?
+                require(!context.conditional || (context.iteration && !context.ordered))?
                 let handler = head == "except"
                 require(handler == needs_handler)?
                 if handler {
-                    require(l.tokens.len() == 3 && l.tokens[1].value == "ValueError" && l.tokens[2].value == ":")?
+                    require(l.tokens.len() == 3 && identifier(l.tokens[1].value) && l.tokens[2].value == ":")?
                 } else { require(l.tokens.len() == 2 && l.tokens[1].value == ":")? }
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
                 let child = context.clone()
                 child.conditional = true
                 child.protected = !handler
                 child.handler = handler
-                child.ordered = handler
+                child.prior_terminated = handler && all_terminated
                 stack.push(move child)
                 pending = true
                 continue
             }
-            if context.ordered {
-                require(!context.returned)?
-                if head == "return" && (context.handler || context.allows_else) {
-                    require(l.tokens.len() == 1 && l.annotation.is_empty())?
-                    stack[stack.len() - 1].returned = true
-                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, early_exit: true })
+            if context.iteration || context.ordered {
+                if jump || head == "return" || head == "raise" {
+                    require(!context.scope.is_empty() && l.annotation.is_empty())?
+                    let conditional = terminate(mut stack)
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional, branch_exit: true })
                     continue
                 }
-                require(head == "pass" || identifier(head))?
+            }
+            if context.iteration {
+                let arm = head == "if" || head == "elif" || head == "else"
+                require(arm || identifier(head) || head == "for" || head == "while" || head == "yield" || head == "pass" || head == "assert")?
+            } else if context.ordered && !handler_arm && (context.scope.is_empty() || (head != "for" && head != "while" && head != "if" && head != "elif" && head != "else")) {
+                require(head == "pass" || identifier(head) || head == "yield")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, ordered: true })
                 continue
             }
+            let elif_arm = head == "elif"
+            if elif_arm { require(!context.scope.is_empty() && allows_else)? }
             if head == "else" {
                 require(allows_else && l.annotation.is_empty() && l.tokens.len() == 2 && l.tokens[1].value == ":")?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true })
                 let child = context.clone()
                 child.conditional = true
                 child.ordered = true
+                child.allows_else = false
+                child.prior_terminated = all_terminated
                 stack.push(move child)
                 pending = true
                 continue
@@ -287,14 +932,63 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 static_exports(mut l, mut m)?
                 continue
             }
-            if head == "with" {
+            if root && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
+                let factory = m.resolve_name(l.tokens[2].value)
+                if factory == "@typing.TypedDict" || (factory == "@typing" && l.tokens.len() > 4 && l.tokens[4].value == "TypedDict") {
+                    functional_dict(mut l, mut m)?
+                    continue
+                }
+                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
+                    declare_variable(mut l, mut m, mut d)?
+                    continue
+                }
+            }
+            if head == "while" && !context.scope.is_empty() {
+                require(!m.stub && (!context.conditional || context.iteration || context.ordered))?
+                require(l.annotation.is_empty() && l.tokens.len() >= 3 && l.tokens[l.tokens.len() - 1].value == ":")?
+                let infinite = l.tokens.len() == 3 && (l.tokens[1].value == "True" || l.tokens[1].value == "1")
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional, branch_exit: infinite })
+                stack.push(Block {
+                    indent: 0, owner: context.owner.clone(), scope: context.scope.clone(),
+                    conditional: true, iteration: true, while_header: body.len()
+                })
+                pending = true
+            } else if head == "for" {
+                require(!context.scope.is_empty() && (!context.conditional || context.iteration || context.ordered) && !m.stub)?
+                require(l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
+                let _ = l.take()?
+                let close = if l.accept("(") { ")" } else if l.accept("[") { "]" } else { "" }
+                let unpack = close == "]"
+                let targets = Vec.new<str>()
+                let seen = Set.new<str>()
+                loop {
+                    let name = l.name()?
+                    require(seen.insert(name.clone()))?
+                    targets.push(name)
+                    if !l.accept(",") { break }
+                    unpack = true
+                    if l.peek() == close || (close.is_empty() && l.peek() == "in") { break }
+                }
+                require(close.is_empty() || l.accept(close))?
+                require(l.accept("in") && l.pos + 1 < l.tokens.len())?
+                let source_pos = l.pos
+                l.pos = 0
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional,
+                                      targets, unpack, source_pos })
+                // A loop cannot consume an arm's else or inherit its sibling's exit.
+                stack.push(Block {
+                    indent: 0, owner: context.owner.clone(), scope: context.scope.clone(),
+                    conditional: true, iteration: true
+                })
+                pending = true
+            } else if head == "with" {
                 require(!in_class && !m.stub && l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
                 let child = context.clone()
                 child.conditional = true
                 stack.push(move child)
                 pending = true
-            } else if head == "class" || head == "def" || head == "if" || head == "while" {
+            } else if head == "class" || head == "def" || head == "if" || elif_arm || head == "while" {
                 require(head == "def" || l.annotation.is_empty())?
                 let _ = l.take()?
                 let child = context.clone()
@@ -302,47 +996,131 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                     require(root)?
                     let name = l.name()?
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
+                    if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
+                    if sealed { let _ = m.final_classes.insert(name.clone()) }
+                    let direct = Vec.new<str>()
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
-                        let first = l.name()?
-                        base = l.qualified(first)?
+                        let binding = m.aliases.get(l.peek()) ?? ""
+                        if type_only && (l.peek() == "tuple" || binding == "@typing.Tuple" || binding == "@typing") {
+                            // Keep the nominal class for member lookup, and the fixed
+                            // record separately for structural tuple operations.
+                            require(sealed && !disjoint)?
+                            let shape = l.annotation_type(m.aliases)?
+                            require(shape.starts_with("tuple[") && !shape.contains(" | ") && tuple_fields(shape).len() >= 2)?
+                            for field in tuple_fields(shape) {
+                                require(" int str bool float object None bytes ".contains(" $field "))?
+                            }
+                            m.tuple_bases.insert(name.clone(), move shape)
+                        } else {
+                            let first = l.name()?
+                            base = l.qualified(first)?
+                        }
+                        if typing_form(m, base) == "@typing.Protocol" {
+                            require(!sealed && !type_only && !disjoint && l.peek() == ")")?
+                            let _ = m.typing_names.insert("Protocol")
+                            m.protocols.insert(name.clone(), [])
+                            base = "object"
+                        } else if l.peek() == "[" {
+                            require(!type_only && !disjoint && !m.private_members.contains(base))?
+                            let spec = ClassSpec {}
+                            if typing_form(m, base) == "@typing.Generic" {
+                                spec.params = l.class_arguments()?
+                                base = "object"
+                            } else {
+                                spec.arguments = l.class_arguments()?
+                                if l.accept(",") {
+                                    let marker = l.name()?
+                                    require(typing_form(m, l.qualified(marker)?) == "@typing.Generic")?
+                                    spec.params = l.class_arguments()?
+                                }
+                            }
+                            m.classes.insert(name.clone(), move spec)
+                        } else if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
+                            require(!sealed && !type_only && !disjoint)?
+                            let _ = m.typing_names.insert("TypedDict")
+                            if !m.typed_dicts.contains(base) && !m.extension_factories.contains(base) {
+                                m.uses_typing_dict = true
+                            }
+                            let shape = m.typed_dicts.get(base) ?? DictShape {}
+                            shape.total = dict_total(mut l)?
+                            require(l.peek() == ")")?
+                            m.typed_dicts.insert(name.clone(), move shape)
+                            base = "object"
+                        }
+                        direct.push(base.clone())
+                        while l.accept(",") {
+                            if m.stub && l.peek() == ")" { break }
+                            let next = l.name()?
+                            direct.push(l.qualified(next)?)
+                        }
                         require(l.accept(")"))?
-                        if !m.bases.contains(base) { m.imported_bases.push(name.clone()) }
-                        require(base != "int" && base != "bool" && base != "str" && base != "float")?
+                        let header = l.clone()
+                        header.pos = 0
+                        let pair = Vec.new<str>()
+                        if !m.stub && direct.len() > 1 {
+                            // Source classes remain diagnostic-only for incompatible pairs.
+                            require(direct.len() == 2 && !m.aliases.contains(name))?
+                            child.conflict = true
+                            m.aliases.insert(name.clone(), "@invalid_class")
+                            pair = direct.clone()
+                        }
+                        body.push(Statement { line: header, scope: "", conditional: false, conflicting_bases: pair })
                     }
-                    m.bases.insert(name.clone(), base.clone())
+                    if !child.conflict {
+                        if direct.is_empty() { direct.push("object") }
+                        require(m.stub || !m.bound_references.contains(name))?
+                        m.class_order.push(name.clone())
+                        m.bases.insert(name.clone(), move direct)
+                    }
                     child.owner = name.clone()
                 } else if head == "def" {
                     require(root || in_class)?
-                    child.scope = try { function(mut l, context.owner, mut m, mut d)? } catch {
+                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator, group, decorator_row)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
+                    }
+                    decorator_row = 0
+                    group = if variant { child.scope.clone() } else { "" }
+                    if m.protocols.contains(context.owner) {
+                        require(!variant && child.scope.contains("@") && !child.scope.contains("@__"))?
+                        require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
+                        continue
+                    }
+                    if variant {
+                        require(l.accept(":"))?
+                        variant_body = l.peek().is_empty()
+                        if !variant_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
+                        continue
                     }
                 } else {
                     require(!in_class)?
-                    // Keep non-narrowing conditions as expressions for the checking pass.
+                    // Resolve guard names only once all local bindings are known.
                     let start = l.pos
-                    if head == "if" {
+                    if head == "if" || elif_arm {
                         let callee = l.peek()
                         let binding = m.aliases.get(callee) ?? ""
-                        if root && (binding == "@TYPE_CHECKING" || binding == "@typing") {
+                        let local = callee == "TYPE_CHECKING" && sentinel_row != 0
+                        if root && (local || binding == "@TYPE_CHECKING" || binding == "@typing") {
                             let _ = l.take()?
                             if binding == "@typing" { require(l.accept(".") && l.accept("TYPE_CHECKING"))? }
                             require(l.accept(":") && l.peek().is_empty())?
                             child.imports_only = true
-                            m.guarded_imports = true
+                            if local { m.local_guard_row = sentinel_row }
+                            else { let _ = m.typing_names.insert("TYPE_CHECKING") }
                             stack.push(move child)
                             pending = true
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
-                            require(!context.conditional && !m.stub)?
+                        if handler_arm || context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                            require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
                             } else {
                                 require(!context.scope.is_empty())?
                                 child.allows_else = true
+                                child.prior_terminated = !elif_arm || all_terminated
                             }
                             require(l.tokens.len() > 2 && l.tokens[l.tokens.len() - 1].value == ":")?
                             child.ordered = true
@@ -350,39 +1128,79 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                         }
                     } else { require(l.accept("1"))? }
                     let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
-                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true, ordered: child.ordered })
+                    body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true,
+                                          ordered: child.ordered, elif_arm })
                     child.conditional = true
                 }
                 require(l.accept(":"))?
                 if l.pos == l.tokens.len() {
                     stack.push(move child)
                     pending = true
-                } else if head == "def" && l.peek() == "return" {
+                } else if head == "def" && (l.peek() == "return" || l.peek() == "raise" || l.peek() == "yield") {
                     let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
                 } else {
-                    let empty = l.accept("pass") || (m.stub && l.accept("..."))
-                    require(empty && l.pos == l.tokens.len())?
+                    let placeholder = m.stub
                     if head == "def" && !m.stub {
                         let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
-                        require(sig.result == "*" || sig.result == "None")?
+                        placeholder = sig.empty_body
+                        require(placeholder || sig.result == "*" || sig.result == "None")?
                     }
+                    require((l.accept("pass") || (placeholder && l.accept("..."))) && l.pos == l.tokens.len())?
                 }
             } else if head == "import" || head == "from" {
-                require((root || context.imports_only) && l.annotation.is_empty())?
-                if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
+                require(l.annotation.is_empty())?
+                if !context.scope.is_empty() {
+                    require(!context.conditional && !m.stub && m.resolved)?
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+                    continue
+                }
+                require(root || context.imports_only)?
+                if root && sys_import {
+                    imported_sys = true
+                }
+                if root && m.stub && l.tokens.len() > 1 && l.tokens[1].value == "abc" {
+                    abc_import(mut l, mut m)?
+                } else if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
                     try { typing_import(mut l, mut m)? } catch {
                         e => fail l.problem(e, "unsupported typing import")
                     }
                 } else {
+                    if root && (m.stub || !m.decorators.is_empty() || m.special.contains("@typing.TypedDict")) && head == "from" && l.tokens.len() > 1 && l.tokens[1].value == "typing_extensions" {
+                        let probe = l.clone()
+                        reserve_extension_forms(mut probe, mut m, mut candidates)?
+                    }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                require(!member.starts_with("__") && !m.attributes.contains(key) && l.annotation.is_empty() && l.accept(":"))?
-                let typ = l.annotation_type()?
+                require(!m.attributes.contains(key) && l.annotation.is_empty())?
+                let disabled = member == "__hash__" && m.stub
+                require(!member.starts_with("__") || disabled)?
+                let annotated = l.accept(":")
+                require(annotated || (disabled && l.peek() == "="))?
+                let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
+                if shared {
+                    let form = l.take()?
+                    require(!m.attributes.contains("${context.owner}@$form"))?
+                    require(l.accept("["))?
+                    let _ = m.class_vars.insert(key.clone())
+                }
+                let typ = if annotated { l.annotation_type(m.aliases)? } else { "None" }
+                require(!shared || l.accept("]"))?
+                if disabled {
+                    require(typ == "None" && !m.protocols.contains(context.owner))?
+                    let col = l.tokens[0].col
+                    if l.accept("=") {
+                        col = l.column()?
+                        require(l.accept("None"))?
+                    }
+                    m.uses_builtin_protocol = true
+                    d.error(row, col, "Incompatible types in assignment (expression has type \"None\", base class \"object\" defined the type as \"Callable[[], int]\")", "assignment")
+                }
                 require(l.peek().is_empty())?
+                m.class_binding_rows.insert(key.clone(), row)
                 m.attributes.insert(key, typ)
             } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
                 l.tokens[1].value == "." && (l.tokens[3].value == ":" || l.tokens[3].value == "=") {
@@ -391,36 +1209,68 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics) -> Vec<Statement> f
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
+                let reassign_final = m.final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
-                    m.attributes.insert(key.clone(), l.annotation_type()?)
+                    if (m.aliases.get(l.peek()) ?? "") == "@Final" {
+                        let _ = l.take()?
+                        let _ = m.final_fields.insert(key.clone())
+                        if l.accept("[") {
+                            m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?)
+                            require(l.accept("]"))?
+                        }
+                    } else { m.attributes.insert(key.clone(), l.annotation_type(m.aliases)?) }
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
-                if inferred {
+                if inferred && l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*" {
+                    // Reserve the field; only the expression pass determines its type.
+                    m.attributes.insert(key.clone(), "<pending>")
+                } else if inferred {
                     // Only infer from a single typed parameter; check its binding again in the body.
                     require(l.pos + 1 == l.tokens.len() && l.peek() != sig.params[0].name)?
                     for param in sig.params {
-                        if param.name == l.peek() { m.attributes.insert(key.clone(), param.typ.clone()) }
+                        if param.name == l.peek() { m.attributes.insert(key.clone(), param.local_type()) }
                     }
                     require(m.attributes.contains(key))?
                 }
-                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key, inferred })
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key, reassign_final, inferred })
             } else {
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
-    require(!pending)?
-    for block in stack { require(!block.protected && (!block.handler || block.returned))? }
+    require(!pending && !variant_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
+    while !stack.is_empty() {
+        let block = stack.pop() ?? { fail Unsupported {} }
+        require(!block.protected)?
+        if block.handler && !block.ordered { body[body.len() - 1].handler_end = true }
+        close_loop(block, mut stack, mut body)
+    }
     if m.explicit {
         require(!m.bases.contains("__all__") && !m.functions.contains("__all__") && !m.aliases.contains("__all__"))?
         require(!(m.dynamic && m.public_names.contains("Any")))?
     }
-    if m.dynamic { require(!m.bases.contains("Any") && !m.functions.contains("Any"))? }
+    if m.dynamic { require(m.unshadowed_typing_name("Any"))? }
     for alias in m.aliases.keys_view() {
-        require(!m.public_names.contains(alias))?
+        let binding = m.aliases.get(alias) ?? ""
+        if m.public_names.contains(alias) {
+            require(m.special.contains(binding) || binding == "@typing.cast" ||
+                (binding.starts_with("@typing.") && m.decorators.contains(binding.split(".")[1])) ||
+                (binding.starts_with("typing:_") && m.private_typing.contains(binding.split(":")[1])))?
+            let _ = m.hidden.remove(alias)
+        }
+        if binding == "@typing" {
+            let members = qualified_names.get(alias) ?? Set.new<str>()
+            for member in members.items_view() { let _ = m.typing_names.insert(member.clone()) }
+        }
+        if m.special.contains(binding) || binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
+            require(m.unshadowed_typing_name(alias))?
+        }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
+    }
+    for alias in m.extension_factories.items_view() {
+        require((m.aliases.remove(alias) ?? "") == "@typing.TypedDict")?
     }
     body
 }

@@ -10,26 +10,30 @@ ROOT = Path(__file__).resolve().parents[1]
 API = {
     "support": "Unsupported require Unsupported.context",
     "diagnostics": (
-        "Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
+        "literal_type decode_literals Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
     "lexer": (
-        "Line Statement Line.accept Line.annotation_type Line.column Line.name Line.peek Line.problem Line.qualified "
-        "Line.take Line.type_name comment_type digit dotted identifier logical_lines quoted scan_annotation"
+        "Line LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line.take Line.type_name comment_type digit dotted case_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
-        "Binding Context Module Param Signature container_args container_type new_module Module.is_dynamic "
-        "Module.known Module.resolve_name Module.subtype"
+        "typing_key Module.unshadowed_typing_name Param.local_type Signature.variadic "
+        "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head membership_item scalar_iterable_item stream_item generator_item generator_type "
+        "new_module binary_operator conversion_result iteration_method iterator_item copy_method numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
+        "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.resolve_name Module.protocol_member Module.subtype"
     ),
+    "graph": "Import imports InterfaceIndex index_interface resolve_interfaces",
     "stdlib": "stdlib_module",
     "bindings": (
-        "Context.exports Exports Module.bind Module.bind_module Module.bind_name "
+        "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
+    "interfaces": "RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
     "declarations": "declarations",
-    "expressions": "Context.type_error expression",
-    "statements": "check_body",
+    "expressions": "Context.type_error dict_statement expression iteration_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
+    "statements": "check_body linearize stub_aliases",
     "project": "Project check_project",
     "main": "",
     "tests": "",
@@ -41,12 +45,14 @@ ALLOWED = {
     "diagnostics": set(),
     "lexer": {"support", "diagnostics"},
     "model": {"diagnostics"},
+    "graph": {"support", "lexer", "diagnostics"},
     "stdlib": set(),
     "bindings": {"lexer", "model", "support"},
+    "interfaces": {"support", "lexer", "diagnostics"},
     "declarations": SHARED,
     "expressions": SHARED,
     "statements": SHARED | {"expressions"},
-    "project": SHARED | {"stdlib", "bindings", "declarations", "statements"},
+    "project": SHARED | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
     "tests": SHARED | {"declarations", "statements"},
 }
@@ -69,7 +75,7 @@ def verify_policy(allowed):
                     raise ValueError(f"stdlib must remain a leaf: {route}")
                 if start in SHARED and target not in SHARED:
                     raise ValueError(f"shared code reaches a feature: {route}")
-                if start in {"bindings", "declarations", "expressions", "statements"}:
+                if start in {"graph", "interfaces", "bindings", "declarations", "expressions", "statements"}:
                     if target not in SHARED and (start, target) != ("statements", "expressions"):
                         raise ValueError(f"cross-feature dependency: {route}")
                 if target not in seen:

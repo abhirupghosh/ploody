@@ -1,87 +1,864 @@
 namespace checker
 
-struct Param {
-    name: str, typ: str, comment_row: u64 = 0,
-    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false
+fn ordering_operator(name: str) -> str {
+    if name == "__lt__" { return "<" }
+    if name == "__le__" { return "<=" }
+    if name == "__gt__" { return ">" }
+    if name == "__ge__" { return ">=" }
+    ""
 }
-struct Signature { params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0 }
+
+fn binary_operator(name: str) -> str {
+    if name == "__add__" || name == "__radd__" { return "+" }
+    if name == "__sub__" || name == "__rsub__" { return "-" }
+    if name == "__truediv__" || name == "__rtruediv__" { return "/" }
+    if name == "__floordiv__" || name == "__rfloordiv__" { return "//" }
+    if name == "__mod__" || name == "__rmod__" { return "%" }
+    if name == "__divmod__" || name == "__rdivmod__" { return "divmod" }
+    if name == "__pow__" || name == "__rpow__" { return "**" }
+    if name == "__mul__" || name == "__rmul__" { return "*" }
+    ""
+}
+
+fn iteration_method(name: str) -> bool {
+    " __iter__ __next__ __getitem__ __len__ __contains__ __call__ ".contains(" $name ")
+}
+
+fn iterator_item(t: str) -> str {
+    let prefix = "typing:Iterator["
+    if t.starts_with(prefix) && t.ends_with("]") { return t[prefix.len()..t.len() - 1].clone() }
+    ""
+}
+
+fn copy_method(name: str) -> bool {
+    name == "__copy__" || name == "__deepcopy__"
+}
+
+fn numeric_method(name: str) -> bool {
+    name == "__round__" || !conversion_result(name).is_empty() || numeric_unary_method(name) || !binary_operator(name).is_empty()
+}
+
+fn conversion_result(name: str) -> str {
+    if name == "__complex__" { return "complex" }
+    if name == "__float__" { return "float" }
+    if name == "__int__" || name == "__index__" || name == "__trunc__" { return "int" }
+    ""
+}
+
+fn numeric_unary_method(name: str) -> bool {
+    name == "__floor__" || name == "__ceil__" || name == "__abs__" || name == "__neg__" || name == "__pos__"
+}
+
+fn comparison_method(name: str) -> bool {
+    name == "__hash__" || name == "__eq__" || name == "__ne__" || !ordering_operator(name).is_empty()
+}
+
+struct Param {
+    default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
+    name: str, typ: str, type_col: u64 = 0, comment_row: u64 = 0,
+    positional_only: bool = false, keyword_only: bool = false, has_default: bool = false,
+    variadic: bool = false
+}
+
+// Signatures store the item type. Only the local binding collects items.
+fn Param.local_type(p: Param) -> str {
+    if !p.variadic { return p.typ.clone() }
+    let item = if p.typ == "*" { "Any" } else { p.typ.clone() }
+    if p.keyword_only { return "dict[str, $item]" }
+    "tuple[$item, ...]"
+}
+// A declaration keeps its defining module across aliases. A signature
+// binds these identities afresh; no solution lives on the module.
+fn type_variable(t: str) -> bool { t.starts_with("%") }
+
+struct Variant { operand_self: bool = false, returns_self: bool = false, params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
+struct Signature {
+    forwards_parameters: bool = false,
+    class_object_self: bool = false,
+    text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
+    variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
+    params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
+    ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
+}
+struct DictItem { name: str, typ: str, required: bool }
+struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
+
+// Arguments on a base edge are expressed in the child's parameters.
+struct ClassSpec { params: Vec<str> = [], arguments: Vec<str> = [] }
+
 struct Module {
-    attributes: Map<str, str>, bases: Map<str, str>, functions: Map<str, Signature>,
-    imported_bases: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, str>,
+    // Class annotations see earlier class bindings, not instance writes in __init__.
+    class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
+    final_fields: Set<str> = Set.new<str>(),
+    protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    invalid_factories: Vec<u64> = [],
+    constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    bound_references: Map<str, u64> = Map.new<str, u64>(),
+    pending_bounds: Map<str, str> = Map.new<str, str>(),
+    upper_bounds: Map<str, str> = Map.new<str, str>(),
+    variance: Map<str, str> = Map.new<str, str>(),
+    classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
+    typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
+    supplied_mapping: bool = false, supplied_generic: bool = false,
+    uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
+    nullable_exit: bool = false,
+    uses_abc: bool = false,
+    obligations: Map<str, Vec<str>>,
+    tuple_bases: Map<str, str>,
+    class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
+    uses_classmethod: bool = false, uses_builtin_protocol: bool = false,
+    // Direct names during declaration; inclusive C3 orders after linking.
+    attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
+    class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
-    resolved: bool = false, stub: bool = false, guarded_imports: bool = false, dynamic: bool = false
+    special: Map<str, str> = Map.new<str, str>(),
+    uses_typing_dict: bool = false,
+    extension_factories: Set<str> = Set.new<str>(),
+    extension_decorators: Map<str, str> = Map.new<str, str>(),
+    decorators: Set<str> = Set.new<str>(), overrides: Set<str> = Set.new<str>(),
+    verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),
+    resolved: bool = false, stub: bool = false, typing_facade: bool = false, typing_names: Set<str>, dynamic: bool = false,
+    local_guard_row: u64 = 0, target_guard: bool = false
 }
 
 fn new_module() -> Module {
     let m = Module {
+        typing_names: Set.new<str>(), obligations: Map.new<str, Vec<str>>(),
+        tuple_bases: Map.new<str, str>(),
+        class_vars: Set.new<str>(), properties: Set.new<str>(), final_classes: Set.new<str>(), disjoint_classes: Set.new<str>(),
         attributes: Map.new<str, str>(), public_names: Set.new<str>(), excluded: Set.new<str>(),
         hidden: Set.new<str>(), private_members: Map.new<str, str>(),
-        imported_bases: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
-        values: Map.new<str, str>(), bases: Map.new<str, str>(), functions: Map.new<str, Signature>()
+        class_order: [], aliases: Map.new<str, str>(), missing: Map.new<u64, Vec<str>>(),
+        values: Map.new<str, Binding>(), bases: Map.new<str, Vec<str>>(), functions: Map.new<str, Signature>()
     }
-    m.bases.insert("object", "")
-    m.bases.insert("int", "object")
-    m.bases.insert("str", "object")
-    m.bases.insert("float", "object")
-    m.bases.insert("bool", "int")
+    m.bases.insert("object", ["object"])
+    for name in ["int", "str", "bytes", "float", "complex"] {
+        m.bases.insert(name.clone(), [name.clone(), "object"])
+    }
+    m.bases.insert("bool", ["bool", "int", "object"])
     m.functions.insert("object", Signature { params: [], result: "object" })
     m
 }
 
-// Only flat, builtin-only specializations have a canonical bracketed name.
+fn special_map_head(key: str) -> str {
+    if key == "@typing.Counter" { return "typing:Counter" }
+    if key == "@typing.DefaultDict" { return "typing:defaultdict" }
+    if key == "@typing.OrderedDict" || key == "@collections.OrderedDict" { return "typing:OrderedDict" }
+    if key == "@typing.ChainMap" { return "typing:ChainMap" }
+    ""
+}
+
+fn special_map(t: str) -> bool {
+    t.ends_with("]") && (t.starts_with("typing:ChainMap[") || t.starts_with("typing:Counter[") ||
+        t.starts_with("typing:defaultdict[") || t.starts_with("typing:OrderedDict["))
+}
+
+fn membership_item(t: str) -> str {
+    let prefix = "typing:Container["
+    if !t.starts_with(prefix) || !t.ends_with("]") || t.contains(" | ") { return "" }
+    t[prefix.len()..t.len() - 1].clone()
+}
+
+priv fn set_item(t: str) -> str {
+    if !t.ends_with("]") { return "" }
+    for prefix in ["typing:AbstractSet[", "frozenset[", "set["] {
+        if t.starts_with(prefix) { return t[prefix.len()..t.len() - 1].clone() }
+    }
+    ""
+}
+
+fn scalar_iterable_item(t: str) -> str {
+    let prefix = "collections:deque["
+    if t.starts_with(prefix) && t.ends_with("]") { return t[prefix.len()..t.len() - 1].clone() }
+    set_item(t)
+}
+
+fn typing_key(name: str, stub: bool) -> str {
+    if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
+    if " cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+        (stub && " TypeAlias ClassVar NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
+        return "@typing.$name"
+    }
+    ""
+}
+
+fn Module.unshadowed_typing_name(m: Module, name: str) -> bool {
+    if m.bases.contains(name) || m.functions.contains(name) { return false }
+    for owner in m.bases.keys_view() {
+        if m.attributes.contains("$owner@$name") || m.functions.contains("$owner@$name") { return false }
+    }
+    true
+}
+
+fn stream_item(t: str) -> str {
+    if t == "@typing.TextIO" || t == "IO[str]" { return "str" }
+    if t == "@typing.BinaryIO" || t == "IO[bytes]" { return "bytes" }
+    ""
+}
+
+fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
+
+fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
+
+fn sequence_union(t: str) -> bool {
+    t == "tuple[Any, ...] | list[Any]" || t == "list[Any] | tuple[Any, ...]"
+}
+
+priv fn sequence_arm(t: str) -> bool {
+    t.starts_with("list[") || t.starts_with("tuple[")
+}
+
+priv fn sequence_arms(name: str, dynamic: bool) -> str {
+    let arms = Vec.new<str>()
+    for part in name.split(" | ") {
+        let arm = part.clone()
+        if arm == "list" { arm = "list[Any]" }
+        if arm == "tuple" { arm = "tuple[Any, ...]" }
+        if sequence_arm(arm) {
+            let items = if arm.starts_with("tuple[") { tuple_fields(arm) } else { container_args(arm) }
+            for item in items {
+                if item == "Any" && part == arm && !dynamic { return "" }
+                if !" int str bool float bytes object Any ".contains(" $item ") { return "" }
+            }
+        } else if !" int str bool float bytes ".contains(" $arm ") { return "" }
+        if arms.contains(arm) { return "" }
+        arms.push(arm)
+    }
+    std.text.join(arms, " | ")
+}
+
 fn container_type(t: str) -> bool {
-    t.starts_with("list[") || t.starts_with("dict[")
+    !t.contains(" | ") && (t.starts_with("list[") || t.starts_with("dict[") || t.starts_with("Mapping["))
 }
 
 fn container_args(t: str) -> Vec<str> {
-    t[5..t.len() - 1].clone().split(", ")
+    if special_map(t) {
+        let fields = tuple_fields(t, class_head(t).len() + 1)
+        if t.starts_with("typing:Counter[") { fields.push("int") }
+        return fields
+    }
+    let start: u64 = if t.starts_with("Mapping[") { 8 } else { 5 }
+    // Keys are scalar, nominal or type[T]; commas after the first belong to the value.
+    let end = t.len() - 1
+    if !t.starts_with("list[") {
+        for i in start..end {
+            if t.byte(i) == 44 { return [t[start..i].clone(), t[i + 2..end].clone()] }
+        }
+    }
+    [t[start..end].clone()]
+}
+
+fn repeated_tuple(t: str) -> bool { t.starts_with("tuple[") && t.ends_with(", ...]") }
+
+fn repeated_item(t: str) -> str { t[6..t.len() - 6].clone() }
+
+// Ellipsis describes cardinality, not a second field.
+fn tuple_fields(t: str, offset: u64 = 6) -> Vec<str> {
+    if repeated_tuple(t) { return [repeated_item(t)] }
+    if t == "tuple[()]" { return [] }
+    let fields = Vec.new<str>()
+    let depth: u64 = 0
+    let start = offset
+    for i in start..t.len() - 1 {
+        let ch = t.byte(i)
+        if ch == 91 { depth = depth + 1 }
+        else if ch == 93 { depth = depth - 1 }
+        else if ch == 44 && depth == 0 {
+            fields.push(t[start..i].clone())
+            start = i + 2
+        }
+    }
+    fields.push(t[start..t.len() - 1].clone())
+    fields
+}
+
+// Preserve nested commas and trailing defaults when lifting a concrete
+// function to a positional callback. Parameter names are not part of Callable.
+fn callback(t: str) -> Signature {
+    let fields = tuple_fields(t, 9)
+    let args = fields[0].clone()
+    let params = Vec.new<Param>()
+    if args != "..." && args != "[]" {
+        for field in tuple_fields(args, 1) {
+            let optional = field.ends_with("=")
+            let typ = if optional { field[0..field.len() - 1].clone() } else { field.clone() }
+            params.push(Param { name: "", typ, has_default: optional, positional_only: true })
+        }
+    }
+    Signature { params, result: fields[1].clone(), ellipsis: args == "..." }
+}
+
+fn Signature.variadic(sig: Signature) -> bool {
+    for p in sig.params { if p.variadic { return true } }
+    false
+}
+
+fn Signature.callback_type(sig: Signature) -> str {
+    if sig.ellipsis { return "Callable[..., ${sig.result}]" }
+    let fields = Vec.new<str>()
+    for p in sig.params {
+        fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
+    }
+    let args = std.text.join(fields, ", ")
+    "Callable[[$args], ${sig.result}]"
 }
 
 fn Module.is_dynamic(m: Module, t: str) -> bool {
     t == "*" || (m.dynamic && t == "Any")
 }
+
+fn class_head(t: str) -> str {
+    if !t.contains("[") { return t.clone() }
+    t.split("[")[0].clone()
+}
+
+fn applied(head: str, args: Vec<str>) -> str {
+    if args.is_empty() { return head.clone() }
+    "${head}[${std.text.join(args, ", ")}]"
+}
+
+fn Module.parameters(m: Module, head: str) -> Vec<str> {
+    let spec = m.classes.get(head) ?? { return [] }
+    spec.params.clone()
+}
+
+fn Module.class_argument(m: Module, t: str) -> bool {
+    m.bases.contains(t) && !m.typed_dicts.contains(t) && m.parameters(t).is_empty()
+}
+
+// A projection composes the substitutions along a single path. No
+// specialization is stored on the shared declaration.
+fn Module.specialize(m: Module, receiver: str, owner: str, typ: str) -> str {
+    if !type_variable(typ) { return typ.clone() }
+    let instance = m.project_base(receiver, owner)
+    if !instance.contains("[") { return "" }
+    substitute(typ, m.parameters(owner), tuple_fields(instance, owner.len() + 1))
+}
+
+priv fn substitute(typ: str, params: Vec<str>, args: Vec<str>) -> str {
+    let item = iterator_item(typ)
+    if type_variable(item) {
+        let actual = substitute(item, params, args)
+        return if actual.is_empty() { "" } else { "typing:Iterator[$actual]" }
+    }
+    if !type_variable(typ) { return typ.clone() }
+    for i in 0..params.len() {
+        if params[i] == typ && i < args.len() { return args[i].clone() }
+    }
+    ""
+}
+
+fn Module.specialize_signature(m: Module, receiver: str, owner: str, mut sig: Signature) -> bool {
+    let params = m.parameters(owner)
+    if params.is_empty() { return true }
+    let instance = m.project_base(receiver, owner)
+    if !instance.contains("[") { return false }
+    let args = tuple_fields(instance, owner.len() + 1)
+    for p in mut sig.params {
+        p.typ = substitute(p.typ, params, args)
+        if p.typ.is_empty() { return false }
+    }
+    sig.result = substitute(sig.result, params, args)
+    !sig.result.is_empty()
+}
+
+priv fn Module.project_base(m: Module, receiver: str, owner: str) -> str {
+    let head = class_head(receiver)
+    let instance = receiver.clone()
+    while head != owner {
+        let base = m.bases.get(head) ?? { return "" }
+        let spec = m.classes.get(head) ?? ClassSpec {}
+        let args = spec.arguments.clone()
+        if !spec.params.is_empty() {
+            if !instance.contains("[") { return "" }
+            let actual = tuple_fields(instance, head.len() + 1)
+            if actual.len() != spec.params.len() { return "" }
+            for arg in mut args {
+                arg = substitute(arg, spec.params, actual)
+                if arg.is_empty() { return "" }
+            }
+        }
+        if base.len() < 2 { return "" }
+        head = base[1].clone()
+        instance = applied(head, args)
+    }
+    instance
+}
+
 fn Module.known(m: Module, t: str) -> bool {
+    if !m.parameters(t).is_empty() { return false }
+    if t.contains("[") && !m.parameters(class_head(t)).is_empty() { return true }
+    if t.starts_with("Callable[") {
+        let sig = callback(t)
+        for p in sig.params { if !m.known(p.typ) { return false } }
+        return m.known(sig.result)
+    }
+    if t.starts_with("type[") && t.ends_with("]") { return m.class_argument(t[5..t.len() - 1].clone()) }
+    if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
-            if arm != "None" && !m.bases.contains(arm) { return false }
+            if t.starts_with("Mapping[") && arm.starts_with("Mapping[") && t == "$arm | None" { continue }
+            if t.starts_with("dict[") && (arm.starts_with("dict[") || !membership_item(arm).is_empty()) { continue }
+            if arm != "None" && !sequence_arm(arm) && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
         return true
     }
-    m.is_dynamic(t) || container_type(t) || t == "None" || m.bases.contains(t)
+    if !iterator_item(t).is_empty() || special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
+    if t == "typing:ForwardRef" || t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
+    if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
+    t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
 }
-fn Module.subtype(m: Module, actual: str, expected: str) -> bool {
-    if actual == "<error>" || expected == "<error>" { return true }
+// Any remains gradual even under an invariant mutable container.
+priv fn invariant_match(a: str, b: str) -> bool {
+    if a == b || a == "Any" || b == "Any" { return true }
+    if !a.contains("Any") && !b.contains("Any") { return false }
+    if a.starts_with("tuple[") && b.starts_with("tuple[") {
+        let left = tuple_fields(a)
+        let right = tuple_fields(b)
+        if left.len() != right.len() { return false }
+        for i in 0..left.len() {
+            if !invariant_match(left[i], right[i]) { return false }
+        }
+        return true
+    }
+    if !container_type(a) || !container_type(b) || a[0..4] != b[0..4] { return false }
+    let left = container_args(a)
+    let right = container_args(b)
+    if left.len() == 2 && !invariant_match(left[0], right[0]) { return false }
+    invariant_match(left[left.len() - 1], right[right.len() - 1])
+}
+
+fn literal_fallback(t: str) -> str {
+    if !t.starts_with("Literal[") { return t.clone() }
+    if t == "Literal[True]" || t == "Literal[False]" { return "bool" }
+    if t.byte(8) == 39 || t.byte(8) == 34 { return "str" }
+    "int"
+}
+
+// Requirements and matching members are validated as concrete before use.
+// Return the declaring key for a conflict, empty for absence, "=" for a match.
+fn Module.protocol_member(m: Module, actual: str, expected: str, name: str) -> str {
+    let want = "$expected@$name"
+    for owner in m.bases.get(class_head(actual)) ?? Vec.new<str>() {
+        let key = "$owner@$name"
+        if m.attributes.lookup(key) is .Some(field) {
+            if m.attributes.lookup(want) is .Some(t) && field == t &&
+                !m.properties.contains(key) && !m.final_fields.contains(key) && !m.class_vars.contains(key) { return "=" }
+            return key
+        }
+        if m.functions.lookup(key) is .Some(got) {
+            let sig = m.functions.get(want) ?? { return key }
+            if got.params.len() != sig.params.len() || !m.nominal(got.result, sig.result) { return key }
+            for i in 1..sig.params.len() {
+                // As in mypy, ordinary protocol methods ignore positional names.
+                if !m.nominal(sig.params[i].typ, got.params[i].typ) { return key }
+            }
+            return "="
+        }
+    }
+    ""
+}
+
+fn Module.mapping_view(m: Module, t: str) -> str {
+    if special_map(t) { return t.clone() }
+    let order = m.bases.get(t) ?? { return "" }
+    if order.len() == 3 && special_map(order[1]) { return order[1].clone() }
+    ""
+}
+
+fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
+    if actual == "@typing.NoReturn" || actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
-    // Distribute the source first: different arms can match different targets.
+    // The named streams inherit IO, not the reverse.
+    if expected == "IO[str]" || expected == "IO[bytes]" {
+        if stream_item(actual) == stream_item(expected) { return true }
+    }
+    // Distribute before inspecting generic prefixes, even for list-first unions.
     if actual.contains(" | ") {
         for arm in actual.split(" | ") {
-            if !m.subtype(arm, expected) { return false }
+            if !m.subtype(arm, expected, overload) { return false }
         }
         return true
     }
     if expected.contains(" | ") {
-        for arm in expected.split(" | ") {
-            if m.subtype(actual, arm) { return true }
+        let arms = expected.split(" | ")
+        if actual == "bool" && arms.contains("Literal[True]") && arms.contains("Literal[False]") { return true }
+        for arm in arms {
+            if m.subtype(actual, arm, overload) { return true }
         }
         return false
     }
-    let t = actual.clone()
-    loop {
-        if t == expected || (t == "int" && expected == "float") { return true }
-        if t.is_empty() { return false }
-        t = m.bases.get(t) ?? ""
+    if !iterator_item(expected).is_empty() {
+        return !iterator_item(actual).is_empty() && m.subtype(iterator_item(actual), iterator_item(expected), overload)
     }
+    if expected.starts_with("Callable[") {
+        if !actual.starts_with("Callable[") { return false }
+        let got = callback(actual)
+        let want = callback(expected)
+        if !m.subtype(got.result, want.result, overload) { return false }
+        if got.ellipsis || want.ellipsis { return true }
+        if got.params.len() < want.params.len() { return false }
+        for i in 0..got.params.len() {
+            if i >= want.params.len() {
+                if !got.params[i].has_default { return false }
+            } else if !m.subtype(want.params[i].typ, got.params[i].typ, overload) { return false }
+        }
+        return true
+    }
+    if m.protocols.lookup(expected) is .Some(names) {
+        if actual == expected { return true }
+        if names.is_empty() { return false }
+        for name in names {
+            if m.protocol_member(actual, expected, name) != "=" { return false }
+        }
+        return true
+    }
+    if m.typed_dicts.lookup(expected) is .Some(shape) {
+        if actual == expected { return true }
+        let source = m.typed_dicts.get(actual) ?? { return false }
+        // Writable fields are invariant, including whether deletion is permitted.
+        for item in shape.items {
+            let found = for other in source.items {
+                if item.name != other.name { continue }
+                if item.required != other.required { return false }
+                if !m.is_dynamic(other.typ) && !m.is_dynamic(item.typ) && !invariant_match(other.typ, item.typ) { return false }
+                break true
+            } else { false }
+            if !found { return false }
+        }
+        return true
+    }
+    if m.typed_dicts.contains(actual) && expected.starts_with("Mapping[") {
+        return m.subtype("Mapping[str, object]", expected, overload)
+    }
+    let member = membership_item(expected)
+    if !member.is_empty() {
+        let item = membership_item(actual)
+        if container_type(actual) { item = container_args(actual)[0].clone() }
+        if actual.starts_with("tuple[") {
+            for field in tuple_fields(actual) { if field != "Any" && !m.subtype(field, member) { return false } }
+            return true
+        }
+        return !item.is_empty() && (item == "Any" || m.subtype(item, member))
+    }
+    if actual.starts_with("type[") || expected.starts_with("type[") {
+        return actual.starts_with("type[") && expected.starts_with("type[") &&
+            m.subtype(actual[5..actual.len() - 1].clone(), expected[5..expected.len() - 1].clone(), overload)
+    }
+    if expected.starts_with("tuple[") {
+        if m.tuple_bases.lookup(actual) is .Some(shape) { return m.subtype(shape, expected, overload) }
+        if !actual.starts_with("tuple[") { return false }
+        if expected == "tuple[Any, ...]" || actual == "tuple[Any, ...]" { return true }
+        let got = tuple_fields(actual)
+        if repeated_tuple(expected) {
+            let item = repeated_item(expected)
+            for field in got {
+                if field != "Any" && !m.subtype(field, item, overload) { return false }
+            }
+            return true
+        }
+        if repeated_tuple(actual) { return false }
+        let want = tuple_fields(expected)
+        if got.len() != want.len() { return false }
+        for i in 0..got.len() {
+            if got[i] != "Any" && want[i] != "Any" && !m.subtype(got[i], want[i], overload) { return false }
+        }
+        return true
+    }
+    if generator_type(expected) {
+        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
+    }
+    if special_map(expected) || expected.starts_with("Mapping[") || expected.starts_with("dict[") {
+        let view = m.mapping_view(actual)
+        if !view.is_empty() && view != actual { return m.subtype(view, expected, overload) }
+    }
+    // Mutable slots are invariant; only a read-only projection can widen them.
+    if special_map(expected) || expected.starts_with("collections:deque[") { return actual == expected }
+    // Both concrete sets expose a covariant read-only AbstractSet view.
+    let item = set_item(expected)
+    if !item.is_empty() {
+        if expected.starts_with("set[") { return actual == expected }
+        if expected.starts_with("frozenset[") && !actual.starts_with("frozenset[") { return false }
+        let got = set_item(actual)
+        return !got.is_empty() && m.subtype(got, item, overload)
+    }
+    // Overload safety compares possible results, not mutable assignments.
+    if expected.starts_with("list[") {
+        if invariant_match(actual, expected) { return true }
+        return overload && actual.starts_with("list[") && m.subtype(container_args(actual)[0], container_args(expected)[0], overload)
+    }
+    // Keys are invariant. Only the read-only view permits value covariance.
+    // Any inside an exported signature belongs to the defining module.
+    if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
+        let readonly = expected.starts_with("Mapping[")
+        if special_map(actual) {
+            // ChainMap implements MutableMapping but is not a dict subclass.
+            if !readonly && actual.starts_with("typing:ChainMap[") { return false }
+        } else if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
+        let got = container_args(actual)
+        let want = container_args(expected)
+        if !invariant_match(got[0], want[0]) && !(overload && m.subtype(got[0], want[0], overload)) { return false }
+        return invariant_match(got[1], want[1]) || ((readonly || overload) && m.subtype(got[1], want[1], overload))
+    }
+    if actual == expected { return true }
+    let owner = class_head(expected)
+    let params = m.parameters(owner)
+    if !params.is_empty() {
+        let instance = m.project_base(actual, owner)
+        if !instance.contains("[") || !expected.contains("[") { return false }
+        let got = tuple_fields(instance, owner.len() + 1)
+        let want = tuple_fields(expected, owner.len() + 1)
+        if got.len() != params.len() || want.len() != params.len() { return false }
+        for i in 0..params.len() {
+            let direction = m.variance.get(params[i]) ?? ""
+            if direction != "contravariant" && !m.subtype(got[i], want[i]) { return false }
+            if direction != "covariant" && !m.subtype(want[i], got[i]) { return false }
+        }
+        return true
+    }
+    m.nominal(actual, expected, overload)
+}
+
+// Do not re-enter structural comparison through a member while class
+// signatures are still being linked and recursive types not yet rejected.
+priv fn Module.nominal(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
+    if expected == "object" { return true }
+    let t = literal_fallback(actual)
+    if !m.parameters(class_head(actual)).is_empty() { t = class_head(actual) }
+    if t == expected { return true }
+    for base in m.bases.get(t) ?? Vec.new<str>() {
+        if base == expected { return true }
+        if !overload && base == "int" && expected == "float" { return true }
+        if !overload && (base == "int" || base == "float") && expected == "complex" { return true }
+    }
+    false
+}
+
+// A marked subclass supersedes its marked parent. Unmarked descendants
+// inherit the closest marker, not a new, mutually exclusive identity.
+fn Module.disjoint_base(m: Module, name: str) -> str {
+    for current in m.bases.get(name) ?? Vec.new<str>() {
+        if m.disjoint_classes.contains(current) { return current.clone() }
+    }
+    ""
+}
+
+fn Module.incompatible_bases(m: Module, left: str, right: str) -> bool {
+    let a = m.disjoint_base(left)
+    let b = m.disjoint_base(right)
+    !a.is_empty() && !b.is_empty() && !m.subtype(a, b) && !m.subtype(b, a)
+}
+
+priv fn Module.text_alias(m: Module, name: str) -> bool {
+    if m.private_members.contains(name) { return false }
+    let key = m.aliases.get(name) ?? ""
+    if key == "@typing.Text" || (key == "@typing.LiteralString" && m.special.contains(key)) { return true }
+    let parts = name.split(".")
+    if parts.len() != 2 || (m.aliases.get(parts[0]) ?? "") != "@typing" { return false }
+    m.typing_names.contains(parts[1]) && (parts[1] == "Text" ||
+        (parts[1] == "LiteralString" && m.special.contains("@typing.LiteralString")))
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
+    if name.starts_with("!") {
+        let root = class_head(name)
+        let spelling = root[1..root.len()].clone()
+        if m.private_members.contains(spelling) { return "" }
+        let head = m.resolve_name(spelling)
+        let args = tuple_fields(name, root.len() + 1)
+        for arg in mut args {
+            if m.text_alias(arg) { arg = "str" }
+        }
+        let parts = spelling.split(".")
+        if head == "@typing.Iterator" {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let item = m.resolve_name(args[0])
+            if !m.class_argument(item) || m.protocols.contains(item) { return "" }
+            return "typing:Iterator[$item]"
+        }
+        if head == "@typing.Type" || (spelling == "type" && head == spelling && !m.bases.contains(head)) {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let cls = m.aliases.get(args[0]) ?? args[0].clone()
+            if !m.class_argument(cls) || m.protocols.contains(cls) || m.tuple_bases.contains(cls) { return "" }
+            return "type[$cls]"
+        }
+        if head == "@typing.Container" || (parts.len() == 2 && parts[1] == "Container" && (m.aliases.get(parts[0]) ?? "") == "@typing") {
+            if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
+            let item = m.resolve_name(args[0])
+            if !item.starts_with("type[") || !m.known(item) { return "" }
+            return "typing:Container[$item]"
+        }
+        let mapping = special_map_head(head)
+        if !mapping.is_empty() {
+            let arity: u64 = if head == "@typing.Counter" { 1 } else { 2 }
+            if args.len() != arity { return "" }
+            for arg in args {
+                if !" bool int float str bytes object ".contains(" $arg ") || m.aliases.contains(arg) || !m.bases.contains(arg) { return "" }
+            }
+            return applied(mapping, args)
+        }
+        let builtin_set = (head == "frozenset" || head == "set") && spelling == head
+        if builtin_set || head == "@typing.FrozenSet" || head == "@typing.Set" ||
+            head == "@typing.Deque" || head == "@typing.AbstractSet" {
+            if builtin_set && (!m.unshadowed_typing_name(head) || m.aliases.contains(head)) { return "" }
+            if args.len() != 1 { return "" }
+            let item = args[0].clone()
+            if !" bool int float complex str bytes object ".contains(" $item ") || m.aliases.contains(item) || !m.bases.contains(item) { return "" }
+            if head == "@typing.Deque" { return "collections:deque[$item]" }
+            if head == "@typing.FrozenSet" || head == "frozenset" { return "frozenset[$item]" }
+            if head == "@typing.Set" || head == "set" { return "set[$item]" }
+            return "typing:AbstractSet[$item]"
+        }
+        if args.len() != m.parameters(head).len() { return "" }
+        for arg in mut args {
+            if m.private_members.contains(arg) { return "" }
+            arg = m.resolve_name(arg)
+            if !m.class_argument(arg) { return "" }
+        }
+        return applied(head, args)
+    }
+    if name.starts_with("Callable[") {
+        let sig = callback(name)
+        for p in mut sig.params {
+            if m.private_members.contains(p.typ) { return "" }
+            p.typ = m.resolve_name(p.typ)
+            if p.typ.is_empty() { return "" }
+        }
+        if m.private_members.contains(sig.result) { return "" }
+        sig.result = m.resolve_name(sig.result)
+        if sig.result.is_empty() { return "" }
+        return sig.callback_type()
+    }
+    if sequence_union(name) { return name.clone() }
+    if name.contains(" | ") && !name.starts_with("dict[") {
+        let parts = name.split(" | ")
+        if parts.len() == 2 && repeated_tuple(parts[0]) && parts[1] == "None" {
+            let shape = m.resolve_name(parts[0])
+            if !repeated_tuple(shape) { return "" }
+            return "$shape | None"
+        }
+        for arm in parts {
+            if arm == "list" || arm == "tuple" || sequence_arm(arm) { return sequence_arms(name, m.dynamic) }
+        }
+    }
+    if repeated_tuple(name) {
+        let item = repeated_item(name)
+        if item == "Any" && m.dynamic { return name.clone() }
+        if m.private_members.contains(item) { return "" }
+        let resolved = if m.text_alias(item) { "str" } else { m.aliases.get(item) ?? item.clone() }
+        if !m.parameters(resolved).is_empty() { return "" }
+        if resolved != "None" && !m.bases.contains(resolved) { return "" }
+        return "tuple[$resolved, ...]"
+    }
+    if name.starts_with("list[") && !name.contains(" | ") {
+        let item = container_args(name)[0].clone()
+        if m.text_alias(item) { return "list[str]" }
+        if m.aliases.lookup(item) is .Some(cls) {
+            if m.class_argument(cls) {
+                if m.private_members.contains(item) { return "" }
+                return "list[$cls]"
+            }
+        }
+        if item.starts_with("!type[") || (m.aliases.get(item) ?? "").starts_with("type[") {
+            if m.private_members.contains(item) { return "" }
+            let resolved = m.resolve_name(item)
+            if !resolved.starts_with("type[") || !m.known(resolved) { return "" }
+            return "list[$resolved]"
+        }
+    }
+    if name.starts_with("dict[") || name.starts_with("Mapping[") {
+        if name.ends_with(" | None") && name.split(" | ").len() == 2 {
+            let value = m.resolve_name(name.split(" | ")[0])
+            if !container_type(value) { return "" }
+            return "$value | None"
+        }
+        if name.contains(", ?") && !name.contains(" | ") {
+            let args = container_args(name)
+            if args.len() != 2 || !args[1].starts_with("?") { return "" }
+            let alias = args[1][1..args[1].len()].clone()
+            if !m.stub || !m.dynamic || !m.hidden.contains(alias) || (m.aliases.get(alias) ?? "") != "Any" { return "" }
+            return m.resolve_name("${class_head(name)}[${args[0]}, Any]")
+        }
+    }
+    if name.starts_with("dict[") && name.contains(" | ") {
+        let arms = name.split(" | ")
+        if arms.len() != 2 && !(arms.len() == 3 && arms[2] == "None") { return "" }
+        let mapping = m.resolve_name(arms[0])
+        let view = m.resolve_name(arms[1])
+        let item = membership_item(view)
+        if item.is_empty() || !mapping.starts_with("dict[") || container_args(mapping)[0] != item { return "" }
+        let suffix = if arms.len() == 3 { " | None" } else { "" }
+        return "$mapping | $view$suffix"
+    }
+    if name.starts_with("dict[") && name != "dict[Any, Any]" {
+        let args = container_args(name)
+        if args.len() != 2 { return "" }
+        let key = args[0].clone()
+        if " int str bool float complex object None ".contains(" $key ") { return name.clone() }
+        if m.private_members.contains(key) { return "" }
+        key = m.resolve_name(key)
+        if !m.class_argument(key) && !(key.starts_with("type[") && m.known(key)) { return "" }
+        if m.protocols.contains(key) || m.excluded.contains(key) { return "" }
+        return "dict[$key, ${args[1]}]"
+    }
+    if name.starts_with("tuple[") && name != "tuple[()]" {
+        let fields = tuple_fields(name)
+        for item in mut fields {
+            if m.private_members.contains(item) { return "" }
+            if item.starts_with("!type[") || item.starts_with("tuple[") {
+                item = m.resolve_name(item)
+                if item.is_empty() { return "" }
+                continue
+            }
+            item = if m.text_alias(item) { "str" } else { m.aliases.get(item) ?? item.clone() }
+            if !m.parameters(item).is_empty() || (item != "None" && !m.bases.contains(item)) { return "" }
+        }
+        return applied("tuple", fields)
+    }
+    if name.contains(" | ") {
+        let arms = Vec.new<str>()
+        for part in name.split(" | ") {
+            if m.private_members.contains(part) { return "" }
+            // A linked alias may itself expand into several resolved arms.
+            for arm in m.resolve_name(part).split(" | ") {
+                if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float complex bytes None ".contains(" $arm ") || arm.contains(":") ||
+                    (m.stub && (part != arm || name == "$arm | None") && m.bases.contains(arm))) ||
+                    (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
+                arms.push(arm.clone())
+            }
+        }
+        return std.text.join(arms, " | ")
+    }
+    if m.text_alias(name) { return "str" }
     let parts = name.split(".")
+    if parts.len() == 2 && (m.aliases.get(parts[0]) ?? "") == "@typing" {
+        let key = typing_key(parts[1], m.stub)
+        if key == "@typing.cast" && m.verified_cast { return key }
+        if key == "@typing.Type" && m.typing_names.contains("Type") { return key }
+        if key == "@typing.ForwardRef" {
+            return if m.typing_names.contains("ForwardRef") { "typing:ForwardRef" } else { "" }
+        }
+        if key == "@typing.FrozenSet" || key == "@typing.Set" || key == "@typing.AbstractSet" { return key }
+        if key == "@typing.Deque" || key == "@typing.AnyStr" || !special_map_head(key).is_empty() { return key }
+    }
     if (m.aliases.get(parts[0]) ?? "") == "*" { return "*" }
-    m.aliases.get(name) ?? name.clone()
+    let resolved = m.aliases.get(name) ?? name.clone()
+    if resolved == "@typing.ForwardRef" { return if m.private_members.contains(name) { "" } else { "typing:ForwardRef" } }
+    if resolved == "@typing.Any" { return if m.private_members.contains(name) { "" } else { "*" } }
+    if m.private_members.contains(name) && !stream_item(resolved).is_empty() { return "" }
+    resolved
 }
 
-struct Binding { declared: str, current: str, optional: bool = false, discard: bool = false }
+struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false, projected: str = "" }
+struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
+
 struct Context {
+    class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    terminating_call: bool = false,
+    partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),
+    partial_reads: Set<str> = Set.new<str>(),
+    truth_guards: Vec<str> = [],
     module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
     assignments: Set<str>, scope: str = "", warn: bool
 }

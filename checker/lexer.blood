@@ -27,6 +27,10 @@ fn identifier(s: str) -> bool {
     let keywords = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield "
     !keywords.contains(" $s ")
 }
+fn case_method(name: str) -> bool {
+    " lower upper casefold capitalize swapcase title ".contains(" $name ")
+}
+
 fn quoted(s: str) -> bool { s.starts_with("'") || s.starts_with("\"") }
 
 fn record_ignore(text: str, row: u64, mut d: Diagnostics) fails { Unsupported } {
@@ -82,7 +86,7 @@ fn triple_at(s: str, i: u64, quote: u8) -> bool {
     i + 3 <= s.len() && s.byte(i) == quote && s.byte(i + 1) == quote && s.byte(i + 2) == quote
 }
 
-priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
+priv fn escape(s: str, at: u64, mut decoded: str, headers: bool = false) -> u64 fails { Unsupported } {
     require(at + 1 < s.len())?
     let b = s.byte(at + 1)
     let end = at + 2
@@ -96,7 +100,7 @@ priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
             let digit = std.enc.hex_nibble(s.byte(i)) ?? { fail Unsupported {} }
             code = code * 16 + digit.to_u32()
         }
-        require(code <= 127)?
+        require(code <= 127 || (headers && code <= 255))?
         decoded.push_scalar(code)
         end = end + width
     } else {
@@ -116,7 +120,7 @@ priv fn escape(s: str, at: u64, mut decoded: str) -> u64 fails { Unsupported } {
 }
 
 // The last token owns even comment and delimiter bytes until its closing quote.
-priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line) -> u64 fails { Unsupported } {
+priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line, headers: bool = false) -> u64 fails { Unsupported } {
     let last = line.tokens.len() - 1
     let quote = line.open_quote
     let formatted = !quoted(line.tokens[last].value)
@@ -155,7 +159,7 @@ priv fn scan_string(s: str, start: u64, row: u64, triple: bool, mut line: Line) 
                 i = i + 1
                 break
             }
-            i = escape(s, i, mut line.tokens[last].decoded) ?? {
+            i = escape(s, i, mut line.tokens[last].decoded, headers) ?? {
                 fail Unsupported { reason: "unsupported string escape", row, col: i + 1 }
             }
             run = i
@@ -256,19 +260,21 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
             require(i < s.len() && s.byte(i) < 128 && "gf%".contains(s[i..i + 1]))?
             i = i + 1
         }
-        if i == spec && i < s.len() && s.byte(i) == 103 { i = i + 1 }
+        else if i < s.len() && s.byte(i) < 128 && "bcdoxXneEfFgGs%".contains(s[i..i + 1]) {
+            i = i + 1
+        }
         require(i > spec)?
     }
     require(i < s.len() && s.byte(i) == 125)?
     i + 1
 }
 
-fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Unsupported } {
+fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = false) -> bool fails { Unsupported } {
     let i: u64 = 0
     if line.open_quote != 0 {
         let last = line.tokens.len() - 1
         line.tokens[last].value.push("\n")
-        i = scan_string(s, i, row, true, mut line)?
+        i = scan_string(s, i, row, true, mut line, headers)?
     }
     loop {
         if i == s.len() { break }
@@ -277,6 +283,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             i = i + 1
             continue
         }
+        if b == 35 && headers { break }
         if b == 35 {
             let comment = s[i + 1..s.len()].trim()
             if comment.starts_with("type:") {
@@ -287,7 +294,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 46 && b != 39 && b != 34 && b != 92 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {
@@ -318,7 +325,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             let triple = triple_at(s, at, line.open_quote)
             i = at + if triple { 3 } else { 1 }
             line.tokens.push(Token { value: s[start..i].clone(), row, col: start + 1, end_row: row, end_col: i + 1 })
-            i = scan_string(s, i, row, triple, mut line)?
+            i = scan_string(s, i, row, triple, mut line, headers)?
             continue
         } else if letter(b) {
             loop {
@@ -327,13 +334,16 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics) -> bool fails { Un
             }
         } else if b == 45 {
             if i < s.len() && s.byte(i) == 62 { i = i + 1 }
-        } else if (b == 33 || b == 60 || b == 61 || b == 62) && i < s.len() && s.byte(i) == 61 {
+        } else if (b == 47 || b == 42) && i < s.len() && s.byte(i) == b {
+            i = i + 1
+        } else if (b == 33 || b == 43 || b == 60 || b == 61 || b == 62) && i < s.len() && s.byte(i) == 61 {
             i = i + 1
         } else if b == 46 && line.peek() != "from" && i + 2 <= s.len() && s[i..i + 2] == ".." {
             i = i + 2
         } else {
             if b >= 128 { fail Unsupported { reason: "non-ASCII token", row, col: i } }
-            if !"()[]{}:,=+.*/|<>".contains(s[start..i]) {
+            let decorator = b == 64 && line.tokens.is_empty()
+            if !decorator && !"()[]{}:,=+.*/%|&^<>".contains(s[start..i]) {
                 if b < 32 || b == 127 { fail Unsupported { reason: "unsupported control character", row, col: i } }
                 fail Unsupported { reason: "unsupported token '${s[start..i]}'", row, col: i }
             }
@@ -356,14 +366,21 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
     if more { fail Unsupported { reason: "unfinished type comment" } }
 }
 
-fn logical_lines(src: str, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
+@derive(Copy)
+struct LineOptions { headers: bool = false, contract: bool = false }
+
+fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOptions {}) -> Vec<Line> fails { Unsupported } {
+    // Bound scanning even for a single giant statement, and stop before
+    // retaining a line beyond the declaration budget. Never return a prefix.
+    if options.contract { require(src.len() <= 262144)? }
     let lines = Vec.new<Line>()
     let row: u64 = 0
     let l = Line { row: 1, indent: 0, tokens: [] }
     for s in src.lines() {
         row = row + 1
-        if scan(s, row, mut l, mut d)? { continue }
+        if scan(s, row, mut l, mut d, options.headers)? { continue }
         if !l.tokens.is_empty() {
+            if options.contract { require(lines.len() < 4096)? }
             lines.push(move l)
         } else if !l.annotation.is_empty() {
             require(!lines.is_empty())?
@@ -415,39 +432,297 @@ fn Line.name(mut l: Line) -> str fails { Unsupported } {
 }
 fn scalar_parameter(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
-    require(" int str bool float object None ".contains(" $t "))?
+    require(" int str bool float complex object None ".contains(" $t "))?
     t
 }
 
-fn Line.annotation_type(mut l: Line) -> str fails { Unsupported } {
-    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "[" { return l.type_name(true)? }
-    let kind = l.name()?
-    require((kind == "list" || kind == "dict") && l.accept("["))?
-    let args = scalar_parameter(mut l)?
-    if kind == "dict" {
-        require(l.accept(","))?
-        let value = scalar_parameter(mut l)?
-        args.push(", $value")
+priv fn Line.tuple_type(mut l: Line, nested: bool = false, field: bool = false) -> str fails { Unsupported } {
+    require(l.accept("["))?
+    if !nested && l.accept("(") {
+        require(l.accept(")") && l.accept("]"))?
+        return "tuple[()]"
     }
+    let fields = Vec.new<str>()
+    loop {
+        let item = if l.accept("None") { "None" } else { l.name()? }
+        if !nested && !field && l.peek() == "[" {
+            if item == "tuple" {
+                item = l.tuple_type(false, true)?
+            } else {
+                require(item == "type" && l.accept("["))?
+                let cls = l.name()?
+                require(l.accept("]"))?
+                item = "!type[$cls]"
+            }
+        }
+        let comma = l.accept(",")
+        if !nested && !item.contains("[") && fields.is_empty() && comma && l.accept("...") {
+            require(l.accept("]"))?
+            return "tuple[$item, ...]"
+        }
+        if nested { require(" int str bool float complex object None bytes Any ".contains(" $item "))? }
+        fields.push(move item)
+        if !comma {
+            require(l.accept("]"))?
+            break
+        }
+    }
+    require(!nested || fields.len() >= 2)?
+    let record = std.text.join(fields, ", ")
+    "tuple[$record]"
+}
+
+fn string_repr(content: str) -> str {
+    let quote = if content.contains("'") && !content.contains("\"") { "\"" } else { "'" }
+    let result = quote.clone()
+    for c in content.chars() {
+        if c == 9 { result.push("\\t") }
+        else if c == 10 { result.push("\\n") }
+        else if c == 13 { result.push("\\r") }
+        else if c < 32 || c == 127 {
+            result.push("\\x")
+            std.text.push_hex_u64(mut result, c.to_u64(), 2)
+        } else {
+            if c == 92 || c == quote.byte(0).to_u32() { result.push("\\") }
+            result.push_scalar(c)
+        }
+    }
+    result.push(quote)
+    result
+}
+
+fn Line.literal_value(mut l: Line) -> str fails { Unsupported } {
+    let negative = l.accept("-")
+    let signed = negative || l.accept("+")
+    let value = l.take()?
+    if digit(value.byte(0)) {
+        require(!value.contains(".") && (value.len() == 1 || !value.starts_with("0")))?
+        if negative && value != "0" { value = "-$value" }
+    } else {
+        require(!signed)?
+        if quoted(value) { value = string_repr(l.tokens[l.pos - 1].decoded) }
+        else { require(value == "True" || value == "False" || value == "None")? }
+    }
+    value
+}
+
+// Represent each allowed value as a singleton arm of an ordinary union.
+priv fn Line.literal_arms(mut l: Line, mut arms: Vec<str>) fails { Unsupported } {
+    require(l.accept("["))?
+    loop {
+        let value = l.literal_value()?
+        let arm = if value == "None" { "None" } else { literal_type(value) }
+        // Reveals preserve repeated alternatives, even when subtyping is unchanged.
+        arms.push(arm)
+        if l.accept("]") { break }
+        require(l.accept(","))?
+        if l.accept("]") { break }
+    }
+}
+
+// Resolve only heads bound by typing imports. Never rewrite expression tokens.
+priv fn Line.annotation_head(mut l: Line, aliases: Map<str, str>) -> str fails { Unsupported } {
+    let name = l.peek()
+    let binding = aliases.get(name) ?? ""
+    let qualified = binding == "@typing"
+    if qualified {
+        require(l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == ".")?
+        // Keep the qualified head intact for late resolution, like a re-export.
+        let member = l.tokens[l.pos + 2].value
+        if " AbstractSet Container AnyStr ChainMap Counter Deque ForwardRef FrozenSet Set LiteralString Text Type DefaultDict OrderedDict ".contains(" $member ") { return name }
+        l.pos = l.pos + 2
+        binding = "@typing.${l.peek()}"
+    }
+    if binding == "@typing.List" { return "list" }
+    if binding == "@typing.Dict" { return "dict" }
+    if binding == "@typing.Tuple" { return "tuple" }
+    if binding == "@typing.Callable" || binding == "@typing.Literal" { return binding }
+    if binding == "@typing.Optional" || binding == "@typing.Union" { return binding }
+    require(!qualified)?
+    name
+}
+
+// Only a leading dictionary may pair with an unresolved generic application.
+// Resolution checks the Container identity and matching key type.
+priv fn union_arm(mut arms: Vec<str>, typ: str, signature: bool = false) fails { Unsupported } {
+    for member in typ.split(" | ") {
+        if member.starts_with("dict[") || (signature && member.starts_with("Mapping[")) {
+            require(arms.is_empty())?
+        } else if !arms.is_empty() && arms[0].starts_with("Mapping[") {
+            require(signature && arms.len() == 1 && member == "None")?
+        } else if !arms.is_empty() && arms[0].starts_with("dict[") {
+            require((arms.len() == 1 && member.starts_with("!")) ||
+                (member == "None" && (arms.len() == 2 || signature)))?
+        } else if !member.starts_with("list[") && !member.starts_with("tuple[") {
+            require(!member.contains("[") || member.starts_with("Literal["))?
+        }
+        let arm = if member == "@typing.List" { "list" } else if member == "@typing.Tuple" { "tuple" } else { member.clone() }
+        require(!arms.contains(arm) && !arms.contains("None"))?
+        arms.push(arm)
+    }
+}
+
+fn Line.class_arguments(mut l: Line) -> Vec<str> fails { Unsupported } {
+    require(l.accept("["))?
+    let args = Vec.new<str>()
+    loop {
+        require(args.len() < 8)?
+        let first = l.name()?
+        args.push(l.qualified(first)?)
+        if l.accept("]") { break }
+        require(l.accept(","))?
+    }
+    args
+}
+
+fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0, signature: bool = false) -> str fails { Unsupported } {
+    require(depth < 32)?
+    let arms = Vec.new<str>()
+    loop {
+        let literal = quoted(l.peek())
+        let arm = l.annotation_atom(aliases, depth, signature)?
+        if arms.is_empty() && l.peek() != "|" { return arm }
+        require(!literal)?
+        union_arm(mut arms, arm, signature)?
+        if !l.accept("|") { break }
+    }
+    std.text.join(arms, " | ")
+}
+
+priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, signature: bool) -> str fails { Unsupported } {
+    let kind = l.annotation_head(aliases)?
+    if kind == "@typing.Callable" {
+        let _ = l.name()?
+        require(l.accept("["))?
+        if identifier(l.peek()) {
+            require(depth == 0)?
+            let params = l.name()?
+            require(l.accept(","))?
+            let result = l.name()?
+            require(l.accept("]") && l.peek() != "|")?
+            return "#forward[$params, $result]"
+        }
+        let args = "..."
+        if !l.accept("...") {
+            require(l.accept("["))?
+            let items = Vec.new<str>()
+            while !l.accept("]") {
+                items.push(l.annotation_type(aliases, depth + 1)?)
+                if l.accept("]") { break }
+                require(l.accept(","))?
+            }
+            args = "[${std.text.join(items, ", ")}]"
+        }
+        require(l.accept(","))?
+        let result = l.annotation_type(aliases, depth + 1)?
+        require(l.accept("]") && !args.contains(" | ") && !result.contains(" | "))?
+        require(!args.contains("Literal[") && !result.contains("Literal["))?
+        return "Callable[$args, $result]"
+    }
+    if kind == "@typing.Literal" {
+        let _ = l.name()?
+        let arms = Vec.new<str>()
+        l.literal_arms(mut arms)?
+        return std.text.join(arms, " | ")
+    }
+    if kind == "@typing.Optional" || kind == "@typing.Union" {
+        let _ = l.name()?
+        require(l.accept("["))?
+        let arms = Vec.new<str>()
+        loop {
+            require(!quoted(l.peek()))?
+            let arm = l.annotation_type(aliases, depth + 1, signature)?
+            union_arm(mut arms, arm, signature)?
+            if l.accept("]") { break }
+            require(l.accept(","))?
+            if l.accept("]") { break }
+            require(kind == "@typing.Union")?
+        }
+        if kind == "@typing.Optional" { union_arm(mut arms, "None", signature)? }
+        require(arms.len() >= 2)?
+        return std.text.join(arms, " | ")
+    }
+    let indexed = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "["
+    if !indexed || !" tuple Generator IO dict list Mapping ".contains(" $kind ") {
+        if kind == "dict" || kind == "Mapping" || kind == "list" || kind == "tuple" {
+            let spelling = l.name()?
+            if kind == "dict" || kind == "Mapping" { return "$kind[Any, Any]" }
+            // Only a sequence union gives these bare forms a meaning. Don't
+            // resolve them as user-defined classes named list or tuple.
+            if spelling != kind { return if kind == "list" { "@typing.List" } else { "@typing.Tuple" } }
+            return kind
+        }
+        let literal = quoted(l.peek())
+        let name = l.type_name()?
+        if l.peek() != "[" { return name }
+        // Mark an unresolved nominal application until aliases are linked.
+        require(!literal)?
+        if l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == "type" && l.tokens[l.pos + 2].value == "[" {
+            l.pos = l.pos + 1
+            let item = l.annotation_type(aliases, depth + 1)?
+            require(item.starts_with("!type[") && !item.contains(" | ") && l.accept("]"))?
+            return "!$name[$item]"
+        }
+        let args = l.class_arguments()?
+        return "!${name}[${std.text.join(args, ", ")}]"
+    }
+    let _ = l.name()?
+    if kind == "tuple" { return l.tuple_type()? }
+    if kind == "Generator" {
+        require(l.accept("["))?
+        let item = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
+        require(l.accept(",") && l.accept("None") && l.accept(",") && l.accept("None") && l.accept("]"))?
+        return "Generator[$item, None, None]"
+    }
+    if kind == "IO" {
+        require(l.accept("["))?
+        let item = l.name()?
+        require((item == "str" || item == "bytes") && l.accept("]"))?
+        return "IO[$item]"
+    }
+    require((kind == "list" || kind == "dict" || kind == "Mapping") && l.accept("["))?
+    let args = ""
+    if kind != "list" {
+        let key = if depth == 0 && kind == "dict" && identifier(l.peek()) {
+            let first = l.name()?
+            require(first != "Any")?
+            if first == "type" && l.accept("[") {
+                let cls = l.name()?
+                let target = l.qualified(cls)?
+                require(l.accept("]"))?
+                "!type[$target]"
+            } else { l.qualified(first)? }
+        } else { scalar_parameter(mut l)? }
+        require(l.accept(","))?
+        args.push("$key, ")
+    }
+    let start = l.pos
+    let item = l.annotation_head(aliases)?
+    let nested = item == "dict" || item == "Mapping" || (kind != "list" && item == "list")
+    if kind == "list" && item == "tuple" {
+        let _ = l.name()?
+        args.push(l.tuple_type(true)?)
+    } else if nested {
+        l.pos = start
+        let value = l.annotation_type(aliases, depth + 1)?
+        require(value.contains("["))?
+        args.push(value)
+    } else if kind == "list" && depth == 0 && identifier(l.peek()) {
+        // Nominal elements are checked against the completed class table.
+        if item == "type" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            args.push(l.annotation_type(aliases, depth + 1)?)
+        } else { args.push(l.name()?) }
+    } else if kind != "list" && l.accept("Any") { args.push("Any") }
+    else if signature && kind != "list" && identifier(l.peek()) && !" int str bool float complex object ".contains(" ${l.peek()} ") {
+        // An imported value type is unresolved until after the declaration pass.
+        args.push("?${l.name()?}")
+    } else { args.push(scalar_parameter(mut l)?) }
     require(l.accept("]"))?
     "$kind[$args]"
 }
 
-fn Line.type_name(mut l: Line, unions: bool = false) -> str fails { Unsupported } {
+fn Line.type_name(mut l: Line) -> str fails { Unsupported } {
     let t = l.take()?
-    if unions && l.peek() == "|" {
-        let seen = Set.new<str>()
-        let result = ""
-        loop {
-            require(t == "int" || t == "str" || t == "bool" || t == "float" || t == "None")?
-            require(seen.insert(t.clone()))?
-            result.push(t)
-            if !l.accept("|") { return result }
-            require(t != "None")?
-            result.push(" | ")
-            t = l.take()?
-        }
-    }
     if identifier(t) { return l.qualified(t)? }
     if t == "None" { return t }
     require(quoted(t))?
@@ -474,7 +749,9 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 
 struct Statement {
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
-    early_exit: bool = false, attribute: str = "", inferred: bool = false
+    targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
+    conflicting_bases: Vec<str> = [], local_alias: str = "", elif_arm: bool = false, handler_end: bool = false,
+    branch_exit: bool = false, attribute: str = "", reassign_final: bool = false, inferred: bool = false
 }
 
 fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupported } {
@@ -486,4 +763,83 @@ fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupporte
         return "*"
     }
     typ
+}
+
+priv fn version_number(value: str) -> u64 fails { Unsupported } {
+    require(!value.is_empty() && value.len() <= 9 && (value.len() == 1 || !value.starts_with("0")))?
+    let n: u64 = 0
+    for i in 0..value.len() {
+        require(digit(value.byte(i)))?
+        n = n * 10 + (value.byte(i).to_u64() - 48)
+    }
+    n
+}
+
+// Targets belong to the check, never to the machine running it.
+struct Target {
+    platform: str = "", supplied: bool = false, platform_ne: bool = false
+}
+
+fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
+    require(l.accept("sys") && l.accept("."))?
+    if l.accept("platform") {
+        if target.platform.is_empty() { fail Unsupported { reason: "platform guard requires --platform and a proven sys.platform" } }
+        let prefix = l.accept(".")
+        let op = l.take()?
+        if target.supplied { require(!prefix && (op == "==" || (op == "!=" && target.platform_ne)))? }
+        if prefix { require(op == "startswith" && l.accept("("))? }
+        else { require(op == "==" || op == "!=")? }
+        require(quoted(l.take()?))?
+        let value = l.tokens[l.pos - 1].decoded.clone()
+        if prefix {
+            let _ = l.accept(",")
+            require(l.accept(")"))?
+            return target.platform.starts_with(value)
+        }
+        return (target.platform == value) == (op == "==")
+    }
+    require(l.accept("version_info"))?
+    let op = l.take()?
+    require(l.accept("("))?
+    let major = version_number(l.take()?)?
+    require(l.accept(","))?
+    let minor = version_number(l.take()?)?
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    let target_major: u64 = 3
+    let target_minor: u64 = 12
+    let equal = major == target_major && minor == target_minor
+    let older = target_major < major || (target_major == major && target_minor < minor)
+    if op == "<" { return older }
+    if op == "<=" { return older || equal }
+    if op == ">" { return !older && !equal }
+    if op == ">=" { return !older }
+    if op == "==" { return equal }
+    require(!target.supplied && op == "!=")?
+    !equal
+}
+
+priv fn condition_atom(mut l: Line, target: Target, depth: u64) -> bool fails { Unsupported } {
+    if l.accept("(") {
+        let result = interface_condition(mut l, target, depth + 1)?
+        require(l.accept(")"))?
+        return result
+    }
+    target_condition(mut l, target)?
+}
+
+// Consume and prove every atom, including short-circuited operands.
+fn interface_condition(mut l: Line, target: Target, depth: u64 = 0) -> bool fails { Unsupported } {
+    require(depth < 64)?
+    let result = false
+    loop {
+        let term = condition_atom(mut l, target, depth)?
+        while l.accept("and") {
+            let next = condition_atom(mut l, target, depth)?
+            term = term && next
+        }
+        result = result || term
+        if !l.accept("or") { break }
+    }
+    result
 }

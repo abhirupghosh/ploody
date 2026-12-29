@@ -38,6 +38,151 @@ class Strings(unittest.TestCase):
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_substring_joins(self):
+        self.check('''def pick(s: str, t: str, n: int) -> str:
+    reveal_type(t in s and not ("a" in t or "x" not in s))
+    reveal_type(s if t not in s else n)
+    reveal_type("yes" if t in s or s in t else "no")
+    if t not in s and not s in t:
+        return s
+    return s if t in s else n
+''', 'main.py:2:17: note: Revealed type is "bool"\n'
+            'main.py:3:17: note: Revealed type is "str | int"\n'
+            'main.py:4:17: note: Revealed type is "Literal[\'yes\']? | Literal[\'no\']?"\n'
+            'main.py:7:12: error: Incompatible return value type (got "str | int", expected "str")  [return-value]\n')
+
+    def test_substring_errors(self):
+        self.check('''def bad(s: str, n: int) -> str:
+    reveal_type(n not in s)
+    reveal_type(not n in s)
+    return 1 if n in s or s not in n else s
+''', 'main.py:2:17: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:2:17: note: Revealed type is "bool"\n'
+            'main.py:3:17: note: Revealed type is "bool"\n'
+            'main.py:3:21: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:4:12: error: Incompatible return value type (got "int | str", expected "str")  [return-value]\n'
+            'main.py:4:17: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:4:27: error: Unsupported right operand type for in ("int")  [operator]\n')
+
+    def test_substring_branch_sites(self):
+        self.check('''def f(s: str, n: int) -> str:
+    if n in s and s not in n:
+        return 4
+    return s.lower(1) if not ("a" in s or s not in "xyz") else s.upper(2)
+''', 'main.py:2:8: error: Unsupported operand types for in ("int" and "str")  [operator]\n'
+            'main.py:2:19: error: Unsupported right operand type for in ("int")  [operator]\n'
+            'main.py:3:16: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
+            'main.py:4:12: error: Too many arguments for "lower" of "str"  [call-arg]\n'
+            'main.py:4:64: error: Too many arguments for "upper" of "str"  [call-arg]\n')
+
+    def test_substring_refusal(self):
+        for expr in ('s in [s]', 's in s in s', 's in s or s'):
+            with self.subTest(expr=expr):
+                self.check(f'def f(s: str) -> None:\n    reveal_type(s in s)\n    {expr}\n',
+                           'main.py:2:17: note: Revealed type is "bool"\n', unsupported=True)
+
+    def test_case_chain(self):
+        self.check('''def fold(s: str) -> str:
+    reveal_type("MiX".lower())
+    reveal_type((s + "X").upper()[1:].casefold())
+    return s.title().swapcase().capitalize()
+''', 'main.py:2:17: note: Revealed type is "str"\n'
+            'main.py:3:17: note: Revealed type is "str"\n')
+        self.check('''def normalize(obj: object) -> str:
+    text = str(obj).lower()
+    return text
+''')
+
+    def test_case_arguments_and_result(self):
+        self.check('''def bad(s: str) -> int:
+    reveal_type(s.lower(1, 2).upper())
+    s.title(locale="de")
+    return s.casefold().swapcase(1)
+''', 'main.py:2:17: error: Too many arguments for "lower" of "str"  [call-arg]\n'
+            'main.py:2:17: note: Revealed type is "str"\n'
+            'main.py:3:5: error: Unexpected keyword argument "locale" for "title" of "str"  [call-arg]\n'
+            'main.py:4:12: error: Too many arguments for "swapcase" of "str"  [call-arg]\n'
+            'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_case_receiver(self):
+        self.check('''class Label:
+    def lower(self, count: int) -> int: return count
+def f(label: Label) -> int:
+    reveal_type(label.lower(1))
+    return label.lower("bad")
+''', 'main.py:4:17: note: Revealed type is "int"\n'
+            'main.py:5:24: error: Argument 1 to "lower" of "Label" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.check('def f(b: bytes) -> bytes: return b.lower()\n', unsupported=True)
+        self.check('def f(n: int) -> str: return n.lower()\n',
+                   unsupported=True, oracle_code="attr-defined")
+
+    def test_case_atomic_refusal(self):
+        prefix = 's = "X"\nreveal_type(s.lower())\nx: int = s.upper()\n'
+        expected = ('main.py:2:13: note: Revealed type is "str"\n'
+                    'main.py:3:10: error: Incompatible types in assignment '
+                    '(expression has type "str", variable has type "int")  [assignment]\n')
+        self.check(prefix, expected)
+        self.check(prefix + 's.casefold().strip()\n', expected, unsupported=True)
+
+    def test_string_reads(self):
+        self.check('''def pick(s: str, n: int, end: int | None, flag: bool) -> str:
+    s[0]
+    s[1:end]
+    reveal_type(s[n])
+    reveal_type(s[-1])
+    reveal_type(s[flag])
+    reveal_type(s[::-1][:])
+    reveal_type(s[None:end:n])
+    reveal_type("abc"[1:])
+    return (s + "!")[n + 1:]
+
+reveal_type(pick("abc", 1, None, False)[0])
+''', ''.join(f'main.py:{line}:17: note: Revealed type is "str"\n' for line in range(4, 10))
+            + 'main.py:12:13: note: Revealed type is "str"\n')
+
+    def test_string_index_locations(self):
+        def index(site, actual):
+            return (f'main.py:{site}: error: Invalid index type "{actual}" for "str"; '
+                    'expected type "SupportsIndex | slice[SupportsIndex | None, '
+                    'SupportsIndex | None, SupportsIndex | None]"  [index]\n')
+
+        def bound(site):
+            return f'main.py:{site}: error: Slice index must be an integer, SupportsIndex or None  [misc]\n'
+
+        self.check('''def bad(s: str, key: str, n: int | None) -> int:
+    s[key]
+    s[None]
+    s[n]
+    reveal_type(s[1.5])
+    s[key:2]
+    s[:key]
+    s[1:2:key]
+    s[
+        1:
+        key:
+        3.0
+    ]
+    s[s[key]]
+    s[key:key:key]
+    return s[0]
+''', index("2:7", "str") + index("3:7", "None") + index("4:7", "int | None")
+            + 'main.py:5:17: note: Revealed type is "str"\n' + index("5:19", "float")
+            + bound("6:7") + index("6:7", "slice[str, int, None]")
+            + index("7:7", "slice[None, str, None]") + bound("7:8")
+            + index("8:7", "slice[int, int, str]") + bound("8:11")
+            + index("10:9", "slice[int, str, float]") + bound("11:9") + bound("12:9")
+            + index("14:7", "str") + bound("15:7") + index("15:7", "slice[str, str, str]")
+            + 'main.py:16:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_string_subscript_atomic_fallback(self):
+        prefix = 's = "hi"\nreveal_type(s[0])\n'
+        for tail, col in [("s[]", 7), ("s[1:2:3:4]", 12)]:
+            with self.subTest(tail=tail):
+                self.check(prefix + "x = " + tail, unsupported=True,
+                           site=f"3:{col}: unsupported expression")
+        self.check(prefix + "s[0, 1]", unsupported=True, oracle_code="index")
+        self.check(prefix + 's[0] = "x"', unsupported=True, oracle_code="index")
+
     def test_tomli_w_shapes(self):
         self.check(r'''
 escapes: dict[str, str] = {
@@ -294,8 +439,67 @@ def show(label: Label, text: str) -> str:
         self.check("x: int = '''a\nb''' # type: ignore[assignment]\n"
                    "xs: list[int] = ['''a\nb'''] # type: ignore[list-item]\n")
 
+    def test_literal_runs(self):
+        self.check(r'''"""one""" """two"""
+reveal_type('a'"b" "" '\x63')
+reveal_type("a"  # comment
+            """é
+b""" '\n')
+reveal_type("a" \
+            'b')
+reveal_type("a" "b" + "c")
+reveal_type("a" "b" * 2)
+reveal_type("" "")
+x: int = ("a"
+          "b") # type: ignore[assignment]
+xs: list[str] = ["a" "b", "c"]
+ys: dict[str, str] = {"a" "b": "c" "d"}
+''', r'''main.py:2:13: note: Revealed type is "Literal['abc']?"
+main.py:3:13: note: Revealed type is "Literal['aé\nb\n']?"
+main.py:6:13: note: Revealed type is "Literal['ab']?"
+main.py:8:13: note: Revealed type is "str"
+main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "Literal['']?"
+''')
+
+    def test_mixed_run_diagnostics(self):
+        self.check(r'''def take(n: int, flag: bool) -> None: pass
+def wrong() -> int:
+    return "a" "b"
+take("é" f"{absent}" f"{absent}", 3)
+bad: int = ("a"
+            f"{lost}"
+            f"{lost:>{width}}")
+reveal_type(f"{unknown}" "tail")
+reveal_type("a" f"{bad}" "b")
+def label(n: int) -> str: return "ok"
+s = "oops"
+text = f"{bad}" " = " f"{label(s)}" "!"
+''', r'''main.py:3:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:4:6: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:4:13: error: Name "absent" is not defined  [name-defined]
+main.py:4:36: error: Argument 2 to "take" has incompatible type "int"; expected "bool"  [arg-type]
+main.py:5:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:6:15: error: Name "lost" is not defined  [name-defined]
+main.py:7:15: error: Name "lost" is not defined  [name-defined]
+main.py:7:22: error: Name "width" is not defined  [name-defined]
+main.py:8:13: note: Revealed type is "str"
+main.py:8:15: error: Name "unknown" is not defined  [name-defined]
+main.py:9:13: note: Revealed type is "str"
+main.py:12:32: error: Argument 1 to "label" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_unchecked_suffix_discards_run_and_prior_output(self):
+        for suffix in ('f"{n.upper()}"', 'f"{n!r}"', 'r"raw"', 'int(1)', '\n"separate"'):
+            with self.subTest(suffix=suffix):
+                self.check('n = "name"\nreveal_type(n)\nx = f"{n}" "tail" ' + suffix,
+                           'main.py:2:13: note: Revealed type is "str"\n', unsupported=True,
+                           site="3:19: unexpected trailing tokens" if suffix == "int(1)" else None)
+        self.check('reveal_type(1)\nx = "head" f"{missing}" f"{n!r}"',
+                   unsupported=True, site="2:27: unsupported f-string")
+
     def test_valid_but_unsupported(self):
-        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' 'b'", r"'\101'",
+        for literal in [r"r'\n'", "f'''{1}'''", "b'x'", "'a' r'b'", r"'\101'",
                         r"'\N{SPACE}'", r"'\u2603'", "'a\\\nb'"]:
             with self.subTest(literal=literal):
                 self.check(f"reveal_type(1)\nx = {literal}\n",

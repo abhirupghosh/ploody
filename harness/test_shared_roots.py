@@ -484,6 +484,485 @@ _T = TypeVar("_T")""")
                         "--no-silence-site-packages", "--no-incremental", "--cache-dir=/dev/null",
                         "main.py", "other.py"), (int(bool(expected)), expected, ""))
 
+    def typevar_library(self):
+        base = LIBRARY["builtins.pyi"] + """from typing import Callable, Any
+class property:
+    def __init__(self, fget: Callable[..., Any]) -> None: ...
+"""
+        body = """@final
+class TypeVar:
+    @property
+    def __name__(self) -> str: ...
+    @property
+    def __bound__(self) -> Any | None: ...
+    @property
+    def __constraints__(self) -> tuple[Any, ...]: ...
+    @property
+    def __covariant__(self) -> bool: ...
+    @property
+    def __contravariant__(self) -> bool: ...
+    if sys.version_info >= (3, 12):
+        @property
+        def __infer_variance__(self) -> bool: ...
+    if sys.version_info >= (3, 13):
+        def __new__(cls) -> Missing: ...
+    elif sys.version_info >= (3, 12):
+        def __new__(
+            cls,
+            name: str,
+            *constraints: Any,
+            bound: Any | None = None,
+            covariant: bool = False,
+            contravariant: bool = False,
+            infer_variance: bool = False,
+        ) -> Self: ...
+    else:
+        def __init__(self) -> None: ...
+    if sys.version_info >= (3, 10):
+        def __or__(self, right: Any, /) -> _SpecialForm: ...
+        def __ror__(self, left: Any, /) -> _SpecialForm: ...
+    if sys.version_info >= (3, 11):
+        def __typing_subst__(self, arg: Any, /) -> Any: ..."""
+        provider = self.special_library().replace("TypeVar = 0\n", "").replace(
+            "@final\nclass _SpecialForm", body + "\n@final\nclass _SpecialForm")
+        return base, body, provider
+
+    def test_supplied_typevar_factory(self):
+        path = self.lib / "typing.pyi"
+        builtins = self.lib / "builtins.pyi"
+        base, body, provider = self.typevar_library()
+        for target in ("linux", "win32"):
+            self.write(builtins, base)
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(path, provider)
+            self.check(platform=target)
+            self.write("main.py", 'from left import fetch\nx: int = "bad"\n')
+            self.check('main.py:2:10: error: Incompatible types in assignment '
+                       '(expression has type "str", variable has type "int")  [assignment]\n', platform=target)
+            self.write("main.py", CLIENTS["main.py"])
+            for old, new in (
+                ("@final\nclass TypeVar", "class TypeVar"),
+                ("@property", "@other"), ("@property", "@property\n    @property"),
+                ("__name__(self)", "__name__(self, extra: int)"),
+                ("__bound__(self) -> Any | None", "__bound__(self) -> Any"),
+                ("tuple[Any, ...]", "tuple[Any]"), ("__covariant__", "__contravariant__"),
+                ("__infer_variance__", "__default__"), ("__new__(\n", "__init__(\n"),
+                ("name: str", "name: int"), ("*constraints", "constraints"),
+                ("bound: Any | None = None", "bound: Any | None = ..."),
+                ("covariant: bool = False", "covariant: bool = True"),
+                ("contravariant: bool", "contravariant: int"),
+                ("infer_variance: bool = False,", "default: Any = ...,"),
+                ("-> Self: ...", "-> Any: ..."), ("-> Self: ...", "-> Self: ...  # type: ignore"),
+                ("__or__(self, right: Any, /)", "__or__(self, right: Any)"),
+                ("left: Any", "left: int"), ("arg: Any, /) -> Any", "arg: Any, /) -> str"),
+                ("(3, 13)", "(3, 12)"), ("elif sys", "elif other"),
+                ("elif sys.version_info >= (3, 12)", "elif sys.version_info >= (3, 14)"),
+                ("Self: _SpecialForm", "Self = 0"), ("Callable: _SpecialForm", "Callable = 0"),
+                ("Any = object()", "Any = 0"), ("import sys", "import sys as target"),
+                ("def final(value: _T) -> _T", "def final(value: _T) -> Any"),
+                (body, body + "\n    extra: Missing"), (body, body + "\nTypeVar = 0"),
+                (body, body + '\nproperty = TypeVar("property")'),
+            ):
+                with self.subTest(target=target, mutation=(old, new)):
+                    self.assertIn(old, provider)
+                    self.write(path, provider.replace(old, new, 1))
+                    self.check(None, platform=target)
+            self.write(path, provider)
+            for broken in (LIBRARY["builtins.pyi"], base.replace("fget: Callable[..., Any]", "fget: Any"),
+                           base + '_X = TypeVar("_X", default=int)\n'):
+                self.write(builtins, broken)
+                self.check(None, platform=target)
+            self.write(builtins, base)
+            self.write("main.py", 'from typing import TypeVar\nx = TypeVar("x")\n')
+            self.check(None, platform=target)
+            self.write("main.py", CLIENTS["main.py"])
+            self.check(platform=target, reverse=True)
+
+    def test_supplied_typevartuple(self):
+        path = self.lib / "typing.pyi"
+        base, factory, source = self.typevar_library()
+        self.write(self.lib / "builtins.pyi", base)
+        body = """if sys.version_info >= (3, 11):
+    @final
+    class TypeVarTuple:
+        @property
+        def __name__(self) -> str: ...
+        if sys.version_info >= (3, 13):
+            def __new__(cls, name: str, *, default: Any = ...) -> Self: ...
+        elif sys.version_info >= (3, 12):
+            def __new__(cls, name: str) -> Self: ...
+        else:
+            def __init__(self, name: str) -> None: ...
+        def __iter__(self) -> Any: ...
+        def __typing_subst__(self, arg: Never, /) -> Never: ...
+        def __typing_prepare_subst__(self, alias: Any, args: Any, /) -> tuple[Any, ...]: ...
+"""
+        provider = source + body
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(path, provider)
+            self.check(platform=target)
+            for old, new in (
+                ("@final", "@other"), ("@property", "@other"),
+                ("__name__(self)", "__name__(self, n: int)"),
+                ("(3, 13)", "(3, 12)"), ("elif sys", "elif other"),
+                ("name: str) -> Self", "name: str) -> Any"),
+                ("name: str) -> Self", "name: int) -> Self"),
+                ("def __iter__(self) -> Any: ...", ""),
+                ("__iter__(self) -> Any: ...", "__iter__(self) -> Any: ...  # type: ignore"),
+                ("arg: Never", "arg: Any"), ("/) -> Never", "/) -> Any"),
+                ("args: Any, /", "args: Any"), ("tuple[Any, ...]", "tuple[Any]"),
+                ("__typing_prepare_subst__", "__typing_subst__"),
+                (body, "@final\nclass TypeVarTuple: ...\n"),
+                (body, body + 'property = TypeVar("property")\n'),
+                (body, body + 'TypeVarTuple = TypeVar("TypeVarTuple")\n'),
+                (body, body + "        extra: Missing\n"),
+            ):
+                with self.subTest(target=target, mutation=new):
+                    self.assertIn(old, body)
+                    self.write(path, source + body.replace(old, new, 1))
+                    self.check(None, platform=target)
+            for old, new in ((factory, "TypeVar = 0"), ("Never: _SpecialForm", "Never = 0"),
+                             ("Self: _SpecialForm", "Self = 0"), ("Any = object()", "Any = 0"),
+                             ("def final(value: _T) -> _T", "def final(value: _T) -> Any")):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new, 1) + body)
+                self.check(None, platform=target)
+            self.write(path, provider)
+            self.write("main.py", 'from typing import TypeVarTuple\nTs = TypeVarTuple("Ts")\n')
+            self.check(None, platform=target)
+            self.write("main.py", CLIENTS["main.py"])
+            self.check(platform=target, reverse=True)
+
+    def paramspec_library(self):
+        base, factory, source = self.typevar_library()
+        projection = """@final
+class ParamSpecArgs:
+    @property
+    def __origin__(self) -> ParamSpec: ...
+    if sys.version_info >= (3, 12):
+        def __new__(cls, origin: ParamSpec) -> Self: ...
+    else:
+        def __init__(self, origin: Missing) -> None: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+"""
+        kwargs = projection.replace("ParamSpecArgs", "ParamSpecKwargs")
+        params = """@final
+class ParamSpec:
+    @property
+    def __name__(self) -> str: ...
+    @property
+    def __bound__(self) -> Any | None: ...
+    @property
+    def __covariant__(self) -> bool: ...
+    @property
+    def __contravariant__(self) -> bool: ...
+    @property
+    def __infer_variance__(self) -> bool: ...
+    if sys.version_info >= (3, 13):
+        def __new__(cls) -> Missing: ...
+    elif sys.version_info >= (3, 12):
+        def __new__(cls, name: str, *, bound: Any | None = None, contravariant: bool = False,
+                    covariant: bool = False, infer_variance: bool = False,) -> Self: ...
+    @property
+    def args(self) -> ParamSpecArgs: ...
+    @property
+    def kwargs(self) -> ParamSpecKwargs: ...
+    def __typing_subst__(self, arg: Any, /) -> Any: ...
+    def __typing_prepare_subst__(self, alias: Any, args: Any, /) -> tuple[Any, ...]: ...
+    def __or__(self, right: Any, /) -> _SpecialForm: ...
+    def __ror__(self, left: Any, /) -> _SpecialForm: ...
+"""
+        body = projection + kwargs + params
+        return base, source, body, projection, kwargs, params, factory
+
+    def test_supplied_paramspec_family(self):
+        base, source, body, projection, kwargs, params, factory = self.paramspec_library()
+        self.write(self.lib / "builtins.pyi", base)
+        path = self.lib / "typing.pyi"
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(path, source + body)
+            self.check(platform=target)
+            for old, new in (
+                (projection, ""), (kwargs, ""), (params, "ParamSpec = 0\n"),
+                (kwargs, projection), (params, params + params),
+                ("@final", "@other"), ("@property", "@other"),
+                ("-> ParamSpec:", "-> ParamSpecArgs:"),
+                (kwargs, kwargs.replace("origin: ParamSpec", "origin: ParamSpecKwargs")),
+                ("origin: ParamSpec", "origin: Any"), ("other: object, /", "other: object"),
+                ("__hash__:", "other:"), ("ClassVar[None]", "ClassVar[object]"),
+                ("ClassVar[None]", "ClassVar[None] = None"),
+                ("ignore[assignment]", "ignore"), ("ignore[assignment]", "ignore[misc]"),
+                ("ignore[assignment]", "ignore[assignment, misc]"),
+                ("# type: ignore[assignment]", ""), ("-> bool: ...", "-> bool: ...  # type: ignore[assignment]"),
+                ("-> ParamSpecArgs:", "-> ParamSpecKwargs:"), ("kwargs(self)", "args(self)"),
+                ("*, bound", "bound"), ("infer_variance: bool = False", "infer_variance: bool = True"),
+                ("arg: Any, /", "arg: Any"), ("tuple[Any, ...]", "tuple[Any]"),
+                ("__ror__", "__or__"), ("elif sys", "elif fake"),
+                (body, body + 'object = TypeVar("object")\n'),
+                (body, body + 'ParamSpecArgs = TypeVar("ParamSpecArgs")\n'),
+            ):
+                with self.subTest(platform=target, mutation=new):
+                    self.assertIn(old, body)
+                    self.write(path, source + body.replace(old, new, 1))
+                    self.check(None, platform=target)
+            for old, new in ((factory, "TypeVar = 0"), ("ClassVar: _SpecialForm", "ClassVar = 0"),
+                             ("Self: _SpecialForm", "Self = 0"), ("Any = object()", "Any = 0")):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new, 1) + body)
+                self.check(None, platform=target)
+            self.write(path, source + params + kwargs + projection)
+            self.check(platform=target, reverse=True)
+            for client in ('from typing import ParamSpec\nP = ParamSpec("P")\n',
+                           'from typing import ParamSpecArgs\nreveal_type(ParamSpecArgs)\n',
+                           'from typing import ParamSpecKwargs\nreveal_type(ParamSpecKwargs.__origin__)\n'):
+                self.write("main.py", client)
+                self.check(None, platform=target)
+
+    def factory_library(self):
+        base, source, family, *_ = self.paramspec_library()
+        base += """class staticmethod:
+    def __init__(self, func: Callable[..., Any]) -> None: ...
+"""
+        self.write(self.lib / "builtins.pyi", base)
+        source = source.replace("overload = 0", "").replace('_T = TypeVar("_T")', "")
+        body = """class NewType:
+    __name__: str
+    def __init__(self, name: str, tp: Any) -> None: ...
+    if sys.version_info >= (3, 11):
+        @staticmethod
+        def __call__(x: _Item, /) -> _Item: ...
+    else:
+        def __call__(self, x: Missing) -> Missing: ...
+    __supertype__: type | NewType
+    def __ror__(self, other: Any) -> _SpecialForm: ...
+    def __or__(self, other: Any) -> _SpecialForm: ...
+_F = TypeVar("_F", bound=Callable[..., Any])
+_Args = ParamSpec("_Args")
+_Item = TypeVar("_Item")
+_T = TypeVar("_T")
+_Class = TypeVar("_Class", bound=type[object])
+def overload(func: _F) -> _F: ...
+def no_type_check_decorator(decorator: Callable[_Args, _Item]) -> Callable[_Args, _Item]: ...
+""" + self.private_declaration("_Container") + """List = _Container()
+Dict = _Container()
+AnyStr = TypeVar("AnyStr", str, bytes)
+"""
+        before, after = source.split("Key = TypeVar")
+        return base, before + family, body + "Key = TypeVar" + after
+
+    def test_supplied_factory_products(self):
+        base, source, body = self.factory_library()
+        path = self.lib / "typing.pyi"
+        builtins = self.lib / "builtins.pyi"
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(path, source + body)
+            self.check(platform=target)
+            for old, new in (
+                ("@staticmethod", "@classmethod"), ("@staticmethod", ""),
+                ("@staticmethod", "@staticmethod\n        @staticmethod"),
+                ("x: _Item, /", "x: _Item"), ("-> _Item:", "-> _T:"),
+                ('_Item = TypeVar("_Item")', '_Item = TypeVar("_Item", covariant=True)'),
+                ("__name__: str", "__name__: bytes"), ("type | NewType", "type | _Container"),
+                ("tp: Any", "tp: object"), ("__ror__", "__or__"),
+                ("class NewType:", "@final\nclass NewType:"),
+                ("__name__: str", "__name__: str = unknown()"),
+                ("__name__: str", "__name__: str  # type: ignore[misc]"),
+                ("_Args = ParamSpec", "_Args = TypeVar"),
+                ("bound=type[object]", "bound=type[str]"),
+                ("str, bytes", "str, str"), ("_Container()", "_Container(1)"),
+                ("Dict = _Container()", "Dict = NewType()"),
+                ("typeargs: Any", "typeargs: str"), ("List =", "Unknown ="),
+                ("List =", "Dict ="), ("__getitem__", "__init__"),
+                ("class NewType:", 'staticmethod = TypeVar("staticmethod")\nclass NewType:'),
+            ):
+                with self.subTest(target=target, mutation=new):
+                    self.assertIn(old, body)
+                    self.write(path, source + body.replace(old, new, 1))
+                    self.check(None, platform=target)
+            self.write(path, source + body)
+            for bad in (base.split("class staticmethod:")[0], base.replace("func: Callable", "func: Unknown")):
+                self.write(builtins, bad)
+                self.check(None, platform=target)
+            self.write(builtins, base)
+            self.check(platform=target)
+            for client in ('from typing import NewType\nId = NewType("Id", int)\n',
+                           'from typing import List\nx = List()\n'):
+                self.write("main.py", client)
+                self.check(None, platform=target)
+
+    def generic_library(self):
+        base, source, body = self.factory_library()
+        base += """class classmethod:
+    def __init__(self, func: Callable[..., Any]) -> None: ...
+"""
+        source = source.replace("Generic = 0\n", "")
+        declarations = """@type_check_only
+class _Index:
+    if sys.version_info < (3, 12):
+        __slots__ = ()
+    if sys.version_info >= (3, 10):
+        @classmethod
+        def __class_getitem__(cls, args: TypeVar | ParamSpec | tuple[TypeVar | ParamSpec, ...]) -> _Final: ...
+    else:
+        @classmethod
+        def __class_getitem__(cls, args: Missing) -> Missing: ...
+Generic: type[_Index]
+class _ProtocolMeta(ABCMeta):
+    if sys.version_info >= (3, 12):
+        def __init__(cls, *args: Any, **kwargs: Any) -> None: ...
+def runtime_checkable(cls: _Class) -> _Class: ...
+"""
+        return base, source + body.replace("Key = TypeVar", declarations + "Key = TypeVar")
+
+    def test_supplied_generic_provider(self):
+        base, source = self.generic_library()
+        path = self.lib / "typing.pyi"
+        builtin = self.lib / "builtins.pyi"
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.write(builtin, base)
+            self.write(path, source)
+            self.check(platform=target)
+            for old, new in (
+                ("@type_check_only\nclass _Index", "@final\nclass _Index"),
+                ("@classmethod", "@staticmethod"), ("@classmethod", ""),
+                ("@classmethod", "@classmethod\n        @classmethod"),
+                ("__class_getitem__", "__getitem__"), ("cls, args:", "self, args:"),
+                ("args: TypeVar | ParamSpec", "args: TypeVar | Any"),
+                ("tuple[TypeVar | ParamSpec", "tuple[TypeVar | TypeVar"),
+                ("-> _Final:", "-> _SpecialForm:"),
+                ("-> _Final: ...", "-> _Final: ...  # type: ignore[misc]"),
+                ("type[_Index]", "type[_Container]"),
+                ("@classmethod\n        def __class_getitem__(cls, args: Missing)",
+                 "def __lt__(self, other: object) -> bool: ...\n        def unused(cls, args: Missing)"),
+                ("-> _Final: ...", "-> _Final: ...\n        extra: Any"),
+                ("< (3, 12):\n        __slots__", ">= (3, 12):\n        __slots__"),
+                ("_ProtocolMeta(ABCMeta)", "_ProtocolMeta(object)"),
+                ("**kwargs: Any", "**kwargs: object"),
+                ("runtime_checkable(cls: _Class)", "runtime_checkable(cls: _Item)"),
+                ("-> _Class:", "-> _Item:"),
+                ("class _ProtocolMeta", 'classmethod = TypeVar("classmethod")\nclass _ProtocolMeta'),
+            ):
+                with self.subTest(target=target, mutation=new):
+                    self.assertIn(old, source)
+                    self.write(path, source.replace(old, new, 1))
+                    self.check(None, platform=target)
+            self.write(path, source)
+            prefix, suffix = base.split("class classmethod:")
+            for bad in (prefix, prefix + 'classmethod = TypeVar("classmethod")\n',
+                        prefix + "class classmethod:" + suffix.replace("Callable", "Unknown")):
+                self.write(builtin, bad)
+                self.check(None, platform=target)
+            self.write(builtin, base)
+            self.check(platform=target)
+            for client in ("_Index()", "_Index[int]", "_ProtocolMeta()", "Generic()",
+                           "Generic[int]", "runtime_checkable(int)"):
+                name = re.match(r"\w+", client).group()
+                self.write("main.py", f"from typing import {name}\nx = {client}\n")
+                self.check(None, platform=target)
+
+    def protocol_library(self):
+        base, source = self.generic_library()
+        abc = LIBRARY["abc.pyi"] + """from typing import Callable
+_Callback = TypeVar("_Callback", bound=Callable[..., Any])
+def abstractmethod(funcobj: _Callback) -> _Callback: ...
+"""
+        source = source.replace("from abc import ABCMeta", "from abc import ABCMeta, abstractmethod")
+        start = source.index("class Iterable(")
+        end = source.index("class Sequence(")
+        protocols = ""
+        for name, method, result in (
+            ("SupportsInt", "int", "int"), ("SupportsFloat", "float", "float"),
+            ("SupportsComplex", "complex", "complex"), ("SupportsBytes", "bytes", "bytes"),
+            ("SupportsIndex", "index", "int"), ("Sized", "len", "int"), ("Hashable", "hash", "int"),
+        ):
+            protocols += f"@runtime_checkable\nclass {name}(Protocol, metaclass=ABCMeta):\n"
+            if name.startswith("Supports"):
+                protocols += "    __slots__ = ()\n"
+            protocols += f"    @abstractmethod\n    def __{method}__(self) -> {result}: ...\n"
+        protocols += """@runtime_checkable
+class SupportsAbs(Protocol[Value]):
+    __slots__ = ()
+    @abstractmethod
+    def __abs__(self) -> Value: ...
+@runtime_checkable
+class SupportsRound(Protocol[Value]):
+    __slots__ = ()
+    @overload
+    @abstractmethod
+    def __round__(self) -> int: ...
+    @overload
+    @abstractmethod
+    def __round__(self, ndigits: int, /) -> Value: ...
+@runtime_checkable
+class Iterable(Protocol[Value]):
+    @abstractmethod
+    def __iter__(self) -> Iterator[Value]: ...
+@runtime_checkable
+class Iterator(Iterable[Value], Protocol[Value]):
+    @abstractmethod
+    def __next__(self) -> Value: ...
+    def __iter__(self) -> Iterator[Value]: ...
+@runtime_checkable
+class Reversible(Iterable[Value], Protocol[Value]):
+    @abstractmethod
+    def __reversed__(self) -> Iterator[Value]: ...
+"""
+        tail = source[end:].replace("Sequence(Iterable[Value])", "Sequence(Iterable[Value], metaclass=ABCMeta)")
+        return {"typing": source[:start] + protocols + tail, "abc": abc, "builtins": base}
+
+    def test_supplied_runtime_protocols(self):
+        library = self.protocol_library()
+        for name, text in library.items():
+            self.write(self.lib / f"{name}.pyi", text)
+        for target in ("linux", "win32"):
+            self.write("main.py", CLIENTS["main.py"])
+            self.check(platform=target)
+            for module, old, new in (
+                ("typing", "@runtime_checkable", "@final"),
+                ("typing", "SupportsInt(Protocol", "SupportsInt(Generic"),
+                ("typing", "SupportsInt(Protocol, metaclass=ABCMeta)", "SupportsInt(Protocol)"),
+                ("typing", "    __slots__ = ()\n    @abstractmethod", "    @abstractmethod"),
+                ("typing", "@abstractmethod", "@overload"),
+                ("typing", "__int__(self)", "__int__(self, x: int)"),
+                ("typing", "__float__(self) -> float", "__float__(self) -> int"),
+                ("typing", "__complex__(self) -> complex", "__complex__(self) -> Any"),
+                ("typing", "__bytes__(self) -> bytes", "__bytes__(self) -> Missing"),
+                ("typing", "__index__(self)", "__int__(self)"),
+                ("typing", "SupportsAbs(Protocol[Value]", "SupportsAbs(Protocol[Key]"),
+                ("typing", "__abs__(self) -> Value", "__abs__(self) -> Other"),
+                ("typing", "ndigits: int, /", "ndigits: int"),
+                ("typing", "@overload\n    @abstractmethod", "@abstractmethod\n    @overload"),
+                ("typing", "__hash__(self) -> int", "__hash__(self) -> bool"),
+                ("typing", "__len__(self) -> int: ...", "__len__(self) -> int: ...  # type: ignore[misc]"),
+                ("typing", "__iter__(self) -> Iterator[Value]", "__iter__(self) -> Iterator[Key]"),
+                ("typing", "__next__(self) -> Value", "__next__(self) -> Any"),
+                ("typing", "__reversed__(self) -> Iterator[Value]: ...",
+                 "__reversed__(self) -> Iterator[Value]: ...\n    extra: int"),
+                ("typing", "ABCMeta, abstractmethod", "ABCMeta"),
+                ("abc", "def abstractmethod(funcobj: _Callback) -> _Callback: ...", ""),
+                ("abc", '_Callback = TypeVar("_Callback", bound=Callable[..., Any])\n'
+                 "def abstractmethod(funcobj: _Callback) -> _Callback: ...", "abstractmethod = object()"),
+                ("abc", "-> _Callback:", "-> Any:"),
+                ("abc", "bound=Callable[..., Any]", "bound=Any"),
+                ("builtins", "class bytes: ...", ""),
+                ("builtins", "class tuple(Generic[V]):", "class tuple(Generic[K], Generic[V]):"),
+            ):
+                with self.subTest(platform=target, module=module, mutation=old):
+                    path = self.lib / f"{module}.pyi"
+                    self.assertIn(old, library[module])
+                    self.write(path, library[module].replace(old, new, 1))
+                    self.check(None, platform=target)
+                    self.write(path, library[module])
+                    self.check(platform=target, reverse=True)
+            for expr in ("SupportsInt()", "isinstance(1, SupportsInt)", "SupportsRound[int]"):
+                self.write("main.py", f"from typing import SupportsInt, SupportsRound\nx = {expr}\n")
+                self.check(None, platform=target)
+
     def special_library(self):
         source = LIBRARY["typing.pyi"]
         for name in ("Type", "Protocol", "Tuple", "Union", "Optional", "Final"):

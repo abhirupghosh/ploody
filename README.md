@@ -993,7 +993,7 @@ literal tuple of distinct private slot names (or `__weakref__`, `__doc__`)
 can be checked without TypeVar or Any. This declaration alone provides no
 class, slot access or inheritance contract. Both targets pass the local
 identity declaration and bare decorator, then stop at
-`typing.pyi:153:1` (`class TypeVar`), before grounding the shared component.
+`typing.pyi:543:1` (`_SendT_contra` with a None default), before grounding the shared component.
 Neither root validates. Recording dependencies at rows 8 and 10 does not
 prove `ReadableBuffer`, the real `re` provider or any annotation uses.
 Reduced same-name class re-exports require a stable origin and checked
@@ -1015,7 +1015,41 @@ The exact empty class declaration in supplied `typing` can establish the
 A local `def final(f: _T) -> _T: ...` requires the same invariant private
 TypeVar on both sides, even when declared later. A bare `@final` can mark
 an empty private class without granting client access. Other class bodies
-still need independent validation, including the real `TypeVar` body.
+still need independent validation. The Python 3.12 `TypeVar` class requires
+six property getters, the exact variadic constructor with keyword defaults,
+both union operators and the substitution method. Version selection uses
+the supplied sys and builtin contracts; the factory also needs unshadowed
+builtins and checked Any, Self, Callable and _SpecialForm providers. This
+does not grant client construction or enable the 3.13 default argument.
+With that provider checked, the selected `@final TypeVarTuple` declaration
+requires the name property, 3.12 constructor, iterator and both substitution
+methods, including the canonical `Never` form. This validates only the
+declaration, not client calls, iteration or variadic type substitution.
+The selected `ParamSpecArgs`, `ParamSpecKwargs` and `ParamSpec` classes
+must validate together. Their reciprocal annotations require three local
+final class declarations, not imported names or an alias cycle. Both
+projection classes require the exact `__hash__: ClassVar[None]` field
+with its assignment-only ignore. The family depends on independently
+grounded typing and builtin providers and grants no new client operations.
+The same guarded member check validates `NewType` with two instance
+attributes, both union operators, its initializer and a static identity
+call using one canonical invariant TypeVar. The static method requires
+an independent builtin provider. Private metatype bounds, `AnyStr` and
+zero-argument container alias products establish bindings only. The
+alias factory must be a checked local type-only class with just the
+indexing contract. A direct private ParamSpec import may supply a proved
+forwarding declaration, but still needs its own grounded provider.
+These checks do not enable client calls, subscripting or nominal subtyping.
+A supplied `Generic: type[...]` needs a canonical private type-only class
+with a single selected classmethod for TypeVar/ParamSpec indexing. Its
+annotation is checked separately from its base dependencies because tuple
+itself inherits Generic. The builtin classmethod must be independently
+defined. The ABCMeta-derived protocol metaclass and the metatype identity
+signature of `runtime_checkable` are declaration-only. The supplied Supports
+family, Sized, Hashable, Iterable, Iterator and Reversible need their checked
+abstract methods, including the two positional forms of SupportsRound.
+The Iterable result is a separate obligation from Iterator's base. No
+runtime checks, structural matching or new client forms are enabled.
 Selected static `__all__` lists require grounded list and string classes
 and a checked binding for every distinct entry. List extension also
 requires the checked list addition method; in-place overrides are refused.

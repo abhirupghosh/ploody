@@ -9,7 +9,7 @@ import unittest
 from common import FLAGS, ROOT
 
 COMPARE = os.environ.get("PLOODY_COMPARE_MYPY")
-ROOT_FAILURE = "typing.pyi:153:1: unsupported typing declaration"
+ROOT_FAILURE = "typing.pyi:543:1: unsupported typing declaration"
 
 ORDERED_DICT = """from typing import TypeVar
 _K = TypeVar("_K")

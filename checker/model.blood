@@ -142,6 +142,7 @@ fn new_module() -> Module {
 }
 
 fn special_map_head(key: str) -> str {
+    if key == "@types.MappingProxyType" { return "@types:MappingProxyType" }
     if key == "@typing.Counter" { return "typing:Counter" }
     if key == "@typing.DefaultDict" { return "typing:defaultdict" }
     if key == "@typing.OrderedDict" || key == "@collections.OrderedDict" { return "typing:OrderedDict" }
@@ -149,7 +150,12 @@ fn special_map_head(key: str) -> str {
     ""
 }
 
+fn mapping_proxy(t: str) -> bool {
+    t.starts_with("@types:MappingProxyType[") && t.ends_with("]") && !t.contains(" | ")
+}
+
 fn special_map(t: str) -> bool {
+    if mapping_proxy(t) { return true }
     t.ends_with("]") && (t.starts_with("typing:ChainMap[") || t.starts_with("typing:Counter[") ||
         t.starts_with("typing:defaultdict[") || t.starts_with("typing:OrderedDict["))
 }
@@ -573,6 +579,12 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         let view = m.mapping_view(actual)
         if !view.is_empty() && view != actual { return m.subtype(view, expected, overload) }
     }
+    if mapping_proxy(expected) {
+        if !mapping_proxy(actual) { return false }
+        let got = container_args(actual)
+        let want = container_args(expected)
+        return m.subtype(got[0], want[0], overload) && m.subtype(got[1], want[1], overload)
+    }
     // Mutable slots are invariant; only a read-only projection can widen them.
     if special_map(expected) || expected.starts_with("collections:deque[") { return actual == expected }
     // Both concrete sets expose a covariant read-only AbstractSet view.
@@ -593,8 +605,7 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
     if expected.starts_with("Mapping[") || expected.starts_with("dict[") {
         let readonly = expected.starts_with("Mapping[")
         if special_map(actual) {
-            // ChainMap implements MutableMapping but is not a dict subclass.
-            if !readonly && actual.starts_with("typing:ChainMap[") { return false }
+            if !readonly && (actual.starts_with("typing:ChainMap[") || mapping_proxy(actual)) { return false }
         } else if !actual.starts_with("dict[") && !(readonly && actual.starts_with("Mapping[")) { return false }
         let got = container_args(actual)
         let want = container_args(expected)

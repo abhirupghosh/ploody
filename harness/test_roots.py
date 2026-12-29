@@ -248,6 +248,59 @@ main.py:17:21: note: Revealed type is "str"
             self.check(prefix + "def f(c: C[str]) -> int: return c['a']", unsupported=True)
             (self.cwd / f"interfaces/{module}.pyi").unlink()
 
+    def test_mapping_proxy(self):
+        self.check("""from types import MappingProxyType as Proxy
+from typing import Mapping
+p = Proxy({"one": 1, "two": 2})
+reveal_type(p)
+reveal_type(p["x"])
+a: Proxy[object, float] = p
+b: Mapping[str, float] = p
+c: dict[str, int] = p
+p[2] = 3
+p[2]
+p.clear()
+""", """main.py:4:13: note: Revealed type is "types.MappingProxyType[str, int]"
+main.py:5:13: note: Revealed type is "int"
+main.py:8:21: error: Incompatible types in assignment (expression has type "MappingProxyType[str, int]", variable has type "dict[str, int]")  [assignment]
+main.py:9:1: error: Unsupported target for indexed assignment ("MappingProxyType[str, int]")  [index]
+main.py:10:3: error: Invalid index type "int" for "MappingProxyType[str, int]"; expected type "str"  [index]
+main.py:11:1: error: "MappingProxyType[str, int]" has no attribute "clear"  [attr-defined]
+""")
+        self.write("src/views.py", "from types import MappingProxyType as Proxy\n")
+        self.check(r"""from views import Proxy
+from collections.abc import Mapping
+def wrap(table: Mapping[str, int]) -> Proxy[str, int]:
+    return Proxy(mapping=table)
+p = Proxy(
+    {
+        "\u0008": "\\b",
+        "\u000A": "\\n",
+    }
+)
+def escape(ch: str) -> str:
+    if ch in p:
+        return p[ch]
+    return ch
+""")
+
+    def test_mapping_proxy_boundaries(self):
+        prefix = 'from types import MappingProxyType as P\np = P({"k": 1})\nbad: str = 1\n'
+        for expr in ("P()", "P({})", "P(1)", "P(p, p)", "P(other=p)", "p.copy()",
+                     "reveal_type(P)", "from types import FunctionType",
+                     "from typing import ChainMap\nChainMap(p)",
+                     "def f(P: int) -> None:\n    x: P[str, int]"):
+            with self.subTest(expr=expr):
+                self.check(prefix + expr, unsupported=True)
+
+    @unittest.skipIf(COMPARE, "mypy rejects user modules shadowing types")
+    def test_mapping_proxy_provider_precedence(self):
+        self.write("interfaces/types.pyi", "def MappingProxyType(x: int) -> str: ...\n")
+        source = "from types import MappingProxyType\nreveal_type(MappingProxyType(1))"
+        self.check(source, 'main.py:2:13: note: Revealed type is "str"\n')
+        self.write("interfaces/types.pyi", "invalid !\n")
+        self.check("bad: str = 1\nfrom types import MappingProxyType", unsupported=True)
+
     def test_chain_map(self):
         self.write("interfaces/kinds.pyi", "from typing import ChainMap as ChainMap\n")
         self.write("interfaces/api.pyi", """from kinds import ChainMap as ChainMap

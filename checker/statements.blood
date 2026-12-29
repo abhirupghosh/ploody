@@ -74,7 +74,7 @@ priv fn annotation_binding(c: Context, name: str, owner: str, row: u64) fails { 
     }
 }
 
-priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0) fails { Unsupported } {
+priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0, bare_tuple: bool = false) fails { Unsupported } {
     for arm in typ.split(" | ") {
         if " bool int float complex str bytes object ".contains(" $arm ") {
             annotation_binding(c, arm, owner, row)?
@@ -143,6 +143,8 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
         }
         annotation_binding(c, "tuple", owner, row)?
         require(!c.module.bases.contains("tuple"))?
+        // Implicit Any is not a reference to a name in the declaring scope.
+        if bare_tuple { return }
         for field in tuple_fields(typ) {
             if field.starts_with("type[") || field.starts_with("tuple[") {
                 validate_annotation(c, field, owner, row)?
@@ -1790,6 +1792,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             let annotation = sig.params[i].typ.clone()
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
+            if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
+                require(!sig.params[i].variadic && !m.supplied_builtins)?
+                sig.params[i].bare_tuple = true
+                sig.params[i].typ = "tuple[Any, ...]"
+            }
             if sig.params[i].typ == "@typing.Callable" {
                 require(diagnostics.cli && !m.private_members.contains(annotation))?
                 sig.params[i].typ = "Callable[..., *]"
@@ -2005,7 +2012,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
-        for param in sig.params { validate_annotation(c, param.typ, owner, sig.row)? }
+        for param in sig.params { validate_annotation(c, param.typ, owner, sig.row, param.bare_tuple)? }
     }
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }

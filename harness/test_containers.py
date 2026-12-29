@@ -47,6 +47,43 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_bare_tuple_parameter(self):
+        self.check("""from collections.abc import Callable
+def apply(fn: Callable, args: tuple, limit: float | None = None) -> float:
+    reveal_type(args)
+    reveal_type(args[0])
+    reveal_type(len(args))
+    for part in args:
+        reveal_type(part)
+    return 1.0
+""", """main.py:3:17: note: Revealed type is "tuple[Any, ...]"
+main.py:4:17: note: Revealed type is "Any"
+main.py:5:17: note: Revealed type is "int"
+main.py:7:21: note: Revealed type is "Any"
+""")
+        self.check("""def take(x: tuple) -> None: pass
+take(())
+take((1,))
+take((1, "s"))
+take(1)
+items: list[int] = [1]
+take(items)
+""", """main.py:5:6: error: Argument 1 to "take" has incompatible type "int"; expected "tuple[Any, ...]"  [arg-type]
+main.py:7:6: error: Argument 1 to "take" has incompatible type "list[int]"; expected "tuple[Any, ...]"  [arg-type]
+""")
+
+    def test_bare_tuple_atomic_refusal(self):
+        prefix = "def take(x: tuple) -> None: pass\ntake(1)\n"
+        for suffix in (
+            "def bad(x: tuple[Any, ...]) -> None: pass\n",
+            "def bad(x: Any) -> None: pass\n",
+            "def bad(*xs: tuple) -> None: pass\n",
+            "tuple = 1\n",
+            "def bad(x: tuple) -> None:\n    reveal_type(x[:])\n",
+        ):
+            with self.subTest(suffix=suffix):
+                self.check(prefix + suffix, None)
+
     def test_frozen_membership(self):
         self.check('''from typing import FrozenSet
 letters = frozenset("abc") - frozenset("x")

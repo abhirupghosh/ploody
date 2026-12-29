@@ -109,6 +109,7 @@ class Strings(unittest.TestCase):
         error = 'main.py:2:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
         self.check(prefix, error)
         for tail in ('if flag:\n        s = s.replace("x", "y", 2)',
+                     'if flag:\n        s = "other"',
                      'out = s.replace(*("x", "y"))',
                      'out = flag and s', 'out = flag and flag',
                      'out = flag if flag and "x" in s else s'):

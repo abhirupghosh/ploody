@@ -1049,6 +1049,8 @@ priv fn arm_local(mut l: Line, mut c: Context, mut flow: GuardFlow) fails { Unsu
     let target = "${c.scope}:${l.peek()}"
     if c.vars.lookup(target) is .Some(binding) {
         require(binding.parameter && binding.declared == "str" && !flow.paths.contains(target) && l.annotation.is_empty())?
+        // Only self-updates start from the parameter's known entry type.
+        require(l.tokens[2].value == l.peek())?
         assignment(mut l, mut c, true, true)?
         return
     }

@@ -221,6 +221,11 @@ test "string joins check the item type and return str" {
     assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
 }
 
+test "guarded replacement checks parameter writes without losing the string type" {
+    let src = "def clean(text: str, flag: bool) -> str:\n    active = flag and ':' in text\n    if active:\n        text = text.replace(':', '-')\n    return text\n"
+    assert render_source(src, "m.py", true, false)? == ""
+}
+
 test "conditional refinements end before the next argument" {
     let src = "def pair(a: str, b: int) -> None: pass\ndef f(x: str | int) -> None:\n    pair(x if isinstance(x, str) else 'none', x)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"

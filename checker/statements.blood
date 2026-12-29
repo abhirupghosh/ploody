@@ -1074,6 +1074,12 @@ struct GuardFlow {
 // The first arm fixes the inferred declaration, but its value is not
 // available while checking the sibling's initializer.
 priv fn arm_local(mut l: Line, mut c: Context, mut flow: GuardFlow) fails { Unsupported } {
+    let target = "${c.scope}:${l.peek()}"
+    if c.vars.lookup(target) is .Some(binding) {
+        require(binding.parameter && binding.declared == "str" && !flow.paths.contains(target) && l.annotation.is_empty())?
+        assignment(mut l, mut c, true, true)?
+        return
+    }
     let name = l.name()?
     let key = "${c.scope}:$name"
     require(name != "_" && !builtin_name(name) && !typing_binding(c.module, name))?

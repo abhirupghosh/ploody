@@ -1354,9 +1354,14 @@ For a src layout, pass repeatable directories **before** the input files:
 ```
 
 Inferred file roots come first, then source roots, then dependency roots,
-in order within each group. The first regular top-level package wins; split
-packages are unsupported. These flags don't enumerate files or change fixture
-mode. Every imported source goes through normal body checking. External
+in order within each group. After source lookup, a complete installed
+`name-stubs/__init__.pyi` in any dependency root takes precedence over
+runtime implementations. Relative imports keep the logical package name;
+children must resolve inside that stub tree. Partial packages (`partial` in
+`py.typed`), missing initializers, competing stub providers and unresolved
+stub dependencies are unsupported, not merged with runtime code. Otherwise
+the first regular top-level package wins; split packages are unsupported.
+These flags don't enumerate files or change fixture mode. Every imported source goes through normal body checking. External
 directories accept supported `.pyi` interfaces or regular packages with a
 top-level `py.typed` marker for `.py` files. An unmarked implementation
 stops the check (unsupported, not mypy's `import-untyped` diagnostic).

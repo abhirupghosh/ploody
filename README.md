@@ -760,6 +760,8 @@ void method results are unsupported as conditions.
 
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
+An unchained `==` between two builtin strings checks both operands without
+narrowing either. This guard rule does not cover user-defined equality.
 Within a compound or nested guard, typed local booleans, strings and containers
 can be tested for truth, as can direct calls to local boolean functions and builtin `all`.
 The right operand sees the left operand's true path for `and`, false path

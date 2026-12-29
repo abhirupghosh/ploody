@@ -37,6 +37,30 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_string_equality_guards(self):
+        header = """def take(n: int) -> None: pass
+def f(outer: bool, flag: bool, s: str, other: str) -> None:
+    if outer:
+"""
+        for guard in ('flag and s == "\\n"', 'not (s == other) or flag', '"abc" == s'):
+            with self.subTest(guard=guard):
+                self.check(header + f"        if {guard}:\n            pass\n")
+        self.check(header + """        if flag and s == other:
+            reveal_type(flag)
+            reveal_type(s)
+            take(s)
+        else:
+            reveal_type(flag)
+""", """main.py:5:25: note: Revealed type is "Literal[True]"
+main.py:6:25: note: Revealed type is "str"
+main.py:7:18: """ + ARG + 'main.py:9:25: note: Revealed type is "bool"\n')
+        for guard in ("s == other == s", "s == flag", "flag == outer"):
+            with self.subTest(guard=guard):
+                self.check(header + f"""        take(s)
+        if flag and {guard}:
+            pass
+""", None, reference="main.py:4:14: " + ARG)
+
     def test_scalar_addition(self):
         self.check("""def f(s: str, n: int) -> None:
     s += 'x'

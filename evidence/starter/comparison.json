@@ -1,0 +1,1316 @@
+{
+  "work": "/tmp/tmp3chvob4c",
+  "daemons": {
+    "broken": {
+      "project": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/__init__.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/__main__.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/main.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "tests/test_main.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 1,
+          "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      }
+    },
+    "api_broken": {
+      "project": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/__init__.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/__main__.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "src/add_number/main.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      },
+      "tests/test_main.py": {
+        "start": {
+          "exit": 0,
+          "stdout": "Daemon started\n",
+          "stderr": ""
+        },
+        "prime": {
+          "exit": 1,
+          "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+          "stderr": ""
+        },
+        "stop": {
+          "exit": 0,
+          "stdout": "Daemon stopped\n",
+          "stderr": ""
+        }
+      }
+    }
+  },
+  "states": {
+    "original": {
+      "files": {
+        "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+        "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+        "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+        "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+      },
+      "mypy": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      "project": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "individual": {
+        "src/add_number/__init__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/__main__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/main.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "tests/test_main.py": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n",
+          "explain": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+          }
+        }
+      },
+      "comparisons": {
+        "project": {
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__init__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__main__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/main.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "tests/test_main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        }
+      }
+    },
+    "broken": {
+      "files": {
+        "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+        "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+        "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+        "tests/test_main.py": "0bc16117ca6e49937caea8f8454cae6ea385a631260b741d1390a4f6b806e8ff"
+      },
+      "mypy": {
+        "exit": 1,
+        "stdout": "tests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n",
+        "stderr": ""
+      },
+      "project": {
+        "exit": 1,
+        "stdout": "tests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "individual": {
+        "src/add_number/__init__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/__main__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/main.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "tests/test_main.py": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n",
+          "explain": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+          }
+        }
+      },
+      "comparisons": {
+        "project": {
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 1,
+            "stdout": "error[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(\"2\", 3) == 5\n  |                        ^^^ Expected `float`, found `Literal[\"2\"]`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: float, second: float) -> float:\n  |     ^^^^^^^^^^^ ------------ Parameter declared here\n\nFound 1 diagnostic\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:7:24 - error: Argument of type \"Literal['2']\" cannot be assigned to parameter \"first\" of type \"float\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal['2']\" is not assignable to \"float\" (reportArgumentType)\n1 error, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:7:24 - error: Argument of type \"Literal['2']\" cannot be assigned to parameter \"first\" of type \"float\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal['2']\" is not assignable to \"float\" (reportArgumentType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n1 error, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 1,
+            "stdout": "ERROR Argument `Literal['2']` is not assignable to parameter `first` with type `float` in function `add_number.main.add_numbers` [bad-argument-type]\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(\"2\", 3) == 5\n  |                        ^^^\n",
+            "stderr": " INFO 1 error\n"
+          }
+        },
+        "src/add_number/__init__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__main__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/main.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "tests/test_main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 1,
+            "stdout": "error[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(\"2\", 3) == 5\n  |                        ^^^ Expected `float`, found `Literal[\"2\"]`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: float, second: float) -> float:\n  |     ^^^^^^^^^^^ ------------ Parameter declared here\n\nFound 1 diagnostic\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:7:24 - error: Argument of type \"Literal['2']\" cannot be assigned to parameter \"first\" of type \"float\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal['2']\" is not assignable to \"float\" (reportArgumentType)\n1 error, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:7:24 - error: Argument of type \"Literal['2']\" cannot be assigned to parameter \"first\" of type \"float\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal['2']\" is not assignable to \"float\" (reportArgumentType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n1 error, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 1,
+            "stdout": "ERROR Argument `Literal['2']` is not assignable to parameter `first` with type `float` in function `add_number.main.add_numbers` [bad-argument-type]\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(\"2\", 3) == 5\n  |                        ^^^\n",
+            "stderr": " INFO 1 error\n"
+          }
+        }
+      }
+    },
+    "repaired": {
+      "files": {
+        "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+        "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+        "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+        "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+      },
+      "mypy": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      "project": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "individual": {
+        "src/add_number/__init__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/__main__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/main.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "tests/test_main.py": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n",
+          "explain": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+          }
+        }
+      },
+      "comparisons": {
+        "project": {
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__init__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__main__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/main.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "tests/test_main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/broken/tests/test_main.py\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        }
+      }
+    },
+    "api_broken": {
+      "files": {
+        "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+        "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+        "src/add_number/main.py": "2e865d75de6326cd7a037e7d2dd022b14e9279a4ce3dba7cd4eb30f0d6179a62",
+        "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+      },
+      "mypy": {
+        "exit": 1,
+        "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\ntests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n",
+        "stderr": ""
+      },
+      "project": {
+        "exit": 1,
+        "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\ntests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n",
+        "stderr": "SUPPORTED\n"
+      },
+      "individual": {
+        "src/add_number/__init__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/__main__.py": {
+          "exit": 1,
+          "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/main.py": {
+          "exit": 1,
+          "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+          "stderr": "SUPPORTED\n"
+        },
+        "tests/test_main.py": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n",
+          "explain": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+          }
+        }
+      },
+      "comparisons": {
+        "project": {
+          "dmypy": {
+            "exit": 1,
+            "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\ntests/test_main.py:7:24: error: Argument 1 to \"add_numbers\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 1,
+            "stdout": "error[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n  --> src/add_number/main.py:20:26\n   |\n20 |     result = add_numbers(first, second)\n   |                          ^^^^^ Expected `bool`, found `float*`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: bool, second: float) -> float:\n  |     ^^^^^^^^^^^ ----------- Parameter declared here\n\nerror[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(2, 3) == 5\n  |                        ^ Expected `bool`, found `Literal[2]`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: bool, second: float) -> float:\n  |     ^^^^^^^^^^^ ----------- Parameter declared here\n\nFound 2 diagnostics\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/src/add_number/main.py\n  /tmp/tmp3chvob4c/api_broken/src/add_number/main.py:20:26 - error: Argument of type \"float\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"float\" is not assignable to \"bool\" (reportArgumentType)\n/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:7:24 - error: Argument of type \"Literal[2]\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal[2]\" is not assignable to \"bool\" (reportArgumentType)\n2 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/src/add_number/main.py\n  /tmp/tmp3chvob4c/api_broken/src/add_number/main.py:20:26 - error: Argument of type \"float\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"float\" is not assignable to \"bool\" (reportArgumentType)\n/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:7:24 - error: Argument of type \"Literal[2]\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal[2]\" is not assignable to \"bool\" (reportArgumentType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n2 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 1,
+            "stdout": "ERROR Argument `float` is not assignable to parameter `first` with type `bool` in function `add_numbers` [bad-argument-type]\n  --> src/add_number/main.py:20:26\n   |\n20 |     result = add_numbers(first, second)\n   |                          ^^^^^\nERROR Argument `Literal[2]` is not assignable to parameter `first` with type `bool` in function `add_number.main.add_numbers` [bad-argument-type]\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(2, 3) == 5\n  |                        ^\n",
+            "stderr": " INFO 2 errors\n"
+          }
+        },
+        "src/add_number/__init__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__main__.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "src/add_number/main.py:20:26: error: Argument 1 to \"add_numbers\" has incompatible type \"float\"; expected \"bool\"  [arg-type]\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 1,
+            "stdout": "error[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n  --> src/add_number/main.py:20:26\n   |\n20 |     result = add_numbers(first, second)\n   |                          ^^^^^ Expected `bool`, found `float*`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: bool, second: float) -> float:\n  |     ^^^^^^^^^^^ ----------- Parameter declared here\n\nFound 1 diagnostic\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/src/add_number/main.py\n  /tmp/tmp3chvob4c/api_broken/src/add_number/main.py:20:26 - error: Argument of type \"float\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"float\" is not assignable to \"bool\" (reportArgumentType)\n1 error, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/src/add_number/main.py\n  /tmp/tmp3chvob4c/api_broken/src/add_number/main.py:20:26 - error: Argument of type \"float\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"float\" is not assignable to \"bool\" (reportArgumentType)\n1 error, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 1,
+            "stdout": "ERROR Argument `float` is not assignable to parameter `first` with type `bool` in function `add_numbers` [bad-argument-type]\n  --> src/add_number/main.py:20:26\n   |\n20 |     result = add_numbers(first, second)\n   |                          ^^^^^\n",
+            "stderr": " INFO 1 error\n"
+          }
+        },
+        "tests/test_main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 1,
+            "stdout": "error[invalid-argument-type]: Argument to function `add_numbers` is incorrect\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(2, 3) == 5\n  |                        ^ Expected `bool`, found `Literal[2]`\ninfo: Function defined here\n --> src/add_number/main.py:4:5\n  |\n4 | def add_numbers(first: bool, second: float) -> float:\n  |     ^^^^^^^^^^^ ----------- Parameter declared here\n\nFound 1 diagnostic\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:7:24 - error: Argument of type \"Literal[2]\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal[2]\" is not assignable to \"bool\" (reportArgumentType)\n1 error, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:7:24 - error: Argument of type \"Literal[2]\" cannot be assigned to parameter \"first\" of type \"bool\" in function \"add_numbers\"\n  \u00a0\u00a0\"Literal[2]\" is not assignable to \"bool\" (reportArgumentType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n1 error, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 1,
+            "stdout": "ERROR Argument `Literal[2]` is not assignable to parameter `first` with type `bool` in function `add_number.main.add_numbers` [bad-argument-type]\n --> tests/test_main.py:7:24\n  |\n7 |     assert add_numbers(2, 3) == 5\n  |                        ^\n",
+            "stderr": " INFO 1 error\n"
+          }
+        }
+      }
+    },
+    "api_repaired": {
+      "files": {
+        "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+        "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+        "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+        "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+      },
+      "mypy": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      "project": {
+        "exit": 0,
+        "stdout": "",
+        "stderr": "SUPPORTED\n"
+      },
+      "individual": {
+        "src/add_number/__init__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/__main__.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "src/add_number/main.py": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": "SUPPORTED\n"
+        },
+        "tests/test_main.py": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n",
+          "explain": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_main.py:3:1: cannot resolve import add_number.main\n"
+          }
+        }
+      },
+      "comparisons": {
+        "project": {
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__init__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/__main__.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "src/add_number/main.py": {
+          "mypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        },
+        "tests/test_main.py": {
+          "mypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "dmypy": {
+            "exit": 1,
+            "stdout": "tests/test_main.py:3:1: error: Cannot find implementation or library stub for module named \"add_number.main\"  [import-not-found]\ntests/test_main.py:3:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+            "stderr": ""
+          },
+          "ty": {
+            "exit": 0,
+            "stdout": "All checks passed!\n",
+            "stderr": ""
+          },
+          "pyright": {
+            "exit": 0,
+            "stdout": "0 errors, 0 warnings, 0 informations\n",
+            "stderr": ""
+          },
+          "basedpyright": {
+            "exit": 1,
+            "stdout": "/tmp/tmp3chvob4c/api_broken/tests/test_main.py\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type of parameter \"capsys\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:38 - warning: Type annotation is missing for parameter \"capsys\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type of parameter \"monkeypatch\" is unknown (reportUnknownParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:10:46 - warning: Type annotation is missing for parameter \"monkeypatch\" (reportMissingParameterType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:11:5 - warning: Type of \"setattr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:5 - warning: Type of \"captured\" is unknown (reportUnknownVariableType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:15:16 - warning: Type of \"readouterr\" is unknown (reportUnknownMemberType)\n  /tmp/tmp3chvob4c/api_broken/tests/test_main.py:17:12 - warning: Type of \"out\" is unknown (reportUnknownMemberType)\n0 errors, 8 warnings, 0 notes\n",
+            "stderr": ""
+          },
+          "pyrefly": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\nNo `pyrefly.toml` found \u2014 using preset `basic`.\nRun `pyrefly init` to continue setting up Pyrefly.\nDocs: https://pyrefly.org/en/docs/installation/\n"
+          },
+          "pyrefly-default": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": " INFO 0 errors\n"
+          }
+        }
+      }
+    }
+  }
+}

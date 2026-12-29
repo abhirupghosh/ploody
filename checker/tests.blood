@@ -1,5 +1,16 @@
 namespace checker
 
+test "generic identity decorators preserve named arguments and bound receivers" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
+    src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")
+    src.push("class Service:\n    @keep\n    def send(self, payload: str) -> None: pass\n")
+    assert render_source("${src}n: int = size()\nService().send('ok')\n", "m.py", true, false)? == ""
+    let bad = render_source("${src}size(word=1)\nService().send(2)\n", "m.py", true, false)?
+    assert bad == "m.py:9:11: error: Argument \"word\" to \"size\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nm.py:10:16: error: Argument 1 to \"send\" of \"Service\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+    let stacked = try render_source("${src}@keep\n@keep\ndef other() -> None: pass\n", "m.py", true, false)
+    assert stacked.is_err()
+}
+
 test "bare tuple parameters keep the container constraint" {
     let src = "def f(x: tuple) -> None: pass\nf(())\nf((1, 'x'))\n"
     assert render_source(src, "m.py", true, false)? == ""

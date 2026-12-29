@@ -3903,6 +3903,13 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             } else {
                 typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row, false, "", context)?
                 projected = projected_target(c.module, target, args, typ)?
+                if l.peek() == "." && typ == target && c.module.class_order.contains(typ) && l.accept(".") {
+                    let member = l.name()?
+                    require(!member.starts_with("__") && l.accept("("))?
+                    let method = method_target(c.module, typ, member)?
+                    require(!method.is_empty())?
+                    return method_call(mut l, mut c, depth, typ, method, row, col)?
+                }
             }
             if !projected.is_empty() && l.accept("(") {
                 let more = call_arguments(mut l, mut c, depth, projected)?

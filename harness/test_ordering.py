@@ -37,6 +37,48 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_local_chains(self):
+        self.check("""def span() -> int:
+    start = end = 0
+    end = 1
+    return start + end
+""")
+        for typ in ("str", "bytes", "bool", "float"):
+            with self.subTest(typ=typ):
+                self.check(f"""def copy(value: {typ}) -> {typ}:
+    first = second = value
+    reveal_type(first)
+    return second
+""", f'main.py:3:17: note: Revealed type is "{typ}"\n')
+        self.check("""def number(n: int) -> int:
+    return n
+def run(s: str) -> str:
+    left = middle = right = number(s)
+    reveal_type(left)
+    reveal_type(middle)
+    reveal_type(right)
+    middle = s
+    return right
+""", """main.py:4:36: error: Argument 1 to "number" has incompatible type "str"; expected "int"  [arg-type]
+main.py:5:17: note: Revealed type is "int"
+main.py:6:17: note: Revealed type is "int"
+main.py:7:17: note: Revealed type is "int"
+main.py:8:14: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:9:12: error: Incompatible return value type (got "int", expected "str")  [return-value]
+""")
+
+    def test_local_chains_atomic(self):
+        prefix = HEADER + "    take(s)\n"
+        self.check(prefix, "main.py:3:10: " + ARG)
+        for tail in ("a = b = b", "take(b)\n    a = b = n", "a = b = a = n",
+                     "a = n = 1", "a = _ = n", "a = int = n", "a = take = n",
+                     "a = b.attr = n", "a = b, c = n", "a = b = [n]",
+                     "a = b = None", "a = b = take(n)", "a = b = n  # type: int",
+                     "if n < 1:\n        a = b = n", "a = b = n\n    int(1)"):
+            with self.subTest(tail=tail):
+                self.check(prefix + "    " + tail + "\n", None)
+        self.check("bad: str = 0\na = b = 1\n", None)
+
     def test_alternate_locals(self):
         self.check("""def render(items: list[str], cache: dict[int, str]) -> str:
     if not items:

@@ -274,7 +274,42 @@ priv fn assigned_type(declared: str, actual: str) -> str {
     actual.clone()
 }
 
+priv fn fresh_local(c: Context, name: str) -> str fails { Unsupported } {
+    let key = "${c.scope}:$name"
+    require(name != "_" && !builtin_name(name) && !typing_binding(c.module, name))?
+    require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
+    require(!c.class_info.contains(key) && !c.partials.contains(key) && !c.vars.contains(key) && !c.assignments.contains(":$name"))?
+    key
+}
+
+priv fn chain_target(l: Line, pos: u64) -> bool {
+    let tokens = l.tokens
+    pos + 1 < tokens.len() && tokens[pos + 1].value == "=" && identifier(tokens[pos].value)
+}
+
+priv fn local_chain(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(!c.scope.is_empty() && !c.module.stub && l.annotation.is_empty())?
+    let keys = Map.new<str, bool>()
+    while chain_target(l, l.pos) {
+        let key = fresh_local(c, l.name()?)?
+        require(!keys.contains(key) && l.accept("="))?
+        keys.insert(key, true)
+    }
+    // Infer once, before any target can be read through the new bindings.
+    let v = expression(mut l, mut c, 0)?
+    require(l.peek().is_empty() && !v.void_call && v.projected.is_empty())?
+    require(" str bytes int float bool ".contains(" ${v.typ} "))?
+    for key in keys.keys() {
+        c.vars.insert(key.clone(), Binding { declared: v.typ.clone(), current: v.typ.clone() })
+    }
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
+    if chain_target(l, 0) && chain_target(l, 2) {
+        require(!conditional && !stable_writes)?
+        local_chain(mut l, mut c)?
+        return
+    }
     let parens = l.accept("(")
     let first = l.name()?
     let name = l.qualified(first)?
@@ -1047,10 +1082,7 @@ struct GuardFlow {
 // available while checking the sibling's initializer.
 priv fn arm_local(mut l: Line, mut c: Context, mut flow: GuardFlow) fails { Unsupported } {
     let name = l.name()?
-    let key = "${c.scope}:$name"
-    require(name != "_" && !builtin_name(name) && !typing_binding(c.module, name))?
-    require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-    require(!c.class_info.contains(key) && !c.partials.contains(key) && !c.vars.contains(key) && !c.assignments.contains(":$name"))?
+    let key = fresh_local(c, name)?
     require(l.annotation.is_empty() && l.accept("="))?
     let expected = if flow.alternate { flow.locals.remove(key) ?? { fail Unsupported {} } } else { "" }
     let v = expression(mut l, mut c, 0, expected)?
@@ -1870,6 +1902,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}.${tokens[2].value}")
         } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == "+=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
+            if tokens[1].value == "=" {
+                let pos: u64 = 2
+                while chain_target(stmt.line, pos) {
+                    let _ = assignments.insert("${stmt.scope}:${tokens[pos].value}")
+                    pos = pos + 2
+                }
+            }
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }

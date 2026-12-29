@@ -791,3 +791,10 @@ test "non-callable bindings check their arguments before publishing diagnostics"
     let refused = try render_source("${src}    flag(*unknown)\n", "m.py", true, false)
     assert refused.is_err()
 }
+
+test "scalar augmented addition checks both operands and preserves the target" {
+    let src = "s = 'a'\nn = 1\ns += s\nn += 2\ns += n\nreveal_type(s)"
+    assert render_source(src, "m.py", true, false)? == "m.py:5:6: error: Unsupported operand types for + (\"str\" and \"int\")  [operator]\nm.py:6:13: note: Revealed type is \"str\"\n"
+    let attempt = try check_source("s = 'a'\ns += 1\ns += int(1)", "m.py", true, false)
+    assert attempt.is_err()
+}

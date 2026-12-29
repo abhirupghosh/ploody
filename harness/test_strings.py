@@ -145,6 +145,49 @@ x: bool = hex(ord(1))
             with self.subTest(tail=tail):
                 self.check(prefix + "    " + tail + "\n", error, unsupported=True)
 
+    def test_rjust_chain(self):
+        self.check('''def render(s: str, n: int, fill: str) -> str:
+    reveal_type(s.upper()[2:])
+    reveal_type(s.rjust(n))
+    reveal_type("abc".rjust(True, fill).lower()[1:])
+    return "prefix" + s.upper()[2:].rjust(4, "0")
+''', ''.join(f'main.py:{line}:17: note: Revealed type is "str"\n' for line in range(2, 5)))
+
+    def test_rjust_errors(self):
+        self.check('''def bad(s: str, n: int) -> int:
+    s.rjust()
+    s.rjust(s, n, s)
+    return s[2:].rjust(n, s)
+''', 'main.py:2:5: error: Too few arguments for "rjust" of "str"  [call-arg]\n'
+            'main.py:3:5: error: Too many arguments for "rjust" of "str"  [call-arg]\n'
+            'main.py:3:13: error: Argument 1 to "rjust" of "str" has incompatible type "str"; expected "SupportsIndex"  [arg-type]\n'
+            'main.py:3:16: error: Argument 2 to "rjust" of "str" has incompatible type "int"; expected "str"  [arg-type]\n'
+            'main.py:4:12: error: Incompatible return value type (got "str", expected "int")  [return-value]\n')
+
+    def test_rjust_receiver(self):
+        self.check('''class Label:
+    def rjust(self, s: str) -> int: return 1
+def f(label: Label) -> int:
+    return label.rjust("ok")
+''')
+        self.check('def f(b: bytes) -> bytes: return b.rjust(3)\n', unsupported=True)
+        self.check('def f(s: str) -> str: return s.rjust(width=3)\n',
+                   unsupported=True, oracle_code="call-arg")
+
+    def test_rjust_atomic_refusal(self):
+        prefix = '''class Width:
+    pass
+def f(s: str, w: Width) -> None:
+    reveal_type(s[2:].rjust(4))
+    s.rjust("bad")
+'''
+        expected = ('main.py:4:17: note: Revealed type is "str"\n'
+                    'main.py:5:13: error: Argument 1 to "rjust" of "str" has incompatible type "str"; expected "SupportsIndex"  [arg-type]\n')
+        self.check(prefix, expected)
+        self.check(prefix + '    s.rjust(w)\n', expected +
+                   'main.py:6:13: error: Argument 1 to "rjust" of "str" has incompatible type "Width"; expected "SupportsIndex"  [arg-type]\n',
+                   unsupported=True)
+
     def test_case_chain(self):
         self.check('''def fold(s: str) -> str:
     reveal_type("MiX".lower())

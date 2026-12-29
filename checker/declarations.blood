@@ -625,7 +625,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let head = l.tokens[i - 1].value
                 if l.tokens[i].value == "in" && l.peek() != "for" { m.uses_builtin_protocol = true }
                 if l.tokens[i].value == "(" && (head == "chr" || head == "range" ||
-                    (i >= 2 && l.tokens[i - 2].value == "." && case_method(head))) {
+                    (i >= 2 && l.tokens[i - 2].value == "." && chained_string_method(head))) {
                     m.uses_builtin_protocol = true
                 }
                 if (head == "set" || head == "frozenset") && (l.tokens[i].value == "[" || l.tokens[i].value == "(") {

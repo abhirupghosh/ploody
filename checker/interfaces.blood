@@ -204,12 +204,12 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
 }
 
 fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
-    if names.contains("TypeVar") {
+    if names.contains("TypeVar") || names.contains("ClassVar") {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
         for name in names.items_view() {
             if name == "@module" { continue }
-            require(exports.contains(name) && " TypeVar Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar TypeVar Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
         return contract_module("builtins", builtins,
@@ -618,6 +618,8 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line, unit: RootUnit
     if l.accept("TypeVar") {
         // abc's Type[Any] uses the builtin type alias, never a local variable.
         require(name != "Type" && name != "TypeVar")?
+        // A free variable cannot establish the class-field qualifier.
+        require(!m.generics || m.module_name != "typing" || name != "ClassVar")?
         require(m.symbols.contains("TypeVar") && l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
         let _ = l.take()?
         if m.shared {

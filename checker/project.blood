@@ -1052,7 +1052,8 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
 }
 
 priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
-    let backing = uses_list || names.contains("List") || names.contains("TypeVar")
+    let generic = names.contains("TypeVar") || names.contains("ClassVar")
+    let backing = uses_list || names.contains("List") || generic
     if p.cli {
         if backing { p.require_intrinsic("builtins")? }
         if !names.is_empty() { p.require_intrinsic("typing")? }
@@ -1069,7 +1070,7 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
     }
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
     try {
-        let protocols = if names.contains("TypeVar") { p.interface_dependency("_typeshed")? } else { "" }
+        let protocols = if generic { p.interface_dependency("_typeshed")? } else { "" }
         validate_interface(src, names, definitions, protocols)?
     } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }
@@ -1342,7 +1343,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
                 if !classes.contains(name) { let _ = m.bases.remove(name) }
             }
             m.supplied_builtins = true
-            m.supplied_generic = m.typing_names.contains("TypeVar")
+            m.supplied_generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar")
             require(!m.supplied_generic || !m.uses_list)?
         }
     }

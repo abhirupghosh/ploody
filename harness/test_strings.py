@@ -38,6 +38,35 @@ class Strings(unittest.TestCase):
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_ord_hex(self):
+        self.check('''def f(s: str, b: bytes, n: int) -> str:
+    reveal_type(ord(b))
+    reveal_type(hex(True))
+    reveal_type(hex(ord(s)))
+    hex(s)
+    return hex(ord(n))
+''', 'main.py:2:17: note: Revealed type is "int"\n'
+            'main.py:3:17: note: Revealed type is "str"\n'
+            'main.py:4:17: note: Revealed type is "str"\n'
+            'main.py:5:9: error: Argument 1 to "hex" has incompatible type "str"; expected "SupportsIndex"  [arg-type]\n'
+            'main.py:6:20: error: Argument 1 to "ord" has incompatible type "int"; expected "str | bytes | bytearray"  [arg-type]\n')
+        self.check('''from typing import Callable
+def f(ord: Callable[[int], str], hex: Callable[[str], bool]) -> bool:
+    return hex(ord(1))
+''')
+        self.check('''def ord(n: int) -> str:
+    return "a"
+def hex(s: str) -> bool:
+    return True
+x: bool = hex(ord(1))
+''')
+        self.check('reveal_type(ord("x"))\nord(bytearray())\n',
+                   'main.py:1:13: note: Revealed type is "int"\n', unsupported=True)
+        for expr in ('ord()', 'hex(1, 2)', 'ord(c="a")', 'hex(number=1)'):
+            with self.subTest(expr=expr):
+                self.check(f'reveal_type(hex(ord("x")))\nord(1)\n{expr}\n',
+                           unsupported=True, oracle_code="call-arg")
+
     def test_substring_joins(self):
         self.check('''def pick(s: str, t: str, n: int) -> str:
     reveal_type(t in s and not ("a" in t or "x" not in s))

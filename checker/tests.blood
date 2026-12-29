@@ -1,5 +1,13 @@
 namespace checker
 
+test "ord and hex check each argument before returning the builtin result" {
+    assert render_source("s: str = hex(ord('a'))\n", "m.py", true, false)? == ""
+    let bad = render_source("hex(ord(1))\n", "m.py", true, false)?
+    assert bad == "m.py:1:9: error: Argument 1 to \"ord\" has incompatible type \"int\"; expected \"str | bytes | bytearray\"  [arg-type]\n"
+    let unsupported = try render_source("hex(ord('a'), 2)\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
 test "string equality composes with a nested boolean guard" {
     let src = "def f(outer: bool, flag: bool, s: str) -> None:\n    if outer:\n        if flag and s == 'ok':\n"
     assert render_source("${src}            pass\n", "m.py", true, false)? == ""

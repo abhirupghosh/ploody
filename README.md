@@ -799,6 +799,13 @@ and local class targets remain unsupported. The reduced Tomli-W writer
 line 103 guard is tested with both a two-class stub and the CLI datetime
 fallback. Neither checks the complete writer or the full typeshed dependency.
 
+Inside the builtin `bool(...)`, a leading instance test narrows the local
+for the remaining `and` operands only. These can be variable-length list
+or tuple names followed by an optional boolean expression. For example,
+`bool(isinstance(x, list) and x and all(valid(v) for v in x))` checks the
+generator with the narrowed iterable. The raw conjunction can return an
+empty list, so this rule does not give it type `bool` outside the conversion.
+
 String containment (`needle in text`, `needle not in text`) returns `bool`
 without narrowing. Boolean predicates can combine with `and`, `or` and
 `not`, including in a conditional expression. Invalid scalar operands

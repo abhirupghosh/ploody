@@ -13,7 +13,7 @@ test "identifiers exclude hard keywords but not soft keywords or longer names" {
 test "partial scalar constructors preserve nominal identity" {
     let m = new_module()
     m.bases.insert("lib:Amount", ["lib:Amount", "object"])
-    m.classes.insert("lib:Amount", ClassSpec { scalar_inputs: ["str"] })
+    m.classes.insert("lib:Amount", ClassSpec { partial: true, scalar_inputs: ["str"] })
     m.aliases.insert("A", "lib:Amount")
     let d = new_diagnostics("m.py", "m", true)
     let body = declarations("x: A = A('1')\nbad: int = x\n", mut m, mut d)?

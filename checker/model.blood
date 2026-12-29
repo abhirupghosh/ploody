@@ -87,7 +87,7 @@ struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 struct ClassSpec {
     params: Vec<str> = [], arguments: Vec<str> = [],
     // A partial intrinsic has no complete callable or inheritance contract.
-    scalar_inputs: Vec<str> = []
+    partial: bool = false, scalar_inputs: Vec<str> = []
 }
 
 struct Module {

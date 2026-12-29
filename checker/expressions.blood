@@ -348,7 +348,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
         require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?
-        if c.module.classes.lookup(v.typ) is .Some(spec) { require(spec.scalar_inputs.is_empty())? }
+        if c.module.classes.lookup(v.typ) is .Some(spec) { require(!spec.partial)? }
         require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
     }
     let before = c.diagnostics.entries.len()
@@ -617,7 +617,7 @@ priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, c
 }
 
 priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
-    if m.classes.lookup(target) is .Some(spec) { require(spec.scalar_inputs.is_empty())? }
+    if m.classes.lookup(target) is .Some(spec) { require(!spec.partial)? }
     let order = m.bases.get(target) ?? { fail Unsupported {} }
     for owner in order {
         if m.functions.contains(owner) { return owner.clone() }
@@ -646,7 +646,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         name = "${parts[1]}\" of \"${parts[0]}"
     }
     let constructor = c.module.bases.contains(class_head(target))
-    if constructor && c.module.classes.lookup(target) is .Some(spec) && !spec.scalar_inputs.is_empty() {
+    if constructor && c.module.classes.lookup(target) is .Some(spec) && spec.partial && !spec.scalar_inputs.is_empty() {
         require(!anonymous && args.len() <= 1)?
         for arg in args {
             require(arg.keyword.is_empty() || arg.keyword == "value")?
@@ -1442,7 +1442,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
-    if c.module.classes.lookup(target) is .Some(spec) && !spec.scalar_inputs.is_empty() {
+    if c.module.classes.lookup(target) is .Some(spec) && spec.partial && !spec.scalar_inputs.is_empty() {
         return expression(mut l, mut c, depth + 1)?
     }
     if c.module.bases.contains(target) && c.module.parameters(target).is_empty() {
@@ -2935,7 +2935,7 @@ priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsu
     let order = m.bases.get(class_head(receiver)) ?? { fail Unsupported {} }
     for owner in order {
         if m.functions.contains("$owner@$member") { return "$owner@$member" }
-        if m.classes.lookup(owner) is .Some(spec) { require(spec.scalar_inputs.is_empty())? }
+        if m.classes.lookup(owner) is .Some(spec) { require(!spec.partial)? }
     }
     ""
 }

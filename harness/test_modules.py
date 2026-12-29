@@ -1471,7 +1471,7 @@ main.py:21:17: note: Revealed type is "lib.A"
 """, oracle=True)
 
     def test_reduced_writer_guard_with_resolved_standins(self):
-        # Tomli-W writer:103 shape only. The real datetime import still declines.
+        # Tomli-W writer:103 shape only. Separate from the intrinsic datetime test.
         source = """from calendar_types import date, datetime
 def literal(obj: object) -> None:
     if isinstance(obj, bool):

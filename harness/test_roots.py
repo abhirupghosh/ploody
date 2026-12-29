@@ -2017,6 +2017,60 @@ main.py:4:13: note: Revealed type is "str"
         self.assertEqual((run.returncode, run.stdout, run.stderr),
                          (3, "", "UNSUPPORTED\nmain.py:3:13: expected identifier\n"))
 
+    def test_datetime_intrinsic(self):
+        self.check("""from datetime import date, datetime, time
+def check(obj: object, stamp: datetime) -> None:
+    day: date = stamp
+    reveal_type(stamp.year)
+    reveal_type(stamp.minute)
+    if isinstance(obj, (int, float, date, datetime)):
+        reveal_type(obj)
+    if isinstance(obj, time):
+        reveal_type(obj)
+        reveal_type(obj.tzinfo)
+    bad: time = stamp
+""", """main.py:4:17: note: Revealed type is "int"
+main.py:5:17: note: Revealed type is "int"
+main.py:7:21: note: Revealed type is "int | float | datetime.date"
+main.py:9:21: note: Revealed type is "datetime.time"
+main.py:10:21: note: Revealed type is "datetime.tzinfo | None"
+main.py:11:17: error: Incompatible types in assignment (expression has type "datetime", variable has type "time")  [assignment]
+""")
+        self.write("src/events.py", "from datetime import datetime as Stamp\n")
+        self.check("""from events import Stamp
+from datetime import date as Day, tzinfo
+def read(t: Stamp) -> Day:
+    zone: tzinfo | None = t.tzinfo
+    reveal_type(t)
+    return t
+""", 'main.py:5:17: note: Revealed type is "datetime.datetime"\n')
+
+    def test_datetime_read_only_components(self):
+        self.check("""from datetime import datetime, time
+def change(x: time, y: datetime) -> None:
+    x.hour = 4
+    y.year = 2020
+""", """main.py:3:5: error: Property "hour" defined in "time" is read-only  [misc]
+main.py:4:5: error: Property "year" defined in "date" is read-only  [misc]
+""")
+
+    def test_datetime_atomic(self):
+        prefix = 'from datetime import date, time\nbad: str = 1\nreveal_type(1)\n'
+        for stmt in ("date()", "time()", "reveal_type(date)", "class Child(date): pass",
+                     "def f(x: date) -> None:\n    x.isoformat()", "from datetime import timezone",
+                     "from datetime import nonexistent", "import datetime"):
+            with self.subTest(stmt=stmt):
+                self.check(prefix + stmt, unsupported=True)
+
+    def test_datetime_provider_precedence(self):
+        self.write("interfaces/datetime.pyi", "class date:\n    year: str\n")
+        self.check("""from datetime import date
+def read(day: date) -> str:
+    return day.year
+""")
+        self.write("interfaces/datetime.pyi", "@unknown\nclass date: ...\n")
+        self.check("from datetime import date", unsupported=True)
+
     def test_grouped_intrinsics(self):
         self.write("interfaces/api.pyi", """from abc import (ABC, abstractmethod as required,)
 from typing_extensions import (Self,)

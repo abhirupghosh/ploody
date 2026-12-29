@@ -52,6 +52,57 @@ main.py:3:43: error: Name "unknown" is not defined  [name-defined]
                 else:
                     self.assertEqual(result, (status, expected, ""))
 
+    def test_print_options(self):
+        self.check('''def emit(text: str, end: str | None, flag: bool) -> None:
+    print()
+    print(end=end, flush=flag)
+    print(text, 2, True, None, sep=None, end="", file=None, flush=False)
+    print(
+        f"{text:>10}", "done", sep=":", flush=True,
+    )
+''')
+        self.check('''def format_number(n: int) -> str:
+    return "num"
+print("value", format_number("oops"), end="", flush=True)
+''', '''main.py:3:30: error: Argument 1 to "format_number" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_shadowed_print(self):
+        self.check('''def print(value: int, end: int) -> str:
+    return "ok"
+reveal_type(print(1, end=2))
+print(1, end="x")
+''', '''main.py:3:13: note: Revealed type is "str"
+main.py:4:14: error: Argument "end" to "print" has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_print_overload_errors(self):
+        for call, types in [
+            ("print(flush=1)", 'type "int"'),
+            ('print("x", end=2)', 'types "str", "int"'),
+            ("print(1, 2, sep=False)", 'types "int", "int", "bool"'),
+            ("print(unknown=True)", 'type "bool"'),
+        ]:
+            with self.subTest(call=call):
+                self.check(call + "\n", f'''main.py:1:1: error: No overload variant of "print" matches argument {types}  [call-overload]
+main.py:1:1: note: Possible overload variants:
+main.py:1:1: note:     def print(*values: object, sep: str | None = ..., end: str | None = ..., file: SupportsWrite[str] | None = ..., flush: Literal[False] = ...) -> None
+main.py:1:1: note:     def print(*values: object, sep: str | None = ..., end: str | None = ..., file: _SupportsWriteAndFlush[str] | None = ..., flush: bool) -> None
+''')
+
+    def test_print_refuses_atomically(self):
+        prefix = "reveal_type(1)\n"
+        note = 'main.py:1:13: note: Revealed type is "Literal[1]?"\n'
+        self.check(prefix + 'print(*[1], end="")\n', note, unsupported=True)
+        for call, code in [
+            ('print(1, file="bad")', "call-overload"),
+            ('print(end="", end="")', "call-overload"),
+            ('print(**{"end": ""})', "call-overload"),
+            ('def f(print: int) -> None:\n    print(end="")', "operator"),
+        ]:
+            with self.subTest(call=call):
+                self.check(prefix + call + "\n", unsupported=True, oracle_code=code)
+
     def test_ord_hex(self):
         self.check('''def f(s: str, b: bytes, n: int) -> str:
     reveal_type(ord(b))

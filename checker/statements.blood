@@ -1507,7 +1507,7 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
             }
             require(base == "object" || base.contains(":") || ready.contains(base))?
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
-            if m.classes.lookup(base) is .Some(spec) { require(spec.scalar_inputs.is_empty())? }
+            if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
             let order = m.bases.get(base) ?? { fail Unsupported {} }
             require(!order.is_empty())?

@@ -763,8 +763,8 @@ not a runtime float. Only continuing paths contribute to the joined type,
 in declaration order for unions. Aside from these guards, dynamic values,
 statically impossible arms, some overlapping numeric unions, nested tuples
 and local class targets remain unsupported. The reduced Tomli-W writer
-line 103 test uses a two-class stub to exercise inheritance; it does not
-resolve the real `datetime` dependency or check the writer.
+line 103 guard is tested with both a two-class stub and the CLI datetime
+fallback. Neither checks the complete writer or the full typeshed dependency.
 
 String containment (`needle in text`, `needle not in text`) returns `bool`
 without narrowing. Boolean predicates can combine with `and`, `or` and
@@ -1036,6 +1036,14 @@ It does not model general flow-sensitive narrowing, all redefinitions, the full
 typing runtime or typeshed. There is no support for most methods, plugins, caches or arbitrary Python.
 
 ### Import roots
+
+When no module is supplied, CLI `from datetime import ...` supports
+`date`, `datetime`, `time` and `tzinfo` as nominal types, including aliases,
+re-exports and `isinstance` guards. A `datetime` is a `date`, not a `time`.
+Calendar and clock components are read-only integers; the clock's `tzinfo`
+is `datetime.tzinfo | None`. Constructors, subclass definitions and methods
+are outside this partial interface. A supplied module takes precedence,
+even if its declarations cannot be checked.
 
 The checker follows top-level imports using each explicit file’s directory
 in command-line order, walking up through regular packages with `__init__.py` or

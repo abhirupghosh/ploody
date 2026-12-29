@@ -944,7 +944,7 @@ main.py:13:17: note: Revealed type is "int | str"
 """)
 
     def test_writer_tuple_reduction(self):
-        # Only the scalar reduction resolves natively; not a writer file check.
+        # Both reductions use the CLI without external stubs; neither checks the whole writer.
         source = """def literal(obj: object) -> None:
     if isinstance(obj, bool):
         return
@@ -957,8 +957,8 @@ main.py:13:17: note: Revealed type is "int | str"
 main.py:7:21: note: Revealed type is "object"
 """)
         self.check("from datetime import date, datetime\n" +
-                   source.replace("int, float", "int, float, date, datetime"), None,
-                   reference="""main.py:6:21: note: Revealed type is "int | float | datetime.date"
+                   source.replace("int, float", "int, float, date, datetime"),
+                   """main.py:6:21: note: Revealed type is "int | float | datetime.date"
 main.py:8:21: note: Revealed type is "object"
 """)
 

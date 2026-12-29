@@ -229,6 +229,27 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
     }
 }
 
+priv fn Module.bind_datetime(mut m: Module, edge: Import) fails { Unsupported } {
+    m.bind_name(edge.alias, "datetime:${edge.member}")?
+    for name in ["date", "datetime", "time", "tzinfo"] {
+        let key = "datetime:$name"
+        let bases: Vec<str> = [key.clone()]
+        if name == "datetime" { bases.push("datetime:date") }
+        bases.push("object")
+        m.bases.insert(key.clone(), move bases)
+        m.classes.insert(key.clone(), ClassSpec { partial: true })
+        if name == "date" || name == "time" { let _ = m.disjoint_classes.insert(key.clone()) }
+        if name == "tzinfo" { continue }
+        let fields: Vec<str> = if name == "date" { ["year", "month", "day"] }
+            else { ["hour", "minute", "second", "microsecond", "fold", "tzinfo"] }
+        for field in fields {
+            let attr = "$key@$field"
+            m.attributes.insert(attr.clone(), if field == "tzinfo" { "datetime:tzinfo | None" } else { "int" })
+            let _ = m.properties.insert(attr)
+        }
+    }
+}
+
 fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>, mut deferred: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     let top = target.split(".")[0].clone()
@@ -351,7 +372,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             let key = "$target:${edge.member}"
             m.bind_name(edge.alias, key)?
             m.bases.insert(key.clone(), [key.clone(), "object"])
-            m.classes.insert(key.clone(), ClassSpec { scalar_inputs: [key.clone(), "bool", "int", "float", "str"] })
+            m.classes.insert(key.clone(), ClassSpec { partial: true, scalar_inputs: [key.clone(), "bool", "int", "float", "str"] })
             for member in ["__bool__", "is_canonical", "is_finite", "is_infinite", "is_nan", "is_qnan", "is_signed", "is_snan", "is_zero"] {
                 m.functions.insert("$key@$member", Signature {
                     params: [Param { name: "self", typ: key.clone() }], result: "bool", declaration_only: true
@@ -368,6 +389,10 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
                 }
             } else { m.bind_name(edge.alias, "@copy.${edge.member}")? }
             return
+        }
+        if p.cli && target == "datetime" && " date datetime time tzinfo ".contains(" ${edge.member} ") {
+            p.require_intrinsic("builtins")?
+            return m.bind_datetime(edge)?
         }
         if target == "math" && (edge.member.is_empty() || " floor ceil trunc ".contains(" ${edge.member} ")) {
             p.require_intrinsic(target)?

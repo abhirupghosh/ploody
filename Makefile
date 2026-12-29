@@ -59,7 +59,7 @@ crossfile: build
 
 .PHONY: crossfile-matched
 crossfile-matched: build
-	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/matched.py
+	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/matched.py --dump
 
 package:
 	bash package.sh

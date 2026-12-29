@@ -40,13 +40,23 @@ def compare(checker):
         for key in ("files", "mypy"):
             if states[phase][key] != reference[key]:
                 raise SystemExit(f"{phase}: historical {key} changed: {states[phase][key]}")
+        state = states[phase]
+        for name, result in [("project", state["project"]), *state["individual"].items()]:
+            if result["exit"] in (0, 1) and result["stderr"] == "SUPPORTED\n":
+                continue
+            if (result["exit"] == 3 and not result["stdout"]
+                    and result["stderr"].startswith("UNSUPPORTED\n")):
+                continue
+            raise SystemExit(f"{phase}: invalid native result for {name}: {result}")
     return {REPO: dict(revision=revision, states=states)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checker", type=Path, default=replay.HERE.parents[1] / "check")
-    parser.add_argument("--dump", action="store_true", help="print rather than compare evidence")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dump", action="store_true", help="print current results")
+    mode.add_argument("--check-snapshot", action="store_true", help="require exact 1517b0b output")
     args = parser.parse_args()
     actual = json.dumps(compare(args.checker.resolve(strict=True)), indent=2) + "\n"
     if args.dump:

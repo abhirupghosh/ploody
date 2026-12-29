@@ -617,7 +617,7 @@ priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, c
 }
 
 priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
-    if m.classes.lookup(target) is .Some(spec) { require(!spec.partial)? }
+    if m.classes.lookup(target) is .Some(spec) { require(!spec.partial || m.functions.contains(target))? }
     let order = m.bases.get(target) ?? { fail Unsupported {} }
     for owner in order {
         if m.functions.contains(owner) { return owner.clone() }
@@ -841,6 +841,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         if !c.module.subtype(v.typ, expected) {
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
+            if sig.params[index].index_input {
+                // Do not reject a possible structural __index__ implementation.
+                require(" str bytes float complex None ".contains(" ${v.typ} "))?
+                want = "SupportsIndex"
+            }
             let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
             if target.ends_with("@__getitem__") || target.ends_with("@__contains__") {
                 let owner_name = c.diagnostics.display(receiver)
@@ -3718,26 +3723,29 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             target = c.module.resolve_name(applied("!$name", args))
             require(!target.is_empty() && l.peek() == "(")?
         }
-        if name != atom && target == name && l.peek() == "(" {
+        let class_receiver = ""
+        let class_member = ""
+        if name != atom && target == name {
             let parts = name.split(".")
-            let member = parts[parts.len() - 1].clone()
             let prefix = std.text.join(parts.slice(0, parts.len() - 1), ".")
             let receiver = c.module.resolve_name(prefix)
             if c.module.bases.contains(receiver) {
-                require(!c.module.private_members.contains(prefix) && l.accept("("))?
-                let method = method_target(c.module, receiver, member)?
-                if member == "__hash__" && method.is_empty() && attribute_type(c, receiver, member, true)? == "None" {
+                require(!c.module.private_members.contains(prefix))?
+                class_receiver = receiver.clone()
+                class_member = parts[parts.len() - 1].clone()
+            }
+        }
+        if !class_receiver.is_empty() {
+            if l.accept("(") {
+                let method = method_target(c.module, class_receiver, class_member)?
+                if class_member == "__hash__" && method.is_empty() && attribute_type(c, class_receiver, class_member, true)? == "None" {
                     return invalid_call(mut l, mut c, depth, row, col, "None")?
                 }
                 let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
                 require(sig.class_method)?
-                return method_call(mut l, mut c, depth, receiver, method, row, col)?
+                return method_call(mut l, mut c, depth, class_receiver, method, row, col)?
             }
-        }
-        if name != atom && target == name && c.module.bases.contains(c.module.resolve_name(atom)) {
-            let parts = name.split(".")
-            require(parts.len() == 2)?
-            typ = attribute_type(c, c.module.resolve_name(atom), parts[1], true)?
+            typ = attribute_type(c, class_receiver, class_member, true)?
         } else if target == "@argv" {
             typ = "list[str]"
             if l.accept("[") {

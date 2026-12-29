@@ -230,16 +230,33 @@ priv fn missing_member(exports: Exports, member: str) fails { Unsupported } {
 }
 
 priv fn Module.bind_datetime(mut m: Module, edge: Import) fails { Unsupported } {
-    m.bind_name(edge.alias, "datetime:${edge.member}")?
-    for name in ["date", "datetime", "time", "tzinfo"] {
+    let module = edge.member.is_empty()
+    m.bind_name(edge.alias, if module { "@datetime" } else { "datetime:${edge.member}" })?
+    for name in ["date", "datetime", "time", "tzinfo", "timezone"] {
+        if module { m.bind_name("${edge.alias}.$name", "datetime:$name")? }
         let key = "datetime:$name"
         let bases: Vec<str> = [key.clone()]
         if name == "datetime" { bases.push("datetime:date") }
+        if name == "timezone" { bases.push("datetime:tzinfo") }
         bases.push("object")
         m.bases.insert(key.clone(), move bases)
         m.classes.insert(key.clone(), ClassSpec { partial: true })
         if name == "date" || name == "time" { let _ = m.disjoint_classes.insert(key.clone()) }
         if name == "tzinfo" { continue }
+        if name == "timezone" {
+            m.attributes.insert("$key@utc", key.clone())
+            let _ = m.class_vars.insert("$key@utc")
+            continue
+        }
+        if name == "time" {
+            let params: Vec<Param> = [Param { name: "cls", typ: key.clone() }]
+            for part in ["hour", "minute", "second", "microsecond"] {
+                params.push(Param { name: part.clone(), typ: "int", index_input: true, has_default: true })
+            }
+            params.push(Param { name: "tzinfo", typ: "datetime:tzinfo | None", has_default: true })
+            params.push(Param { name: "fold", typ: "int", keyword_only: true, has_default: true })
+            m.functions.insert(key.clone(), Signature { params, result: key.clone(), declaration_only: true })
+        }
         let fields: Vec<str> = if name == "date" { ["year", "month", "day"] }
             else { ["hour", "minute", "second", "microsecond", "fold", "tzinfo"] }
         for field in fields {
@@ -396,7 +413,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             } else { m.bind_name(edge.alias, "@copy.${edge.member}")? }
             return
         }
-        if p.cli && target == "datetime" && " date datetime time tzinfo ".contains(" ${edge.member} ") {
+        if p.cli && target == "datetime" && (edge.member.is_empty() || " date datetime time tzinfo timezone ".contains(" ${edge.member} ")) {
             p.require_intrinsic("builtins")?
             return m.bind_datetime(edge)?
         }

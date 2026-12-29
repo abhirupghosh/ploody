@@ -80,7 +80,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0)
             annotation_binding(c, arm, owner, row)?
         }
     }
-    if (typ.starts_with("dict[") || typ.starts_with("Mapping[")) && typ.contains(" | ") {
+    if (typ.starts_with("dict[") || typ.starts_with("Mapping[") || class_object_arm(typ)) && typ.contains(" | ") {
         for arm in typ.split(" | ") { validate_annotation(c, arm, owner, row)? }
         return
     }
@@ -2005,7 +2005,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
-        for param in sig.params { validate_annotation(c, param.typ, owner, sig.row)? }
+        for param in sig.params {
+            validate_annotation(c, param.typ, owner, sig.row)?
+            if param.default_type.starts_with("type[") {
+                let cls = param.default_type[5..param.default_type.len() - 1].clone()
+                annotation_binding(c, cls, owner, sig.row)?
+                require(class_object_arm(param.typ) && !c.module.obligations.contains(cls))?
+            }
+        }
     }
     for key in c.module.attributes.keys() {
         if key.contains(":") { continue }

@@ -579,7 +579,7 @@ priv fn union_arm(mut arms: Vec<str>, typ: str, signature: bool = false) fails {
             require((arms.len() == 1 && member.starts_with("!")) ||
                 (member == "None" && (arms.len() == 2 || signature)))?
         } else if !member.starts_with("list[") && !member.starts_with("tuple[") {
-            require(!member.contains("[") || member.starts_with("Literal["))?
+            require(!member.contains("[") || member.starts_with("Literal[") || member.starts_with("!type["))?
         }
         let arm = if member == "@typing.List" { "list" } else if member == "@typing.Tuple" { "tuple" } else { member.clone() }
         require(!arms.contains(arm) && !arms.contains("None"))?

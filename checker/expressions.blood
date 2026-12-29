@@ -122,7 +122,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
             return "$root[$shown]"
         }
     }
-    if t.starts_with("type[") || (t.starts_with("tuple[") && t.contains("type[")) {
+    if (t.starts_with("type[") && !t.contains(" | ")) || (t.starts_with("tuple[") && t.contains("type[")) {
         require(c.diagnostics.cli)?
         let fields = tuple_fields(t, class_head(t).len() + 1)
         for field in mut fields {
@@ -130,7 +130,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return applied(class_head(t), fields)
     }
-    if t.contains(" | ") && (!t.contains("[") ||
+    if t.contains(" | ") && (!t.contains("[") || class_object_arm(t) ||
         ((t.starts_with("Mapping[") || t.starts_with("dict[")) && t.ends_with(" | None") && t.split(" | ").len() == 2)) {
         let names = Vec.new<str>()
         for arm in t.split(" | ") {
@@ -1620,7 +1620,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         let typ = bare_class(mut l, c, ",")?
         if !typ.is_empty() {
             let param = parameter_type(c.module, target, position, keyword)?
-            require(param.starts_with("type[") || param == "Callable[..., *]" || (c.module.class_argument(param) && !c.module.protocols.contains(param)))?
+            require(class_object_arm(param) || param == "Callable[..., *]" || (c.module.class_argument(param) && !c.module.protocols.contains(param)))?
             let projected = typ[5..typ.len() - 1].clone()
             return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row, projected }
         }

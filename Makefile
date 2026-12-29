@@ -26,6 +26,7 @@ boundaries: $(BLOOD)
 test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
 	$(PYTHON) -m unittest discover -s evidence
+	$(PYTHON) -m unittest discover -s evidence/httpx_replay
 	./smoke.sh
 	$(PYTHON) harness/test_diagnostics.py
 	$(PYTHON) harness/reveals.py ./check
@@ -43,6 +44,11 @@ test: build boundaries
 	$(PYTHON) harness/test_stub_cycles.py
 	$(PYTHON) harness/test_shared_roots.py
 	$(PYTHON) harness/test_interface_graph.py
+
+.PHONY: httpx-replay
+httpx-replay: build
+	$(PYTHON) -m unittest discover -s evidence/httpx_replay
+	uv run --isolated --no-project --python 3.12 --with-requirements evidence/httpx_replay/requirements.txt python evidence/httpx_replay/replay.py
 
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py

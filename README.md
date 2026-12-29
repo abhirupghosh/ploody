@@ -527,6 +527,13 @@ For matching bytes use the same host toolchain (tested on Ubuntu 24.04 with
 Clang 18.1.3); system linker, libc and compression tool changes can affect
 the digest. Run `make test` separately before handing off a new revision.
 
+## HTTPX cross-file correctness
+
+Run **`make httpx-replay`** with uv, Python 3.12 and network access.
+[One unchanged caller](evidence/httpx_replay/) breaks when a required
+argument is added and becomes valid when it gets a default. The reference checkers
+detect and clear the error; ploody reports unsupported.
+
 ## Packaging reference: 5 → 1 → 5
 
 The following table is historical. **`make challenge` stops on the first difference**

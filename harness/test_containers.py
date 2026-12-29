@@ -47,6 +47,37 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_set_predicates(self):
+        self.check('''letters = frozenset("abc")
+def check(s: str, nums: set[int], m: dict[int, str]) -> bool:
+    try:
+        ok = letters.issuperset(s)
+    except TypeError:
+        raise TypeError("bad") from None
+    reveal_type(ok)
+    reveal_type(nums.issubset(s))
+    reveal_type(letters.isdisjoint(nums))
+    nums.isdisjoint([s],)
+    nums.issuperset(m)
+    letters.issubset(i for i in range(3))
+    return ok
+''', '''main.py:7:17: note: Revealed type is "bool"
+main.py:8:17: note: Revealed type is "bool"
+main.py:9:17: note: Revealed type is "bool"
+''')
+        self.check('''def test(a: set[str], b: frozenset[int]) -> str:
+    a.issubset(1)
+    b.issuperset(None)
+    return a.isdisjoint(b)
+''', '''main.py:2:16: error: Argument 1 to "issubset" of "set" has incompatible type "int"; expected "Iterable[object]"  [arg-type]
+main.py:3:18: error: Argument 1 to "issuperset" of "frozenset" has incompatible type "None"; expected "Iterable[object]"  [arg-type]
+main.py:4:12: error: Incompatible return value type (got "bool", expected "str")  [return-value]
+''')
+        for args in ("", "s='a'", "'a', 'b'", "*['a']", "i for i in range(3) if i"):
+            with self.subTest(args=args):
+                self.check("a = frozenset('abc')\na.issubset(1)\n"
+                           f"a.isdisjoint({args})\n", None)
+
     def test_non_callable_bindings(self):
         signature = "def process(ids: list[int], label: str, pair: tuple[int, str], index: dict[str, int]) -> None:\n"
         self.check(signature + """
@@ -780,6 +811,52 @@ def gen_table_chunks(
         self.check(source.replace("Generator[str", "Generator[int"),
                    'main.py:12:20: error: Argument 1 to "join" of "str" has incompatible type "Generator[int, None, None]"; expected "Iterable[str]"  [arg-type]\n'
                    'main.py:17:5: error: Incompatible types in "yield" (actual type "str", expected type "int")  [misc]\n')
+
+    def test_generator_pair_scope(self):
+        self.check('''from typing import Mapping
+def render(rows: Mapping[str, int], value: bytes, pairs: list[tuple[str, int]]) -> str:
+    text = ", ".join(f"{rows} = {value}" for rows, value in rows.items())
+    reveal_type(rows)
+    reveal_type(value)
+    text = "".join(value for (key, value) in pairs)
+    return text
+''', '''main.py:4:17: note: Revealed type is "typing.Mapping[str, int]"
+main.py:5:17: note: Revealed type is "bytes"
+main.py:6:20: error: Generator has incompatible item type "int"; expected "str"  [misc]
+''')
+
+    def test_generator_pair_consumers(self):
+        self.check('''from typing import Generator
+def take(xs: Generator[int, None, None]) -> None: pass
+def run(rows: dict[str, int], names: list[str]) -> bool:
+    take((n for k, n in rows.items()))
+    names.extend(k for [k, n] in rows.items())
+    return all(k for k, n in rows.items())
+''')
+        self.check('''from typing import Mapping
+def render(rows: Mapping) -> str:
+    return ", ".join(
+        f"{k} = {v}"
+        for k, v in rows.items()
+    )
+''')
+
+    def test_generator_pair_receiver(self):
+        self.check('''def rows(n: int) -> dict[str, int]:
+    return {"x": n}
+def render() -> str:
+    return "".join(k for k, v in rows("x").items())
+''', 'main.py:4:39: error: Argument 1 to "rows" has incompatible type "str"; expected "int"  [arg-type]\n')
+
+    def test_generator_pair_atomic_refusal(self):
+        for clause in ("k, k in xs.items()", "k, *v in xs.items()", "k, (v, w) in xs.items()",
+                       "k, v, w in xs.items()", "k, v in xs.items(1)", "k, v in xs",
+                       "k, v in xs.values()", "k, v in xs.items() if k",
+                       "k, v in xs.items() for w in xs", "k, v in triples"):
+            with self.subTest(clause=clause):
+                self.check("def run(xs: dict[str, int], triples: list[tuple[str, int, int]]) -> str:\n"
+                           "    bad: str = 1\n"
+                           f"    return ''.join(k for {clause})\n", None)
 
     def test_generator_expression_scope(self):
         self.check('''def f(sep: str, xs: list[str], nums: list[int], x: int) -> str:

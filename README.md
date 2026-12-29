@@ -384,9 +384,10 @@ an outer variable only inside the item expression. The item must match
 `str` for a join or `T` for a `Generator[T, None, None]` parameter.
 Builtin `all(predicate(x) for x in xs)` checks the body, accepts any
 supported item type and returns `bool`, even on a body argument error.
-Only one synchronous clause with a single name is supported. Filters,
-unpacking, multiple clauses and standalone generator expressions are
-unsupported.
+Only one synchronous clause is supported. Its target can be one name or
+a flat pair of distinct names over mapping `.items()` or a named list of
+fixed two-field tuples. Filters, nested or starred targets, multiple clauses
+and standalone generator expressions are unsupported.
 
 For `dict[K, V]` and `Mapping[K, V]`, `for key, value in data.items():`
 checks both targets against the ordered pair K, V. The receiver can also
@@ -923,7 +924,9 @@ re-exports retain the same covariant type. Calls, returns, iteration and
 through qualified imports, aliases and explicit re-exports. For builtin
 scalar elements, `frozenset` is covariant and `set` is invariant; both
 satisfy covariant `AbstractSet` views. Iteration and `len` preserve this
-distinction, and only mutable sets accept a positional `add`. Frozen
+distinction, and only mutable sets accept a positional `add`. Both concrete
+sets support `issubset`, `issuperset` and `isdisjoint` with a single positional
+iterable, regardless of its element type. These methods return `bool`. Frozen
 construction takes a modeled scalar iterable (including strings, bytes,
 homogeneous tuples, list literals, mapping keys, set views, deques, ranges
 and generators), or no arguments with an element context. A single generator

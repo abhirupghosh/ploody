@@ -513,41 +513,13 @@ priv fn bind_target(l: Line, mut c: Context, name: str, item: str, mut errors: S
     frame
 }
 
-priv fn unpacked_item(mut l: Line, mut c: Context) -> Vec<str> fails { Unsupported } {
-    if l.pos + 2 == l.tokens.len() {
-        let source = expression(mut l, mut c, 0)?
-        require(!source.typ.contains(" | ") && source.typ.starts_with("list[") && l.accept(":"))?
-        let item = container_args(source.typ)[0].clone()
-        require(item.starts_with("tuple["))?
-        let fields = tuple_fields(item)
-        for field in mut fields {
-            if field == "Any" { field = "*" }
-        }
-        return fields
-    }
-    // Mapping item pairs also have a fixed width. Check the receiver
-    // as an expression, including arguments to mapping-producing calls.
-    require(l.pos + 5 < l.tokens.len())?
-    let receiver = Line { row: l.row, indent: l.indent, tokens: [] }
-    while l.pos + 5 < l.tokens.len() {
-        receiver.tokens.push(l.tokens[l.pos].clone())
-        let _ = l.take()?
-    }
-    require(l.accept(".") && l.accept("items") && l.accept("(") && l.accept(")") && l.accept(":"))?
-    let source = expression(mut receiver, mut c, 0)?
-    require(receiver.peek().is_empty() && !source.void_call)?
-    require(source.typ.starts_with("dict[") || source.typ.starts_with("Mapping["))?
-    let fields = container_args(source.typ)
-    // An imported signature can contain Any without a local typing import.
-    if fields[0] == "Any" { fields[0] = "*" }
-    if fields[1] == "Any" { fields[1] = "*" }
-    fields
-}
-
 priv fn for_header(mut l: Line, mut c: Context, stmt: Statement, mut frames: Vec<Iteration>) fails { Unsupported } {
     l.pos = stmt.source_pos
     let items = Vec.new<str>()
-    if stmt.unpack { items = unpacked_item(mut l, mut c)? }
+    if stmt.unpack {
+        items = unpacked_item(mut l, mut c, 0, l.tokens.len() - 1)?
+        require(l.accept(":"))?
+    }
     else {
         items.push(iteration_item(mut l, mut c, 0)?)
         require(l.accept(":"))?

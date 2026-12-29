@@ -105,8 +105,11 @@ compare mypy with dmypy, **not** ploody.
 
 With uv, Python 3.12 and network access, run `make crossfile`. On Tomli-W,
 mypy reports 0 → 3 → 0 errors across the synthetic rename and repair. Ploody
-returns exit 3 for the project throughout. Only an empty initializer passes
-in isolation: ploody does **not** detect the regression.
+returns exit 3 for the project throughout. The frozen baseline supported only
+an empty initializer individually. On 1517b0b both package files also pass
+individually, but ploody does **not** detect the regression. Run the separate
+[`make crossfile-matched`](evidence/crossfile/MATCHED.md) to check untyped
+bodies with both tools.
 
 The command also compares two screening projects against the
 [earlier evidence](evidence/crossfile/raw-f732e8e.json). Expect a diff and a

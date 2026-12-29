@@ -606,7 +606,10 @@ comparison before replacing the unsupported baseline.
 
 **Cross-file development replay:** `make crossfile` reproduces [Tomli-W](evidence/crossfile/README.md)'s
 0 → 3 → 0 mypy errors after a keyword rename and restoration. Ploody returns
-unsupported in every state; only an empty initializer passes individually.
+unsupported in every state. The historical run enabled untyped body checks
+only for mypy. [`make crossfile-matched`](evidence/crossfile/MATCHED.md) enables
+them for both: the two package files and empty test initializer pass individually,
+but neither caller file does.
 
 ## License
 

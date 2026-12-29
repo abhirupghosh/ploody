@@ -671,7 +671,9 @@ joins inside short strings are unsupported.
 
 On a known `str`, `lower()`, `upper()`, `capitalize()`, `casefold()`,
 `swapcase()` and `title()` return `str`, including after calls and slices.
-They take no arguments. Same-named user methods keep their own signatures;
+They take no arguments. The same chains support positional `rjust(width[, fillchar])`
+with an integer or boolean width and a string fill. Keywords and custom
+index protocols are unsupported. Same-named user methods keep their own signatures;
 binary strings are not covered by this rule.
 
 Replay the focused comparisons after building with

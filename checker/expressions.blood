@@ -3232,17 +3232,42 @@ priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, 
     "<error>"
 }
 
-priv fn case_suffix(l: Line) -> bool {
+priv fn string_suffix(l: Line) -> bool {
     l.peek() == "." && l.pos + 1 < l.tokens.len() &&
-        case_method(l.tokens[l.pos + 1].value)
+        chained_string_method(l.tokens[l.pos + 1].value)
 }
 
-priv fn string_case(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+priv fn check_rjust(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) fails { Unsupported } {
+    for arg in args { require(arg.keyword.is_empty())? }
+    if args.is_empty() || args.len() > 2 {
+        let count = if args.is_empty() { "few" } else { "many" }
+        c.diagnostics.range_error(row, col, end_row, "Too $count arguments for \"rjust\" of \"str\"", "call-arg", true)
+    }
+    for i in 0..args.len() {
+        if i == 2 { break }
+        let v = args[i].value
+        // Nominal widths may implement __index__ outside the modeled builtins.
+        require(" int bool float complex str bytes None <error> ".contains(" ${v.typ} "))?
+        let target = if i == 0 { "int" } else { "str" }
+        if !c.module.subtype(v.typ, target) {
+            let expected = if i == 0 { "SupportsIndex" } else { "str" }
+            let position = i + 1
+            let got = c.diagnostics.display(v.typ)
+            c.diagnostics.range_error(v.row, v.col, v.end_row, "Argument $position to \"rjust\" of \"str\" has incompatible type \"$got\"; expected \"$expected\"", "arg-type")
+        }
+    }
+}
+
+priv fn chained_string_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
     require(!c.module.supplied_builtins && l.accept("."))?
     let method = l.name()?
     require(l.accept("("))?
     let args = call_arguments(mut l, mut c, depth, "")?
     let end_row = l.tokens[l.pos - 1].row
+    if method == "rjust" {
+        check_rjust(mut c, args, row, col, end_row)?
+        return Value { typ: "str", row, col, end_row, method_result: true }
+    }
     for arg in args {
         let problem = if arg.keyword.is_empty() { "Too many arguments" }
             else { "Unexpected keyword argument \"${arg.keyword}\"" }
@@ -3322,8 +3347,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
     while value.typ == "str" {
-        if case_suffix(l) {
-            value = string_case(mut l, mut c, depth, l.tokens[start].row, l.tokens[start].col)?
+        if string_suffix(l) {
+            value = chained_string_call(mut l, mut c, depth, l.tokens[start].row, l.tokens[start].col)?
             continue
         }
         if !l.accept("[") { break }
@@ -3414,7 +3439,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     require(depth < 64)?
     if starts_string(l) {
         let text = string_value(mut l, mut c)?
-        if case_suffix(l) || !l.accept(".") { return text }
+        if string_suffix(l) || !l.accept(".") { return text }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?
     }
@@ -3460,7 +3485,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         // Leave chainable operations to the postfix parser.
         if l.peek() == "." {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && case_suffix(l)) {
+            if c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && string_suffix(l)) {
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
                 return Value { typ: receiver, row, col, end_row: row }
             }

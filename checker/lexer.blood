@@ -35,8 +35,8 @@ fn identifier(s: str) -> bool {
         _ => true
     }
 }
-fn case_method(name: str) -> bool {
-    " lower upper casefold capitalize swapcase title ".contains(" $name ")
+fn chained_string_method(name: str) -> bool {
+    " lower upper casefold capitalize swapcase title rjust ".contains(" $name ")
 }
 
 fn quoted(s: str) -> bool { s.starts_with("'") || s.starts_with("\"") }

@@ -294,6 +294,13 @@ test "optional attribute paths survive a negated early exit but not a false edge
     assert late.is_err()
 }
 
+test "bool checks the conjunction under the instance refinement only" {
+    let src = "def f(x: str | int) -> None:\n    reveal_type(bool(isinstance(x, str) and x < 1))\n    reveal_type(x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:17: note: Revealed type is \"bool\"\nm.py:2:49: error: Unsupported operand types for < (\"str\" and \"int\")  [operator]\nm.py:3:17: note: Revealed type is \"str | int\"\n"
+    let late = try render_source("$src    return bool(isinstance(x, int) and unknown())\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "compound guards check only the continuing types" {
     let src = "def f(x: int | str, flag: bool) -> int:\n    if not (isinstance(x, int) and flag):\n        raise ValueError\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()

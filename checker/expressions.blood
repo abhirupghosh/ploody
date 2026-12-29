@@ -2790,6 +2790,27 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
     conditional_result(yes, no, l.tokens[start].row, l.tokens[start].col)?
 }
 
+// Only bool consumes truth here: the raw conjunction can return an empty
+// sequence, not just False. Keep the instance refinement local to its RHS.
+priv fn instance_truth(mut l: Line, mut c: Context, depth: u64) fails { Unsupported } {
+    require(depth < 64 && !c.module.supplied_builtins && !c.module.excluded.contains("isinstance"))?
+    let guard = instance_guard(mut l, c)?
+    require(!guard.no.is_empty())?
+    refine(mut c, guard.key, guard.yes)?
+    while l.accept("and") {
+        let operand = comparison(mut l, mut c, depth, true)?
+        // A variable-length sequence retains its type on the truthy path.
+        let sequence = sequence_union(operand.typ) || (!operand.typ.contains(" | ") &&
+            (operand.typ.starts_with("list[") || repeated_tuple(operand.typ)))
+        if sequence && !operand.name.is_empty() { continue }
+        require(operand.typ == "bool" || (operand.predicate && operand.typ == "<error>"))?
+        break
+    }
+    refine(mut c, guard.key, guard.entry)?
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+}
+
 // A top-level bool name narrows on the short-circuit path. Refuse reads
 // of that name until the remaining predicates have been checked.
 priv fn boolean_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
@@ -3783,6 +3804,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 stored = forwarded.clone()
             }
             let callee = if stored.is_empty() { target.clone() } else { stored.clone() }
+            if name == "bool" && target == name && l.peek() == "isinstance" {
+                require_builtin(c, name)?
+                require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?
+                instance_truth(mut l, mut c, depth + 1)?
+                return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
+            }
             let args = call_arguments(mut l, mut c, depth, callee, dynamic_member, name, context)?
             if name == "bool" && target == name && args.len() == 1 && args[0].keyword.is_empty() {
                 require_builtin(c, name)?

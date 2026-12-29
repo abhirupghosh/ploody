@@ -1940,6 +1940,55 @@ main.py:4:26: error: Dict entry 0 has incompatible type "int": "Any"; expected "
             "write({1: 2, 'x': [{'k': unknown()}]})", None,
         )
 
+    def test_instance_truth_chain(self):
+        self.check("""from typing import Any, Mapping
+Kinds = (tuple, list)
+def tables(items: object) -> bool:
+    reveal_type(bool(isinstance(items, Kinds) and items and all(isinstance(v, Mapping) for v in items)))
+    reveal_type(items)
+    return bool(isinstance(items, (list, tuple)) and items)
+def positive(n: int) -> bool: return True
+def f(x: str | int) -> None:
+    reveal_type(bool(isinstance(x, int) and positive(x)))
+    reveal_type(bool(isinstance(x, str) and positive(x)))
+    reveal_type(x)
+""", """main.py:4:17: note: Revealed type is "bool"
+main.py:5:17: note: Revealed type is "object"
+main.py:9:17: note: Revealed type is "bool"
+main.py:10:17: note: Revealed type is "bool"
+main.py:10:54: error: Argument 1 to "positive" has incompatible type "str"; expected "int"  [arg-type]
+main.py:11:17: note: Revealed type is "str | int"
+""")
+        self.check("""from collections.abc import Mapping
+from typing import Any
+groups = (list, tuple)
+def valid(x: Any) -> bool:
+    return bool(
+        isinstance(x, groups)
+        and x
+        and all(isinstance(element, Mapping) for element in x)
+    )
+""")
+
+    def test_instance_truth_refuses_atomically(self):
+        prefix = """from typing import Any
+def test(x: Any) -> None:
+    bad: int = 'x'
+"""
+        self.check(prefix + "    reveal_type(isinstance(x, (list, tuple)) and x)\n", None,
+                   rejected_oracle="""main.py:3:16: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:4:17: note: Revealed type is "Literal[False] | list[Any] | tuple[Any, ...]"
+""")
+        for tail in ("isinstance(x, list) or x", "isinstance(x, list) and x and unknown()",
+                     "isinstance(x, list) and x and all(unknown(v) for v in x)",
+                     "isinstance(x, (list, missing)) and x", "isinstance(x, list), x"):
+            with self.subTest(tail=tail):
+                self.check(prefix + f"    reveal_type(bad)\n    bool({tail})\n", None)
+        for shadow in ("bool", "isinstance", "list", "all"):
+            with self.subTest(shadow=shadow):
+                self.check(prefix + f"    {shadow} = 0\n"
+                           "    bool(isinstance(x, list) and x and all(v for v in x))\n", None)
+
     def test_bare_mapping_iteration_and_predicates(self):
         self.check("""from collections.abc import Mapping
 def need(n: int) -> None: pass

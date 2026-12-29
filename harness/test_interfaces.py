@@ -338,6 +338,54 @@ reveal_type(Row())
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
+    def test_source_class_var(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        program = """from typing import ClassVar as Shared
+class Inventory:
+    count: Shared[int]
+reveal_type(Inventory.count)
+"""
+        self.check(program, 'main:4: note: Revealed type is "builtins.int"\n')
+        self.check(program + "item = Inventory()\nitem.count = 1",
+                   'main:4: note: Revealed type is "builtins.int"\n'
+                   'main:6: error: Cannot assign to class variable "count" via instance\n')
+        self.check(program + "bad: str = 1\nint(1)", unknown=True)
+        self.check(program.replace("Shared[int]", "Shared"), unknown=True)
+        self.check(program.replace("count:", "Shared: int\n    count:"), unknown=True)
+        self.write("tmp/typing.pyi", "ClassVar = 0")
+        self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_class_var(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import ClassVar as Shared
+class Settings:
+    title: Shared[str]
+reveal_type(Settings.title)
+bad: int = Settings.title
+"""
+        expected = self.oracle(program, files["typing"])
+        self.assertEqual(len(expected), 2)
+        self.check(program, "".join(line + "\n" for line in expected))
+        self.write("stubs/typing.pyi", files["typing"])
+        for name, old, new in (
+            ("typing", "ClassVar = 0", ""),
+            ("typing", "ClassVar = 0", "ClassVar = 1"),
+            ("typing", "ClassVar = 0", "ClassVar = TypeVar('ClassVar')"),
+            ("typing", "ClassVar = 0", "ClassVar = 0\nClassVar = 0"),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typevar(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")

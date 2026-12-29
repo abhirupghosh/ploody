@@ -31,6 +31,43 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_identity_decorators(self):
+        prefix = """from typing import TypeVar
+T = TypeVar("T")
+def keep(x: T) -> T:
+    return x
+"""
+        self.check(prefix.replace("return x", "return 1") + """@keep
+def size(word: str = "hi") -> int: return word
+class Service:
+    @keep
+    def send(self, payload: str) -> None: pass
+Service().send(1)
+size(word=3)
+""", """main.py:4:12: error: Incompatible return value type (got "int", expected "T")  [return-value]
+main.py:6:43: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main.py:10:16: error: Argument 1 to "send" of "Service" has incompatible type "int"; expected "str"  [arg-type]
+main.py:11:11: error: Argument "word" to "size" has incompatible type "int"; expected "str"  [arg-type]
+""")
+        tail = "bad: int = 'oops'\n@keep\ndef work(n: int) -> None: pass\n"
+        for variant in (
+            prefix.replace('"T"', '"T", bound=int'),
+            prefix.replace('"T"', '"T", str, int'),
+            prefix.replace('"T"', '"T", covariant=True'),
+            prefix.replace("x: T", "*, x: T"),
+            prefix.replace("x: T", "x: T, y: int"),
+            prefix.replace("-> T", "-> object"),
+            prefix + "keep = 1\n",
+        ):
+            with self.subTest(variant=variant):
+                self.check(variant + tail, None)
+        self.check(prefix + """class Service:
+    keep: int = 1
+    @keep
+    def send(self) -> None: pass
+""", None)
+        self.check(prefix + tail + "work(1)\nint(1)\n", None)
+
     def test_class_defaults(self):
         self.check("""from __future__ import annotations
 class Marker: pass

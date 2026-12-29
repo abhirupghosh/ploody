@@ -1992,6 +1992,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
+        if !sig.identity_decorator.is_empty() {
+            // Instantiating (T) -> T with the entire function preserves names,
+            // defaults and the unbound receiver, not just positional types.
+            let name = sig.identity_decorator
+            let dec = c.module.functions.get(name) ?? { fail Unsupported {} }
+            require(!builtin_name(name) && !c.assignments.contains(":$name") && !c.module.aliases.contains(name))?
+            require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
+            require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && sig.result != "*")?
+            for p in sig.params { require(p.typ != "*")? }
+        }
         if sig.class_method {
             let key = "$scope:${sig.params[0].name}"
             require(!c.assignments.contains(key) && !imports.contains(key))?

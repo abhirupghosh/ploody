@@ -410,6 +410,10 @@ with matching `Callable[P, T]` input and result can forward a checked named
 function, preserving positional-only and keyword-only parameters and
 defaults. This requires a local ParamSpec and an unconstrained invariant
 result variable. Direct and stored calls check each signature independently.
+A previously defined local decorator with signature `(T) -> T` for a fresh,
+unconstrained invariant TypeVar preserves the signature of a fully annotated
+ordinary function or instance method. Both bodies are checked. Calls on a
+fresh local instance such as `Service().send("ok")` bind the receiver too.
 This does not implement general decorators, variadic forwarding or overloaded
 function values. Lambdas and narrowing by reassignment remain unsupported.
 

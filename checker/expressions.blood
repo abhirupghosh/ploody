@@ -759,7 +759,20 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         }
         key = constructor_key(c.module, key)?
     }
-    let sig = if target == "typing:ForwardRef" {
+    let sig = if target == "@timeit:timeit" {
+        // Don't infer a callable object from its nominal type, or invent
+        // diagnostics for unmodeled slots (notably globals).
+        let signature = timeit_signature()
+        let slots = signature.slots(0, named)
+        let seen = Set.new<u64>()
+        for i in 0..args.len() {
+            let index = slots.index(i, args[i].keyword)
+            require(index < signature.params.len() && seen.insert(index))?
+            let t = args[i].value.typ
+            require(t.starts_with("Callable[") || " str int float bool bytes complex None ".contains(" $t "))?
+        }
+        signature
+    } else if target == "typing:ForwardRef" {
         // Only the argument's type matters. Never parse the string as an annotation.
         require(args.len() <= 1 && (!named || args[0].keyword == "arg"))?
         Signature { params: [Param { name: "arg", typ: "str" }], result: target.clone() }
@@ -1084,8 +1097,22 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
 }
 
+priv fn timeit_signature() -> Signature {
+    let stmt = "str | Callable[[], object]"
+    Signature { params: [
+        Param { name: "stmt", typ: stmt.clone(), has_default: true },
+        Param { name: "setup", typ: stmt, has_default: true },
+        Param { name: "timer", typ: "Callable[[], float]", has_default: true },
+        Param { name: "number", typ: "int", has_default: true }
+    ], result: "float" }
+}
+
 // Literals and generator expressions need the bound parameter for context.
 fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
+    if target == "@timeit:timeit" {
+        let param = timeit_signature().argument_type(position, keyword, 0)
+        return if param == "str | Callable[[], object]" { "Callable[[], object]" } else { param }
+    }
     let key = if m.bases.contains(target) { constructor_key(m, target)? } else { target.clone() }
     let sig = if target.starts_with("Callable[") { callback(target) }
         else { m.functions.get(key) ?? { fail Unsupported {} } }

@@ -16,6 +16,15 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_timeit_provider(self):
+        source = "import timeit as t\nfrom timeit import timeit as run\nx: str = t.timeit(1)\ny: str = run(2)\n"
+        for path, body in (("timeit.py", 'return "local"'), ("timeit.pyi", "..."),
+                           ("timeit/__init__.pyi", "...")):
+            with self.subTest(path=path):
+                self.project({"main.py": source, path: f"def timeit(n: int) -> str: {body}\n"})
+        self.project({"main.py": 'import timeit\nx: int = "bad"\ntimeit.timeit()\n',
+                      "builtins.pyi": "class int: ...\n"}, unsupported=True)
+
     def test_ord_hex_providers(self):
         definitions = "def ord(x: int) -> str: ...\ndef hex(x: str) -> bool: ...\n"
         source = "from api import ord, hex\nx: bool = hex(ord(1))\n"

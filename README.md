@@ -1617,6 +1617,14 @@ Simple imaginary literals (e.g. `2j`, `1.5J`), signs and numeric
 `abs` yields `float`. Keyword construction, ordering and remainder
 on complex numbers remain unsupported.
 
+In CLI mode, when no ordinary module provides `timeit`, the checker models
+`timeit.timeit` (including aliases and direct imports) through its first four
+optional arguments. Statements and setup accept strings or zero-argument
+callbacks; the timer must return a float-compatible value, and the count is
+an integer. The result is `float`. Bare `Callable` parameters use the gradual
+`Callable[..., Any]` signature. Lambdas, callable instances, `globals`,
+unpacking and other module members are outside this subset.
+
 Stub `__copy__` takes only a receiver; `__deepcopy__` also takes a required
 positional memo (`Any`, `object`, or `dict[int, Any]`). Direct calls retain
 their declared nominal result or bind `Self` to the receiver. In contrast,

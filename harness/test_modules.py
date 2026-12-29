@@ -105,6 +105,46 @@ class Modules(unittest.TestCase):
                 result.stderr, b"UNSUPPORTED\n" if unsupported else b"SUPPORTED\n"
             )
 
+    def test_pathlib(self):
+        self.project({"main.py": """from pathlib import Path
+p = Path(__file__).parent.parent / "data" / "x"
+a: bytes = p.read_bytes()
+b: str = p.read_bytes().decode()
+c: Path = Path("dir", p, "data")
+d: Path = "root" / p
+e: Path = Path() / p
+reveal_type(p)
+bad: int = p
+"""}, 'main.py:8:13: note: Revealed type is "pathlib.Path"\n'
+            'main.py:9:12: error: Incompatible types in assignment '
+            '(expression has type "Path", variable has type "int")  [assignment]\n',
+            oracle=True)
+        self.project({"main.py": """import pathlib as paths
+from pathlib import Path as File
+def load(p: File) -> bytes:
+    return (p.parent / "file").read_bytes()
+p: paths.Path = paths.Path("base")
+data: bytes = load(p)
+"""}, oracle=True)
+
+    def test_pathlib_provider(self):
+        source = 'from pathlib import Path\nx: int = Path(42)\n'
+        self.project({"main.py": source, "pathlib.pyi": "def Path(x: int) -> int: ...\n"})
+        self.project({"main.py": 'from pathlib import Path\nx = Path().parent\n',
+                      "pathlib.py": "class Path: pass\n"}, unsupported=True)
+        self.project({"main.py": 'from pathlib import Path\nx = Path("file")\n',
+                      "builtins.pyi": "class object: ...\n"}, unsupported=True)
+
+    def test_pathlib_atomic_refusal(self):
+        prefix = 'from pathlib import Path\nbad: int = "bad"\np = Path()\n'
+        for stmt in ('x = Path(1)', 'x = Path(value="x")', 'x = p / 1',
+                     'x = p.read_bytes(1)', 'x = p.read_bytes().decode(2)',
+                     'p.parent = p', 'x = p.unknown', 'x = p.glob("*")',
+                     'def f(__file__: int) -> Path: return Path(__file__)',
+                     'def f(Path: int) -> None: x = Path("x")'):
+            with self.subTest(stmt=stmt):
+                self.project({"main.py": prefix + stmt + "\n"}, unsupported=True)
+
     def test_plain_source_instance_method(self):
         self.project({"impl.py": """class Base:
     def read(self, size: object) -> bool: return True

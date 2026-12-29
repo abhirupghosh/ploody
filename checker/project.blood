@@ -373,6 +373,17 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         }
         // An unknown companion of an intrinsic stub import is not a missing module.
         require(target != "typing_extensions" || (!m.stub && edge.member != "ForwardRef" && edge.member != "Text" && edge.member != "Type"))?
+        if p.cli && target == "pathlib" && (edge.member.is_empty() || edge.member == "Path") {
+            p.require_intrinsic("builtins")?
+            let key = "pathlib:Path"
+            if edge.member.is_empty() {
+                m.bind_name(edge.alias, "@pathlib")?
+                m.bind_name("${edge.alias}.Path", key)?
+            } else { m.bind_name(edge.alias, key)? }
+            m.bases.insert(key.clone(), [key.clone(), "object"])
+            m.classes.insert(key.clone(), ClassSpec { partial: true, scalar_inputs: ["str", key.clone()] })
+            return
+        }
         if p.cli && target == "decimal" && edge.member == "Decimal" {
             p.require_intrinsic("builtins")?
             let key = "$target:${edge.member}"

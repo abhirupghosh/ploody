@@ -1110,6 +1110,18 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
     }
+    if !m.import_defaults.is_empty() {
+        p.require_intrinsic("builtins")?
+        let names = Set.new<str>()
+        for edge in edges {
+            require(edge.member != "*" && edge.target != "__future__" &&
+                m.import_defaults.contains(edge.alias) && names.insert(edge.alias.clone()))?
+        }
+        require(names.len() == m.import_defaults.len())?
+        if m.explicit {
+            for name in m.public_names.items_view() { require(names.contains(name))? }
+        }
+    }
     if !p.dependencies.is_empty() && !p.interfaces.contains(id) {
         try { p.stage(edges, m)? } catch {
             e => {
@@ -1145,6 +1157,14 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         let loaded = Vec.new<u64>()
         try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
+        }
+        if m.import_defaults.lookup(edge.alias) is .Some(expected) {
+            let value = m.values.get(edge.alias) ?? {
+                fail Unsupported { reason: "unresolved fallback import ${edge.alias}", row: edge.row, col: edge.col }
+            }
+            if !value.final_name.is_empty() || !value.projected.is_empty() || value.declared != expected {
+                fail Unsupported { reason: "incompatible import fallback for ${edge.alias}", row: edge.row, col: edge.col }
+            }
         }
         if m.extension_factories.contains(edge.alias) {
             require(p.extension_fallback && edge.target == "typing_extensions" && edge.member == "TypedDict" &&

@@ -592,6 +592,75 @@ priv fn reserve_extension_forms(mut l: Line, mut m: Module, mut candidates: Map<
     require((!grouped || l.accept(")")) && l.peek().is_empty())?
 }
 
+priv fn fallback_scalar(mut l: Line) -> str fails { Unsupported } {
+    let value = l.literal_value()?
+    require(value != "None")?
+    literal_fallback(literal_type(value))
+}
+
+priv fn fallback_literal(mut l: Line) -> str fails { Unsupported } {
+    if !l.accept("(") { return fallback_scalar(mut l)? }
+    let fields = Vec.new<str>()
+    fields.push(fallback_scalar(mut l)?)
+    require(l.accept(","))?
+    while !l.accept(")") {
+        fields.push(fallback_scalar(mut l)?)
+        if !l.accept(",") {
+            require(l.accept(")"))?
+            break
+        }
+    }
+    applied("tuple", fields)
+}
+
+// A whole-module facade, not general exception control flow. The linker
+// must prove that both paths bind exactly the same names and value types.
+priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statement> fails { Unsupported } {
+    let i: u64 = 0
+    if lines[0].peek() == "from" {
+        let future = lines[0].clone()
+        require(future.indent == 0 && future.tokens.len() == 4 && future.tokens[3].value == "annotations")?
+        future_annotations(mut future, mut m)?
+        i = i + 1
+    }
+    if i < start {
+        let exports = lines[i].clone()
+        require(exports.indent == 0)?
+        static_exports(mut exports, mut m)?
+        i = i + 1
+    }
+    let header = lines[start].clone()
+    require(i == start && header.annotation.is_empty() && header.tokens.len() == 2 && header.tokens[1].value == ":")?
+    i = i + 1
+    require(i < lines.len() && lines[i].indent > 0)?
+    let indent = lines[i].indent
+    let body = Vec.new<Statement>()
+    while i < lines.len() && lines[i].indent == indent {
+        let l = lines[i].clone()
+        require(l.peek() == "from" && l.annotation.is_empty())?
+        body.push(Statement { line: l, scope: "", conditional: false })
+        i = i + 1
+    }
+    require(i + 1 < lines.len())?
+    let handler = lines[i].clone()
+    require(handler.indent == 0 && handler.annotation.is_empty() && handler.accept("except") &&
+        handler.accept("ImportError") && handler.accept(":") && handler.peek().is_empty())?
+    i = i + 1
+    let suite = lines[i].indent
+    require(suite > 0)?
+    while i < lines.len() {
+        let l = lines[i].clone()
+        require(l.indent == suite && l.annotation.is_empty())?
+        let name = l.name()?
+        require(!" ImportError __all__ __debug__ __getattr__ __dir__ ".contains(" $name ") && !m.aliases.contains(name) &&
+            !m.import_defaults.contains(name) && l.accept("="))?
+        m.import_defaults.insert(name, fallback_literal(mut l)?)
+        require(l.peek().is_empty())?
+        i = i + 1
+    }
+    body
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>()) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -612,6 +681,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d)?
+    if !m.stub && m.resolved && d.ignores.is_empty() {
+        for i in 0..lines.len() {
+            let head = lines[i].peek()
+            if head == "try" && lines[i].indent == 0 {
+                return try { import_facade(lines, i, mut m)? } catch {
+                    e => fail lines[i].problem(e, "unsupported import fallback")
+                }
+            }
+            if i >= 2 || (head != "from" && head != "__all__") { break }
+        }
+    }
     // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     for l in move lines {

@@ -696,6 +696,13 @@ it does not load typeshed. A narrow set of guards is
 accepted, not Python control-flow analysis. Unrecognized constructs abort the check
 instead of emitting the diagnostics from a partially parsed file.
 
+A source module can wrap `from` imports in one `try` / `except ImportError`
+after optional future annotations and a static `__all__`. The handler must
+assign the same names once each, using strings, integers, booleans or flat
+tuples of those literals. Every import must resolve to a checked, non-final
+value of exactly the fallback type. Missing providers, other statements
+and general exception handling are not covered by this rule.
+
 In fixture mode, a supplied typing interface must be a closed stub. The first
 project match wins over the library root; there is no fallback on failure.
 The checker validates all declarations before using annotation markers for

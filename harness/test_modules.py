@@ -16,6 +16,22 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_import_fallback_atomic(self):
+        files = {
+            "first.py": 'x: int = "bad"\n',
+            "main.py": "from bridge import enabled\nreveal_type(enabled)\n",
+            "data.py": "enabled: bool = True\n",
+            "bridge.py": "try:\n    from data import enabled\nexcept ImportError:\n    enabled = False\n",
+        }
+        self.project(files, 'main.py:2:13: note: Revealed type is "bool"\n', oracle=True)
+        self.project(files, 'first.py:1:10: error: Incompatible types in assignment '
+                     '(expression has type "str", variable has type "int")  [assignment]\n', "first.py")
+        files["bridge.py"] = files["bridge.py"].replace("False", '"no"')
+        self.project(files, "", "first.py", "main.py", unsupported=True)
+        self.project(files, "", "bridge.py", unsupported=True, oracle=True,
+                     reference='bridge.py:4:15: error: Incompatible types in assignment '
+                     '(expression has type "str", variable has type "bool")  [assignment]\n')
+
     def test_ord_hex_providers(self):
         definitions = "def ord(x: int) -> str: ...\ndef hex(x: str) -> bool: ...\n"
         source = "from api import ord, hex\nx: bool = hex(ord(1))\n"

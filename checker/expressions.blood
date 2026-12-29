@@ -2668,7 +2668,9 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         if condition.typ == "bool" {
             require(condition.literal.is_empty())?
             flag = condition.name.clone()
-        } else { require(proven_truth_test(c.module, condition)?)? }
+        } else {
+            require((condition.typ == "str" && !condition.name.is_empty()) || proven_truth_test(c.module, condition)?)?
+        }
     }
     require(l.accept("else"))?
     let alternate = l.pos

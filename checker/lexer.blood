@@ -24,8 +24,16 @@ fn identifier(s: str) -> bool {
     for i in 1..s.len() {
         if !letter(s.byte(i)) && !digit(s.byte(i)) { return false }
     }
-    let keywords = " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield "
-    !keywords.contains(" $s ")
+    match s.len() {
+        2 => s != "as" && s != "if" && s != "in" && s != "is" && s != "or",
+        3 => s != "and" && s != "def" && s != "del" && s != "for" && s != "not" && s != "try",
+        4 => s != "None" && s != "True" && s != "elif" && s != "else" && s != "from" && s != "pass" && s != "with",
+        5 => s != "False" && s != "async" && s != "await" && s != "break" && s != "class" && s != "raise" && s != "while" && s != "yield",
+        6 => s != "assert" && s != "except" && s != "global" && s != "import" && s != "lambda" && s != "return",
+        7 => s != "finally",
+        8 => s != "continue" && s != "nonlocal",
+        _ => true
+    }
 }
 fn case_method(name: str) -> bool {
     " lower upper casefold capitalize swapcase title ".contains(" $name ")
@@ -416,7 +424,7 @@ fn Line.column(l: Line) -> u64 fails { Unsupported } {
     l.tokens[l.pos].col
 }
 fn Line.accept(mut l: Line, value: str) -> bool {
-    if l.peek() != value { return false }
+    if l.pos >= l.tokens.len() || l.tokens[l.pos].value != value { return false }
     l.pos = l.pos + 1
     true
 }

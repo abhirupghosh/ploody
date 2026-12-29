@@ -1,5 +1,15 @@
 namespace checker
 
+test "identifiers exclude hard keywords but not soft keywords or longer names" {
+    let words = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"
+    for word in words.split(" ") {
+        assert !identifier(word)
+        assert identifier("${word}_")
+    }
+    for name in ["match", "case", "type", "_", "x2"] { assert identifier(name) }
+    assert !identifier("2x") && !identifier("a.b")
+}
+
 test "partial scalar constructors preserve nominal identity" {
     let m = new_module()
     m.bases.insert("lib:Amount", ["lib:Amount", "object"])
@@ -217,6 +227,11 @@ test "method guards check inherited signatures and every returning arm" {
     let want = "m.py:7:22: error: Argument 1 to \"ready\" of \"Base\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
     want.push("m.py:8:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
     assert render_source(src, "m.py", true, false)? == want
+}
+
+test "list guards and flag writes join before the next iteration" {
+    let src = "from typing import Generator\ndef parts(xs: list[str], prefix: str) -> Generator[str, None, None]:\n    seen = False\n    if xs:\n        seen = True\n    for x in xs:\n        if seen:\n            yield prefix if prefix else x\n        else:\n            seen = True\n        reveal_type(seen)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:11:21: note: Revealed type is \"bool\"\n"
 }
 
 test "compound guards check only the continuing types" {

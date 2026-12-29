@@ -405,7 +405,10 @@ Import `Generator` directly from `typing` or `collections.abc`. A checked
 `Generator[T, None, None]` producer must have a standalone `yield` or
 `yield from`. Both work in supported loops and `if`/`else` arms, including
 named boolean guards in generators (retesting the narrowed flag in a ternary
-is unsupported). Each value or delegated iterable item
+is unsupported). A named list can guard a suite, and a named string can
+select a conditional expression. A guarded assignment of `True` or `False`
+to an existing non-final local `bool` widens the current arm back to `bool`,
+leaving the opposite arm's refinement intact. Each value or delegated iterable item
 is checked against T (a scalar builtin, `object` or `None`). Delegation
 uses the same item types as single-target loops and checks call arguments
 even for recursive producers. Loops over imported producers also bind T.
@@ -485,6 +488,19 @@ style 280:9 and 293:9 before invalid 22:9 on rename. Reversing the roots
 reverses those file blocks. The probe checks exact stdout bytes, including
 each definition note, in both orders. This says nothing about checking the
 real writer or the rest of the project.
+
+To check the recursive writer **slice** with the same two callers, set
+`TOMLI_W_ROOT` to a checkout of Tomli-W at `a8f80172ba16fe694e37f6e07e6352ecee384c58`:
+
+```sh
+PLOODY_COMPARE_MYPY=1 TOMLI_W_ROOT=/path/to/tomli-w harness/.venv/bin/python harness/test_modules.py -k recursive_writer_slice
+```
+
+This keeps `Context`, `dump`, `dumps` and `gen_table_chunks` together from the
+source instead of substituting a writer stub. It replaces the imports, module
+constants and remaining helpers, and uses the same external stand-ins as
+the caller probe. It checks the rename and repair in both root orders, plus
+a bad argument to the recursive call. The ten-file project remains unsupported.
 
 ## Changing the checker
 

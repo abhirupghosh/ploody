@@ -16,6 +16,23 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_repeated_imports_across_roots(self):
+        files = {
+            "app/main.py": "from api import value, label\nx: int = value\ny: str = label\n",
+            "lib/api.py": 'value: int = 1\nlabel: str = "x"\n',
+        }
+        self.project(files, "", "app/main.py", "lib/api.py")
+        files["app/api.py"] = files["lib/api.py"]
+        self.project(files, "", "app/main.py", "lib/api.py", unsupported=True)
+        del files["app/api.py"]
+        files["lib/api.py"] = 'value: str = "1"\nlabel: str = "x"\n'
+        self.project(
+            files,
+            'app/main.py:2:10: error: Incompatible types in assignment '
+            '(expression has type "str", variable has type "int")  [assignment]\n',
+            "app/main.py", "lib/api.py",
+        )
+
     def test_upstream(self):
         cases = json.loads((ROOT / "modules.json").read_text())
         self.assertEqual(len({case["name"] for case in cases}), 11)
@@ -1699,6 +1716,46 @@ def run(probe) -> None:
             with self.subTest(path=path):
                 self.project({"main.py": "import sys as cli\nprint(cli.argv)",
                               path: "argv: str = 'local'"}, unsupported=True)
+
+    @unittest.skipUnless(os.getenv("TOMLI_W_ROOT"), "requires pinned Tomli-W checkout")
+    def test_recursive_writer_slice(self):
+        from hashlib import sha256
+        from probe_callers import CALLERS, STUBS, diagnostic
+
+        root = Path(os.environ["TOMLI_W_ROOT"])
+        writer = "tomli_w/_writer.py"
+        paths = (*CALLERS, "tests/__init__.py", "src/tomli_w/__init__.py", "src/" + writer)
+        inputs = {path.removeprefix("src/"): (root / path).read_bytes() for path in paths}
+        self.assertEqual(sha256(b"".join(inputs.values())).hexdigest(),
+                         "9bf5d272097bf488a89f26f6f3915e520d636ff4b32dd5b70bf067d5ea66041f")
+        files = STUBS | {path: data.decode() for path, data in inputs.items()}
+        # Keep Context through the recursive generator verbatim; stand in for the helpers.
+        source = files[writer]
+        core = source[source.index("class Context:"):source.index("def format_literal(")]
+        clean = ("from collections.abc import Generator, Mapping\nfrom typing import Any, Final, IO\n\n"
+                 + core + """def is_aot(obj: Any) -> bool:
+    return False
+def is_suitable_inline_table(obj: Mapping, ctx: Context) -> bool:
+    return False
+def format_key_part(part: str) -> str:
+    return part
+def format_literal(obj: object, ctx: Context, *, nest_level: int = 0) -> str:
+    return ""
+""")
+        start, end = clean.index("def dumps("), clean.index("def gen_table_chunks(")
+        broken = clean[:start] + clean[start:end].replace("indent", "indent_width") + clean[end:]
+        invalid = diagnostic(CALLERS[0], 22)
+        style = diagnostic(CALLERS[1], 280) + diagnostic(CALLERS[1], 293)
+        for callers, errors in ((CALLERS, style + invalid), (CALLERS[::-1], invalid + style)):
+            for text, expected in ((clean, ""), (broken, errors), (clean, "")):
+                files[writer] = text
+                self.project(files, expected, "--check-untyped-defs", *callers, oracle=True)
+        files[writer] = clean.replace("name=display_name", "name=1")
+        self.project(files, f'{writer}:68:50: error: Argument "name" to "gen_table_chunks" has '
+                     'incompatible type "int"; expected "str"  [arg-type]\n',
+                     "--check-untyped-defs", *CALLERS, oracle=True)
+        files[writer] += "\nint(1)\n"
+        self.project(files, "", "--check-untyped-defs", *CALLERS, unsupported=True)
 
     def test_inferred_dictionary_through_reexport(self):
         # Isolated caller with Tomli-W's argument and call coordinates, not a project check.

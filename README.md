@@ -314,6 +314,12 @@ arguments. Key iteration, unpacked `items()`, length and indexed reads are
 checked. Indexed writes and calls to dictionary mutators such as `clear()`
 are errors on a mapping; other mapping methods remain unsupported.
 
+An unshadowed `id(x)` returns `int` for one supported positional argument.
+For example, `key = id(x)` can guard a read from `cache: dict[int, str]`
+with `if key in cache:`. Both `in` and `not in` work on non-union mappings.
+For a dictionary the probe type must match the key type unless the key
+type is `Any`; other probes may need narrowing. Indexing still checks keys.
+
 ```python
 def scores(items: list[int], *, labels: dict[str, int]) -> dict[str, int]:
     return labels

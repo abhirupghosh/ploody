@@ -34,6 +34,13 @@ test "the target selects a single declaration, independent of the host" {
     }
 }
 
+test "object identity supplies an integer key for dictionary guards and reads" {
+    let src = "def lookup(x: object, cache: dict[int, str]) -> int:\n    key = id(x)\n    if key in cache:\n        return cache[key]\n    return key\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:4:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+    let shadow = "def id(x: int) -> str: return 'local'\nreveal_type(id(1))\n"
+    assert render_source(shadow, "m.py", true, false)? == "m.py:2:13: note: Revealed type is \"str\"\n"
+}
+
 test "mapping proxies widen both slots but do not supply mutable mappings" {
     let m = new_module()
     let proxy = applied(special_map_head("@types.MappingProxyType"), ["str", "int"])

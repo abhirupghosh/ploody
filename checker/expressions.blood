@@ -702,6 +702,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                     return numeric_conversion(mut c, target, args[0].value, row, col, end_row)?
                 }
             }
+            if target == "id" && !constructor {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target) && !c.module.supplied_builtins)?
+                return "int"
+            }
             if target == "hash" && !constructor {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target) && attribute_type(c, arg, "__hash__")? == "None")?
@@ -2722,7 +2727,16 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
         require(!c.module.supplied_builtins && l.accept("in"))?
         let right = set_expression(mut l, mut c, depth, revealing)?
         require(!left.void_call && !right.void_call)?
-        if mapping_proxy(right.typ) {
+        let mapping = right.typ.starts_with("dict[") || right.typ.starts_with("Mapping[")
+        if mapping {
+            require(!c.module.supplied_mapping && !right.typ.contains(" | "))?
+            // Mapping accepts object, but mypy can narrow a dict probe to the key type.
+            if right.typ.starts_with("dict[") {
+                let key = container_args(right.typ)[0].clone()
+                require(key == "Any" || key == left.typ)?
+            }
+        }
+        if mapping || mapping_proxy(right.typ) {
             return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
         }
         if c.module.bases.contains(class_head(right.typ)) {

@@ -690,6 +690,21 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             if target.starts_with("@math.") {
                 return math_round(mut c, target.split(".")[1], arg, row, col, end_row)?
             }
+            if (target == "ord" || target == "hex") && !constructor {
+                check_builtin(c, target)?
+                let v = args[0].value
+                require(!v.void_call && !c.module.excluded.contains(target) && !c.module.supplied_builtins)?
+                c.needs_intrinsic_builtins = true
+                let character = target == "ord"
+                let valid = if character { arg == "str" || arg == "bytes" } else { arg == "int" || arg == "bool" }
+                if !valid && arg != "<error>" {
+                    require(" str bytes int bool float complex None ".contains(" $arg "))?
+                    let want = if character { "str | bytes | bytearray" } else { "SupportsIndex" }
+                    let msg = "Argument 1 to \"$target\" has incompatible type \"$arg\"; expected \"$want\""
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "arg-type")
+                }
+                return if character { "int" } else { "str" }
+            }
             if target == "abs" && !constructor {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?

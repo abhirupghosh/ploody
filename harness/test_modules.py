@@ -16,6 +16,16 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_ord_hex_providers(self):
+        definitions = "def ord(x: int) -> str: ...\ndef hex(x: str) -> bool: ...\n"
+        source = "from api import ord, hex\nx: bool = hex(ord(1))\n"
+        self.project({"main.py": source, "api.pyi": definitions}, oracle=True)
+        files = {"api.pyi": definitions, "builtins.pyi": definitions}
+        self.project({**files, "main.py": source})
+        for expr in ('ord("x")', 'hex(1)'):
+            with self.subTest(expr=expr):
+                self.project({**files, "main.py": f'x: int = "bad"\n{expr}\n'}, unsupported=True)
+
     def test_repeated_imports_across_roots(self):
         files = {
             "app/main.py": "from api import value, label\nx: int = value\ny: str = label\n",

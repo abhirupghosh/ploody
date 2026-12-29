@@ -248,6 +248,50 @@ main.py:17:21: note: Revealed type is "str"
             self.check(prefix + "def f(c: C[str]) -> int: return c['a']", unsupported=True)
             (self.cwd / f"interfaces/{module}.pyi").unlink()
 
+    def test_identity_cache(self):
+        self.check("""from typing import Final
+class State:
+    def __init__(self) -> None:
+        self.cache: Final[dict[int, str]] = {}
+def read(x: list[int], s: State) -> str:
+    key = id(x)
+    if key in s.cache:
+        return s.cache[key]
+    s.cache[key] = "new"
+    return "new"
+""")
+        self.check("""from collections.abc import Mapping
+def read(x: object, cache: Mapping[int, str]) -> str:
+    if id(x) not in cache:
+        return "missing"
+    return cache[id(x)]
+""")
+        self.check("""def update(x: object, cache: dict[int, str]) -> None:
+    key = id(x)
+    reveal_type(key)
+    cache[key] = 1
+    reveal_type(cache["bad"])
+""", """main.py:3:17: note: Revealed type is "int"
+main.py:4:18: error: Incompatible types in assignment (expression has type "int", target has type "str")  [assignment]
+main.py:5:17: note: Revealed type is "str"
+main.py:5:23: error: Invalid index type "str" for "dict[int, str]"; expected type "int"  [index]
+""")
+
+    def test_identity_boundaries(self):
+        self.check("""from typing import Callable
+def apply(id: Callable[[object], str], value: object) -> str:
+    return id(value)
+""")
+        for source in (
+            "id()", "id(1, 2)", "id(obj=1)", "id(missing)",
+            "def f(id: int) -> int: return id(1)",
+            "def f() -> int:\n    key = id(1)\n    id = 1\n    return key",
+            "def f(x: object, d: dict[int, str]) -> None:\n    if x in d:\n        reveal_type(x)",
+            "def f(d: dict[int, str] | None) -> bool: return 1 in d",
+        ):
+            with self.subTest(source=source):
+                self.check("reveal_type(1)\n" + source, unsupported=True)
+
     def test_mapping_proxy(self):
         self.check("""from types import MappingProxyType as Proxy
 from typing import Mapping

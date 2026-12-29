@@ -3496,6 +3496,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return Value { typ, row, col, end_row }
             }
             typ = attribute_type(c, receiver, parts[1])?
+            if local.parameter && c.vars.lookup("${c.scope}:$name") is .Some(field) {
+                require(field.declared == typ)?
+                typ = field.current.clone()
+            }
             if typ.starts_with("dict[") && l.accept("[") {
                 let item = mapping_index(mut l, mut c, typ, depth)?
                 return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }

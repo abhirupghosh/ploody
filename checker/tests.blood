@@ -246,6 +246,16 @@ test "list guards and flag writes join before the next iteration" {
     assert render_source(src, "m.py", true, false)? == "m.py:11:21: note: Revealed type is \"bool\"\n"
 }
 
+test "optional attribute paths survive a negated early exit but not a false edge" {
+    let src = "class Box:\n    def __init__(self, value: float | None) -> None:\n        self.value = value\n"
+    src.push("def get(x: Box, flag: bool) -> float:\n    if not (flag and x.value):\n        raise ValueError\n    return x.value\n")
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    src.push("def bad(x: Box) -> float:\n    if x.value:\n        return x.value\n    return x.value\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:11:12: error: Incompatible return value type (got \"float | None\", expected \"float\")  [return-value]\n"
+    let late = try render_source("${src}def missing(x: Box) -> None:\n    if x.missing:\n        pass\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "compound guards check only the continuing types" {
     let src = "def f(x: int | str, flag: bool) -> int:\n    if not (isinstance(x, int) and flag):\n        raise ValueError\n    return x\n"
     assert render_source(src, "m.py", true, false)?.is_empty()

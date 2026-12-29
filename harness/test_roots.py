@@ -2045,6 +2045,43 @@ def read(t: Stamp) -> Day:
     return t
 """, 'main.py:5:17: note: Revealed type is "datetime.datetime"\n')
 
+    def test_optional_member_paths(self):
+        self.check("""from datetime import time, tzinfo
+def read(x: object, other: time) -> None:
+    if isinstance(x, time):
+        if x.tzinfo:
+            reveal_type(x.tzinfo)
+            reveal_type(other.tzinfo)
+        else:
+            reveal_type(x.tzinfo)
+        reveal_type(x.tzinfo)
+def zone(x: time) -> tzinfo:
+    if not x.tzinfo:
+        raise ValueError
+    return x.tzinfo
+def bad(x: time) -> tzinfo:
+    if x.tzinfo:
+        return x.tzinfo
+    return x.tzinfo
+""", """main.py:5:25: note: Revealed type is "datetime.tzinfo"
+main.py:6:25: note: Revealed type is "datetime.tzinfo | None"
+main.py:8:25: note: Revealed type is "datetime.tzinfo | None"
+main.py:9:21: note: Revealed type is "datetime.tzinfo | None"
+main.py:17:12: error: Incompatible return value type (got "tzinfo | None", expected "tzinfo")  [return-value]
+""")
+
+    def test_optional_member_atomic(self):
+        prefix = """from datetime import time
+bad: str = 1
+def f(x: time, y: time) -> None:
+    reveal_type(x)
+"""
+        for stmt in ("if x.tzinfo.missing:\n        pass", "if x.hour:\n        pass",
+                     "if x.tzinfo:\n        pass\n    x = y",
+                     "if x.tzinfo:\n        pass\n    x.tzinfo = None"):
+            with self.subTest(stmt=stmt):
+                self.check(prefix + "    " + stmt, unsupported=True)
+
     def test_datetime_read_only_components(self):
         self.check("""from datetime import datetime, time
 def change(x: time, y: datetime) -> None:

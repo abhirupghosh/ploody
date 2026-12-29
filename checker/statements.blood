@@ -1233,6 +1233,12 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         paths.insert(test_result.key, Paths { entry: test_result.entry, yes: test_result.yes, no: test_result.no })
     } else {
         let value = expression(mut atom, mut c, depth)?
+        if atom.accept("==") {
+            require(!method_only && !c.module.supplied_builtins && value.typ == "str")?
+            let right = expression(mut atom, mut c, depth)?
+            require(right.typ == "str" && atom.peek().is_empty())?
+            return paths
+        }
         require(atom.peek().is_empty())?
         require(!method_only || value.method_result)?
         if n == 3 && l.tokens[1].value == "." && value.typ.contains(" | ") {

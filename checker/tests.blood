@@ -1,5 +1,14 @@
 namespace checker
 
+test "string equality composes with a nested boolean guard" {
+    let src = "def f(outer: bool, flag: bool, s: str) -> None:\n    if outer:\n        if flag and s == 'ok':\n"
+    assert render_source("${src}            pass\n", "m.py", true, false)? == ""
+    let bad = render_source("def take(n: int) -> None: pass\n${src}            take(s)\n", "m.py", true, false)?
+    assert bad == "m.py:5:18: error: Argument 1 to \"take\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let chained = try render_source("def f(s: str) -> None:\n    if s == 'x' == s:\n        pass\n", "m.py", true, false)
+    assert chained.is_err()
+}
+
 test "identifiers exclude hard keywords but not soft keywords or longer names" {
     let words = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"
     for word in words.split(" ") {

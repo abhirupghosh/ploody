@@ -37,6 +37,67 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_scalar_addition(self):
+        self.check("""def f(s: str, n: int) -> None:
+    s += 'x'
+    n += n + 1
+    reveal_type(s)
+    reveal_type(n)
+""", """main.py:4:17: note: Revealed type is "str"
+main.py:5:17: note: Revealed type is "int"
+""")
+        self.check("""def count(s: str) -> int: return 0
+def f(s: str, i: int, flag: bool) -> None:
+    s += count(i)
+    if flag:
+        i += s
+    else:
+        s += (i)
+    reveal_type(s)
+    reveal_type(i)
+""", """main.py:3:10: error: Unsupported operand types for + ("str" and "int")  [operator]
+main.py:3:16: error: Argument 1 to "count" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:14: error: Unsupported operand types for + ("int" and "str")  [operator]
+main.py:7:15: error: Unsupported operand types for + ("str" and "int")  [operator]
+main.py:8:17: note: Revealed type is "str"
+main.py:9:17: note: Revealed type is "int"
+""")
+
+    def test_scalar_addition_in_loop(self):
+        self.check("""def render(s: str, flag: bool, mapping: dict[str, str]) -> str:
+    result = ""
+    pos = 0
+    start = 0
+    while True:
+        try:
+            char = s[pos]
+        except IndexError:
+            result += s[start:pos]
+            if flag:
+                return result + '!'
+            return result
+        if char in mapping:
+            result += s[start:pos]
+            if flag:
+                result += 'x'
+            else:
+                result += mapping[char]
+            start = pos + 1
+        pos += 1
+""")
+
+    def test_scalar_addition_refusals(self):
+        prefix = "from typing import Final\n" + HEADER + "    take(s)\n"
+        for statement in (
+            "missing += 1", "s += 1.0", "n += int(1)", "s -= s",
+            "s[0] += s", "n += 1, 2", "s += s  # type: str",
+            "x: Final[int] = 1\n    x += n",
+            "x: int | None = n\n    if x is not None:\n        x += 1",
+            "if n < 1:\n        s += int(1)",
+        ):
+            with self.subTest(statement=statement):
+                self.check(prefix + "    " + statement + "\n", None)
+
     def test_alternate_locals(self):
         self.check("""def render(items: list[str], cache: dict[int, str]) -> str:
     if not items:

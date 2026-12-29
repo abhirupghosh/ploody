@@ -2055,7 +2055,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.peek().is_empty() && !c.terminating_call)?
             continue
         }
-        if stmt.ordered && !stmt.guard && !writes_flag && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
+        let augmented = l.tokens.len() >= 3 && l.tokens[1].value == "+="
+        if stmt.ordered && !stmt.guard && !writes_flag && !augmented && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             // A read-only subscript cannot rebind a guarded variable.
             let binding = c.vars.get("${c.scope}:${l.peek()}") ?? Binding { declared: "", current: "" }
             if l.tokens.len() < 4 || l.tokens[1].value != "[" || !binding.current.starts_with("Mapping[") {
@@ -2276,8 +2277,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let read = expression(mut l, mut c, 0)?
                 require(read.typ == "str")?
             }
-        } else if l.tokens.len() >= 3 && l.tokens[1].value == "+=" {
-            require(l.annotation.is_empty() && list_mutation(mut l, mut c)?)?
+        } else if augmented {
+            require(l.annotation.is_empty())?
+            if stmt.ordered || !list_mutation(mut l, mut c)? {
+                try { scalar_addition(mut l, mut c)? } catch {
+                    e => fail l.problem(e, "unsupported augmented addition")
+                }
+            }
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {
@@ -2466,6 +2472,22 @@ priv fn dict_update(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
     let _ = l.accept(",")
     require(l.accept(")"))?
     true
+}
+
+// A stable scalar result needs no new binding at a branch join or loop back-edge.
+priv fn scalar_addition(mut l: Line, mut c: Context) fails { Unsupported } {
+    let name = l.name()?
+    require(!c.module.stub && name != "__all__" && l.accept("+="))?
+    let binding = c.vars.get("${c.scope}:$name") ?? { fail Unsupported {} }
+    let left = binding.current.clone()
+    require((left == "str" || left == "int") && left == binding.declared)?
+    require(!binding.optional && !binding.discard && binding.final_name.is_empty() && binding.projected.is_empty())?
+    let right = expression(mut l, mut c, 0)?
+    require(!right.void_call && (right.typ == "str" || right.typ == "int"))?
+    if left != right.typ {
+        let msg = "Unsupported operand types for + (\"$left\" and \"${right.typ}\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+    }
 }
 
 priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported } {

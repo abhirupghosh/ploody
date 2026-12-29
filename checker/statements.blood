@@ -2133,14 +2133,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if !stmt.attribute.is_empty() {
             require(!c.module.properties.contains(stmt.attribute) && !c.module.class_vars.contains(stmt.attribute))?
-            require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
+            if !c.scope.is_empty() {
+                require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
+            }
             if stmt.inferred {
                 for i in l.pos..l.tokens.len() {
                     require(!c.assignments.contains("${c.scope}:${l.tokens[i].value}"))?
                 }
             }
             let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
-            if l.tokens[3].value == ":" { validate_annotation(c, expected)? }
+            if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
             if expected == "<pending>" {

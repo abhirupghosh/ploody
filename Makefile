@@ -57,6 +57,10 @@ challenge: build
 crossfile: build
 	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/replay.py
 
+.PHONY: crossfile-matched
+crossfile-matched: build
+	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/matched.py
+
 package:
 	bash package.sh
 

@@ -1,0 +1,235 @@
+{
+  "hukkin/tomli-w": {
+    "revision": "a8f80172ba16fe694e37f6e07e6352ecee384c58",
+    "states": {
+      "clean": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_for_profiler.py:11:1: unsupported standard library import pathlib\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_invalid.py:1:1: unsupported standard library import datetime\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_style.py:7:28: unsupported expression\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_types.py:8:34: unsupported expression\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_valid.py:19:25: unsupported declaration\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_write_file.py:6:5: unsupported expression\n"
+          }
+        },
+        "mypy": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      },
+      "broken": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "10a852c8f5a61deb5427c010182bf2e6eee48da329f02eb166eba90733a63ef6",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_for_profiler.py:11:1: unsupported standard library import pathlib\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_invalid.py:1:1: unsupported standard library import datetime\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_style.py:7:28: unsupported expression\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_types.py:8:34: unsupported expression\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_valid.py:19:25: unsupported declaration\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_write_file.py:6:5: unsupported expression\n"
+          }
+        },
+        "mypy": {
+          "exit": 1,
+          "stdout": "tests/test_style.py:280:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_style.py:280:9: note: \"dumps\" defined in \"tomli_w._writer\"\ntests/test_style.py:293:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_style.py:293:9: note: \"dumps\" defined in \"tomli_w._writer\"\ntests/test_invalid.py:22:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_invalid.py:22:9: note: \"dumps\" defined in \"tomli_w._writer\"\n",
+          "stderr": ""
+        }
+      },
+      "repaired": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\nbenchmark/run.py:5:1: unsupported standard library import timeit\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_for_profiler.py:11:1: unsupported standard library import pathlib\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_invalid.py:1:1: unsupported standard library import datetime\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_style.py:7:28: unsupported expression\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_types.py:8:34: unsupported expression\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_valid.py:19:25: unsupported declaration\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\ntests/test_write_file.py:6:5: unsupported expression\n"
+          }
+        },
+        "mypy": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  }
+}

@@ -37,6 +37,42 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_alternate_locals(self):
+        self.check("""def render(items: list[str], cache: dict[int, str]) -> str:
+    if not items:
+        text = 'empty'
+        index = 0
+    else:
+        index = 1
+        text = (
+            '[' + ', '.join(items) + ']'
+        )
+    cache[index] = text
+    return text
+""")
+        self.check("""def pick(flag: bool, s: str) -> int:
+    if flag:
+        out = s
+    else:
+        out = 1
+    reveal_type(out)
+    return out
+""", """main.py:5:15: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:6:17: note: Revealed type is "str"
+main.py:7:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""")
+
+    def test_alternate_locals_atomic(self):
+        prefix = HEADER + "    take(s)\n    if n < 1:\n        value = s\n"
+        self.check(HEADER + "    take(s)\n", "main.py:3:10: " + ARG)
+        for tail in ("", "    take(value)\n", "    else:\n        pass\n",
+                     "    else:\n        value = value\n",
+                     "    else:\n        other = s\n",
+                     "    else:\n        value = None\n",
+                     "    else:\n        value = 1\n    int(1)\n"):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail, None)
+
     def test_local_chains(self):
         self.check("""def span() -> int:
     start = end = 0
@@ -78,42 +114,6 @@ main.py:9:12: error: Incompatible return value type (got "int", expected "str") 
             with self.subTest(tail=tail):
                 self.check(prefix + "    " + tail + "\n", None)
         self.check("bad: str = 0\na = b = 1\n", None)
-
-    def test_alternate_locals(self):
-        self.check("""def render(items: list[str], cache: dict[int, str]) -> str:
-    if not items:
-        text = 'empty'
-        index = 0
-    else:
-        index = 1
-        text = (
-            '[' + ', '.join(items) + ']'
-        )
-    cache[index] = text
-    return text
-""")
-        self.check("""def pick(flag: bool, s: str) -> int:
-    if flag:
-        out = s
-    else:
-        out = 1
-    reveal_type(out)
-    return out
-""", """main.py:5:15: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
-main.py:6:17: note: Revealed type is "str"
-main.py:7:12: error: Incompatible return value type (got "str", expected "int")  [return-value]
-""")
-
-    def test_alternate_locals_atomic(self):
-        prefix = HEADER + "    take(s)\n    if n < 1:\n        value = s\n"
-        self.check(HEADER + "    take(s)\n", "main.py:3:10: " + ARG)
-        for tail in ("", "    take(value)\n", "    else:\n        pass\n",
-                     "    else:\n        value = value\n",
-                     "    else:\n        other = s\n",
-                     "    else:\n        value = None\n",
-                     "    else:\n        value = 1\n    int(1)\n"):
-            with self.subTest(tail=tail):
-                self.check(prefix + tail, None)
 
     def test_while_termination(self):
         self.check("""def spin() -> int:

@@ -294,11 +294,17 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
     result
 }
 
-// Capture only literal evidence here. Imports and later classes are not bound yet.
-priv fn default_value(mut l: Line, mut p: Param, placeholder: bool) fails { Unsupported } {
+// Defaults are evaluated at definition time, unlike postponed annotations.
+priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, owner: str) fails { Unsupported } {
     if placeholder && l.accept("...") { return }
     p.default_col = l.column()?
     p.default_row = l.tokens[l.pos].row
+    if !placeholder && (p.typ.starts_with("!type[") || p.typ.contains(" | !type[")) && m.class_argument(l.peek()) {
+        let cls = l.name()?
+        require(cls != owner && !m.protocols.contains(cls) && !m.tuple_bases.contains(cls))?
+        p.default_type = "type[$cls]"
+        return
+    }
     let start = l.pos
     if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
     let token = l.peek()
@@ -414,7 +420,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 }
                 keyword_only = true
             } else if has_default {
-                default_value(mut l, mut param, m.stub || variant)?
+                default_value(mut l, mut param, m.stub || variant, m, owner)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(move param)

@@ -68,6 +68,63 @@ main.py:11:11: error: Argument "word" to "size" has incompatible type "int"; exp
 """, None)
         self.check(prefix + tail + "work(1)\nint(1)\n", None)
 
+||||||| 97ac990
+    def test_class_defaults(self):
+        self.check("""from __future__ import annotations
+class Marker: pass
+class Child(Marker): pass
+class Options:
+    def __init__(
+        self,
+        text: str | type[Marker] = Marker,
+        count: int | type[Marker] = Child,
+        *extra: object,
+    ):
+        pass
+def select(*, kind: type[Marker] | str = Child) -> None:
+    reveal_type(kind)
+def convert(kind: type[float] = int) -> None: pass
+select()
+select(kind=Marker)
+select(kind="text")
+""", 'main.py:13:17: note: Revealed type is "type[main.Marker] | str"\n')
+
+        self.check("""class A: pass
+class B(A): pass
+class C: pass
+def f(x: str | type[A] = B) -> None:
+    reveal_type(x)
+f()
+f('s')
+f(C)
+f(A())
+def bad(x: str | type[A] = C) -> None: pass
+def wrong(x: type[B] = A) -> None: pass
+""", """main.py:5:17: note: Revealed type is "str | type[main.A]"
+main.py:8:3: error: Argument 1 to "f" has incompatible type "type[C]"; expected "str | type[A]"  [arg-type]
+main.py:9:3: error: Argument 1 to "f" has incompatible type "A"; expected "str | type[A]"  [arg-type]
+main.py:10:28: error: Incompatible default for parameter "x" (default has type "type[C]", parameter has type "str | type[A]")  [assignment]
+main.py:11:24: error: Incompatible default for parameter "x" (default has type "type[A]", parameter has type "type[B]")  [assignment]
+""")
+
+    def test_class_defaults_fail_atomically(self):
+        prefix = """from __future__ import annotations
+class A: pass
+class B: pass
+def bad(x: type[A] = B) -> None: pass
+"""
+        for tail in (
+            "def f(x: type[A] = Later) -> None: pass\nclass Later(A): pass",
+            "def f(x: type[A] = A()) -> None: pass",
+            "def f(x: type[A] = A.attr) -> None: pass",
+            "def f(x: str | type[Missing] = A) -> None: pass",
+            "type = 1\ndef f(x: str | type[A] = A) -> None: pass",
+            "class K:\n    B: int = 1\n    def f(self, x: type[A] = B) -> None: pass",
+            "class K:\n    def f(self, x: type[K] = K) -> None: pass",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_timeit_callbacks(self):
         for module in ("typing", "collections.abc"):
             with self.subTest(module=module):

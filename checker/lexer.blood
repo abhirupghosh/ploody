@@ -4,7 +4,7 @@ struct FieldArgument { name: str, col: u64 }
 struct Field {
     name: str, row: u64, col: u64, name_col: u64,
     call: bool = false, args: Vec<FieldArgument> = [], member: str = "",
-    indexed: bool = false, index_name: str = "", index_col: u64 = 0,
+    indexed: bool = false, index_literal: str = "", index_name: str = "", index_col: u64 = 0,
     length: str = "", arg_col: u64 = 0
 }
 struct Token {
@@ -248,6 +248,7 @@ priv fn replacement(s: str, brace: u64, row: u64, nested: bool, mut fields: Vec<
         } else {
             i = decimal_end(s, index)?
             require(i == index + 1 || s.byte(index) != 48)?
+            field.index_literal = s[index..i].clone()
         }
         i = spaces(s, i)
         require(i < s.len() && s.byte(i) == 93)?
@@ -579,7 +580,7 @@ priv fn union_arm(mut arms: Vec<str>, typ: str, signature: bool = false) fails {
             require((arms.len() == 1 && member.starts_with("!")) ||
                 (member == "None" && (arms.len() == 2 || signature)))?
         } else if !member.starts_with("list[") && !member.starts_with("tuple[") {
-            require(!member.contains("[") || member.starts_with("Literal["))?
+            require(!member.contains("[") || member.starts_with("Literal[") || member.starts_with("!type["))?
         }
         let arm = if member == "@typing.List" { "list" } else if member == "@typing.Tuple" { "tuple" } else { member.clone() }
         require(!arms.contains(arm) && !arms.contains("None"))?

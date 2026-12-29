@@ -336,6 +336,10 @@ fn Module.parameters(m: Module, head: str) -> Vec<str> {
     spec.params.clone()
 }
 
+fn class_object_arm(t: str) -> bool {
+    t.starts_with("type[") || t.contains(" | type[")
+}
+
 fn Module.class_argument(m: Module, t: str) -> bool {
     m.bases.contains(t) && !m.typed_dicts.contains(t) && m.parameters(t).is_empty()
 }
@@ -407,12 +411,13 @@ fn Module.known(m: Module, t: str) -> bool {
         for p in sig.params { if !m.known(p.typ) { return false } }
         return m.known(sig.result)
     }
-    if t.starts_with("type[") && t.ends_with("]") { return m.class_argument(t[5..t.len() - 1].clone()) }
+    if t.starts_with("type[") && !t.contains(" | ") && t.ends_with("]") { return m.class_argument(t[5..t.len() - 1].clone()) }
     if sequence_union(t) || t.starts_with("tuple[") { return true }
     if t.contains(" | ") {
         for arm in t.split(" | ") {
             if t.starts_with("Mapping[") && arm.starts_with("Mapping[") && t == "$arm | None" { continue }
             if t.starts_with("dict[") && (arm.starts_with("dict[") || !membership_item(arm).is_empty()) { continue }
+            if arm.starts_with("type[") && m.known(arm) { continue }
             if arm != "None" && !sequence_arm(arm) && !arm.starts_with("Literal[") && !m.bases.contains(arm) { return false }
         }
         return true
@@ -679,7 +684,7 @@ priv fn Module.text_alias(m: Module, name: str) -> bool {
 }
 
 fn Module.resolve_name(m: Module, name: str) -> str {
-    if name.starts_with("!") {
+    if name.starts_with("!") && !name.contains(" | ") {
         let root = class_head(name)
         let spelling = root[1..root.len()].clone()
         if m.private_members.contains(spelling) { return "" }
@@ -840,7 +845,8 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if m.private_members.contains(part) { return "" }
             // A linked alias may itself expand into several resolved arms.
             for arm in m.resolve_name(part).split(" | ") {
-                if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || " bool int str float complex bytes None ".contains(" $arm ") || arm.contains(":") ||
+                if !m.parameters(arm).is_empty() || type_variable(arm) || !(arm.starts_with("Literal[") || arm.starts_with("type[") ||
+                    " bool int str float complex bytes None ".contains(" $arm ") || arm.contains(":") ||
                     (m.stub && (part != arm || name == "$arm | None") && m.bases.contains(arm))) ||
                     (arms.contains(arm) && !arm.starts_with("Literal[") && arm != "None") { return "" }
                 arms.push(arm.clone())

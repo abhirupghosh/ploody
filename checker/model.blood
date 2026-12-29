@@ -84,7 +84,11 @@ struct DictItem { name: str, typ: str, required: bool }
 struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 
 // Arguments on a base edge are expressed in the child's parameters.
-struct ClassSpec { params: Vec<str> = [], arguments: Vec<str> = [] }
+struct ClassSpec {
+    params: Vec<str> = [], arguments: Vec<str> = [],
+    // A partial intrinsic has no complete callable or inheritance contract.
+    scalar_inputs: Vec<str> = []
+}
 
 struct Module {
     // Class annotations see earlier class bindings, not instance writes in __init__.

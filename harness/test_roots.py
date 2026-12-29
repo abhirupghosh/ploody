@@ -2000,13 +2000,14 @@ main.py:5:13: note: Revealed type is "api.Ticket"
         import mypy
         stdlib = Path(mypy.__file__).parent / "typeshed/stdlib"
         self.write("main.py", "from typing import Any\ndef f() -> None:\n    from decimal import Decimal\n")
-        for args, message in (
-            ([], "main.py:3:5: unsupported standard library import decimal"),
-            (["--dependency-root", stdlib, "--platform", "linux"], f"{stdlib}/{ROOT_FAILURE}"),
+        for args, expected in (
+            ([], (0, "", "SUPPORTED\n")),
+            (["--dependency-root", stdlib, "--platform", "linux"],
+             (3, "", f"UNSUPPORTED\n{stdlib}/{ROOT_FAILURE}\n")),
         ):
             run = subprocess.run([ROOT.parent / "check", "--cli", "--explain-unsupported",
                                   *args, "main.py"], cwd=self.cwd, capture_output=True, text=True)
-            self.assertEqual((run.returncode, run.stdout, run.stderr), (3, "", f"UNSUPPORTED\n{message}\n"))
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
 
     @unittest.skipUnless(COMPARE, "requires mypy 1.20.2")
     def test_real_types_lookup(self):
@@ -2237,7 +2238,7 @@ def run() -> None:
             ("def f() -> None:\n    x = read(1)\n    from sizes import read", None),
             ("def f() -> None:\n    x = s.read(1)\n    import sizes as s", None),
             ("def f() -> None:\n    x = f'{amount}'\n    from sizes import amount", None),
-            ("def f() -> None:\n    from decimal import Decimal", None),
+            ("def f() -> None:\n    from decimal import Context", None),
             ("def f(flag: bool) -> None:\n    if flag:\n        import sizes", None),
             ("def f() -> None:\n    from sizes import amount, read", None),
         ]:
@@ -2403,8 +2404,50 @@ if sys.version_info >= (3, 12):
         self.write("site/vendor/__init__.py", "int(1)")
         self.check("import vendor", unsupported=True)
 
+    def test_decimal_intrinsic(self):
+        self.check("""def classify(x: object) -> bool:
+    from decimal import Decimal as Number
+    if isinstance(x, Number):
+        reveal_type(x)
+        return x.is_nan()
+    return False
+""", 'main.py:4:21: note: Revealed type is "decimal.Decimal"\n')
+        self.check("""TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from decimal import Decimal
+def build() -> Decimal:
+    from decimal import Decimal
+    return Decimal("1.25")
+x = build()
+reveal_type(x)
+reveal_type(x.is_signed())
+bad: str = x
+""", """main.py:8:13: note: Revealed type is "decimal.Decimal"
+main.py:9:13: note: Revealed type is "bool"
+main.py:10:12: error: Incompatible types in assignment (expression has type "Decimal", variable has type "str")  [assignment]
+""")
+        self.write("src/money.py", "from decimal import Decimal as Amount\n")
+        self.check("""from money import Amount
+x: Amount = Amount()
+y = Amount(value=1.5)
+z = Amount(Amount(1))
+valid: bool = x.is_finite()
+z.is_nan(1)
+""", 'main.py:6:1: error: Too many arguments for "is_nan" of "Decimal"  [call-arg]\n')
+        for expr in ("Amount(None)", "Amount(context=None)", "Amount(1, None)",
+                     "x.quantize(x)", "x + x", "reveal_type(Amount)", "class Child(Amount): pass"):
+            with self.subTest(expr=expr):
+                self.check("from money import Amount\nx = Amount(0)\nbad: str = 1\n" + expr, unsupported=True)
+
+    def test_decimal_provider_precedence(self):
+        self.write("interfaces/decimal.pyi", "class Decimal:\n    def is_nan(self) -> str: ...\n")
+        source = "from decimal import Decimal\nx = Decimal()\nreveal_type(x.is_nan())"
+        self.check(source, 'main.py:3:13: note: Revealed type is "str"\n')
+        self.write("interfaces/decimal.pyi", "class Decimal: ...\ninvalid !\n")
+        self.check("bad: str = 1\n" + source, unsupported=True)
+
     def test_unavailable(self):
-        self.check("from decimal import Decimal", unsupported=True)
+        self.check("from decimal import Context", unsupported=True)
         self.check("import no_such_typed_module",
                    'main.py:1:1: error: Cannot find implementation or library stub for module named "no_such_typed_module"  [import-not-found]\n'
                    'main.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n')

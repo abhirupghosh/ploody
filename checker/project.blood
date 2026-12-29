@@ -346,6 +346,19 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         }
         // An unknown companion of an intrinsic stub import is not a missing module.
         require(target != "typing_extensions" || (!m.stub && edge.member != "ForwardRef" && edge.member != "Text" && edge.member != "Type"))?
+        if p.cli && target == "decimal" && edge.member == "Decimal" {
+            p.require_intrinsic("builtins")?
+            let key = "$target:${edge.member}"
+            m.bind_name(edge.alias, key)?
+            m.bases.insert(key.clone(), [key.clone(), "object"])
+            m.classes.insert(key.clone(), ClassSpec { scalar_inputs: [key.clone(), "bool", "int", "float", "str"] })
+            for member in ["__bool__", "is_canonical", "is_finite", "is_infinite", "is_nan", "is_qnan", "is_signed", "is_snan", "is_zero"] {
+                m.functions.insert("$key@$member", Signature {
+                    params: [Param { name: "self", typ: key.clone() }], result: "bool", declaration_only: true
+                })
+            }
+            return
+        }
         if target == "copy" && (edge.member.is_empty() || edge.member == "copy" || edge.member == "deepcopy") {
             p.require_intrinsic(target)?
             if edge.member.is_empty() {

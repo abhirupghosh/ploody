@@ -1343,9 +1343,15 @@ with Python 3.12, including argument and assignment errors. Without the
 variable the tests run offline, including atomic refusal and restoration.
 
 Explicit dependency failures still precede unsupported implicit bindings.
-With `--explain-unsupported`, a local
-`from decimal import Decimal` without a search root stops at the import;
-with the above stdlib root, repeated-tuple support alone gets past
+When no module is found, CLI `from decimal import Decimal` uses a limited
+nominal interface, including aliases and function-local imports. It supports
+construction with no arguments or one scalar value (str, int, bool, float
+or Decimal), truth testing and the zero-argument boolean predicates.
+Context and tuple construction, arithmetic, subclassing and unmodeled
+methods remain unsupported. A supplied module takes precedence even when
+it fails validation. This does not load the complete decimal stub.
+
+With the above stdlib root, repeated-tuple support alone gets past
 `digits` to `decimal.pyi:54:28`. Parsing the exponent's `Literal` union
 reached `decimal.pyi:60:40` (the second base of `DivisionByZero`). With stub
 base lists it reached `decimal.pyi:73:46` in `Decimal.__new__`. Deferring default

@@ -10,6 +10,17 @@ test "identifiers exclude hard keywords but not soft keywords or longer names" {
     assert !identifier("2x") && !identifier("a.b")
 }
 
+test "partial scalar constructors preserve nominal identity" {
+    let m = new_module()
+    m.bases.insert("lib:Amount", ["lib:Amount", "object"])
+    m.classes.insert("lib:Amount", ClassSpec { scalar_inputs: ["str"] })
+    m.aliases.insert("A", "lib:Amount")
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations("x: A = A('1')\nbad: int = x\n", mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.diagnostics.render() == "m.py:2:12: error: Incompatible types in assignment (expression has type \"Amount\", variable has type \"int\")  [assignment]\n"
+}
+
 test "the target selects a single declaration, independent of the host" {
     let src = "import sys\nif sys.platform == 'win32':\n    def f() -> str: ...\nelif sys.version_info >= (3, 12):\n    def f() -> int: ...\n"
     for platform in ["linux", "win32"] {

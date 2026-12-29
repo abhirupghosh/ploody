@@ -24,6 +24,7 @@ struct Project {
     opening: Map<str, str> = Map.new<str, str>(),
     pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
     roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    locations: Map<str, str> = Map.new<str, str>(),
     active: Set<str>, done: Map<str, Exports>,
     reports: Vec<Report>, indices: Map<str, u64>,
     has_errors: bool = false, output: str = ""
@@ -158,12 +159,22 @@ priv fn Project.expand_stars(p: Project, id: str, edges: Vec<Import>) -> Vec<Imp
     result
 }
 
+// Reuse both hits and misses within this invocation only. A root can
+// contain colons, but a dotted module name cannot.
+priv fn import_path(mut locations: Map<str, str>, root: str, name: str) -> str needs { std.sys.Fs } fails { Unsupported } {
+    let key = "$root:$name"
+    if locations.lookup(key) is .Some(path) { return path.clone() }
+    let path = locate(root, name)?
+    locations.insert(key, path.clone())
+    path
+}
+
 fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs { std.sys.Fs } fails { Unsupported } {
     let parts = name.split(".")
     let parent = ""
     // Only the top-level module chooses a search root. Do not merge packages.
     let root = for candidate in p.roots {
-        if !locate(candidate, parts[0])?.is_empty() { break candidate.clone() }
+        if !import_path(mut p.locations, candidate, parts[0])?.is_empty() { break candidate.clone() }
     } else {
         // Missing parent packages need package-discovery and stub metadata.
         require(parts.len() == 1)?
@@ -172,12 +183,12 @@ fn Project.load(mut p: Project, name: str, mut loaded: Vec<u64>) -> bool needs {
     let external = p.dependencies.contains(root)
     for part in parts {
         let id = dotted(parent, part)
-        let path = locate(root, id)?
+        let path = import_path(mut p.locations, root, id)?
         if path.is_empty() {
             // mypy can find a child in a different package tree. Neither
             // merge packages nor publish a false import-not-found.
             for other in p.roots {
-                if other != root && !locate(other, id)?.is_empty() {
+                if other != root && !import_path(mut p.locations, other, id)?.is_empty() {
                     fail Unsupported { reason: "split package $id" }
                 }
             }
@@ -292,7 +303,7 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
     }
     if target == "sys" {
         for root in p.roots {
-            if !p.dependencies.contains(root) { require(locate(root, target)?.is_empty())? }
+            if !p.dependencies.contains(root) { require(import_path(mut p.locations, root, target)?.is_empty())? }
         }
         if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
     }
@@ -393,19 +404,20 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         deferred.push(edge.clone())
         return
     } else if !edge.member.is_empty() {
-        let exports = p.done.get(target) ?? { fail Unsupported {} }
-        if exports.names.contains(edge.member) {
-            if exports.hidden.contains(edge.member) {
-                d.private_access(edge.row, edge.col, target, edge.member)
+        if p.done.lookup(target) is .Some(exports) {
+            if exports.names.contains(edge.member) {
+                if exports.hidden.contains(edge.member) {
+                    d.private_access(edge.row, edge.col, target, edge.member)
+                }
+                m.link(exports)?
+                m.bind(exports, edge.member, edge.alias)?
+                return
             }
-            m.link(exports)?
-            m.bind(exports, edge.member, edge.alias)?
-            return
-        }
+        } else { fail Unsupported {} }
         let child = dotted(target, edge.member)
         if !p.load(child, mut loaded)? {
             require(p.private_typing.is_empty() || !p.interfaces.contains(d.module_name))?
-            missing_member(exports, edge.member)?
+            missing_member(p.done.get(target) ?? { fail Unsupported {} }, edge.member)?
             d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
             m.bind_name(edge.alias, "*")?
             return
@@ -428,17 +440,17 @@ fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 
         require(path.ends_with(".pyi") && std.path.normalize(open) == std.path.normalize(path))?
         return p.indices.get(id) ?? { fail Unsupported {} }
     }
-    let previous = p.done.get(id) ?? {
+    if p.done.lookup(id) is .Some(previous) {
+        if previous.path != path && std.path.normalize(previous.path) != std.path.normalize(path) {
+            fail Unsupported { reason: "conflicting module paths", path: path.clone() }
+        }
+    } else {
         try { p.visit(id, package_name, path)? } catch {
             e => {
                 if !e.path.is_empty() { fail e }
                 fail Unsupported { reason: e.reason.clone(), path: path.clone(), row: e.row, col: e.col }
             }
         }
-        return p.indices.get(id) ?? { fail Unsupported {} }
-    }
-    if std.path.normalize(previous.path) != std.path.normalize(path) {
-        fail Unsupported { reason: "conflicting module paths", path: path.clone() }
     }
     p.indices.get(id) ?? { fail Unsupported {} }
 }
@@ -1033,8 +1045,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let edges = Vec.new<Import>()
     for stmt in mut body {
-        let l = stmt.line.clone()
-        if l.peek() == "import" || l.peek() == "from" {
+        let head = stmt.line.peek()
+        if head == "import" || head == "from" {
+            let l = stmt.line.clone()
             let start = edges.len()
             try {
                 imports(mut l, package_name, mut edges)?

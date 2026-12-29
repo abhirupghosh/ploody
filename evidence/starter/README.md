@@ -79,3 +79,25 @@ The replay verifies the archive digest before extraction and does not run
 downloaded project code. It uses the reference flags from PR 12, including
 `--check-untyped-defs` and no incremental cache. To reproduce the baseline,
 append `--checker /path/to/43e1629/check --dump` and compare with `base.json`.
+
+## Compare two builds on the same development edits
+
+Save a release build of the base revision outside the checkout, then build
+the candidate with the same toolchain and flags. From the repository root:
+
+```sh
+uv run --isolated --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/starter/latency.py /path/to/base/check ./check --cycles 500 > paired-starter.json
+```
+
+The untimed preflight runs the existing replay with the candidate and mypy
+and checks it against the recorded observations. Each cycle starts clean,
+breaks and repairs the caller, then breaks and repairs the API. Both binaries
+check all four files in one fresh CLI process per state. Run order reverses
+each cycle. The wall clock covers subprocess launch through output capture
+and exit, not file writes, hashes or result comparisons. Any input, diagnostic,
+marker or exit mismatch aborts the comparison.
+
+JSON includes binary hashes, all pairs in execution order, nearest-rank p50
+and p95 in nanoseconds, and strict candidate wins per state. Expect warm OS
+caches and host noise. This measures neither incremental editor latency nor
+performance relative to mypy or other tools.

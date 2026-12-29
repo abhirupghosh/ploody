@@ -979,6 +979,10 @@ remain unsupported.
 Verified `typing.Type[C]` and `type[C]` share a covariant class-object
 type for concrete non-generic classes. Calls, annotated assignments and
 returns distinguish subclasses from instances and unrelated classes.
+For a parameter such as `value: str | type[Marker] = Marker`, the default
+can be a bare, earlier concrete class or a modeled builtin class. It is
+checked against the declared type without narrowing the parameter. Postponed
+annotations do not make later classes available as default values.
 A parameter typed as an imported class object can call its inherited
 constructor. Rebinding to a bare class can narrow to a constructor
 callable, so that form remains unsupported.

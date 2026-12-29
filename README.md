@@ -745,6 +745,11 @@ initialize the same fresh locals with `str`, `bytes`, `bool`, `int` or
 to the second arm. Incompatible initializers report assignment errors;
 partial definitions and joins requiring subtype widening are unsupported.
 
+Straight-line function code can initialize distinct fresh names together
+(`start = end = 0`). The checker infers one scalar value before binding
+any target, using the same five types as branch locals. Chained writes
+to existing names, attributes or subscripts remain unsupported.
+
 Checked functions can test typed method calls in `if` and `elif` arms.
 The call uses the inherited signature and checks arguments before testing
 the result. Supported results include bool, int, float, str, bytes, list,

@@ -2885,10 +2885,12 @@ priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dyn
     args
 }
 
-priv fn none_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+priv fn invalid_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64, typ: str) -> Value fails { Unsupported } {
     let _ = call_arguments(mut l, mut c, depth, "")?
     let end_row = l.tokens[l.pos - 1].row
-    c.diagnostics.range_error(row, col, end_row, "\"None\" not callable", "misc")
+    let display = c.diagnostics.display(typ)
+    let code = if typ == "None" { "misc" } else { "operator" }
+    c.diagnostics.range_error(row, col, end_row, "\"$display\" not callable", code)
     Value { typ: "<error>", row, col, end_row }
 }
 
@@ -3422,7 +3424,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     let method = method_target(c.module, receiver, parts[1])?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
                     if parts[1] == "__hash__" && attribute_type(c, receiver, parts[1])? == "None" {
-                        return none_call(mut l, mut c, depth, row, col)?
+                        return invalid_call(mut l, mut c, depth, row, col, "None")?
                     }
                 }
                 if parts[1] == "upper" || parts[1] == "encode" || parts[1] == "append" {
@@ -3514,7 +3516,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(!c.module.private_members.contains(prefix) && l.accept("("))?
                 let method = method_target(c.module, receiver, member)?
                 if member == "__hash__" && method.is_empty() && attribute_type(c, receiver, member, true)? == "None" {
-                    return none_call(mut l, mut c, depth, row, col)?
+                    return invalid_call(mut l, mut c, depth, row, col, "None")?
                 }
                 let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
                 require(sig.class_method)?
@@ -3550,18 +3552,19 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom") ||
                 c.partials.contains("${c.scope}:$atom")) {
                 require(name == atom)?
+                let ordinary = target == atom && atom != "reveal_type" && !builtin_name(atom) &&
+                    !c.module.known(atom) && !c.module.functions.contains(atom) && !c.module.aliases.contains(atom)
                 target = c.variable(atom, name, target, row, col, false)?
                 stored = c.stored_target(name)
                 if c.module.bases.contains(class_head(target)) {
                     let method = method_target(c.module, target, "__call__")?
                     if !method.is_empty() { return method_call(mut l, mut c, depth, target, method, row, col)? }
                 }
-                if target == "None" { return none_call(mut l, mut c, depth, row, col)? }
-                if target.starts_with("dict[") && !target.contains(" | ") && l.accept(")") {
-                    let end_row = l.tokens[l.pos - 1].row
-                    let display = c.diagnostics.display(target)
-                    c.diagnostics.range_error(row, col, end_row, "\"$display\" not callable", "operator")
-                    return Value { typ: "<error>", row, col, end_row }
+                let mapping = target.starts_with("dict[")
+                if target == "None" || (!target.contains(" | ") && ((mapping && l.peek() == ")") ||
+                    (ordinary && (mapping || target.starts_with("list[") || target.starts_with("tuple[") ||
+                        " bool int float str bytes ".contains(" $target "))))) {
+                    return invalid_call(mut l, mut c, depth, row, col, target)?
                 }
                 if target.starts_with("type[") {
                     target = if stored.is_empty() { class_object_target(c.module, target)? } else { stored.clone() }

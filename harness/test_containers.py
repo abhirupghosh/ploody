@@ -47,6 +47,40 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_non_callable_bindings(self):
+        signature = "def process(ids: list[int], label: str, pair: tuple[int, str], index: dict[str, int]) -> None:\n"
+        self.check(signature + """
+    ids(42)
+    label(prefix="x")
+    pair()
+    index("abc")
+    count = 3
+    count(ids())
+""", """main.py:3:5: error: "list[int]" not callable  [operator]
+main.py:4:5: error: "str" not callable  [operator]
+main.py:5:5: error: "tuple[int, str]" not callable  [operator]
+main.py:6:5: error: "dict[str, int]" not callable  [operator]
+main.py:8:5: error: "int" not callable  [operator]
+main.py:8:11: error: "list[int]" not callable  [operator]
+""")
+        self.check(signature + """
+    ids.append(42)
+    title: str = label.upper()
+    first: int = pair[0]
+    count: int = index["abc"]
+    total: int = count + first
+""")
+        self.check("""from typing import Callable
+def use(callback: Callable[[int], str]) -> str:
+    return callback(1)
+""")
+        self.check(signature + """
+    ids()
+    label(*pair)
+""", None, rejected_oracle="""main.py:3:5: error: "list[int]" not callable  [operator]
+main.py:4:5: error: "str" not callable  [operator]
+""")
+
     def test_frozen_set_iterables_and_algebra(self):
         self.check(r'''from typing import Generator
 codes = frozenset(chr(n) for n in range(32)) | frozenset(chr(127))

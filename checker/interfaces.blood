@@ -1024,7 +1024,9 @@ struct PrivateClass {
     base: str = "", methods: Map<str, PrivateMethod> = Map.new<str, PrivateMethod>()
 }
 struct PrivateClasses {
+    final_rows: Set<u64> = Set.new<u64>(),
     classes: Map<str, PrivateClass> = Map.new<str, PrivateClass>(),
+    slot_rows: Map<u64, str> = Map.new<u64, str>(),
     rows: Map<u64, str> = Map.new<u64, str>()
 }
 
@@ -1227,7 +1229,7 @@ priv fn private_body(lines: Vec<Line>, start: u64, end: u64, owner: str, base: s
     cls
 }
 
-priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses {
+priv fn private_classes(lines: Vec<Line>, selected: Set<u64>, canonical: Set<str>) -> PrivateClasses {
     let result = PrivateClasses {}
     let bounds = Map.new<str, u64>()
     let variables = Set.new<str>()
@@ -1258,22 +1260,42 @@ priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses 
             if kind == "type_check_only" {
                 let row = bounds.get(t[5].value) ?? { continue }
                 result.rows.insert(row, t[5].value.clone())
-            } else if kind != "final" || !variables.contains(t[5].value) { continue }
-            result.rows.insert(l.row, kind.clone())
+                result.rows.insert(l.row, kind.clone())
+            } else {
+                let variable = t[5].value
+                if kind != "final" || !variables.contains(variable) || !canonical.contains(variable) ||
+                    !canonical.contains("TypeVar") || !canonical.contains(kind) { continue }
+                let _ = result.final_rows.insert(l.row)
+            }
             let _ = decorators.insert(kind)
         }
         if t.len() == 3 && private_name(t[1].value) && matches_line(l, "class ${t[1].value} :") &&
             i + 1 < lines.len() && lines[i + 1].indent > 0 && (i + 2 == lines.len() || lines[i + 2].indent == 0) {
             let body = lines[i + 1].clone()
             let slots = slot_names(mut body) ?? { continue }
+            result.slot_rows.insert(l.row, t[1].value.clone())
+            result.slot_rows.insert(body.row, "")
             if slots.len() == 1 && slots.contains("__weakref__") { bases.insert(t[1].value.clone(), i) }
         }
         if t.len() != 2 || !decorators.contains(t[1].value) ||
-            !matches_line(l, "@ ${t[1].value}") || i + 2 >= lines.len() { continue }
+            !matches_line(l, "@ ${t[1].value}") || i + 1 >= lines.len() { continue }
         let cls = lines[i + 1].clone()
         if cls.indent != 0 || cls.tokens.len() < 3 || (!selected.is_empty() && !selected.contains(cls.row)) { continue }
         let name = cls.tokens[1].value.clone()
-        if !private_name(name) { continue }
+        if t[1].value == "final" {
+            if !canonical.contains(name) { continue }
+            // A decorator proves nothing about the following body.
+            if matches_line(cls, "class $name :") {
+                let _ = result.final_rows.insert(l.row)
+                continue
+            }
+            if private_name(name) && matches_line(cls, "class $name : ...") {
+                let _ = result.final_rows.insert(l.row)
+                let _ = result.final_rows.insert(cls.row)
+                continue
+            }
+        }
+        if !private_name(name) || i + 2 >= lines.len() { continue }
         let base = ""
         if t[1].value == "final" {
             if cls.tokens.len() != 6 { continue }
@@ -1291,6 +1313,24 @@ priv fn private_classes(lines: Vec<Line>, selected: Set<u64>) -> PrivateClasses 
         for j in i..end { result.rows.insert(lines[j].row, if j == i + 1 { name.clone() } else { "" }) }
     }
     result
+}
+
+test "final proves the decorator but not the TypeVar class" {
+    let src = "def final(f: _T) -> _T: ...\n@final\nclass TypeVar:\n    @property\n    def __name__(self) -> str: ...\n_T = TypeVar(\"_T\")\n"
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    let selected = Set.new<u64>()
+    let canonical = Set.new<str>()
+    for name in ["final", "TypeVar", "_T"] { let _ = canonical.insert(name.clone()) }
+    let proof = private_classes(lines, selected, canonical)
+    assert proof.final_rows.len() == 2
+    assert proof.final_rows.contains(1) && proof.final_rows.contains(2)
+    assert proof.classes.is_empty() && proof.rows.is_empty()
+    for name in ["final", "TypeVar", "_T"] {
+        let locals = canonical.clone()
+        let _ = locals.remove(name)
+        assert private_classes(lines, selected, locals).final_rows.is_empty()
+    }
 }
 
 // Candidate signatures are not exports. The graph supplies canonical locals;
@@ -1427,11 +1467,12 @@ fn cast_contract(src: str, selected: Set<u64>, decorators: DecoratorContracts) -
     proof
 }
 
-fn private_candidates(src: str, selected: Set<u64>) -> Map<str, PrivateClass> fails { Unsupported } {
+fn private_candidates(src: str, selected: Set<u64>, canonical: Set<str>) -> Map<str, PrivateClass> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
-    let candidates = private_classes(lines, selected)
+    let candidates = private_classes(lines, selected, canonical)
     for row in candidates.rows.keys_view() { require(!d.ignores.contains(row))? }
+    for row in candidates.final_rows.items_view() { require(!d.ignores.contains(row))? }
     candidates.classes
 }
 
@@ -1463,6 +1504,7 @@ fn special_forms(src: str, selected: Set<u64>, cls: PrivateClass) -> Map<u64, st
 }
 
 struct RootUnit {
+    canonical: Set<str> = Set.new<str>(),
     traceback_class: bool = false,
     builtin_classes: Map<str, str> = Map.new<str, str>(),
     path: str = "",
@@ -1583,11 +1625,20 @@ priv fn root_contract(mut rules: Map<str, Vec<str>>, units: Map<str, RootUnit>, 
 }
 
 priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d: Diagnostics, required: str, unit: RootUnit, cast: CastContract) -> Set<str> fails { Unsupported } {
-    let private = if m.shared && m.module_name == "typing" { private_classes(lines, Set.new<u64>()) }
+    let private = if m.shared && m.module_name == "typing" { private_classes(lines, Set.new<u64>(), unit.canonical) }
         else { PrivateClasses {} }
     // Track dependency-only names before reading even the first declaration:
     // a later import can shadow an earlier annotation. Never publish a slot.
     let opaque = unit.renamed.clone()
+    // A literal layout needs no factories. Reserve its name locally, but
+    // only the separate derived-class proof may use it as a base.
+    let layouts = Set.new<str>()
+    for row in private.slot_rows.keys_view() {
+        let name = private.slot_rows.get(row) ?? { fail Unsupported {} }
+        if name.is_empty() { continue }
+        require(!unit.sources.contains(name) && layouts.insert(name.clone()))?
+        if !private.rows.contains(row) { let _ = opaque.insert(name.clone()) }
+    }
     for row in unit.imports.keys_view() {
         let bindings = unit.imports.get(row) ?? { fail Unsupported {} }
         for local in bindings.keys_view() {
@@ -1603,12 +1654,18 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
         // Export strings name slots, not annotations. Check them against
         // the completed contract and its binding closure in root_contract.
         let metadata = m.shared && l.indent == 0 && l.peek() == "__all__"
-        let declaration = !opaque.is_empty() && !unit.imports.contains(l.row) && !metadata
+        let layout = private.slot_rows.contains(l.row)
+        let declaration = !opaque.is_empty() && !unit.imports.contains(l.row) && !metadata && !layout
         for token in l.tokens {
             require(token.annotation.is_empty())?
             if declaration {
                 require(!opaque.contains(token.value) && (!quoted(token.value) || !opaque.contains(token.decoded)))?
             }
+        }
+        if layout {
+            require(!decorated && m.signatures.is_empty() && !d.ignores.contains(l.row))?
+            m.owner = ""
+            continue
         }
         if !unit.products.is_empty() {
             if unit.products.lookup(l.row) is .Some(name) {
@@ -1638,6 +1695,18 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
                 require(m.symbols.contains("overload") && (m.variance.get(cast.variable) ?? "") == "invariant")?
             }
             if !symbol.is_empty() { require(m.symbols.insert(symbol.clone()))? }
+            m.owner = ""
+            continue
+        }
+        if private.final_rows.contains(l.row) {
+            require(!decorated && m.signatures.is_empty() && l.indent == 0)?
+            if l.peek() == "def" {
+                require(m.symbols.insert("final"))?
+                m.prerequisites.insert("final", ["typing:TypeVar"])
+            } else {
+                // An empty private target is not a provider or client slot.
+                require(m.symbols.contains("final"))?
+            }
             m.owner = ""
             continue
         }
@@ -1716,6 +1785,7 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     }
     m.current_row = 0
     require(!decorated && m.signatures.len() == 0 && d.ignores.len() == 0)?
+    for name in layouts.items_view() { require(!m.symbols.contains(name))? }
     for name in required.split(" ") {
         if name.is_empty() { continue }
         require(m.symbols.contains(name) && !m.variance.contains(name))?

@@ -10,6 +10,20 @@ from common import ENV, FLAGS, MYPY, ROOT
 
 
 class Strings(unittest.TestCase):
+    def test_converted_fields(self):
+        self.check('''def display(s: str, pos: int) -> str:
+    reveal_type(f"{s[pos]!r}")
+    return f"{s!s} {pos!a} {missing!r} {s[unknown]!r}"
+''', '''main.py:2:17: note: Revealed type is "str"
+main.py:3:28: error: Name "missing" is not defined  [name-defined]
+main.py:3:43: error: Name "unknown" is not defined  [name-defined]
+''')
+        self.check('def f(s: str, pos: str) -> str:\n    return f"{s[pos]!r}"\n',
+                   'main.py:2:17: error: Invalid index type "str" for "str"; expected type '
+                   '"SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"  [index]\n')
+        self.check('reveal_type(1)\ndef f(s: str, pos: int) -> str: return f"{s[pos+1]!r}"\n',
+                   'main.py:1:13: note: Revealed type is "Literal[1]?"\n', unsupported=True)
+
     def check(self, source, expected="", unsupported=False, site=None, oracle_code=None):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "main.py").write_text(source)
@@ -597,12 +611,12 @@ main.py:12:32: error: Argument 1 to "label" has incompatible type "str"; expecte
 ''')
 
     def test_unchecked_suffix_discards_run_and_prior_output(self):
-        for suffix in ('f"{n.upper()}"', 'f"{n!r}"', 'r"raw"', 'int(1)', '\n"separate"'):
+        for suffix in ('f"{n.upper()}"', 'f"{n=!r}"', 'r"raw"', 'int(1)', '\n"separate"'):
             with self.subTest(suffix=suffix):
                 self.check('n = "name"\nreveal_type(n)\nx = f"{n}" "tail" ' + suffix,
                            'main.py:2:13: note: Revealed type is "str"\n', unsupported=True,
                            site="3:19: unexpected trailing tokens" if suffix == "int(1)" else None)
-        self.check('reveal_type(1)\nx = "head" f"{missing}" f"{n!r}"',
+        self.check('reveal_type(1)\nx = "head" f"{missing}" f"{n=!r}"',
                    unsupported=True, site="2:27: unsupported f-string")
 
     def test_valid_but_unsupported(self):

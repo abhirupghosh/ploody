@@ -371,10 +371,26 @@ test "adjacent strings preserve token boundaries and check the whole run" {
     assert render_source(src, "m.py", true, false)? == "m.py:3:13: error: Name \"missing\" is not defined  [name-defined]\n"
 }
 
+test "ignore filters allow keywords without weakening identifier checks" {
+    let src = "from typing import Any\ndef f(x: Any) -> int:\n    return x  # type: ignore[no-any-return]\n"
+    assert render_source(src, "m.py", true, true)?.is_empty()
+    for code in ["no--return", "no-any-return!", "no-any-return,"] {
+        let attempt = try render_source("x = 1  # type: ignore[$code]", "m.py", true, true)
+        assert attempt.is_err()
+    }
+}
+
+test "converted fields still check the index" {
+    let src = "def f(s: str, i: int) -> str: return f'{s[i]!r}'\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let bad = "s = 'text'\nx = f'{s[missing]!r}'\n"
+    assert render_source(bad, "m.py", true, false)? == "m.py:2:10: error: Name \"missing\" is not defined  [name-defined]\n"
+}
+
 test "unsupported interpolations discard earlier diagnostics" {
     for tail in [
-        "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
-        "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
+        "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!q}'",
+        "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x+1]}'", "f'{n + 1}'",
         "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
         "f'{n}' 'more' f'{unknown(n)}'", "f'{len}'", "f'{later}'\nlater = 1"
     ] {

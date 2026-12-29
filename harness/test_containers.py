@@ -730,6 +730,33 @@ main.py:5:21: error: Argument 1 to "join" of "str" has incompatible type "Genera
 main.py:5:27: error: Argument 1 to "parts" has incompatible type "str"; expected "int"  [arg-type]
 ''')
 
+    def test_guarded_flag_writes(self):
+        source = """from typing import Generator
+def chunks(names: list[str], prefix: str, used: bool) -> Generator[str, None, None]:
+    if names:
+        used = True
+    for item in names:
+        if used:
+            used = False
+            reveal_type(used)
+            yield prefix if prefix else item
+        else:
+            reveal_type(used)
+            used = True
+        reveal_type(used)
+    reveal_type(used)
+"""
+        first = 'main.py:8:25: note: Revealed type is "bool"\n'
+        rest = ('main.py:11:25: note: Revealed type is "Literal[False]"\n'
+                'main.py:13:21: note: Revealed type is "bool"\n'
+                'main.py:14:17: note: Revealed type is "bool"\n')
+        self.check(source, first + rest)
+        self.check(source.replace("else item", "else 1"), first +
+                   'main.py:9:13: error: Incompatible types in "yield" (actual type "str | int", expected type "str")  [misc]\n' + rest)
+        for line in ("new_flag = False", "prefix = 'replacement'", "used = item"):
+            with self.subTest(line=line):
+                self.check("bad: int = 'wrong'\n" + source.replace("used = True", line, 1), None)
+
     def test_join_writer(self):
         source = '''from collections.abc import Generator, Mapping
 from typing import Any

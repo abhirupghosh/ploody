@@ -1202,7 +1202,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
             require(identifier(l.peek()))?
             if !compound && !elif_arm && l.peek() != "all" && !sequence_union(value.typ) {
                 let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-                require(generator_type(sig.result) && n == 1 && value.typ == "bool")?
+                require(n == 1 && (value.typ.starts_with("list[") || (generator_type(sig.result) && value.typ == "bool")))?
             }
             if n == 1 {
                 let key = "${c.scope}:${l.peek()}"
@@ -1259,6 +1259,13 @@ priv fn break_edge(mut frame: Iteration, c: Context) fails { Unsupported } {
         frame.exits.insert(key.clone(), move p)
     }
     frame.continuing = true
+}
+
+priv fn flag_write(l: Line, c: Context) -> bool {
+    if c.scope.is_empty() || l.tokens.len() != 3 || l.tokens[1].value != "=" || !l.annotation.is_empty() { return false }
+    if l.tokens[2].value != "True" && l.tokens[2].value != "False" { return false }
+    let binding = c.vars.get("${c.scope}:${l.peek()}") ?? { return false }
+    binding.declared == "bool" && !binding.optional && !binding.discard && binding.final_name.is_empty()
 }
 
 // First touched in this child: siblings still see its entry type.
@@ -2019,7 +2026,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             continue
         }
-        if stmt.ordered && !stmt.guard && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
+        let writes_flag = stmt.conditional && !stmt.guard && flag_write(l, c)
+        if stmt.ordered && !stmt.guard && !writes_flag && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             // A read-only subscript cannot rebind a guarded variable.
             let binding = c.vars.get("${c.scope}:${l.peek()}") ?? Binding { declared: "", current: "" }
             if l.tokens.len() < 4 || l.tokens[1].value != "[" || !binding.current.starts_with("Mapping[") {
@@ -2260,6 +2268,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     // A branch-local definition need not exist on its sibling.
                     require(!attempt.handler || flows[flows.len() - 1].handler)?
                     attempt.fresh.push(move key)
+                }
+            }
+            if writes_flag && !flows.is_empty() {
+                let key = "${c.scope}:${l.peek()}"
+                let top = flows.len() - 1
+                if c.vars.lookup(key) is .Some(binding) && binding.current != "bool" {
+                    // A write kills this arm's literal refinement, not its sibling's.
+                    require(!in_try && (iterations.is_empty() || flows[top].indent > iterations[iterations.len() - 1].indent))?
+                    let path = flows[top].paths.get(key) ?? { fail Unsupported {} }
+                    require(path.entry == "bool" && path.yes == binding.current)?
+                    update_arm(mut flows[top], key, "bool", "bool")
+                    refine(mut c, key, "bool")?
                 }
             }
             try { assignment(mut l, mut c, stmt.conditional, in_try || !iterations.is_empty())? } catch {

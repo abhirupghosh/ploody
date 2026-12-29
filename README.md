@@ -1404,6 +1404,13 @@ with Python 3.12, including argument and assignment errors. Without the
 variable the tests run offline, including atomic refusal and restoration.
 
 Explicit dependency failures still precede unsupported implicit bindings.
+When no pathlib provider is found, the CLI supports `from pathlib import Path`
+and `import pathlib` (including aliases). It checks positional str and Path
+segments, `.parent`, path joins with `/`, and `.read_bytes()` optionally
+followed by `.decode()` without arguments. Unshadowed `__file__` reads have
+type str. No filesystem operation is executed. Other Path members, arbitrary
+PathLike inputs and unsupported argument forms return unsupported.
+
 When no module is found, CLI `from decimal import Decimal` uses a limited
 nominal interface, including aliases and function-local imports. It supports
 construction with no arguments or one scalar value (str, int, bool, float
@@ -1618,6 +1625,14 @@ Simple imaginary literals (e.g. `2j`, `1.5J`), signs and numeric
 `+`, `-`, `*`, `/` and `**` with a complex operand yield `complex`.
 `abs` yields `float`. Keyword construction, ordering and remainder
 on complex numbers remain unsupported.
+
+In CLI mode, when no ordinary module provides `timeit`, the checker models
+`timeit.timeit` (including aliases and direct imports) through its first four
+optional arguments. Statements and setup accept strings or zero-argument
+callbacks; the timer must return a float-compatible value, and the count is
+an integer. The result is `float`. Bare `Callable` parameters use the gradual
+`Callable[..., Any]` signature. Lambdas, callable instances, `globals`,
+unpacking and other module members are outside this subset.
 
 Stub `__copy__` takes only a receiver; `__deepcopy__` also takes a required
 positional memo (`Any`, `object`, or `dict[int, Any]`). Direct calls retain

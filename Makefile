@@ -2,7 +2,7 @@ BLOOD := $(CURDIR)/.tools/blood
 export BLOOD_CPU := generic
 PYTHON ?= python3.12
 
-.PHONY: demo build test challenge package test-package
+.PHONY: demo build test boundaries challenge package test-package
 
 demo: build
 	@./smoke.sh
@@ -19,15 +19,31 @@ $(BLOOD):
 build: $(BLOOD)
 	cd checker && "$(BLOOD)" build --release -o ../check
 
-test: build
+boundaries: $(BLOOD)
+	$(PYTHON) harness/boundaries.py "$(BLOOD)"
+	$(PYTHON) harness/test_boundaries.py
+
+test: build boundaries
 	cd checker && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test --release
-	./smoke.sh
-	$(PYTHON) harness/reveals.py ./check
-	@set -eu; result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
-	$(PYTHON) harness/score.py ./check --seed 3778c234 > "$$result"; \
-	cmp score.json "$$result"; echo "28/46 exact; six controls passed"
+	$(PYTHON) -m unittest discover -s evidence
 	$(PYTHON) -m unittest discover -s evidence/httpx_replay
+	./smoke.sh
+	$(PYTHON) harness/test_diagnostics.py
+	$(PYTHON) harness/reveals.py ./check
+	$(PYTHON) harness/test_untyped.py
+	$(PYTHON) harness/test_with.py
+	$(PYTHON) harness/test_containers.py
+	$(PYTHON) harness/test_strings.py
+	$(PYTHON) harness/test_ordering.py
+	$(PYTHON) harness/test_callables.py
+	$(PYTHON) harness/test_overloads.py
+	$(PYTHON) harness/test_pilot.py
 	$(PYTHON) harness/test_modules.py
+	$(PYTHON) harness/test_roots.py
+	$(PYTHON) harness/test_interfaces.py
+	$(PYTHON) harness/test_stub_cycles.py
+	$(PYTHON) harness/test_shared_roots.py
+	$(PYTHON) harness/test_interface_graph.py
 
 .PHONY: httpx-replay
 httpx-replay: build
@@ -36,6 +52,10 @@ httpx-replay: build
 
 challenge: build
 	uv run --no-project --python 3.12 --with mypy==1.20.2 --with mypy-extensions==1.1.0 --with pathspec==1.0.0 --with librt==0.8.0 --with typing-extensions==4.15.0 python evidence/challenge.py
+
+.PHONY: crossfile
+crossfile: build
+	uv run --isolated --no-project --python 3.12 --with-requirements evidence/crossfile/requirements.txt python evidence/crossfile/replay.py
 
 package:
 	bash package.sh

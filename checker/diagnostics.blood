@@ -1,0 +1,153 @@
+namespace checker
+
+struct Diagnostic { row: u64, col: u64, msg: str, code: str = "" }
+struct Diagnostics {
+    path: str, module_name: str, cli: bool,
+    ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
+    entries: Vec<Diagnostic>, has_errors: bool = false
+}
+fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic, once_per_line: bool = false) {
+    // Nested expressions finish first. Keep source order and break ties by emission.
+    let i = d.entries.len()
+    if once_per_line {
+        for j in 0..i {
+            if d.entries[j].row == item.row && d.entries[j].msg == item.msg {
+                if d.entries[j].col <= item.col { return }
+                i = j
+                break
+            }
+        }
+    }
+    if i == d.entries.len() { d.entries.push(move item) }
+    else { d.entries[i] = move item }
+    loop {
+        if i == 0 || d.entries[i - 1].row < d.entries[i].row { break }
+        if d.entries[i - 1].row == d.entries[i].row && d.entries[i - 1].col <= d.entries[i].col { break }
+        d.entries.swap(i - 1, i)
+        i = i - 1
+    }
+}
+fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
+    let ignore = d.ignores.get(row) ?? ""
+    // Both overload diagnostics are subcodes of misc in mypy 1.20.2.
+    ignore == "*" || ignore.contains(",$code,") ||
+        ((code == "overload-cannot-match" || code == "overload-overlap") && ignore.contains(",misc,"))
+}
+fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
+    d.range_error(row, col, row, msg, code)
+}
+fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool = false) {
+    if code != "syntax" {
+        for i in row..end_row + 1 {
+            if d.ignored(i, code) { return }
+        }
+    }
+    d.has_errors = true
+    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() }, once_per_line)
+    if code != "syntax" && d.ignores.contains(row) {
+        // Several bad items on one line share one uncovered-code note.
+        let note = "Error code \"$code\" not covered by \"type: ignore\" comment"
+        for entry in d.entries {
+            if entry.row == row && entry.msg == note { return }
+        }
+        d.add(Diagnostic { row, col, msg: note })
+    }
+}
+fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {
+    if d.ignored(row, "import-not-found") { return }
+    d.error(row, 1, "Cannot find implementation or library stub for module named \"$name\"", "import-not-found")
+    d.missing = true
+}
+fn Diagnostics.private_access(mut d: Diagnostics, row: u64, col: u64, owner: str, member: str) {
+    d.error(row, col, "Module \"$owner\" does not explicitly export attribute \"$member\"", "attr-defined")
+}
+fn Diagnostics.render(d: Diagnostics) -> str {
+    let output = ""
+    let help = d.show_help
+    for item in d.entries {
+        let level = if item.code.is_empty() { "note" } else { "error" }
+        let loc = if d.cli && item.col != 0 { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
+        output.push("$loc: $level: ${item.msg}")
+        if d.cli {
+            if !item.code.is_empty() { output.push("  [${item.code}]") }
+        }
+        output.push("\n")
+        if help && item.code == "import-not-found" {
+            output.push("$loc: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n")
+            help = false
+        }
+    }
+    output
+}
+// Escape type separators so string data cannot become union arms or module IDs.
+fn literal_type(value: str) -> str {
+    let encoded = value.replace("%", "%25").replace("|", "%7C").replace(":", "%3A")
+    "Literal[$encoded]"
+}
+
+fn decode_literals(t: str) -> str {
+    t.replace("%3A", ":").replace("%7C", "|").replace("%25", "%")
+}
+
+fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
+    if typ == "typing:_SpecialForm" { return "<typing special form>" }
+    if typ == "@typing.NoReturn" { return "Never" }
+    if typ == "@typing.TextIO" || typ == "@typing.BinaryIO" { return typ.split(".")[1].clone() }
+    if typ.contains("Literal[") {
+        let values = Vec.new<str>()
+        let others = Vec.new<str>()
+        for arm in typ.split(" | ") {
+            if arm.starts_with("Literal[") { values.push(decode_literals(arm[8..arm.len() - 1].clone())) }
+            else { others.push(d.display(arm)) }
+        }
+        if values.len() == 1 { return decode_literals(typ) }
+        let items = std.text.join(values, ", ")
+        if others.is_empty() { return "Literal[$items]" }
+        let rest = std.text.join(others, " | ")
+        return "Literal[$items] | $rest"
+    }
+    if typ.starts_with("Callable[") || (typ.contains("[") && typ.ends_with("]") && typ.contains(":") && !typ.contains(" | ")) {
+        // Strip internal module qualifiers independently for each nested type.
+        let shown = ""
+        let start: u64 = 0
+        for i in 0..typ.len() {
+            let ch = typ.byte(i)
+            if ch == 58 { start = i + 1 }
+            else if ch == 91 || ch == 93 || ch == 32 || ch == 44 {
+                shown.push(typ[start..i + 1])
+                start = i + 1
+            }
+        }
+        return shown.replace("=", "").replace("*", "Any")
+    }
+    if typ.contains(":") && typ.contains(" | ") {
+        let names = Vec.new<str>()
+        for arm in typ.split(" | ") { names.push(d.display(arm)) }
+        return std.text.join(names, " | ")
+    }
+    if typ.starts_with("tuple[") && typ.contains(":") {
+        let fields = Vec.new<str>()
+        for field in typ[6..typ.len() - 1].clone().split(", ") {
+            fields.push(if field.contains(":") { d.display(field) } else { field.clone() })
+        }
+        let record = std.text.join(fields, ", ")
+        return "tuple[$record]"
+    }
+    if typ.contains(":") { return typ.split(":")[1].clone() }
+    if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
+        return "${d.module_name}.$typ"
+    }
+    typ.clone()
+}
+
+fn Diagnostics.contrast(d: Diagnostics, typ: str, other: str) -> str {
+    let display = d.display(typ)
+    if display != d.display(other) { return display }
+    if typ == "@typing.TextIO" || typ == "@typing.BinaryIO" { return "typing.$display" }
+    if typ.contains(":") { return typ.replace(":", ".") }
+    "${d.module_name}.$typ"
+}
+
+fn new_diagnostics(path: str, module_name: str, cli: bool) -> Diagnostics {
+    Diagnostics { path: path.clone(), module_name: module_name.clone(), cli, entries: [], ignores: Map.new<u64, str>() }
+}

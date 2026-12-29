@@ -1,0 +1,450 @@
+{
+  "revision": "d3f709dfe292903816f377b8727d62c28dddd23a",
+  "versions": {
+    "mypy": "mypy 1.20.2 (compiled: yes)",
+    "dmypy": "dmypy 1.20.2",
+    "ty": "ty 0.0.32"
+  },
+  "python": "3.12.13",
+  "refs": [
+    "d1a9f938343de11f7322151c1f6de25cbb61718b",
+    "4dc334c86d43f83371b194ca91618ed99e0e49ca"
+  ],
+  "binary": "93b03e3eb3a141c52a01ae60ee7aeb69d56ec2c558207896ceb7473a81660024",
+  "files": [
+    "src/packaging/__init__.py",
+    "src/packaging/_elffile.py",
+    "src/packaging/_manylinux.py",
+    "src/packaging/_musllinux.py",
+    "src/packaging/_parser.py",
+    "src/packaging/_structures.py",
+    "src/packaging/_tokenizer.py",
+    "src/packaging/licenses/__init__.py",
+    "src/packaging/licenses/_spdx.py",
+    "src/packaging/markers.py",
+    "src/packaging/metadata.py",
+    "src/packaging/requirements.py",
+    "src/packaging/specifiers.py",
+    "src/packaging/tags.py",
+    "src/packaging/utils.py",
+    "src/packaging/version.py"
+  ],
+  "checks": {
+    "cold": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\nsrc/packaging/metadata.py:31:5: error: Name \"ExceptionGroup\" already defined (possibly by an import)  [no-redef]\nsrc/packaging/metadata.py:225:24: error: Incompatible types in assignment (expression has type \"Message[str, str] | str | list[Message[str, str] | str] | Any\", variable has type \"str\")  [assignment]\nsrc/packaging/metadata.py:230:27: error: Incompatible types in assignment (expression has type \"Message[str, str] | bytes | Any\", variable has type \"bytes\")  [assignment]\nsrc/packaging/metadata.py:437:13: error: No overload variant of \"get_payload\" of \"Message\" matches argument type \"bool\"  [call-overload]\nsrc/packaging/metadata.py:437:13: note: Possible overload variants:\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[True]) -> None\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[False] = ...) -> Message[str, str] | str | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., decode: Literal[False] = ...) -> Message[str, str] | str | list[Message[str, str] | str] | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., *, decode: Literal[True]) -> Message[str, str] | bytes | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None, decode: Literal[True]) -> Message[str, str] | bytes | Any\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:225:24: error[invalid-assignment] Object of type `Message[str, str] | str | list[Message[str, str] | str] | Any` is not assignable to `str`\nsrc/packaging/metadata.py:230:27: error[invalid-assignment] Object of type `Message[str, str] | bytes | Any` is not assignable to `bytes`\nsrc/packaging/metadata.py:437:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:516:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/metadata.py:779:49: error[invalid-argument-type] Argument to `ExceptionGroup.__init__` is incorrect: Expected `list[Exception]`, found `tuple[Exception, ...] | list[Exception]`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 7 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux",
+          "payload str assignment",
+          "payload bytes assignment"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            437,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            516,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            779,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": [
+          "ExceptionGroup redefinition",
+          "get_payload overload"
+        ]
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": [
+        "src/packaging/__init__.py"
+      ],
+      "probes": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          "SUPPORTED\n"
+        ],
+        "src/packaging/_elffile.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_manylinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_musllinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_parser.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_structures.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_tokenizer.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/__init__.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/_spdx.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/markers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/metadata.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/requirements.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/specifiers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/tags.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/version.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "isolated_mypy": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          ""
+        ]
+      }
+    },
+    "edit": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:439:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:518:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 4 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            439,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            518,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": []
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": [
+        "src/packaging/__init__.py"
+      ],
+      "probes": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          "SUPPORTED\n"
+        ],
+        "src/packaging/_elffile.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_manylinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_musllinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_parser.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_structures.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_tokenizer.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/__init__.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/_spdx.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/markers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/metadata.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/requirements.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/specifiers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/tags.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/version.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "isolated_mypy": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          ""
+        ]
+      }
+    },
+    "revert": {
+      "mypy": [
+        1,
+        "src/packaging/_manylinux.py:188:1: error: Cannot find implementation or library stub for module named \"_manylinux\"  [import-not-found]\nsrc/packaging/_manylinux.py:188:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\nsrc/packaging/metadata.py:31:5: error: Name \"ExceptionGroup\" already defined (possibly by an import)  [no-redef]\nsrc/packaging/metadata.py:225:24: error: Incompatible types in assignment (expression has type \"Message[str, str] | str | list[Message[str, str] | str] | Any\", variable has type \"str\")  [assignment]\nsrc/packaging/metadata.py:230:27: error: Incompatible types in assignment (expression has type \"Message[str, str] | bytes | Any\", variable has type \"bytes\")  [assignment]\nsrc/packaging/metadata.py:437:13: error: No overload variant of \"get_payload\" of \"Message\" matches argument type \"bool\"  [call-overload]\nsrc/packaging/metadata.py:437:13: note: Possible overload variants:\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[True]) -> None\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: int, decode: Literal[False] = ...) -> Message[str, str] | str | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., decode: Literal[False] = ...) -> Message[str, str] | str | list[Message[str, str] | str] | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None = ..., *, decode: Literal[True]) -> Message[str, str] | bytes | Any\nsrc/packaging/metadata.py:437:13: note:     def get_payload(self, i: None, decode: Literal[True]) -> Message[str, str] | bytes | Any\n",
+        ""
+      ],
+      "ty": [
+        1,
+        "src/packaging/_manylinux.py:188:16: error[unresolved-import] Cannot resolve imported module `_manylinux`\nsrc/packaging/metadata.py:225:24: error[invalid-assignment] Object of type `Message[str, str] | str | list[Message[str, str] | str] | Any` is not assignable to `str`\nsrc/packaging/metadata.py:230:27: error[invalid-assignment] Object of type `Message[str, str] | bytes | Any` is not assignable to `bytes`\nsrc/packaging/metadata.py:437:13: error[invalid-argument-type] Argument to bound method `list.append` is incorrect: Expected `str`, found `Message[str, str] | bytes | Any | str | list[Message[str, str] | str]`\nsrc/packaging/metadata.py:516:17: error[invalid-argument-type] Method `__delitem__` of type `Overload[(key: Literal[\"metadata_version\"], /) -> None, (key: Literal[\"name\"], /) -> None, (key: Literal[\"version\"], /) -> None, (key: Literal[\"platforms\"], /) -> None, (key: Literal[\"summary\"], /) -> None, (key: Literal[\"description\"], /) -> None, (key: Literal[\"keywords\"], /) -> None, (key: Literal[\"home_page\"], /) -> None, (key: Literal[\"author\"], /) -> None, (key: Literal[\"author_email\"], /) -> None, (key: Literal[\"license\"], /) -> None, (key: Literal[\"supported_platforms\"], /) -> None, (key: Literal[\"download_url\"], /) -> None, (key: Literal[\"classifiers\"], /) -> None, (key: Literal[\"requires\"], /) -> None, (key: Literal[\"provides\"], /) -> None, (key: Literal[\"obsoletes\"], /) -> None, (key: Literal[\"maintainer\"], /) -> None, (key: Literal[\"maintainer_email\"], /) -> None, (key: Literal[\"requires_dist\"], /) -> None, (key: Literal[\"provides_dist\"], /) -> None, (key: Literal[\"obsoletes_dist\"], /) -> None, (key: Literal[\"requires_python\"], /) -> None, (key: Literal[\"requires_external\"], /) -> None, (key: Literal[\"project_urls\"], /) -> None, (key: Literal[\"description_content_type\"], /) -> None, (key: Literal[\"provides_extra\"], /) -> None, (key: Literal[\"dynamic\"], /) -> None, (key: Literal[\"license_expression\"], /) -> None, (key: Literal[\"license_files\"], /) -> None]` cannot be called with key of type `str` on object of type `RawMetadata`\nsrc/packaging/metadata.py:779:49: error[invalid-argument-type] Argument to `ExceptionGroup.__init__` is incorrect: Expected `list[Exception]`, found `tuple[Exception, ...] | list[Exception]`\nsrc/packaging/tags.py:493:28: error[unresolved-attribute] Module `platform` has no member `ios_ver`\nFound 7 diagnostics\n",
+        ""
+      ],
+      "overlap": {
+        "shared": [
+          "missing _manylinux",
+          "payload str assignment",
+          "payload bytes assignment"
+        ],
+        "only_ty": [
+          [
+            "metadata.py",
+            437,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            516,
+            "invalid-argument-type"
+          ],
+          [
+            "metadata.py",
+            779,
+            "invalid-argument-type"
+          ],
+          [
+            "tags.py",
+            493,
+            "unresolved-attribute"
+          ]
+        ],
+        "only_mypy": [
+          "ExceptionGroup redefinition",
+          "get_payload overload"
+        ]
+      },
+      "ploody": [
+        3,
+        "",
+        "UNSUPPORTED\n"
+      ],
+      "supported": [
+        "src/packaging/__init__.py"
+      ],
+      "probes": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          "SUPPORTED\n"
+        ],
+        "src/packaging/_elffile.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_manylinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_musllinux.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_parser.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_structures.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/_tokenizer.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/__init__.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/licenses/_spdx.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/markers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/metadata.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/requirements.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/specifiers.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/tags.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/utils.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ],
+        "src/packaging/version.py": [
+          3,
+          "",
+          "UNSUPPORTED\n"
+        ]
+      },
+      "isolated_mypy": {
+        "src/packaging/__init__.py": [
+          0,
+          "",
+          ""
+        ]
+      }
+    }
+  }
+}

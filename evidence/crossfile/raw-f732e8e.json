@@ -1,0 +1,309 @@
+{
+  "hukkin/tomli-w": {
+    "revision": "a8f80172ba16fe694e37f6e07e6352ecee384c58",
+    "states": {
+      "clean": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          }
+        },
+        "mypy": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      },
+      "broken": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "10a852c8f5a61deb5427c010182bf2e6eee48da329f02eb166eba90733a63ef6",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          }
+        },
+        "mypy": {
+          "exit": 1,
+          "stdout": "tests/test_style.py:280:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_style.py:280:9: note: \"dumps\" defined in \"tomli_w._writer\"\ntests/test_style.py:293:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_style.py:293:9: note: \"dumps\" defined in \"tomli_w._writer\"\ntests/test_invalid.py:22:9: error: Unexpected keyword argument \"indent\" for \"dumps\"  [call-arg]\ntests/test_invalid.py:22:9: note: \"dumps\" defined in \"tomli_w._writer\"\n",
+          "stderr": ""
+        }
+      },
+      "repaired": {
+        "files": {
+          "benchmark/run.py": "ef14149f9f3e75bcc17b3105751fefded8b41e352604d259e0d282675acf09eb",
+          "src/tomli_w/__init__.py": "b85ea5a4b65f3f974a6a0327ece2d7d5702256eff8847315b8fba162afa3f410",
+          "src/tomli_w/_writer.py": "76c89f152db161fd62efa9a64727f3f72d76e710bb67f1d0f38e592a126c617b",
+          "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tests/test_for_profiler.py": "6551e65e3b82e22a1c63bb0b3ae36b3089bd979b46aaf2029b7ef626bbcd6d5f",
+          "tests/test_invalid.py": "3520166b6381c1e70a2059fb436d3c8dacd755b99658ab1921be8e4f10547226",
+          "tests/test_style.py": "42b6635e3fe04727edad928f74d56336117f3c0438793b5355ffd4543fea4aa4",
+          "tests/test_types.py": "ff7588f2096fb949580e52fa3e8e84ae4d82d436ae10afdd49a182116bb45a24",
+          "tests/test_valid.py": "9817568b82bd8fcf77a874e692f8e04fa9cb51c49179db72bd229fe05c42c160",
+          "tests/test_write_file.py": "5bc86ac3aa269befc2c71a429897f357a560e6c139d927a8bb4918f65023a10e"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n"
+        },
+        "individual": {
+          "benchmark/run.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/__init__.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/tomli_w/_writer.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "tests/test_for_profiler.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_invalid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_style.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_types.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_valid.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_write_file.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          }
+        },
+        "mypy": {
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  },
+  "vkama/hello-world-python": {
+    "revision": "0dfb7c5b9af72f14b3b31fe3c4591ab1cd4fcf9e",
+    "states": {
+      "screen": {
+        "files": {
+          "src/app/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "src/app/main.py": "11056c6fddb53fb737d80f8e6c13f18472f5247775a8d286d7939e0b8f22e84c",
+          "tests/test_main.py": "83bb6fc7076133cb3f67b50065e1a5bada7c61e45ad101055fa26e89ffcce8b7"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n"
+        },
+        "individual": {
+          "src/app/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "src/app/main.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_main.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          }
+        }
+      }
+    }
+  },
+  "ephsharp/add-number": {
+    "revision": "75f792effaedaa5f054a84f856755f29f3151838",
+    "states": {
+      "screen": {
+        "files": {
+          "src/add_number/__init__.py": "840810acd456ef39e2060d94ff4b703199f7effedca54f3559f1501b0c1b9dec",
+          "src/add_number/__main__.py": "8c4c1f77145560f64eb86ab793d7deef1996f98c06c4dd59ae9e2bb85bd8a345",
+          "src/add_number/main.py": "ffa5bbe33e6f057e1a994cf109786307885e521d74d12e83fc3e2a8ab146e0cf",
+          "tests/test_main.py": "f992033378a582f94e4cc6b9d405f4944284b9e6bead4740af6267d042f0ca8c"
+        },
+        "project": {
+          "exit": 3,
+          "stdout": "",
+          "stderr": "UNSUPPORTED\n"
+        },
+        "individual": {
+          "src/add_number/__init__.py": {
+            "exit": 0,
+            "stdout": "",
+            "stderr": "SUPPORTED\n"
+          },
+          "src/add_number/__main__.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "src/add_number/main.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          },
+          "tests/test_main.py": {
+            "exit": 3,
+            "stdout": "",
+            "stderr": "UNSUPPORTED\n"
+          }
+        }
+      }
+    }
+  }
+}

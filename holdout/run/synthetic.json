@@ -1,0 +1,165 @@
+{
+  "description": "Synthetic demo only; no Click observations or performance conclusions.",
+  "runner": "47a7d7614a021be9d129a228d3483988e3877185",
+  "hashes": {
+    "0-dmypy/stop.json": "8d370aa008e66b797802792c94f5544dab11d7d50cf3512ae36af87dd5350f4b",
+    "1-dmypy/stop.json": "4b111b73e5c775540f5a515eb74c83fdde5ee120b21d99c6e420afbe598fb5ee",
+    "2-dmypy/stop.json": "1ba41b3d616f1a41cdda9beb8077462d99da7b66aa16827e3ebf3a59c49bebbf",
+    "3-dmypy/stop.json": "f8fd975cf0179236952676c6e4cf254eadd54907aadf454de49c380ec257a0c3",
+    "4-dmypy/stop.json": "2f210d6487c4d06503406a042ee4a7b83fb273e2b91734d021d1d885d70a2c02",
+    "5-dmypy/stop.json": "3ef2e2551064d7dadeb3ec9acee0e93a8ba28772473326c330daab201e33314f",
+    "6-dmypy/stop.json": "a9821bbe8f4c307f4c3ade9aa828c6806e69550f6ddc43fe40032138c000e506",
+    "7-dmypy/stop.json": "9b13c62fa29a34af4907903a0ac1099e54935221aee5d2ff8f93a730f4f4fe28",
+    "8-dmypy/stop.json": "9c1e7f1b5b3f78b115611af5166b3ec086a001819e014cc3e241e9595a9f85a5",
+    "9-dmypy/stop.json": "cdc848bc6480746e886559072457e96681cfa59dbe560388256ebf21ae104a9f",
+    "plan.json": "48267125ba12eb7711f70fccd9bbfd0507b15fb27a4f8bcf637c2cc5d2deb2c2",
+    "raw.jsonl": "30f5bb7fa7d4d3daa7d9d0661b764fca74ba570a0814fa73274b99cfb3863b5b",
+    "record.json": "90e6e1f8f2f69a318e1471f6d3588874fae448d84f0193d51f3efee46ab2084d",
+    "report.json": "23732a35949731c010c25641c8d065acb95f8d58e855d2cc7cbc6fc92d31eb17",
+    "timeout.json": "42df3687c6e58b46ccbe508814f8c2afad9abdc9f930ca9fc213a9d8fc85f5df"
+  },
+  "slots": {
+    "cold": 180,
+    "prime": 10,
+    "warm": 30,
+    "probe": 480
+  },
+  "outcomes": {
+    "completed clean": 510,
+    "completed with diagnostics": 190
+  },
+  "daemon_pid_start_ticks_by_cycle": [
+    [
+      98,
+      34404
+    ],
+    [
+      190,
+      35839
+    ],
+    [
+      279,
+      37038
+    ],
+    [
+      362,
+      38251
+    ],
+    [
+      433,
+      39541
+    ],
+    [
+      513,
+      40865
+    ],
+    [
+      581,
+      42058
+    ],
+    [
+      763,
+      44733
+    ],
+    [
+      855,
+      46130
+    ],
+    [
+      944,
+      47433
+    ]
+  ],
+  "stable_across_prime_and_three_warm_calls": true,
+  "clean_stops": 10,
+  "detached_timeout_test": true,
+  "synthetic_state_outcomes": {
+    "basedpyright": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    },
+    "dmypy": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    },
+    "mypy": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    },
+    "ploody": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    },
+    "prime": {
+      "A": {
+        "completed clean": 10
+      }
+    },
+    "pyrefly": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed clean": 10
+      }
+    },
+    "pyright": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    },
+    "ty": {
+      "A": {
+        "completed clean": 10
+      },
+      "A'": {
+        "completed clean": 10
+      },
+      "B": {
+        "completed with diagnostics": 10
+      }
+    }
+  },
+  "probe_matches": 480,
+  "project_matches": {
+    "ploody": 30,
+    "dmypy": 30
+  }
+}

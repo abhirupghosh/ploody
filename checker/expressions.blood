@@ -1,87 +1,11 @@
 namespace checker
 
-struct Diagnostic { row: u64, col: u64, msg: str, code: str = "" }
-struct Diagnostics {
-    path: str, module_name: str, cli: bool,
-    ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
-    entries: Vec<Diagnostic>, has_errors: bool = false
-}
-fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic) {
-    // Nested expressions finish first. Keep source order and break ties by emission.
-    let i = d.entries.len()
-    d.entries.push(move item)
-    loop {
-        if i == 0 || d.entries[i - 1].row < d.entries[i].row { break }
-        if d.entries[i - 1].row == d.entries[i].row && d.entries[i - 1].col <= d.entries[i].col { break }
-        d.entries.swap(i - 1, i)
-        i = i - 1
-    }
-}
-fn Diagnostics.ignored(d: Diagnostics, row: u64, code: str) -> bool {
-    let ignore = d.ignores.get(row) ?? ""
-    ignore == "*" || ignore.contains(",$code,")
-}
-fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str) {
-    d.range_error(row, col, row, msg, code)
-}
-fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str) {
-    if code != "syntax" {
-        for i in row..end_row + 1 {
-            if d.ignored(i, code) { return }
-        }
-    }
-    d.has_errors = true
-    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() })
-    if code != "syntax" && d.ignores.contains(row) {
-        d.add(Diagnostic { row, col, msg: "Error code \"$code\" not covered by \"type: ignore\" comment" })
-    }
-}
-fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {
-    if d.ignored(row, "import-not-found") { return }
-    d.error(row, 1, "Cannot find implementation or library stub for module named \"$name\"", "import-not-found")
-    d.missing = true
-}
-fn Diagnostics.private_access(mut d: Diagnostics, row: u64, col: u64, owner: str, member: str) {
-    d.error(row, col, "Module \"$owner\" does not explicitly export attribute \"$member\"", "attr-defined")
-}
-fn Diagnostics.render(d: Diagnostics) -> str {
-    let output = ""
-    let help = d.show_help
-    for item in d.entries {
-        let level = if item.code.is_empty() { "note" } else { "error" }
-        let loc = if d.cli { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
-        output.push("$loc: $level: ${item.msg}")
-        if d.cli {
-            if !item.code.is_empty() { output.push("  [${item.code}]") }
-        }
-        output.push("\n")
-        if help && item.code == "import-not-found" {
-            output.push("$loc: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n")
-            help = false
-        }
-    }
-    output
-}
-fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
-    if typ.contains(":") { return typ.split(":")[1].clone() }
-    if " Any List Dict Iterator Set Tuple Optional Union Callable Iterable Sequence Mapping ".contains(" $typ ") {
-        return "${d.module_name}.$typ"
-    }
-    typ.clone()
-}
-
-fn Diagnostics.contrast(d: Diagnostics, typ: str, other: str) -> str {
-    let display = d.display(typ)
-    if display != d.display(other) { return display }
-    if typ.contains(":") { return typ.replace(":", ".") }
-    "${d.module_name}.$typ"
-}
-
-struct Value { typ: str, row: u64, col: u64, end_row: u64, literal: str = "", void_call: bool = false }
-struct Binding { declared: str, current: str, optional: bool = false, discard: bool = false }
-struct Context {
-    module: Module, vars: Map<str, Binding>, diagnostics: Diagnostics,
-    assignments: Set<str>, scope: str = "", warn: bool
+struct Alternative { typ: str, literal: str = "" }
+struct Value {
+    projected: str = "",
+    self_instance: bool = false, method_result: bool = false, set_union: bool = false,
+    typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
+    callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
 
 // A builtin whose type we cannot model is not an undefined name.
@@ -106,81 +30,3283 @@ fn builtin_name(name: str) -> bool {
     false
 }
 
-fn Context.revealed(c: Context, v: Value) -> str {
+fn builtin_exception(name: str) -> bool {
+    let exceptions = " BaseException Exception ValueError TypeError RuntimeError NotImplementedError AssertionError LookupError KeyError IndexError "
+    exceptions.contains(" $name ")
+}
+
+fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsupported } {
+    require(depth < 16)?
+    if !v.alternatives.is_empty() {
+        let names = Vec.new<str>()
+        for arm in v.alternatives {
+            names.push(c.revealed(Value { typ: arm.typ.clone(), literal: arm.literal.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
+        }
+        return std.text.join(names, " | ")
+    }
     if !v.literal.is_empty() { return "Literal[${v.literal}]?" }
     let t = v.typ.clone()
+    if !v.projected.is_empty() {
+        let constructor = c.module.bases.contains(v.projected)
+        if constructor { require(v.projected.contains(":") || c.module.class_order.contains(v.projected))? }
+        let key = if constructor { constructor_key(c.module, v.projected)? } else { v.projected.clone() }
+        let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+        require(sig.variants.is_empty() && sig.variables.is_empty() && !sig.variadic())?
+        let fields = Vec.new<str>()
+        for i in 0..sig.params.len() {
+            if constructor && i == 0 { continue }
+            let p = sig.params[i].clone()
+            if p.keyword_only && (i == 0 || !sig.params[i - 1].keyword_only) { fields.push("*") }
+            let field = c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+            if !p.positional_only { field = "${p.name}: $field" }
+            if p.has_default { field.push(" =") }
+            fields.push(move field)
+        }
+        let args = std.text.join(fields, ", ")
+        if !constructor && sig.result == "None" { return "def ($args)" }
+        let result = if constructor { v.projected.clone() } else { sig.result.clone() }
+        let shown = c.revealed(Value { typ: result, row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        return "def ($args) -> $shown"
+    }
+    if t == "@typing.NoReturn" { return "Never" }
     if t == "<error>" || c.module.is_dynamic(t) { return "Any" }
+    if t.starts_with("Callable[") {
+        let sig = callback(t)
+        let fields = Vec.new<str>()
+        if sig.ellipsis { fields.push("*Any, **Any") }
+        for p in sig.params {
+            fields.push(c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
+        }
+        let args = std.text.join(fields, ", ")
+        if sig.result == "None" { return "def ($args)" }
+        let result = c.revealed(Value { typ: sig.result.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        return "def ($args) -> $result"
+    }
+    if c.module.typed_dicts.lookup(t) is .Some(shape) {
+        let name = if t.contains(":") { t.replace(":", ".") } else { "${c.diagnostics.module_name}.$t" }
+        let fields = ""
+        for item in shape.items {
+            let value = Value { typ: item.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }
+            let shown = c.revealed(value, depth + 1)?
+            let mark = if item.required { "" } else { "?" }
+            if !fields.is_empty() { fields.push(", ") }
+            fields.push("'${item.name}'$mark: $shown")
+            require(fields.len() < 65536)?
+        }
+        if c.diagnostics.cli { return "TypedDict($name, {$fields})" }
+        return "TypedDict('$name', {$fields})"
+    }
+    if c.module.tuple_bases.lookup(t) is .Some(shape) {
+        let record = c.revealed(Value { typ: shape.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        let base = t.replace(":", ".")
+        return "${record[0..record.len() - 1]}, fallback=$base]"
+    }
+    if type_variable(t) { return c.diagnostics.display(t) }
+    let head = class_head(t)
+    if t.contains("[") && !c.module.parameters(head).is_empty() {
+        let args = tuple_fields(t, head.len() + 1)
+        for arg in mut args {
+            arg = c.revealed(Value { typ: arg.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        }
+        let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
+        return applied(root, args)
+    }
+    let mapping = special_map(t)
+    if mapping { t = t.replace("typing:", "collections.") }
+    if container_type(t) && t.starts_with("list[") {
+        let item = container_args(t)[0].clone()
+        if c.module.bases.contains(item) {
+            let shown = c.revealed(Value { typ: item, row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+            let root = if c.diagnostics.cli { "list" } else { "builtins.list" }
+            return "$root[$shown]"
+        }
+    }
+    if t.starts_with("type[") || (t.starts_with("tuple[") && t.contains("type[")) {
+        require(c.diagnostics.cli)?
+        let fields = tuple_fields(t, class_head(t).len() + 1)
+        for field in mut fields {
+            field = c.revealed(Value { typ: field.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        }
+        return applied(class_head(t), fields)
+    }
+    if t.contains(" | ") && (!t.contains("[") ||
+        ((t.starts_with("Mapping[") || t.starts_with("dict[")) && t.ends_with(" | None") && t.split(" | ").len() == 2)) {
+        let names = Vec.new<str>()
+        for arm in t.split(" | ") {
+            names.push(c.revealed(Value { typ: arm.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
+        }
+        return std.text.join(names, " | ")
+    }
     if t.contains(":") { return t.replace(":", ".") }
-    if t == "None" { return t }
-    if " int str bool float object ".contains(" $t ") {
+    if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
+    if t == "IO[str]" || t == "IO[bytes]" {
+        if c.diagnostics.cli { return "typing.$t" }
+        return t.replace("IO[", "typing.IO[builtins.")
+    }
+    if t.starts_with("frozenset[") || t.starts_with("set[") {
+        if c.diagnostics.cli { return t }
+        return "builtins.${class_head(t)}[builtins.${scalar_iterable_item(t)}]"
+    }
+    if mapping || t == "Sequence[object]" || sequence_union(t) || container_type(t) || generator_type(t) || t.starts_with("tuple[") {
+        if generator_type(t) { t = "typing.$t" }
+        t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
+        if c.diagnostics.cli { return t }
+        for name in ["list", "dict", "tuple", "int", "str", "bool", "float", "complex", "object", "bytes"] {
+            t = t.replace(name, "builtins.$name")
+        }
+        return t
+    }
+    if t == "None" || (t.starts_with("Literal[") && !t.contains(" | ")) { return decode_literals(t) }
+    if t.contains(" | ") {
+        if c.diagnostics.cli { return decode_literals(t) }
+        let result = ""
+        for arm in t.split(" | ") {
+            if !result.is_empty() { result.push(" | ") }
+            if arm != "None" && !arm.starts_with("Literal[") { result.push("builtins.") }
+            result.push(decode_literals(arm))
+        }
+        return result
+    }
+    if " int str bytes bool float complex object range ".contains(" $t ") {
         if c.diagnostics.cli { return t }
         return "builtins.$t"
     }
     "${c.diagnostics.module_name}.$t"
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Value>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
-    if target == "*" { return "*" }
-    let names = target.split(":")
-    let name = names[names.len() - 1].clone()
-    let constructor = c.module.bases.contains(target)
-    if name == "int" || name == "str" || name == "bool" || name == "float" { require(args.is_empty())? }
-    let key = target.clone()
-    if constructor {
-        loop {
-            if c.module.functions.contains(key) || key == "object" { break }
-            key = c.module.bases.get(key) ?? { fail Unsupported {} }
+struct Argument { keyword: str, value: Value }
+
+// SequenceMatcher on short ASCII identifiers: split around the earliest longest block.
+fn matching_bytes(a: str, b: str) -> u64 {
+    let left: u64 = 0
+    let right: u64 = 0
+    let best: u64 = 0
+    for i in 0..a.len() {
+        if i + best >= a.len() { break }
+        for j in 0..b.len() {
+            if j + best >= b.len() { break }
+            let n: u64 = 0
+            loop {
+                if i + n == a.len() || j + n == b.len() || a.byte(i + n) != b.byte(j + n) { break }
+                n = n + 1
+            }
+            if n > best {
+                best = n
+                left = i
+                right = j
+            }
         }
     }
-    let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
-    let offset: u64 = if constructor && key != "object" { 1 } else { 0 }
-    let count = sig.params.len() - offset
-    if args.len() < count {
-        let missing = Vec.new<str>()
-        for i in args.len()..count {
-            missing.push("\"${sig.params[i + offset].name}\"")
+    if best == 0 { return 0 }
+    best + matching_bytes(a[0..left], b[0..right]) + matching_bytes(a[left + best..a.len()], b[right + best..b.len()])
+}
+
+struct Suggestion { name: str, matches: u64, total: u64 }
+
+priv fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
+    let best = Vec.new<Suggestion>()
+    for name in options {
+        if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }
+        require(name.len() < 200 && kw.len() < 200)?
+        let matches = matching_bytes(kw, name)
+        let total = kw.len() + name.len()
+        if 8 * matches <= 3 * total { continue }
+        let i = best.len()
+        best.push(Suggestion { name: name.clone(), matches, total })
+        loop {
+            if i == 0 { break }
+            let prev = best[i - 1].clone()
+            let a = prev.matches * total
+            let b = matches * prev.total
+            if a > b || (a == b && prev.name < name) { break }
+            best.swap(i - 1, i)
+            i = i - 1
         }
+        if best.len() > 3 { let _ = best.pop() ?? { fail Unsupported {} } }
+    }
+    if best.is_empty() { return "" }
+    let hint = "\"${best[0].name}\""
+    if best.len() == 3 { hint = "$hint, \"${best[1].name}\"," }
+    if best.len() > 1 { hint = "$hint or \"${best[best.len() - 1].name}\"" }
+    hint
+}
+
+fn keyword_hint(m: Module, sig: Signature, offset: u64, kw: str, actual: str) -> str fails { Unsupported } {
+    for compatible in [true, false] {
+        let options = Vec.new<str>()
+        for i in offset..sig.params.len() {
+            let p = sig.params[i].clone()
+            if p.variadic || p.positional_only || m.subtype(actual, p.typ) != compatible { continue }
+            let total = kw.len() + p.name.len()
+            if 8 * kw.len() > 3 * total && 8 * p.name.len() > 3 * total { options.push(p.name.clone()) }
+        }
+        let hint = spelling_hint(options, kw)?
+        if !hint.is_empty() { return "; did you mean $hint?" }
+    }
+    ""
+}
+
+fn Context.keyword_error(mut c: Context, row: u64, col: u64, end_row: u64, msg: str, target: str, first: bool) {
+    let before = c.diagnostics.entries.len()
+    c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
+    if !first || c.diagnostics.entries.len() == before { return }
+    let parts = target.split(":")
+    if parts.len() == 2 {
+        let names = parts[1].split("@")
+        c.diagnostics.add(Diagnostic { row, col, msg: "\"${names[names.len() - 1]}\" defined in \"${parts[0]}\"" })
+    }
+}
+
+priv fn method_text(d: Diagnostics, name: str, sig: Signature) -> str {
+    let params = Vec.new<str>()
+    params.push("self")
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        let typ = d.display(p.typ)
+        if p.positional_only {
+            params.push(typ.clone())
+            if i + 1 == sig.params.len() || !sig.params[i + 1].positional_only { params.push("/") }
+        } else { params.push("${p.name}: $typ") }
+    }
+    let args = std.text.join(params, ", ")
+    let result = d.display(sig.result)
+    "        def $name($args) -> $result"
+}
+
+priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
+    let names = m.protocols.get(expected) ?? { return }
+    let missing = Vec.new<str>()
+    let conflicts = Vec.new<str>()
+    let flags = Vec.new<str>()
+    let actual = d.display(v.typ)
+    let target = d.display(expected)
+    for name in names {
+        let key = m.protocol_member(v.typ, expected, name)
+        if key == "=" { continue }
+        if key.is_empty() {
+            missing.push(name.clone())
+            continue
+        }
+        if m.class_vars.contains(key) {
+            flags.push("Protocol member $target.$name expected instance variable, got class variable")
+        } else if m.properties.contains(key) || m.final_fields.contains(key) {
+            flags.push("Protocol member $target.$name expected settable variable, got read-only attribute")
+        }
+        if m.attributes.lookup(key) is .Some(field) {
+            let want = m.attributes.get("$expected@$name") ?? { return }
+            if field == want { continue }
+        }
+        conflicts.push(key.clone())
+    }
+    if missing.len() == names.len() || missing.len() > 2 { return }
+    let row = v.row
+    let col = v.col
+    if !missing.is_empty() {
+        let suffix = if missing.len() == 1 { "" } else { "s" }
+        let list = std.text.join(missing, ", ")
+        d.add(Diagnostic { row, col, msg: "\"$actual\" is missing following \"$target\" protocol member$suffix:" })
+        d.add(Diagnostic { row, col, msg: "    $list" })
+    }
+    if !conflicts.is_empty() {
+        d.add(Diagnostic { row, col, msg: "Following member(s) of \"$actual\" have conflicts:" })
+    }
+    for i in 0..conflicts.len() {
+        if i == 2 {
+            let more = conflicts.len() - 2
+            d.add(Diagnostic { row, col, msg: "    <$more more conflict(s) not shown>" })
+            break
+        }
+        let key = conflicts[i].clone()
+        let name = key.split("@")[1].clone()
+        let want = "$expected@$name"
+        if m.functions.lookup(key) is .Some(got) {
+            let sig = m.functions.get(want) ?? { return }
+            d.add(Diagnostic { row, col, msg: "    Expected:" })
+            d.add(Diagnostic { row, col, msg: method_text(d, name, sig) })
+            d.add(Diagnostic { row, col, msg: "    Got:" })
+            d.add(Diagnostic { row, col, msg: method_text(d, name, got) })
+        } else {
+            let field = m.attributes.get(key) ?? { return }
+            let typ = m.attributes.get(want) ?? { return }
+            let a = d.contrast(typ, field)
+            let b = d.contrast(field, typ)
+            d.add(Diagnostic { row, col, msg: "    $name: expected \"$a\", got \"$b\"" })
+        }
+    }
+    for i in 0..flags.len() {
+        if i == 2 {
+            let more = flags.len() - 2
+            d.add(Diagnostic { row, col, msg: "    <$more more conflict(s) not shown>" })
+            break
+        }
+        d.add(Diagnostic { row, col, msg: flags[i].clone() })
+    }
+}
+
+fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
+    if c.module.protocols.contains(expected) {
+        // Builtins and container surfaces aren't in the user's member table.
+        require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?
+        require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
+    }
+    let before = c.diagnostics.entries.len()
+    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    if before == c.diagnostics.entries.len() { return }
+    if c.module.protocols.contains(expected) {
+        protocol_notes(c.module, mut c.diagnostics, v, expected)
+        return
+    }
+    let actual = v.typ.clone()
+    if expected.contains("typing:Container[") {
+        require(!actual.contains(" | "))?
+        if actual == "str" || actual == "bytes" {
+            let param = if actual == "str" { "str" } else { "SupportsIndex | Buffer" }
+            let row = v.row
+            let col = v.col
+            for note in ["Following member(s) of \"$actual\" have conflicts:", "    Expected:",
+                "        def __contains__(self, object, /) -> bool", "    Got:",
+                "        def __contains__(self, $param, /) -> bool"] {
+                c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+            }
+        }
+        return
+    }
+    let target = if expected.starts_with("dict[") && expected.ends_with(" | None") && expected.split(" | ").len() == 2 {
+        expected.split(" | ")[0].clone()
+    } else { expected.clone() }
+    if !container_type(actual) || !container_type(target) { return }
+    if actual.starts_with("Mapping[") || expected.starts_with("Mapping[") { return }
+    let got = container_args(actual)
+    let want = container_args(target)
+    if got.len() != want.len() || (got.len() == 2 && got[0] != want[0]) { return }
+    if !c.module.subtype(got[got.len() - 1], want[want.len() - 1]) { return }
+    let row = v.row
+    let col = v.col
+    let kind = actual[0..4].clone()
+    let advice = if kind == "list" { "\"Sequence\" instead, which is covariant" } else { "\"Mapping\" instead, which is covariant in the value type" }
+    c.diagnostics.add(Diagnostic { row, col, msg: "\"$kind\" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance" })
+    c.diagnostics.add(Diagnostic { row, col, msg: "Consider using $advice" })
+}
+
+priv fn abstract_attributes(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 1 { return "attribute \"${names[0]}\"" }
+    if n > 5 {
+        return "attributes \"${names[0]}\", \"${names[1]}\", ... and \"${names[n - 1]}\" (${n - 3} methods suppressed)"
+    }
+    let first = std.text.join(names.slice(0, n - 1), "\", \"")
+    "attributes \"$first\" and \"${names[n - 1]}\""
+}
+
+// Each occurrence contributes a lower bound, not an equality constraint.
+// An ambiguous common ancestor is not a unique bound.
+priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
+    require(actual != "<error>" && !actual.contains(" | ") && !actual.starts_with("Literal["))?
+    if prior.is_empty() || prior == actual { return actual.clone() }
+    require(!m.is_dynamic(prior) && !m.is_dynamic(actual))?
+    if m.subtype(actual, prior) { return prior.clone() }
+    if m.subtype(prior, actual) { return actual.clone() }
+    require(m.bases.contains(prior) && m.bases.contains(actual))?
+    // Different sequence types can share structural protocols.
+    require(!(prior == "bytes" && actual == "str") && !(prior == "str" && actual == "bytes"))?
+    let bound = ""
+    let order = m.bases.get(prior) ?? { fail Unsupported {} }
+    for base in order {
+        if !m.subtype(actual, base) { continue }
+        if bound.is_empty() { bound = base.clone() }
+        else { require(m.subtype(bound, base))? }
+    }
+    require(!bound.is_empty())?
+    bound
+}
+
+// AnyStr joins text and binary bounds before checking its two constraints.
+// An invalid join is still the inferred result used by later diagnostics.
+priv fn text_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
+    if m.is_dynamic(actual) { return "*" }
+    require(" str bytes int bool float object None ".contains(" $actual "))?
+    if prior == "*" || prior == actual { return prior.clone() }
+    if prior.is_empty() { return actual.clone() }
+    if prior == "Sequence[object]" {
+        require(actual == "str" || actual == "bytes")?
+        return prior.clone()
+    }
+    if (prior == "str" && actual == "bytes") || (prior == "bytes" && actual == "str") {
+        return "Sequence[object]"
+    }
+    require(actual != "None" && prior != "None")?
+    infer_bound(m, prior, actual)?
+}
+
+priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let sig = callback(typ)
+    if sig.ellipsis { return sig.result.clone() }
+    let positional: u64 = 0
+    for arg in args {
+        if !arg.keyword.is_empty() {
+            c.diagnostics.range_error(row, col, end_row, "Unexpected keyword argument \"${arg.keyword}\"", "call-arg")
+            continue
+        }
+        positional = positional + 1
+        if positional > sig.params.len() { continue }
+        let v = arg.value.clone()
+        let expected = sig.params[positional - 1].typ.clone()
+        if !c.module.subtype(v.typ, expected) {
+            let actual = c.diagnostics.contrast(v.typ, expected)
+            let want = c.diagnostics.contrast(expected, v.typ)
+            c.type_error(v, expected, "Argument $positional has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+        }
+    }
+    if positional > sig.params.len() {
+        c.diagnostics.range_error(row, col, end_row, "Too many arguments", "call-arg")
+    } else if positional == args.len() && positional < sig.params.len() {
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+    }
+    sig.result.clone()
+}
+
+// Probe without diagnostics: a rejected candidate is not a failed call.
+priv fn accepts(m: Module, params: Vec<Param>, args: Vec<Argument>, offset: u64, mut dynamic_params: Vec<str>) -> bool {
+    let bound = Set.new<u64>()
+    for i in 0..args.len() {
+        let kw = args[i].keyword.clone()
+        let index = i + offset
+        if !kw.is_empty() {
+            index = params.len()
+            for j in offset..params.len() {
+                if !params[j].positional_only && params[j].name == kw { index = j }
+            }
+        }
+        if index >= params.len() || !bound.insert(index) { return false }
+        if kw.is_empty() && params[index].keyword_only { return false }
+        let actual = args[i].value.clone()
+        if m.is_dynamic(actual.typ) { dynamic_params.push(params[index].typ.clone()) }
+        actual.contextualize(params[index].typ)
+        if !m.subtype(actual.typ, params[index].typ) { return false }
+    }
+    for j in offset..params.len() {
+        if !bound.contains(j) && !params[j].has_default { return false }
+    }
+    true
+}
+
+// Flat union order affects display, not overload ambiguity.
+priv fn same_variant_type(a: str, b: str) -> bool {
+    if a == b { return true }
+    if !a.contains(" | ") || !b.contains(" | ") { return false }
+    let left = a.split(" | ")
+    let right = b.split(" | ")
+    for t in left { if !right.contains(t) { return false } }
+    for t in right { if !left.contains(t) { return false } }
+    true
+}
+
+priv fn select_variant(m: Module, variants: Vec<Variant>, args: Vec<Argument>, offset: u64, dynamic: bool) -> str {
+    let result = ""
+    let first = Vec.new<str>()
+    let different_params = false
+    let different_results = false
+    for v in variants {
+        let params = Vec.new<str>()
+        if !accepts(m, v.params, args, offset, mut params) { continue }
+        if !dynamic { return v.result.clone() }
+        if result.is_empty() {
+            result = v.result.clone()
+            first = move params
+            continue
+        }
+        // Each match binds the same dynamic actuals, in call-site order.
+        for i in 0..first.len() {
+            if !same_variant_type(first[i], params[i]) { different_params = true }
+        }
+        if !same_variant_type(result, v.result) { different_results = true }
+        if different_params && different_results { return "*" }
+    }
+    result
+}
+
+priv fn variant_note(d: Diagnostics, v: Variant, name: str, offset: u64) -> str {
+    let items = Vec.new<str>()
+    if offset == 1 { items.push("self") }
+    let keyword = false
+    for i in offset..v.params.len() {
+        let p = v.params[i].clone()
+        if !keyword && p.keyword_only {
+            keyword = true
+            items.push("*")
+        }
+        let field = d.display(p.typ)
+        if !p.positional_only { field = "${p.name}: $field" }
+        if p.has_default { field.push(" = ...") }
+        items.push(move field)
+        if p.positional_only && (i + 1 == v.params.len() || !v.params[i + 1].positional_only) { items.push("/") }
+    }
+    let params = std.text.join(items, ", ")
+    let result = if v.result == "*" || v.result == "Any" { "Any" } else { d.display(v.result) }
+    "    def $name($params) -> $result"
+}
+
+priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, operator: bool, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let dynamic = false
+    let union_index = args.len()
+    for i in 0..args.len() {
+        let t = args[i].value.typ.clone()
+        require(t != "<error>" && (!t.contains("[") || t.starts_with("Literal[")))?
+        if c.module.is_dynamic(t) { dynamic = true }
+        if t.contains(" | ") {
+            require(union_index == args.len())?
+            union_index = i
+        }
+    }
+    if union_index < args.len() {
+        require(!dynamic)?
+        // A concrete result for the whole union takes priority over splitting.
+        let direct = select_variant(c.module, variants, args, offset, false)
+        if !direct.is_empty() && !direct.contains(" | ") && !c.module.is_dynamic(direct) { return direct }
+        let results = Vec.new<str>()
+        let split = args.clone()
+        for arm in args[union_index].value.typ.split(" | ") {
+            split[union_index].value.typ = arm.clone()
+            let result = select_variant(c.module, variants, split, offset, false)
+            require(!result.is_empty())?
+            for t in result.split(" | ") {
+                if !results.contains(t) { results.push(t.clone()) }
+            }
+        }
+        if results.len() == 1 { return results[0].clone() }
+        let minimal = Vec.new<str>()
+        for t in results {
+            require(!c.module.is_dynamic(t))?
+            let covered = false
+            for other in results {
+                // Numeric promotion is not nominal subtyping.
+                if other != t && other != "float" && other != "complex" && c.module.subtype(t, other) { covered = true }
+            }
+            if !covered { minimal.push(t.clone()) }
+        }
+        let joined = std.text.join(minimal, " | ")
+        require(c.module.known(joined))?
+        return joined
+    }
+    let selected = select_variant(c.module, variants, args, offset, dynamic)
+    if !selected.is_empty() { return selected }
+    require(row == end_row && !c.diagnostics.ignores.contains(row) && variants.len() >= 2)?
+    let types = Vec.new<str>()
+    for arg in args {
+        let t = if c.module.is_dynamic(arg.value.typ) { "Any" } else { c.diagnostics.display(arg.value.typ) }
+        types.push("\"$t\"")
+    }
+    overload_failure(mut c, name, types, row, col, operator)
+    let function_name = name.split("\"")[0].clone()
+    for v in variants {
+        let note = variant_note(c.diagnostics, v, function_name, offset)
+        c.diagnostics.add(Diagnostic { row, col, msg: note })
+    }
+    "<error>"
+}
+
+priv fn overload_failure(mut c: Context, name: str, types: Vec<str>, row: u64, col: u64, operator: bool = false) {
+    let noun = if types.len() == 1 { "type" } else { "types" }
+    let shown = std.text.join(types, ", ")
+    let msg = if types.is_empty() { "All overload variants of \"$name\" require at least one argument" }
+              else { "No overload variant of \"$name\" matches argument $noun $shown" }
+    c.diagnostics.error(row, col, msg, if operator { "operator" } else { "call-overload" })
+    c.diagnostics.add(Diagnostic { row, col, msg: "Possible overload variants:" })
+}
+
+priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
+    let order = m.bases.get(target) ?? { fail Unsupported {} }
+    for owner in order {
+        if m.functions.contains(owner) { return owner.clone() }
+    }
+    fail Unsupported {}
+}
+
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false) -> str fails { Unsupported } {
+    let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
+    if target == "*" {
+        require(!named)?
+        return "*"
+    }
+    let names = class_head(target).split(":")
+    let name = names[names.len() - 1].clone()
+    let bound_method = target.contains("@") && !target.starts_with("@")
+    let op = ""
+    let reflected = false
+    if bound_method {
+        let parts = name.split("@")
+        op = ordering_operator(parts[1])
+        if op.is_empty() {
+            op = binary_operator(parts[1])
+            reflected = parts[1].starts_with("__r")
+        }
+        name = "${parts[1]}\" of \"${parts[0]}"
+    }
+    let constructor = c.module.bases.contains(class_head(target))
+    if target.starts_with("@copy.") {
+        return copy_call(mut c, target.split(".")[1], args, row, col, end_row)?
+    }
+    if target == "round" && !constructor && !c.module.functions.contains(target) {
+        check_builtin(c, target)?
+        require(!c.module.excluded.contains(target))?
+        return round_call(mut c, args, row, col, end_row)?
+    }
+    if !named && !c.module.functions.contains(target) && !c.module.aliases.contains(target) &&
+        !c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target") {
+        if target == "complex" {
+            require_builtin(c, target)?
+            require(!c.module.excluded.contains(target))?
+            return complex_call(mut c, args, row, col, end_row)?
+        }
+        if target == "pow" && !constructor {
+            check_builtin(c, target)?
+            require(!c.module.excluded.contains(target))?
+            return builtin_power(mut c, args, row, col, end_row)?
+        }
+        if target == "divmod" && !constructor {
+            check_builtin(c, target)?
+            require(!c.module.excluded.contains(target) && args.len() == 2)?
+            // Mypy anchors left-side errors on the synthetic operator (line only).
+            let left = args[0].value.clone()
+            left.row = row
+            left.end_row = row
+            left.col = 0
+            return binary_result(mut c, left, args[1].value, target)?
+        }
+        if target == "print" && !constructor { return "None" }
+        if args.len() == 1 {
+            let arg = args[0].value.typ.clone()
+            if target.starts_with("@math.") {
+                return math_round(mut c, target.split(".")[1], arg, row, col, end_row)?
+            }
+            if target == "abs" && !constructor {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target))?
+                return unary_result(mut c, arg, "abs", row, col, end_row)?
+            }
+            if target == "@index" || target == "float" || target == "int" {
+                if target != "@index" { require_builtin(c, target)? }
+                if target == "float" && orderable(arg) { return "float" }
+                if arg == "complex" || (arg.contains(":") && c.module.bases.contains(arg)) {
+                    return numeric_conversion(mut c, target, args[0].value, row, col, end_row)?
+                }
+            }
+            if target == "hash" && !constructor {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target) && attribute_type(c, arg, "__hash__")? == "None")?
+                // The builtin takes object, not Hashable. Runtime failure is not a type error.
+                return "int"
+            }
+            if target == "len" && !constructor && known_length(c.module, arg) { return "int" }
+            if !constructor && (target == "iter" || target == "next" || target == "len") {
+                check_builtin(c, target)?
+                require(!c.module.excluded.contains(target) && !c.module.supplied_builtins)?
+                if !iterator_item(arg).is_empty() && target != "len" {
+                    return if target == "iter" { arg } else { iterator_item(arg) }
+                }
+                let method = method_target(c.module, arg, "__${target}__")?
+                return unary_hook(c.module, arg, method)?
+            }
+        }
+    }
+    if target == "str" && args.len() == 1 && !named {
+        require(!c.assignments.contains("${c.scope}:str") && !c.assignments.contains(":str"))?
+        return "str"
+    }
+    if name == "complex" || name == "int" || name == "str" || name == "bool" || name == "float" || name == "bytes" {
+        if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
+    }
+    let key = target.clone()
+    let infer_class = constructor && !c.module.parameters(target).is_empty()
+    if constructor {
+        key = class_head(target)
+        require(!c.module.protocols.contains(key))?
+        if c.module.tuple_bases.contains(target) { require(args.is_empty())? }
+        if c.module.obligations.lookup(key) is .Some(missing) {
+            let attrs = abstract_attributes(missing)
+            c.diagnostics.range_error(row, col, end_row, "Cannot instantiate abstract class \"$name\" with abstract $attrs", "abstract")
+        }
+        key = constructor_key(c.module, key)?
+    }
+    let sig = if target == "typing:ForwardRef" {
+        // Only the argument's type matters. Never parse the string as an annotation.
+        require(args.len() <= 1 && (!named || args[0].keyword == "arg"))?
+        Signature { params: [Param { name: "arg", typ: "str" }], result: target.clone() }
+    } else if target == "format" && !constructor && !c.module.functions.contains(target) {
+        check_builtin(c, target)?
+        require(!c.module.excluded.contains(target) && args.len() <= 3)?
+        require(args.len() < 3 || c.module.subtype(args[1].value.typ, "str"))?
+        Signature { params: [
+            Param { name: "value", typ: "object", positional_only: true },
+            Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
+        ], result: "str" }
+    } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
+    let owner = key.split("@")[0].clone()
+    let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
+    if specialized {
+        let instance = if infer_class { applied(target, c.module.parameters(target)) }
+            else if constructor { target.clone() } else { receiver.clone() }
+        require(c.module.specialize_signature(instance, owner, mut sig))?
+    }
+    require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
+    if !sig.variants.is_empty() {
+        for v in mut sig.variants {
+            if v.operand_self { v.params[1].typ = receiver.clone() }
+            if v.returns_self { v.result = receiver.clone() }
+        }
+        return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
+    }
+    // Preserve the original arity-only errors for plain positional calls.
+    require(!sig.forwards_parameters)?
+    if anonymous { require(!sig.variadic())? }
+    let destination = if anonymous { "" } else { " for \"$name\"" }
+    let slots = sig.slots(offset, named)
+    let check_types = check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let solutions = Map.new<str, str>()
+    let bound = Set.new<u64>()
+    let unexpected = false
+    let too_many = false
+    let misplaced = Set.new<u64>()
+    let duplicates = Set.new<u64>()
+    for i in 0..args.len() {
+        let kw = args[i].keyword.clone()
+        let index = slots.index(i + offset, kw)
+        if index == sig.params.len() {
+            if !kw.is_empty() {
+                let hint = keyword_hint(c.module, sig, offset, kw, args[i].value.typ)?
+                c.keyword_error(row, col, end_row, "Unexpected keyword argument \"$kw\"$destination$hint", target, !anonymous && !unexpected)
+                unexpected = true
+                continue
+            }
+            too_many = true
+            continue
+        }
+        if kw.is_empty() && sig.params[index].keyword_only { let _ = misplaced.insert(index) }
+        if !sig.params[index].variadic && !bound.insert(index) {
+            let _ = duplicates.insert(index)
+        }
+        let expected = sig.params[index].typ.clone()
+        if !sig.text_variable.is_empty() && expected == sig.text_variable {
+            let prior = solutions.get(expected) ?? ""
+            solutions.insert(expected.clone(), text_bound(c.module, prior, args[i].value.typ)?)
+            continue
+        }
+        // A literal result context fixes only the returned variable, for this call.
+        if !specialized && type_variable(expected) && expected == sig.result && !context.is_empty() && !c.module.upper_bounds.contains(expected) {
+            require(!c.module.constraints.contains(expected))?
+            require(args[i].value.typ != "<error>")?
+            solutions.insert(expected.clone(), context.clone())
+            expected = context.clone()
+        }
+        if (!specialized || infer_class) && type_variable(expected) {
+            let prior = solutions.get(expected) ?? ""
+            solutions.insert(expected.clone(), infer_bound(c.module, prior, args[i].value.typ)?)
+            continue
+        }
+        if !check_types || !op.is_empty() { continue }
+        let v = args[i].value.clone()
+        v.contextualize(expected)
+        if !c.module.subtype(v.typ, expected) {
+            let actual = c.diagnostics.contrast(v.typ, expected)
+            let want = c.diagnostics.contrast(expected, v.typ)
+            let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
+            if target.ends_with("@__getitem__") || target.ends_with("@__contains__") {
+                let owner_name = c.diagnostics.display(receiver)
+                if target.ends_with("@__getitem__") {
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Invalid index type \"$actual\" for \"$owner_name\"; expected type \"$want\"", "index")
+                } else {
+                    c.diagnostics.range_error(v.row, v.col, v.end_row, "Unsupported operand types for in (\"$actual\" and \"$owner_name\")", "operator")
+                }
+                continue
+            }
+            let recipient = if anonymous { "" } else { " to \"$name\"" }
+            c.type_error(v, expected, "Argument $label$recipient has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+        }
+    }
+    for slot in sig.variables {
+        if !c.module.upper_bounds.contains(slot) && !c.module.constraints.contains(slot) { continue }
+        require(!too_many && !unexpected && duplicates.is_empty() && misplaced.is_empty())?
+        let solution = solutions.get(slot) ?? { fail Unsupported {} }
+        if c.module.upper_bounds.lookup(slot) is .Some(upper) {
+            require(!type_variable(solution))?
+            for i in 0..sig.params.len() { require(bound.contains(i) || sig.params[i].has_default)? }
+            if c.module.subtype(solution, upper) { continue }
+            if upper == "Callable[..., *]" && solution.starts_with("type[") { continue }
+        } else {
+            require(bound.len() == sig.params.len() && c.module.bases.contains(solution))?
+            let values = c.module.constraints.get(slot) ?? { fail Unsupported {} }
+            let promoted = ""
+            for candidate in values {
+                if c.module.subtype(solution, candidate) {
+                    require(promoted.is_empty())?
+                    promoted = candidate.clone()
+                }
+            }
+            if !promoted.is_empty() {
+                solutions.insert(slot.clone(), promoted)
+                continue
+            }
+        }
+        let variable = c.diagnostics.display(slot)
+        let actual = c.diagnostics.display(solution)
+        c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$actual\"", "type-var")
+    }
+    if !sig.text_variable.is_empty() {
+        require(!too_many && !unexpected && duplicates.is_empty() && misplaced.is_empty() && bound.len() == sig.params.len())?
+        let solution = solutions.get(sig.text_variable) ?? { fail Unsupported {} }
+        if solution != "str" && solution != "bytes" && solution != "*" {
+            let variable = c.diagnostics.display(sig.text_variable)
+            c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$solution\"", "type-var")
+        }
+    }
+    if too_many {
+        let msg = if anonymous { "Too many arguments" } else { "Too many arguments for \"$name\"" }
+        c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
+    }
+    // Even an explicit operator call gets an operator diagnostic on the
+    // actual receiver, after arity errors, not an argument-type error.
+    if !op.is_empty() {
+        for i in 0..args.len() {
+            if i + 1 >= sig.params.len() { break }
+            let v = args[i].value.clone()
+            if c.module.subtype(v.typ, sig.params[i + 1].typ) { continue }
+            let left = c.diagnostics.display(if reflected { v.typ } else { receiver })
+            let right = c.diagnostics.display(if reflected { receiver } else { v.typ })
+            let msg = "Unsupported operand types for $op (\"$left\" and \"$right\")"
+            c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "operator")
+        }
+    }
+    for i in offset..sig.params.len() {
+        if duplicates.contains(i) {
+            let kw = sig.params[i].name.clone()
+            let subject = if anonymous { "Function" } else { "\"$name\"" }
+            c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc")
+        } else if misplaced.contains(i) {
+            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
+        }
+    }
+    let missing = Vec.new<str>()
+    let missing_pos_only = false
+    let required = Vec.new<str>()
+    if !unexpected {
+        for i in offset..sig.params.len() {
+            let p = sig.params[i].clone()
+            if bound.contains(i) || p.has_default || p.variadic { continue }
+            if p.positional_only { missing_pos_only = true }
+            else if p.keyword_only { required.push(p.name.clone()) }
+            else { missing.push("\"${p.name}\"") }
+        }
+    }
+    if anonymous && (missing_pos_only || !missing.is_empty()) {
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+    } else if missing_pos_only {
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments for \"$name\"", "call-arg")
+    } else if !missing.is_empty() {
         let noun = if missing.len() == 1 { "argument" } else { "arguments" }
         let list = std.text.join(missing, ", ")
         c.diagnostics.range_error(row, col, end_row, "Missing positional $noun $list in call to \"$name\"", "call-arg")
-    } else if args.len() > count {
-        c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"$name\"", "call-arg")
-    } else {
-        for i in 0..count {
-            let expected = sig.params[i + offset].typ.clone()
-            if !c.module.subtype(args[i].typ, expected) {
-                let actual = c.diagnostics.contrast(args[i].typ, expected)
-                let want = c.diagnostics.contrast(expected, args[i].typ)
-                c.diagnostics.range_error(args[i].row, args[i].col, args[i].end_row, "Argument ${i + 1} to \"$name\" has incompatible type \"$actual\"; expected \"$want\"", "arg-type")
-            }
+    }
+    for i in 0..required.len() {
+        c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\"$destination", target, !anonymous && i == 0)
+    }
+    if infer_class {
+        let types = Vec.new<str>()
+        for variable in c.module.parameters(target) {
+            let inferred = solutions.get(variable) ?? { fail Unsupported {} }
+            require(c.module.class_argument(inferred))?
+            types.push(inferred.clone())
         }
+        return applied(target, types)
+    }
+    if sig.class_object_self {
+        require(c.module.class_argument(receiver))?
+        let fields = tuple_fields(sig.result)
+        fields[0] = "type[$receiver]"
+        return applied("tuple", fields)
+    }
+    if sig.returns_self { return receiver.clone() }
+    if !specialized && type_variable(sig.result) {
+        return solutions.get(sig.result) ?? { fail Unsupported {} }
     }
     if constructor { target.clone() } else { sig.result.clone() }
 }
 
-fn expression(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
-    parse_value(mut l, mut c, depth, false)?
+priv fn sequence_element(t: str) -> str {
+    if t == "str" { return "str" }
+    if t.starts_with("list[") && !t.contains(" | ") { return container_args(t)[0].clone() }
+    if t.starts_with("Sequence[") { return t[9..t.len() - 1].clone() }
+    ""
+}
+
+priv fn literal_join(m: Module, a: str, b: str) -> str fails { Unsupported } {
+    if a.is_empty() || a == b { return b.clone() }
+    // Mutable containers with different specializations join at object.
+    // Don't invent a type for partial None or arbitrary shared protocols.
+    require(a != "None" && b != "None")?
+    if m.subtype(a, b) { return b.clone() }
+    if m.subtype(b, a) { return a.clone() }
+    if (a.starts_with("dict[") && b.starts_with("dict[")) ||
+        (a.starts_with("list[") && b.starts_with("list[")) { return "object" }
+    let left = sequence_element(a)
+    let right = sequence_element(b)
+    if !left.is_empty() && !right.is_empty() {
+        let item = literal_join(m, left, right)?
+        return "Sequence[$item]"
+    }
+    require((left.is_empty() && !container_type(a)) || (right.is_empty() && !container_type(b)))?
+    "object"
+}
+
+priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    if l.peek() == "{" || l.peek() == "[" {
+        return container_literal(mut l, mut c, depth, expected)?
+    }
+    let start = l.pos
+    let atom = l.peek()
+    if quoted(atom) { return string_value(mut l, mut c, true)? }
+    // A contextual top type needs no inference or buffer conversions.
+    let top = expected == "Any" || expected == "object"
+    if top && atom == "bytearray" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
+        require(!c.module.supplied_builtins)?
+        check_builtin(c, atom)?
+        require(!c.module.excluded.contains(atom))?
+        let row = l.tokens[start].row
+        let col = l.column()?
+        require(l.accept(atom) && l.accept("(") && l.accept(")"))?
+        return Value { typ: atom, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
+    let signed = atom == "-" || atom == "+"
+    let v = expression(mut l, mut c, depth)?
+    if c.module.bases.contains(expected) && c.module.bases.contains(v.typ) &&
+        (l.pos == start + 1 || (l.pos == start + 3 && c.module.class_order.contains(atom) &&
+            l.tokens[start + 1].value == "(" && l.tokens[start + 2].value == ")")) { return v }
+    if !expected.is_empty() && c.module.is_dynamic(v.typ) && (v.dynamic_item || l.pos == start + 1) { return v }
+    require(l.pos == start + (if signed { 2 } else { 1 }))?
+    if top && c.module.bases.contains(v.typ) { return v }
+    if expected.starts_with("type[") && v.typ.starts_with("type[") { return v }
+    require(container_type(v.typ) || " bool int float str None object ".contains(" ${v.typ} "))?
+    v
+}
+
+priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let mapping = l.accept("{")
+    if !mapping { require(l.accept("["))? }
+    let close = if mapping { "}" } else { "]" }
+    let key = ""
+    let value = ""
+    if container_type(expected) {
+        let args = container_args(expected)
+        require(mapping == (args.len() == 2))?
+        if mapping { key = args[0].clone() }
+        value = args[args.len() - 1].clone()
+    } else if expected == "Any" {
+        key = "Any"
+        value = "Any"
+    } else if expected == "object" && l.peek() == close {
+        key = "Never"
+        value = "Never"
+    }
+    let infer = value.is_empty()
+    let index: u64 = 0
+    while !l.accept(close) {
+        if mapping {
+            require(l.peek() != "{" && l.peek() != "[")?
+            let item = mapping_key(mut l, mut c, depth + 1, if infer { "" } else { key }, ":")?
+            require(!container_type(item.typ) && l.accept(":"))?
+            // A contextual object key can hide implicit hashing and equality.
+            for owner in c.module.bases.get(item.typ) ?? Vec.new<str>() {
+                require(!c.module.functions.contains("$owner@__hash__") && !c.module.functions.contains("$owner@__eq__"))?
+            }
+            let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
+            if infer {
+                key = literal_join(c.module, key, item.typ)?
+                value = literal_join(c.module, value, v.typ)?
+            } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
+                (value != "Any" && !c.module.subtype(v.typ, value)) {
+                let got_key = if item.typ == "*" { "Any" } else { c.diagnostics.display(item.typ) }
+                let wanted_key = c.diagnostics.display(key)
+                let got_value = if v.typ == "*" { "Any" } else { c.diagnostics.display(v.typ) }
+                let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$wanted_key\": \"$value\""
+                c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
+            }
+        } else {
+            let item = if value.starts_with("type[") { mapping_key(mut l, mut c, depth + 1, value, ",")? }
+                else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })? }
+            if infer { value = literal_join(c.module, value, item.typ)? }
+            else if value != "Any" && !c.module.subtype(item.typ, value) {
+                let got = c.diagnostics.contrast(item.typ, value)
+                let want = c.diagnostics.contrast(value, item.typ)
+                let msg = "List item $index has incompatible type \"$got\"; expected \"$want\""
+                c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
+            }
+        }
+        if l.accept(close) { break }
+        require(l.accept(","))?
+        index = index + 1
+    }
+    require(!value.is_empty())?
+    let typ = if mapping { "dict[$key, $value]" } else { "list[$value]" }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
+}
+
+// Literals and generator expressions need the bound parameter for context.
+fn parameter_type(m: Module, target: str, position: u64, keyword: str) -> str fails { Unsupported } {
+    let key = if m.bases.contains(target) { constructor_key(m, target)? } else { target.clone() }
+    let sig = if target.starts_with("Callable[") { callback(target) }
+        else { m.functions.get(key) ?? { fail Unsupported {} } }
+    let index = if m.bases.contains(target) || target.contains("@") { position + 1 } else { position }
+    let typ = sig.argument_type(index, keyword, index - position)
+    require(!typ.is_empty())?
+    m.upper_bounds.get(typ) ?? typ.clone()
+}
+
+// Use the same slot for contextual typing and final binding. Only **kw
+// accepts unmatched names, including names of positional-only parameters.
+struct Slots {
+    names: Map<str, u64> = Map.new<str, u64>(), star: u64, double_star: u64, end: u64, flexible: bool = false
+}
+
+priv fn Signature.slots(sig: Signature, offset: u64, named: bool) -> Slots {
+    let end = sig.params.len()
+    let slots = Slots { star: end, double_star: end, end }
+    for i in offset..sig.params.len() {
+        let p = sig.params[i].clone()
+        if p.variadic || p.keyword_only || p.has_default || p.positional_only { slots.flexible = true }
+        if p.variadic {
+            if p.keyword_only { slots.double_star = i }
+            else { slots.star = i }
+        } else if named && !p.positional_only { slots.names.insert(p.name.clone(), i) }
+    }
+    slots
+}
+
+priv fn Slots.index(slots: Slots, index: u64, keyword: str) -> u64 {
+    if !keyword.is_empty() { return slots.names.get(keyword) ?? slots.double_star }
+    if index >= slots.star { return slots.star }
+    if index >= slots.double_star { return slots.end }
+    index
+}
+
+priv fn Signature.argument_type(sig: Signature, index: u64, keyword: str, offset: u64) -> str {
+    if !sig.variants.is_empty() { return "" }
+    let slot = sig.slots(offset, !keyword.is_empty()).index(index, keyword)
+    if slot == sig.params.len() || (keyword.is_empty() && sig.params[slot].keyword_only) { return "" }
+    sig.params[slot].typ.clone()
+}
+
+priv fn tuple_shape(m: Module, typ: str) -> str {
+    if typ.starts_with("tuple[") && !typ.contains(" | ") { return typ.clone() }
+    m.tuple_bases.get(typ) ?? ""
+}
+
+priv fn uniform_field(fields: Vec<str>) -> str fails { Unsupported } {
+    require(!fields.is_empty())?
+    for field in fields { require(field == fields[0])? }
+    if fields[0] == "Any" { return "*" }
+    fields[0].clone()
+}
+
+priv fn class_object_target(m: Module, typ: str) -> str fails { Unsupported } {
+    let target = typ[5..typ.len() - 1].clone()
+    require(target.contains(":") && m.class_argument(target) && !m.obligations.contains(target))?
+    target
+}
+
+priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let shape = tuple_shape(c.module, typ)
+    require(!shape.is_empty())?
+    let fields = tuple_fields(shape)
+    let _ = l.take()?
+    let index = expression(mut l, mut c, depth + 1)?
+    require((index.typ == "int" || (repeated_tuple(shape) && index.typ == "bool")) && l.accept("]"))?
+    let end_row = l.tokens[l.pos - 1].row
+    if repeated_tuple(shape) || index.literal.is_empty() {
+        return Value { typ: uniform_field(fields)?, row, col, end_row }
+    }
+    for i in 0..fields.len() {
+        let reverse = fields.len() - i
+        if index.literal == "$i" || index.literal == "-$reverse" {
+            let field = fields[i].clone()
+            if field.starts_with("tuple[") && l.peek() == "[" {
+                return tuple_index(mut l, mut c, depth + 1, field, row, col)?
+            }
+            if field.starts_with("type[") && l.accept("(") {
+                let target = class_object_target(c.module, field)?
+                let args = call_arguments(mut l, mut c, depth + 1, target)?
+                end_row = l.tokens[l.pos - 1].row
+                field = c.call(target, args, row, col, end_row)?
+            }
+            return Value { typ: field, row, col, end_row }
+        }
+    }
+    c.diagnostics.range_error(row, col, end_row, "Tuple index out of range", "misc")
+    return Value { typ: "<error>", row, col, end_row }
+}
+
+priv fn iterable_element(m: Module, typ: str) -> str fails { Unsupported } {
+    let shape = tuple_shape(m, typ)
+    if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
+    if !iterator_item(typ).is_empty() { return iterator_item(typ) }
+    if m.bases.contains(class_head(typ)) {
+        let target = method_target(m, typ, "__iter__")?
+        if !target.is_empty() {
+            let result = unary_hook(m, typ, target)?
+            if result == typ { return unary_hook(m, typ, method_target(m, typ, "__next__")?)? }
+            return iterator_item(result)
+        }
+    }
+    if generator_type(typ) { return generator_item(typ) }
+    if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
+    if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
+    if typ == "str" { return "str" }
+    if typ == "bytes" || typ == "range" { return "int" }
+    let element = scalar_iterable_item(typ)
+    if !element.is_empty() { return element }
+    stream_item(typ)
+}
+
+priv fn iterable_source(mut l: Line, mut c: Context, depth: u64, want: str, diagnose: bool) -> Value fails { Unsupported } {
+    if l.peek() == "[" {
+        return container_literal(mut l, mut c, depth, if want.is_empty() { "" } else { "list[$want]" })?
+    }
+    if tuple_literal(l) {
+        let row = l.tokens[l.pos].row
+        let col = l.column()?
+        let typ = list_element(mut l, mut c, "tuple[object, ...]", depth)?
+        return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
+    expression(mut l, mut c, depth, "", diagnose)?
+}
+
+fn iteration_item(mut l: Line, mut c: Context, depth: u64, yield_col: u64 = 0) -> str fails { Unsupported } {
+    let source = iterable_source(mut l, mut c, depth, "", true)?
+    require(!source.void_call)?
+    let typ = source.typ.clone()
+    let element = iterable_element(c.module, typ)?
+    if !element.is_empty() { return element }
+    if typ == "<error>" || c.module.is_dynamic(typ) { return typ }
+    if yield_col != 0 {
+        require(" int float bool object None ".contains(" $typ "))?
+        c.diagnostics.range_error(l.row, yield_col, source.end_row, "\"yield from\" can't be applied to \"$typ\"", "misc")
+        return "<error>"
+    }
+    let hint = ""
+    if typ == "int" || typ == "float" { hint = "; maybe \"__int__\"?" }
+    else if typ == "bool" { hint = "; maybe \"__invert__\"?" }
+    else if typ == "object" { hint = "; maybe \"__dir__\" or \"__str__\"?" }
+    else { require(typ == "None")? }
+    c.diagnostics.range_error(source.row, source.col, source.end_row, "\"$typ\" has no attribute \"__iter__\"${hint} (not iterable)", "attr-defined")
+    "<error>"
+}
+
+// Find a clause at this argument level, not inside another call.
+priv fn argument_marker(l: Line, start: u64, marker: str) -> u64 {
+    let nesting: u64 = 0
+    for i in start..l.tokens.len() {
+        let token = l.tokens[i].value
+        if token == "(" || token == "[" || token == "{" { nesting = nesting + 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            if nesting == 0 { break }
+            nesting = nesting - 1
+        } else if nesting == 0 {
+            if token == marker { return i }
+            if token == "," { break }
+        }
+    }
+    l.tokens.len()
+}
+
+priv fn tuple_literal(l: Line) -> bool {
+    if l.peek() != "(" || l.pos + 1 >= l.tokens.len() { return false }
+    return l.tokens[l.pos + 1].value == ")" || argument_marker(l, l.pos + 1, ",") < l.tokens.len()
+}
+
+@derive(Copy)
+struct GeneratorClause { index: u64, wrapped: bool = false }
+
+priv fn generator_clause(l: Line) -> GeneratorClause {
+    let clause = argument_marker(l, l.pos, "for")
+    if clause == l.tokens.len() && l.peek() == "(" {
+        return GeneratorClause { index: argument_marker(l, l.pos + 1, "for"), wrapped: true }
+    }
+    GeneratorClause { index: clause }
+}
+
+fn list_element(mut l: Line, mut c: Context, expected: str, depth: u64 = 0) -> str fails { Unsupported } {
+    let variable_width = (sequence_union(expected) || expected.starts_with("tuple[")) && tuple_literal(l)
+    if !l.accept("(") {
+        let v = expression(mut l, mut c, depth, expected)?
+        require(!v.void_call)?
+        if c.module.is_dynamic(v.typ) { return "Any" }
+        require(!v.typ.contains(":") && !v.typ.contains(" | "))?
+        return v.typ.clone()
+    }
+    if variable_width && l.accept(")") { return "tuple[()]" }
+    let fields = Vec.new<str>()
+    loop {
+        let v = expression(mut l, mut c, depth)?
+        require(!v.void_call)?
+        if c.module.is_dynamic(v.typ) { fields.push("Any") }
+        else {
+            require(v.typ == "Mapping[Any, Any]" || " bool int float str bytes None object ".contains(" ${v.typ} ") ||
+                (variable_width && c.module.bases.contains(v.typ)))?
+            fields.push(v.typ.clone())
+        }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+        if variable_width && l.accept(")") { break }
+    }
+    require(variable_width || fields.len() >= 2)?
+    let record = std.text.join(fields, ", ")
+    "tuple[$record]"
+}
+
+priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str, extension: bool) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let start = l.pos
+    l.pos = clause.index + 1
+    let name = l.name()?
+    require(l.accept("in") && !c.module.known(name) && !c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+    // Evaluate the iterable before shadowing the enclosing binding.
+    let item = iteration_item(mut l, mut c, depth + 1)?
+    require(l.peek() == ")")?
+    let end = l.pos
+    let key = "${c.scope}:$name"
+    let outer = c.vars.remove(key)
+    c.vars.insert(key.clone(), Binding { declared: item.clone(), current: item.clone() })
+    l.pos = start
+    if clause.wrapped { l.pos = start + 1 }
+    let body = if extension {
+        let row = l.tokens[l.pos].row
+        let col = l.column()?
+        let typ = list_element(mut l, mut c, expected, depth + 1)?
+        Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
+    } else { expression(mut l, mut c, depth + 1, "", true)? }
+    let _ = c.vars.remove(key)
+    if outer is .Some(saved) { c.vars.insert(key, saved) }
+    require(l.pos == clause.index && !body.void_call)?
+    l.pos = end
+    if clause.wrapped { l.pos = end + 1 }
+    body
+}
+
+// Empty means the mutation checks but supplies no partial-type evidence.
+fn extension_item(mut l: Line, mut c: Context, expected: str, inplace: bool) -> str fails { Unsupported } {
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        require(!inplace)?
+        let body = scoped_item(mut l, mut c, 0, clause, expected, true)?
+        if expected.is_empty() { return "" }
+        return body.typ.clone()
+    }
+    if l.peek() == "[" {
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "]" {
+            l.pos = l.pos + 2
+            return expected.clone()
+        }
+        let context = if expected.is_empty() { "" } else { "list[$expected]" }
+        let source = container_literal(mut l, mut c, 0, context)?
+        return container_args(source.typ)[0].clone()
+    }
+    let source = expression(mut l, mut c, 0)?
+    require(!source.void_call && source.typ.starts_with("list[") && !source.typ.contains(" | "))?
+    let item = container_args(source.typ)[0].clone()
+    if expected.is_empty() { return item }
+    if item != "Any" && expected != "Any" && !c.module.subtype(item, expected) {
+        require(!inplace && !item.contains(":") && !expected.contains(":"))?
+        let msg = "Argument 1 to \"extend\" of \"list\" has incompatible type \"${source.typ}\"; expected \"Iterable[$expected]\""
+        c.diagnostics.range_error(source.row, source.col, source.end_row, msg, "arg-type")
+    }
+    expected.clone()
+}
+
+priv fn generator_argument(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str) -> Value fails { Unsupported } {
+    let body = scoped_item(mut l, mut c, depth, clause, expected, false)?
+    if !c.module.subtype(body.typ, expected) {
+        let got = c.diagnostics.display(body.typ)
+        c.diagnostics.range_error(body.row, body.col, body.end_row, "Generator has incompatible item type \"$got\"; expected \"$expected\"", "misc")
+    }
+    Value { typ: "Generator[$expected, None, None]", row: body.row, col: body.col, end_row: l.tokens[l.pos - 1].row }
+}
+
+// Only a whole call inherits the context, never a receiver or an operand.
+priv fn whole_call(l: Line) -> bool {
+    let start = l.pos
+    while start < l.tokens.len() && l.tokens[start].value == "(" { start = start + 1 }
+    if start >= l.tokens.len() || !identifier(l.tokens[start].value) { return false }
+    let i = start + 1
+    while i + 1 < l.tokens.len() && l.tokens[i].value == "." { i = i + 2 }
+    if i >= l.tokens.len() || l.tokens[i].value != "(" { return false }
+    let nesting = start - l.pos
+    for j in i..l.tokens.len() {
+        let token = l.tokens[j].value
+        if token == "(" { nesting = nesting + 1 }
+        else if token == ")" {
+            nesting = nesting - 1
+            if nesting == 0 {
+                return j + 1 == l.tokens.len() || " , ) ] } : ".contains(" ${l.tokens[j + 1].value} ")
+            }
+        }
+    }
+    false
+}
+
+priv fn literal_context(m: Module, expected: str) -> str {
+    if !expected.contains(" | ") { return expected.clone() }
+    let arms = expected.split(" | ")
+    let kept = Vec.new<str>()
+    for arm in arms {
+        // Union simplification uses nominal ancestry, not numeric promotion.
+        let redundant = for other in arms {
+            if other == arm { continue }
+            if arm.starts_with("Literal[") {
+                if other != "float" && other != "complex" && m.subtype(arm, other) { break true }
+            } else if runtime_subclass(m, arm, other) { break true }
+        } else { false }
+        if redundant { continue }
+        kept.push(arm.clone())
+    }
+    std.text.join(kept, " | ")
+}
+
+// Container[T] observes dictionary keys, not values. Even when the dict
+// arm fails, the membership arm may accept a different inferred value type.
+priv fn membership_literal(mut l: Line, mut c: Context, depth: u64, view: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let row = l.tokens[l.pos].row
+    let col = l.column()?
+    let item = membership_item(view)
+    let open = l.take()?
+    let close = if open == "{" { "}" } else if open == "[" { "]" } else { ")" }
+    let keys = Vec.new<Value>()
+    let values = Vec.new<Value>()
+    let fields = Vec.new<str>()
+    let joined = ""
+    while !l.accept(close) {
+        let key = mapping_key(mut l, mut c, depth + 1, item, ",")?
+        require(!key.void_call && !key.typ.contains(" | ") && !c.module.is_dynamic(key.typ))?
+        if open == "{" && l.accept(":") {
+            require(keys.len() == values.len())?
+            let value = expression(mut l, mut c, depth + 1)?
+            require(!value.void_call && (c.module.class_argument(value.typ) || value.typ == "None"))?
+            joined = literal_join(c.module, joined, value.typ)?
+            values.push(move value)
+        } else { require(values.is_empty())? }
+        fields.push(key.typ.clone())
+        keys.push(move key)
+        if l.accept(close) { break }
+        require(l.accept(","))?
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    if open == "(" {
+        let typ = if fields.is_empty() { "tuple[()]" } else { applied("tuple", fields) }
+        return Value { typ, row, col, end_row }
+    }
+    let want = c.diagnostics.display(item)
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if c.module.subtype(key.typ, item) { continue }
+        let got = c.diagnostics.display(key.typ)
+        require(got != want)?
+        if !values.is_empty() {
+            let actual = c.diagnostics.display(values[i].typ)
+            let inferred = c.diagnostics.display(joined)
+            let msg = "Dict entry $i has incompatible type \"$got\": \"$actual\"; expected \"$want\": \"$inferred\""
+            c.diagnostics.range_error(key.row, key.col, values[i].end_row, msg, "dict-item")
+        } else if open == "[" {
+            c.diagnostics.range_error(key.row, key.col, key.end_row, "List item $i has incompatible type \"$got\"; expected \"$want\"", "list-item")
+        } else {
+            let n = i + 1
+            c.diagnostics.range_error(key.row, key.col, key.end_row, "Argument $n to <set> has incompatible type \"$got\"; expected \"$want\"", "arg-type")
+        }
+    }
+    Value { typ: view.clone(), row, col, end_row }
+}
+
+priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool, position: u64, keyword: str, context: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    if c.module.bases.contains(target) && c.module.parameters(target).is_empty() {
+        let owner = constructor_key(c.module, target)?
+        if c.module.functions.lookup(owner) is .Some(sig) {
+            let param = sig.argument_type(position + 1, keyword, 1)
+            if param.contains("typing:Container[") {
+                let view = if param.contains(" | ") { param.split(" | ")[1].clone() } else { param.clone() }
+                let member = membership_item(view)
+                require(!member.is_empty())?
+                if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) {
+                    return membership_literal(mut l, mut c, depth, view)?
+                }
+                return mapping_key(mut l, mut c, depth, member, ",")?
+            }
+        }
+    }
+    if l.peek() == "[" && ((target == "@copy.deepcopy" && position == 1) ||
+        (target.ends_with("@__deepcopy__") && position == 0)) {
+        return container_literal(mut l, mut c, depth + 1, "object")?
+    }
+    if l.peek() == "{" && target == "@copy.deepcopy" && position == 1 {
+        return container_literal(mut l, mut c, depth + 1, "dict[int, Any]")?
+    }
+    if l.peek() == "{" && target.ends_with("@__deepcopy__") && position == 0 {
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        if c.module.is_dynamic(sig.params[1].typ) {
+            return container_literal(mut l, mut c, depth + 1, "Any")?
+        }
+    }
+    if dynamic_member && l.accept("[") {
+        // No contextual element type, but each item still needs checking.
+        while !l.accept("]") {
+            let item = expression(mut l, mut c, depth + 1)?
+            require(!item.void_call)?
+            if l.accept("]") { break }
+            require(l.accept(","))?
+        }
+        return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row }
+    }
+    if dynamic_member && c.module.resolve_name(l.peek()) == "@sys" &&
+        l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value != "." {
+        require(!c.vars.contains("${c.scope}:${l.peek()}") && !c.assignments.contains("${c.scope}:${l.peek()}"))?
+        let _ = l.take()?
+        return Value { typ: "*", row, col, end_row: row }
+    }
+    // A plain ASCII bytes argument needs only its type, not a decoded value.
+    if (l.peek() == "b" || l.peek() == "B") && l.pos + 1 < l.tokens.len() && quoted(l.tokens[l.pos + 1].value) {
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        require(!sig.text_variable.is_empty() && sig.argument_type(position, keyword, 0) == sig.text_variable)?
+        let literal = l.tokens[l.pos + 1].clone()
+        require(literal.row == row && literal.end_row == row && literal.col == col + 1)?
+        for i in 0..literal.value.len() { require(literal.value.byte(i) < 128 && literal.value.byte(i) != 92)? }
+        l.pos = l.pos + 2
+        return Value { typ: "bytes", row, col, end_row: row }
+    }
+    // A bare exception class is an object, not an exception instance.
+    // Do not erase its callable type where the parameter needs more.
+    let atom = l.peek()
+    if builtin_exception(atom) && l.pos + 1 < l.tokens.len() &&
+        (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")") &&
+        !c.vars.contains(":$atom") && !c.vars.contains("${c.scope}:$atom") {
+        check_builtin(c, atom)?
+        require(!c.module.excluded.contains(atom) && parameter_type(c.module, target, position, keyword)? == "object")?
+        let _ = l.take()?
+        return Value { typ: "object", row, col, end_row: row }
+    }
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        let param = parameter_type(c.module, target, position, keyword)?
+        require(generator_type(param) && (clause.wrapped || (position == 0 && keyword.is_empty())))?
+        return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
+    }
+    if !dynamic_member && (c.module.functions.contains(target) || c.module.bases.contains(target)) {
+        let typ = bare_class(mut l, c, ",")?
+        if !typ.is_empty() {
+            let param = parameter_type(c.module, target, position, keyword)?
+            require(param.starts_with("type[") || param == "Callable[..., *]" || (c.module.class_argument(param) && !c.module.protocols.contains(param)))?
+            let projected = typ[5..typ.len() - 1].clone()
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row, projected }
+        }
+    }
+    let expected = ""
+    if c.module.classes.len() != 0 && identifier(atom) {
+        let probe = l.clone()
+        let root = probe.name()?
+        let callee = probe.qualified(root)?
+        if probe.peek() == "(" && !c.module.parameters(c.module.resolve_name(callee)).is_empty() {
+            expected = parameter_type(c.module, target, position, keyword)?
+        }
+    }
+    if l.peek() == "[" || l.peek() == "{" || tuple_literal(l) ||
+        (c.module.functions.contains(c.module.resolve_name(atom)) && l.pos + 1 < l.tokens.len() &&
+        (l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")")) {
+        expected = parameter_type(c.module, target, position, keyword)?
+        if l.peek() == "{" && expected.ends_with(" | None") && (expected.starts_with("dict[") || expected.starts_with("Mapping[")) {
+            let arms = expected.split(" | ")
+            if arms.len() == 2 { return container_literal(mut l, mut c, depth + 1, arms[0])? }
+        }
+        if type_variable(expected) && (l.peek() == "[" || l.peek() == "{") {
+            return container_literal(mut l, mut c, depth + 1, "")?
+        }
+    }
+    if !dynamic_member {
+        if c.module.functions.lookup(target) is .Some(sig) {
+            let index = if target.contains("@") { position + 1 } else { position }
+            let param = sig.argument_type(index, keyword, index - position)
+            if concrete_set(param) || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
+            else if whole_call(l) {
+                if param.contains("Literal[") { expected = param.clone() }
+                else if type_variable(param) && sig.result == param { expected = context.clone() }
+            }
+        }
+    }
+    expression(mut l, mut c, depth, expected)?
+}
+
+// Literal precision is contextual: unannotated bindings still infer str/int/bool.
+priv fn Value.contextualize(mut v: Value, expected: str) {
+    if !expected.contains("Literal[") { return }
+    if !v.literal.is_empty() { v.typ = literal_type(v.literal) }
+    if !v.alternatives.is_empty() {
+        let arms = Vec.new<str>()
+        for arm in v.alternatives {
+            arms.push(if arm.literal.is_empty() { arm.typ.clone() } else { literal_type(arm.literal) })
+        }
+        v.typ = std.text.join(arms, " | ")
+    }
+}
+
+priv fn key_list(keys: Vec<str>) -> str {
+    if keys.len() == 1 { return "key \"${keys[0]}\"" }
+    let names = std.text.join(keys, "\", \"")
+    "keys (\"$names\")"
+}
+
+priv fn literal_key(mut l: Line) -> str fails { Unsupported } {
+    require(quoted(l.peek()))?
+    let name = ""
+    while quoted(l.peek()) {
+        name.push(l.tokens[l.pos].decoded)
+        let _ = l.take()?
+    }
+    require(!name.contains("\n") && !name.contains("\r"))?
+    name
+}
+
+// Both contextual dict literals and constructors bind against the same shape.
+priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64, call: bool) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let mapping = l.accept("{")
+    require(mapping || call)?
+    let close = if mapping { "}" } else { ")" }
+    let seen = Set.new<str>()
+    let extra = Vec.new<str>()
+    let args = Vec.new<Argument>()
+    // Missing required keys stop contextual checking in mypy. Still parse
+    // every value so an unsupported expression invalidates the whole run.
+    let before = c.diagnostics.clone()
+    while !l.accept(close) {
+        let key = if mapping { literal_key(mut l)? } else { l.name()? }
+        require(seen.insert(key.clone()) && l.accept(if mapping { ":" } else { "=" }))?
+        let expected = ""
+        for item in shape.items {
+            if item.name == key { expected = item.typ.clone() }
+        }
+        if expected.is_empty() { extra.push(key.clone()) }
+        let value = expression(mut l, mut c, depth + 1, expected)?
+        require(!value.void_call)?
+        args.push(Argument { keyword: key, value })
+        if l.accept(close) { break }
+        require(l.accept(","))?
+    }
+    if mapping && call {
+        let _ = l.accept(",")
+        require(l.accept(")"))?
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    let missing = Vec.new<str>()
+    for item in shape.items {
+        if item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
+    }
+    let name = c.diagnostics.display(typ)
+    if !missing.is_empty() {
+        c.diagnostics = move before
+        c.diagnostics.range_error(row, col, end_row, "Missing ${key_list(missing)} for TypedDict \"$name\"", "typeddict-item")
+    }
+    if !extra.is_empty() {
+        c.diagnostics.range_error(row, col, end_row, "Extra ${key_list(extra)} for TypedDict \"$name\"", "typeddict-unknown-key")
+    }
+    if missing.is_empty() {
+        for arg in args {
+            for item in shape.items {
+                if item.name != arg.keyword || c.module.subtype(arg.value.typ, item.typ) { continue }
+                let got = c.diagnostics.contrast(arg.value.typ, item.typ)
+                let want = c.diagnostics.contrast(item.typ, arg.value.typ)
+                c.type_error(arg.value, item.typ, "Incompatible types (expression has type \"$got\", TypedDict item \"${item.name}\" has type \"$want\")", "typeddict-item")?
+            }
+        }
+    }
+    Value { typ: typ.clone(), row, col, end_row }
+}
+
+priv fn dict_get(mut l: Line, mut c: Context, typ: str, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let keys = Vec.new<str>()
+    if quoted(l.peek()) {
+        keys.push(literal_key(mut l)?)
+    } else {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call)?
+        for arm in index.typ.split(" | ") {
+            require(arm.starts_with("Literal['") && arm.ends_with("']"))?
+            let key = decode_literals(arm[9..arm.len() - 2].clone())
+            require(!key.contains("\\"))?
+            keys.push(key)
+        }
+    }
+    // Parse the default even for required or unknown keys: it is evaluated.
+    let fallback = Value { typ: "None", row, col, end_row: row }
+    if l.accept(",") && l.peek() != ")" {
+        fallback = expression(mut l, mut c, depth + 1)?
+        require(!fallback.void_call && fallback.alternatives.is_empty())?
+        require(fallback.typ == "None" || c.module.class_argument(fallback.typ))?
+        let _ = l.accept(",")
+    }
+    require(l.accept(")"))?
+    let end_row = l.tokens[l.pos - 1].row
+    let arms = Vec.new<Alternative>()
+    let include_default = false
+    for key in keys {
+        let found = false
+        for field in shape.items {
+            if field.name != key { continue }
+            found = true
+            include_default = include_default || !field.required
+            for arm in field.typ.split(" | ") {
+                require(arm == "None" || c.module.bases.contains(arm))?
+                // Mypy orders an identical default last, even in a key union.
+                if arm == fallback.typ && fallback.literal.is_empty() && field.typ == arm {
+                    include_default = true
+                    continue
+                }
+                arms.push(Alternative { typ: arm.clone() })
+            }
+        }
+        // A TypedDict is open: a structural subtype can supply other fields.
+        if !found { return Value { typ: "object", row, col, end_row } }
+    }
+    if include_default { collect_arms(fallback, mut arms) }
+    require(arms.len() <= 64)?
+    let distinct = Vec.new<Alternative>()
+    for arm in arms {
+        let covered = false
+        for other in arms {
+            if other.typ != arm.typ && other.literal.is_empty() && c.module.subtype(arm.typ, other.typ, true) {
+                require(!c.module.subtype(other.typ, arm.typ, true))?
+                covered = true
+                break
+            }
+        }
+        if !covered { distinct.push(arm.clone()) }
+    }
+    combined_result(distinct, row, col, end_row)
+}
+
+priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement: bool) -> str fails { Unsupported } {
+    let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let key = ""
+    if quoted(l.peek()) {
+        key = literal_key(mut l)?
+        require(l.accept("]"))?
+    } else {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call && l.accept("]"))?
+        if index.typ.starts_with("Literal['") {
+            require(!index.typ.contains(" | "))?
+            key = decode_literals(index.typ[9..index.typ.len() - 2].clone())
+            require(identifier(key))?
+        } else {
+            require(!index.typ.contains("Literal[") && index.typ != "<error>")?
+            if !index.name.is_empty() {
+                let binding = c.vars.get("${c.scope}:${index.name}") ?? c.vars.get(":${index.name}") ?? { fail Unsupported {} }
+                require(binding.final_name.is_empty())?
+            }
+            let keys = Vec.new<str>()
+            for item in shape.items {
+                if keys.len() == 5 {
+                    keys.push("...")
+                    break
+                }
+                keys.push("\"${item.name}\"")
+            }
+            let names = std.text.join(keys, ", ")
+            c.diagnostics.range_error(row, col, index.end_row, "TypedDict key must be a string literal; expected one of ($names)", "literal-required")
+            return "<error>"
+        }
+    }
+    let options = Vec.new<str>()
+    for item in shape.items {
+        if item.name == key { return item.typ.clone() }
+        let total = key.len() + item.name.len()
+        if 8 * key.len() > 3 * total && 8 * item.name.len() > 3 * total { options.push(item.name.clone()) }
+    }
+    let name = c.diagnostics.display(typ)
+    let code = if statement && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
+    if !c.diagnostics.ignored(row, code) {
+        c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
+        let hint = spelling_hint(options, key)?
+        if !hint.is_empty() { c.diagnostics.add(Diagnostic { row, col, msg: "Did you mean $hint?" }) }
+    }
+    "<error>"
+}
+
+priv fn index_builtin(mut l: Line, mut c: Context, depth: u64, name: str, row: u64, col: u64) -> str fails { Unsupported } {
+    check_builtin(c, name)?
+    require(!c.module.excluded.contains(name))?
+    let types = Vec.new<str>()
+    let invalid = false
+    loop {
+        require(types.is_empty() || (name == "range" && types.len() < 3))?
+        let arg = expression(mut l, mut c, depth + 1)?
+        require(!arg.void_call)?
+        types.push("\"${arg.typ}\"")
+        if arg.typ != "int" && arg.typ != "bool" && arg.typ != "<error>" {
+            require(" str bytes float complex None ".contains(" ${arg.typ} "))?
+            if name == "chr" {
+                let msg = "Argument 1 to \"chr\" has incompatible type \"${arg.typ}\"; expected \"SupportsIndex\""
+                c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+            } else { invalid = true }
+        }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+        if l.accept(")") { break }
+    }
+    if invalid {
+        require(c.diagnostics.cli && row == l.tokens[l.pos - 1].row && !c.diagnostics.ignores.contains(row))?
+        overload_failure(mut c, name, types, row, col)
+        for note in ["    def range(SupportsIndex, /) -> range",
+            "    def range(SupportsIndex, SupportsIndex, SupportsIndex = ..., /) -> range"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+        }
+        return "<error>"
+    }
+    if name == "chr" { "str" } else { "range" }
+}
+
+priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str, row: u64, col: u64) -> str fails { Unsupported } {
+    let want = scalar_iterable_item(context)
+    if l.accept(")") {
+        require(!want.is_empty())?
+        return "frozenset[$want]"
+    }
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        let item = if want.is_empty() {
+            let body = scoped_item(mut l, mut c, depth + 1, clause, "", false)?
+            require(" bool int float complex str bytes object ".contains(" ${body.typ} "))?
+            body.typ.clone()
+        } else {
+            let _ = generator_argument(mut l, mut c, depth + 1, clause, want)?
+            want.clone()
+        }
+        if clause.wrapped { let _ = l.accept(",") }
+        require(l.accept(")"))?
+        return "frozenset[$item]"
+    }
+    let source = iterable_source(mut l, mut c, depth + 1, want, false)?
+    let _ = l.accept(",")
+    require(!source.void_call && l.accept(")"))?
+    let item = iterable_element(c.module, source.typ)?
+    if item.is_empty() && " bool int float complex None object ".contains(" ${source.typ} ") {
+        require(c.diagnostics.cli && row == l.tokens[l.pos - 1].row && !c.diagnostics.ignores.contains(row))?
+        overload_failure(mut c, "frozenset", ["\"${source.typ}\""], row, col)
+        for note in ["    def [_T_co] frozenset() -> frozenset[_T_co]",
+            "    def [_T_co] frozenset(Iterable[_T_co], /) -> frozenset[_T_co]"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: note.clone() })
+        }
+        return "<error>"
+    }
+    require(" bool int float complex str bytes object ".contains(" $item "))?
+    if want.is_empty() { return "frozenset[$item]" }
+    if !c.module.subtype(item, want) {
+        let got = c.diagnostics.display(source.typ)
+        let before = c.diagnostics.entries.len()
+        c.diagnostics.range_error(source.row, source.col, source.end_row,
+            "Argument 1 to \"frozenset\" has incompatible type \"$got\"; expected \"Iterable[$want]\"", "arg-type")
+        if c.diagnostics.entries.len() > before && (got == "str" || got == "bytes" || got == "range") {
+            for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
+                "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
+                c.diagnostics.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
+            }
+        }
+    }
+    "frozenset[$want]"
+}
+
+priv fn mapping_constructor(mut l: Line, mut c: Context, depth: u64, head: str) -> str fails { Unsupported } {
+    let factory = ""
+    if head == "typing:defaultdict" {
+        factory = l.name()?
+        require(" bool int float str bytes ".contains(" $factory ") && l.accept(","))?
+        require_builtin(c, factory)?
+        require(!c.module.functions.contains(factory) && !c.module.excluded.contains(factory))?
+    }
+    let typ = ""
+    loop {
+        let layer = expression(mut l, mut c, depth + 1)?
+        let counted = head == "typing:Counter"
+        let args = Vec.new<str>()
+        if counted && (layer.typ == "str" || layer.typ == "bytes") {
+            args.push(if layer.typ == "str" { "str" } else { "int" })
+        } else {
+            require(layer.typ.starts_with("dict[") || special_map(layer.typ) || (counted && layer.typ.starts_with("list[")))?
+            let pair = container_args(layer.typ)
+            for arg in pair { require(" bool int float str bytes object ".contains(" $arg "))? }
+            args.push(pair[0].clone())
+            if counted {
+                // Do not interpret a mapping of non-counts as an iterable of keys.
+                if pair.len() == 2 { require(c.module.subtype(pair[1], "int"))? }
+            } else {
+                require(factory.is_empty() || factory == pair[1])?
+                args.push(pair[1].clone())
+            }
+        }
+        let current = applied(head, args)
+        require(typ.is_empty() || typ == current)?
+        typ = current.clone()
+        if !l.accept(",") || l.peek() == ")" { break }
+        require(head == "typing:ChainMap")?
+    }
+    require(l.accept(")"))?
+    typ
+}
+
+// A class name denotes a class object only in a contextual slot. A
+// shadowing local, instance construction or longer expression falls through.
+priv fn bare_class(mut l: Line, c: Context, close: str) -> str fails { Unsupported } {
+    let first = l.peek()
+    if identifier(first) && !c.vars.contains("${c.scope}:$first") &&
+        !c.vars.contains(":$first") && !c.assignments.contains("${c.scope}:$first") && !c.assignments.contains(":$first") {
+        let start = l.pos
+        let _ = l.take()?
+        let name = l.qualified(first)?
+        let cls = c.module.resolve_name(name)
+        if (l.peek() == close || (close == "," && " : ] ) } ".contains(" ${l.peek()} "))) && c.module.class_argument(cls) {
+            require(!c.module.private_members.contains(name) && !c.module.excluded.contains(name))?
+            require(!c.module.protocols.contains(cls) && !c.module.obligations.contains(cls))?
+            return "type[$cls]"
+        }
+        l.pos = start
+    }
+    ""
+}
+
+priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
+    if expected.starts_with("type[") {
+        let start = l.pos
+        let typ = bare_class(mut l, c, close)?
+        if !typ.is_empty() {
+            return Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+        }
+    }
+    if close == ":" { return literal_item(mut l, mut c, depth, expected)? }
+    expression(mut l, mut c, depth)?
+}
+
+priv fn mapping_index(mut l: Line, mut c: Context, receiver: str, depth: u64, statement: bool = false) -> str fails { Unsupported } {
+    require(!receiver.contains(" | "))?
+    let view = c.module.mapping_view(receiver)
+    let args = container_args(if view.is_empty() { receiver } else { view })
+    let key = mapping_key(mut l, mut c, depth + 1, args[0], "]")?
+    require(!key.void_call && l.accept("]"))?
+    // A write needs __setitem__, not a call to __getitem__.
+    if statement && receiver.starts_with("Mapping[") && l.peek() == "=" { return "" }
+    if args[0] != "Any" && !c.module.subtype(key.typ, args[0]) {
+        let got = c.diagnostics.display(key.typ)
+        let expected = c.diagnostics.display(args[0])
+        require(got != expected)?
+        let owner = c.diagnostics.display(receiver)
+        c.diagnostics.range_error(key.row, key.col, key.end_row, "Invalid index type \"$got\" for \"$owner\"; expected type \"$expected\"", "index")
+    }
+    if args[1] == "Any" { return "*" }
+    args[1].clone()
+}
+
+fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Unsupported } {
+    require(l.annotation.is_empty())?
+    let typ = if first != name && c.vars.contains("${c.scope}:$first") {
+        let parts = name.split(".")
+        require(parts.len() == 2)?
+        let receiver = c.variable(first, first, c.module.resolve_name(first), l.row, l.tokens[0].col, false)?
+        let field = attribute_type(c, receiver, parts[1])?
+        require(field.starts_with("dict["))?
+        field
+    } else { c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)? }
+    require(!c.module.private_members.contains(name))?
+    if !c.module.mapping_view(typ).is_empty() || typ.starts_with("dict[") || typ.starts_with("Mapping[") {
+        require(typ != "dict[Any, Any]")?
+        let item = mapping_index(mut l, mut c, typ, 0, true)?
+        if l.peek().is_empty() { return }
+        require(l.accept("="))?
+        let value = expression(mut l, mut c, 0, item)?
+        require(!value.void_call)?
+        if typ.starts_with("Mapping[") {
+            let owner = c.diagnostics.display(typ)
+            c.diagnostics.range_error(l.row, l.tokens[0].col, value.end_row, "Unsupported target for indexed assignment (\"$owner\")", "index")
+        } else if !c.module.subtype(value.typ, item) {
+            let got = c.diagnostics.contrast(value.typ, item)
+            let want = c.diagnostics.contrast(item, value.typ)
+            c.type_error(value, item, "Incompatible types in assignment (expression has type \"$got\", target has type \"$want\")", "assignment")?
+        }
+        return
+    }
+    let start = l.pos
+    let expected = dict_index(mut l, mut c, typ, 0, true)?
+    while l.accept("[") {
+        start = l.pos
+        expected = dict_index(mut l, mut c, expected, 0, true)?
+    }
+    if l.peek().is_empty() { return }
+    require(l.accept("="))?
+    let key = ""
+    let literal_key = quoted(l.tokens[start].value)
+    if literal_key {
+        for i in start..l.pos - 2 { key.push(l.tokens[i].decoded) }
+    }
+    let v = expression(mut l, mut c, 0, expected)?
+    require(!v.void_call)?
+    if !c.module.subtype(v.typ, expected) {
+        let got = c.diagnostics.contrast(v.typ, expected)
+        let want = c.diagnostics.contrast(expected, v.typ)
+        let subject = if literal_key { "Value of \"$key\"" } else { "Argument 2 to \"__setitem__\"" }
+        c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")?
+    }
+}
+
+fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
+    try {
+        if expected.starts_with("type[") || (expected.contains(":") && c.module.class_argument(expected) && !c.module.protocols.contains(expected)) {
+            let start = l.pos
+            let typ = bare_class(mut l, c, "")?
+            if !typ.is_empty() {
+                let token = l.tokens[start].clone()
+                return Value { typ, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
+            }
+        }
+        if (expected.starts_with("frozenset[") || expected.starts_with("typing:AbstractSet[")) && identifier(l.peek()) {
+            let probe = l.clone()
+            let root = probe.name()?
+            let target = c.module.resolve_name(probe.qualified(root)?)
+            if whole_call(l) && probe.peek() == "(" && (target == "frozenset" || target == "@typing.FrozenSet") {
+                return atom_value(mut l, mut c, depth, diagnose, expected)?
+            }
+        }
+        // A direct constructor can receive its parameters from the annotation.
+        if expected.contains("[") && !c.module.parameters(class_head(expected)).is_empty() && identifier(l.peek()) {
+            let probe = l.clone()
+            let root = probe.name()?
+            let name = probe.qualified(root)?
+            if probe.peek() == "(" && c.module.resolve_name(name) == class_head(expected) {
+                return atom_value(mut l, mut c, depth, diagnose, expected)?
+            }
+        }
+        if expected.starts_with("Callable[") && identifier(l.peek()) {
+            let atom = l.peek()
+            let target = c.module.resolve_name(atom)
+            if !c.module.bases.contains(target) &&
+                (l.pos + 1 == l.tokens.len() || l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")") {
+                if c.module.functions.lookup(target) is .Some(sig) {
+                    require(!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+                    require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
+                    require(sig.variables.is_empty() && sig.variants.is_empty())?
+                    require(!sig.result.contains("Literal[") && !sig.result.contains(" | ") && sig.result != "*")?
+                    for p in sig.params { require(!p.variadic && !p.keyword_only && !p.typ.contains("Literal[") && !p.typ.contains(" | ") && p.typ != "*")? }
+                    let tok = l.tokens[l.pos].clone()
+                    l.pos = l.pos + 1
+                    return Value { typ: sig.callback_type(), name: atom.clone(), row: tok.row, col: tok.col, end_row: tok.end_row }
+                }
+            }
+        }
+        if l.peek() == "{" && c.module.typed_dicts.contains(expected) {
+            let col = l.column()?
+            let row = l.tokens[l.pos].row
+            return typed_literal(mut l, mut c, depth, expected, row, col, false)?
+        }
+        if sequence_union(expected) || expected.starts_with("tuple[") {
+            if sequence_union(expected) && l.peek() == "[" { return container_literal(mut l, mut c, depth, "list[Any]")? }
+            if tuple_literal(l) {
+                require(depth < 64)?
+                let col = l.column()?
+                let row = l.tokens[l.pos].row
+                let typ = list_element(mut l, mut c, expected, depth + 1)?
+                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+            }
+        }
+        if expected.starts_with("list[") && l.peek() == "(" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            return atom_value(mut l, mut c, depth + 1, diagnose, expected)?
+        }
+        if l.peek() == "[" || l.peek() == "{" {
+            require(special_map(expected) || container_type(expected) || !scalar_iterable_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
+            return container_literal(mut l, mut c, depth, expected)?
+        }
+        let value = if expected.contains("Literal[") && whole_call(l) {
+            primary(mut l, mut c, depth, diagnose, literal_context(c.module, expected))?
+        } else { parse_value(mut l, mut c, depth, diagnose)? }
+        // A wider contextual union can change inference on the right operand.
+        if value.set_union && (concrete_set(expected) || expected.starts_with("typing:AbstractSet[")) {
+            require(c.module.subtype(value.typ, expected))?
+        }
+        if value.typ == "#forwarded" { require(expected.is_empty() && !value.projected.is_empty())? }
+        value.contextualize(expected)
+        value
+    } catch {
+        e => fail l.problem(e, "unsupported expression")
+    }
+}
+
+fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
+    // Reading a tested flag can expose Literal[True/False] or an unreachable path.
+    for flag in c.truth_guards { require(name != flag)? }
+    if target == "*" { return "*" }
+    let key = "${c.scope}:$name"
+    // mypy can narrow the module sentinel to Literal[True] after the guard.
+    if name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
+        require(!c.scope.is_empty() && c.vars.contains(key))?
+    }
+    // A read exposes dynamic elements but doesn't fix the element type. A generator
+    // target may temporarily hide the partial binding in this scope.
+    if !c.vars.contains(key) && c.partials.lookup(key) is .Some(origin) {
+        require(atom == name && target == name)?
+        let _ = c.partial_reads.insert(key)
+        return if origin.mapping { "dict[Any, Any]" } else { "list[Any]" }
+    }
+    require(!c.assignments.contains(key) || c.vars.contains(key))?
+    let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
+        require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.bases.contains(atom) && !c.module.functions.contains(atom))?
+        require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
+        c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
+        return "<error>"
+    }
+    require(!binding.class_receiver && binding.current != "<unbound>")?
+    binding.current.clone()
+}
+
+// Binary IO also accepts buffers. Only decide calls on concrete builtins
+// whose buffer support is known, never an arbitrary nominal or dynamic type.
+priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let t = arg.typ.clone()
+    if t == "<error>" { return "int" }
+    require(" str bytes bool int float ".contains(" $t "))?
+    if stream_item(receiver) == "str" {
+        if t != "str" {
+            c.diagnostics.range_error(arg.row, arg.col, arg.end_row, "Argument 1 to \"write\" of \"IO\" has incompatible type \"$t\"; expected \"str\"", "arg-type")
+        }
+        return "int"
+    }
+    if t == "bytes" { return "int" }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    c.diagnostics.error(row, col, "No overload variant of \"write\" of \"IO\" matches argument type \"$t\"", "call-overload")
+    for msg in ["Possible overload variants:", "    def write(self, Buffer, /) -> int", "    def write(self, bytes, /) -> int"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
+priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
+    for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
+        let typ = c.module.attributes.get("$owner@$member") ?? ""
+        require(typ != "<pending>")?
+        if !typ.is_empty() {
+            require(!via_class || c.module.class_vars.contains("$owner@$member"))?
+            let result = c.module.specialize(receiver, owner, typ)
+            require(!result.is_empty())?
+            return result
+        }
+    }
+    fail Unsupported {}
+}
+
+priv fn orderable(t: str) -> bool {
+    t == "int" || t == "bool" || t == "float" || t == "str"
+}
+
+priv fn field_name(mut c: Context, name: str, row: u64, col: u64, mut seen: Map<str, str>) -> str fails { Unsupported } {
+    let key = "$row:$name"
+    let typ = seen.get(key) ?? {
+        let target = c.module.resolve_name(name)
+        let value = c.variable(name, name, target, row, col, true)?
+        seen.insert(key, value.clone())
+        return value
+    }
+    typ.clone()
+}
+
+priv fn field_error(mut c: Context, row: u64, col: u64, msg: str, code: str) {
+    for entry in c.diagnostics.entries {
+        if entry.row == row && entry.msg == msg { return }
+    }
+    c.diagnostics.error(row, col, msg, code)
+}
+
+priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { Unsupported } {
+    if sequence_union(typ) || typ == "list[Any]" { return "*" }
+    if typ.starts_with("list[") && !typ.contains(" | ") { return container_args(typ)[0].clone() }
+    if typ == "str" || typ == "<error>" || c.module.is_dynamic(typ) { return typ.clone() }
+    require(" int float bool object None ".contains(" $typ "))?
+    field_error(mut c, row, col, "Value of type \"$typ\" is not indexable", "index")
+    "<error>"
+}
+
+priv fn check_builtin(c: Context, name: str) fails { Unsupported } {
+    for key in [":$name", "${c.scope}:$name"] {
+        require(!c.vars.contains(key) && !c.assignments.contains(key))?
+    }
+    require(!c.module.functions.contains(name) && !c.module.known(name) && !c.module.aliases.contains(name))?
+}
+
+// Only model reads on the one-argument builtin, never arbitrary call results.
+priv fn call_member(c: Context, name: str, args: Vec<Argument>, member: str) -> str fails { Unsupported } {
+    require(name == "type" && args.len() == 1 && args[0].keyword.is_empty())?
+    check_builtin(c, name)?
+    require(member == "__name__" || member == "__qualname__" || member == "__module__")?
+    "str"
+}
+
+priv fn known_length(m: Module, arg: str) -> bool {
+    if arg.contains(" | ") {
+        for arm in arg.split(" | ") {
+            if !known_length(m, arm) { return false }
+        }
+        return true
+    }
+    arg == "str" || special_map(arg) || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
+        !tuple_shape(m, arg).is_empty() || !scalar_iterable_item(arg).is_empty()
+}
+
+priv fn check_length(mut c: Context, arg: str, row: u64, col: u64) fails { Unsupported } {
+    check_builtin(c, "len")?
+    if known_length(c.module, arg) || arg == "<error>" || c.module.is_dynamic(arg) { return }
+    require(" int float bool object None ".contains(" $arg "))?
+    field_error(mut c, row, col, "Argument 1 to \"len\" has incompatible type \"$arg\"; expected \"Sized\"", "arg-type")
+}
+
+priv fn numeric_result(a: str, b: str) -> str {
+    if a == "float" || b == "float" { return "float" }
+    "int"
+}
+
+priv fn binary_target(m: Module, typ: str, member: str) -> str fails { Unsupported } {
+    if orderable(typ) { return "" }
+    require(typ != "bytes" && m.bases.contains(typ) && tuple_shape(m, typ).is_empty())?
+    method_target(m, typ, member)?
+}
+
+priv fn accepts_operand(m: Module, target: str, receiver: str, arg: str) -> bool fails { Unsupported } {
+    if target.is_empty() { return false }
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    if sig.variants.is_empty() { return m.subtype(arg, sig.params[1].typ) }
+    for v in sig.variants {
+        if m.subtype(arg, if v.operand_self { receiver } else { v.params[1].typ }) { return true }
+    }
+    false
+}
+
+// Unlike **, builtins.pow uses structural overloads, not reflected dispatch.
+priv fn builtin_power(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 2 || args.len() == 3)?
+    for arg in args {
+        let t = arg.value.typ.clone()
+        require(!arg.value.void_call && (t == "None" || c.module.bases.contains(t)))?
+    }
+    let base = args[0].value.typ.clone()
+    let exponent = args[1].value.typ.clone()
+    let modular = args.len() == 3 && args[2].value.typ != "None"
+    require(base != "complex" && exponent != "complex")?
+    if orderable(base) {
+        require(base != "str" && !modular)?
+        if !binary_target(c.module, exponent, "__pow__")?.is_empty() { return "*" }
+        require(!binary_target(c.module, exponent, "__rpow__")?.is_empty())?
+    } else {
+        let target = binary_target(c.module, base, "__pow__")?
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        require(!modular || sig.params.len() == 3)?
+        let bad_exp = !c.module.subtype(exponent, sig.params[1].typ)
+        let bad_mod = modular && !c.module.subtype(args[2].value.typ, sig.params[2].typ)
+        if !bad_exp && !bad_mod {
+            return if sig.returns_self { base } else { sig.result.clone() }
+        }
+        // Numeric exponents also match the non-modular float fallback.
+        if !modular && c.module.subtype(exponent, "float") { return "*" }
+        return power_inference_error(mut c, bad_exp, bad_mod, row, col, end_row)
+    }
+    power_inference_error(mut c, true, false, row, col, end_row)
+}
+
+priv fn power_inference_error(mut c: Context, bad_exp: bool, bad_mod: bool, row: u64, col: u64, end_row: u64) -> str {
+    if bad_exp {
+        c.diagnostics.range_error(row, col, end_row, "Cannot infer value of type parameter \"_E_contra\" of \"pow\"", "misc")
+    }
+    if bad_mod {
+        c.diagnostics.range_error(row, col, end_row, "Cannot infer value of type parameter \"_M_contra\" of \"pow\"", "misc")
+    }
+    "<error>"
+}
+
+priv fn binary_stem(op: str) -> str fails { Unsupported } {
+    if op == "+" { return "add" }
+    if op == "-" { return "sub" }
+    if op == "*" { return "mul" }
+    if op == "**" { return "pow" }
+    if op == "/" { return "truediv" }
+    if op == "//" { return "floordiv" }
+    if op == "%" { return "mod" }
+    if op == "divmod" { return op.clone() }
+    fail Unsupported {}
+}
+
+priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    require(!left.void_call && !right.void_call)?
+    let a = left.typ.clone()
+    let b = right.typ.clone()
+    require(op != "%" || a != "str")?
+    if a == "complex" || b == "complex" {
+        require(op == "+" || op == "-" || op == "*" || op == "/" || op == "**")?
+        let other = if a == "complex" { b } else { a }
+        if " bool int float complex ".contains(" $other ") { return "complex" }
+        require(other.contains(":") && c.module.bases.contains(other))?
+    }
+    let stem = binary_stem(op)?
+    let forward = binary_target(c.module, a, "__${stem}__")?
+    let reverse = binary_target(c.module, b, "__r${stem}__")?
+    require(!forward.is_empty() || !reverse.is_empty())?
+    if a == b {
+        reverse = ""
+        if forward.is_empty() {
+            let msg = "Unsupported left operand type for $op (\"${c.diagnostics.display(a)}\")"
+            c.diagnostics.range_error(left.row, left.col, left.end_row, msg, "operator")
+            return "<error>"
+        }
+    }
+    // Prefer a strict subtype's reflected implementation when the defining owners differ.
+    let priority = !forward.is_empty() && !reverse.is_empty() && c.module.subtype(b, a) && forward.split("@")[0] != reverse.split("@")[0]
+    let direct = accepts_operand(c.module, forward, a, b)?
+    let reflected = accepts_operand(c.module, reverse, b, a)?
+    let use_reverse = reflected && (!direct || priority)
+    if !direct && !reflected {
+        require(a != "complex" && b != "complex")?
+        // Failed builtin powers would require rendering the numeric overload set.
+        require(op != "**" || !orderable(a) || a == "str")?
+        // Builtins cannot accept these nominal classes. With two failed candidates
+        // mypy reports the first error but discards both result types.
+        let has_left = !forward.is_empty() || (orderable(a) && (a != "str" || op == "+" || op == "*"))
+        let has_right = !reverse.is_empty() || (orderable(b) && (b != "str" || op == "*"))
+        use_reverse = !has_left || priority
+        let first = if use_reverse { reverse } else { forward }
+        let overloaded = if c.module.functions.lookup(first) is .Some(sig) { !sig.variants.is_empty() } else { false }
+        if has_left && has_right && !overloaded {
+            let at = if priority { left } else { right }
+            let msg = "Unsupported operand types for $op (\"${c.diagnostics.display(a)}\" and \"${c.diagnostics.display(b)}\")"
+            c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            return "<error>"
+        }
+    }
+    let target = if use_reverse { reverse } else { forward }
+    let receiver = if use_reverse { b } else { a }
+    let arg = Argument { keyword: "", value: if use_reverse { left.clone() } else { right.clone() } }
+    c.call(target, [arg], left.row, left.col, right.end_row, true, receiver)?
+}
+
+priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let start = l.pos
+    let left = primary(mut l, mut c, depth, revealing)?
+    loop {
+        let op = l.peek()
+        if op != "*" && op != "/" && op != "//" && op != "%" { break }
+        l.pos = l.pos + 1
+        let right = primary(mut l, mut c, depth, revealing)?
+        let a = left.typ.clone()
+        let b = right.typ.clone()
+        if op != "*" || (!orderable(a) && a != "None") || (!orderable(b) && b != "None") {
+            let result = binary_result(mut c, left, right, op)?
+            left = Value { typ: result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+            continue
+        }
+        require(!left.void_call && !right.void_call)?
+        let text = a == "str" || b == "str"
+        let count = if a == "str" { b } else { a }
+        let typ = if text { "str" } else { numeric_result(a, b) }
+        if a == "None" || b == "None" || (text && count != "int" && count != "bool") {
+            let msg = "Unsupported operand types for * (\"$a\" and \"$b\")"
+            if a == "None" && b == "None" { msg = "Unsupported left operand type for * (\"None\")" }
+            let at = if a == "None" { left } else { right }
+            c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            // Mypy retains a sole candidate's result even after an argument error.
+            if (text && count == "float") || (a == "None" && b == "None") { typ = "<error>" }
+        }
+        left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+    }
+    left
+}
+
+priv fn concrete_set(t: str) -> bool {
+    (t.starts_with("set[") || t.starts_with("frozenset[")) && !t.contains(" | ")
+}
+
+priv fn set_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    let a = left.typ.clone()
+    let b = right.typ.clone()
+    require(!left.void_call && !right.void_call && concrete_set(a))?
+    if b == "str" {
+        let msg = "Unsupported operand types for $op (\"$a\" and \"$b\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+    } else {
+        require(concrete_set(b))?
+        // Difference and intersection preserve the left element type.
+        if op == "|" || op == "^" { require(scalar_iterable_item(a) == scalar_iterable_item(b))? }
+    }
+    a
+}
+
+priv fn set_expression(mut l: Line, mut c: Context, depth: u64, revealing: bool, level: u64 = 0) -> Value fails { Unsupported } {
+    if level == 3 { return sum_value(mut l, mut c, depth, revealing)? }
+    let op = ["|", "^", "&"][level]
+    let left = set_expression(mut l, mut c, depth, revealing, level + 1)?
+    if op == "|" && left.typ.starts_with("typing:_") && l.peek() == "|" {
+        let method = c.module.functions.get("${left.typ}@__or__") ?? { fail Unsupported {} }
+        require(method.params.len() == 2 && method.params[1].typ == "*" && method.result == left.typ)?
+        while l.accept("|") {
+            let right = set_expression(mut l, mut c, depth, revealing, level + 1)?
+            require(!right.void_call && (right.typ == left.typ || " int bool str bytes float complex ".contains(" ${right.typ} ")))?
+            left = Value { typ: method.result.clone(), row: left.row, col: left.col, end_row: right.end_row }
+        }
+        return left
+    }
+    if !concrete_set(left.typ) { return left }
+    while l.accept(op) {
+        let right = set_expression(mut l, mut c, depth, revealing, level + 1)?
+        let typ = set_result(mut c, left, right, op)?
+        left = Value { typ, set_union: op == "|" || op == "^", row: left.row, col: left.col, end_row: right.end_row }
+    }
+    left
+}
+
+priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let start = l.pos
+    let left = product(mut l, mut c, depth, revealing)?
+    loop {
+        let op = l.peek()
+        if op != "+" && op != "-" { break }
+        l.pos = l.pos + 1
+        let right = product(mut l, mut c, depth, revealing)?
+        let typ = if op == "-" && concrete_set(left.typ) {
+            set_result(mut c, left, right, op)?
+        } else if !orderable(left.typ) || !orderable(right.typ) {
+            binary_result(mut c, left, right, op)?
+        } else if op == "-" && left.typ == "str" && right.typ == "str" {
+            c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for - (\"str\")", "operator")
+            "<error>"
+        } else if left.typ == "str" && right.typ == "str" {
+            "str"
+        } else {
+            if left.typ == "str" || right.typ == "str" {
+                require(op == "-")?
+                let at = if left.typ == "str" { left } else { right }
+                let msg = "Unsupported operand types for - (\"${left.typ}\" and \"${right.typ}\")"
+                c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+            }
+            numeric_result(left.typ, right.typ)
+        }
+        left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+    }
+    left
+}
+
+fn require_builtin(c: Context, name: str) fails { Unsupported } {
+    require(!c.module.aliases.contains(name))?
+    require(!c.assignments.contains(":$name") && !c.assignments.contains("${c.scope}:$name"))?
+    require(!c.vars.contains("${c.scope}:$name"))?
+}
+
+fn refine(mut c: Context, key: str, typ: str) fails { Unsupported } {
+    let binding = c.vars.get(key) ?? { fail Unsupported {} }
+    binding.current = typ.clone()
+    c.vars.insert(key.clone(), move binding)
+}
+
+struct InstanceTest { key: str = "", entry: str = "", yes: str = "", no: str = "" }
+
+priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsupported } {
+    let name = l.qualified(root)?
+    require(!c.vars.contains(":$root") && !c.vars.contains("${c.scope}:$root"))?
+    require(!c.assignments.contains(":$root") && !c.assignments.contains("${c.scope}:$root"))?
+    require(!c.module.functions.contains(root) && !c.module.private_members.contains(name))?
+    if name == "list" || name == "tuple" {
+        require(!c.module.supplied_builtins && !c.module.aliases.contains(name) && !c.module.bases.contains(name))?
+        return if name == "list" { "list[Any]" } else { "tuple[Any, ...]" }
+    }
+    if " bool int float str bytes ".contains(" $name ") {
+        require(!c.module.aliases.contains(name))?
+        return name
+    }
+    let key = c.module.aliases.get(name) ?? { fail Unsupported {} }
+    require(!c.module.protocols.contains(key))?
+    require(key.contains(":") && c.module.bases.contains(key) && !c.module.typed_dicts.contains(key))?
+    key
+}
+
+// A local binding hides a global even before the first local write.
+priv fn class_info(c: Context, name: str) -> Vec<str> {
+    let key = "${c.scope}:$name"
+    if c.vars.contains(key) || c.module.aliases.contains(name) { return [] }
+    if !c.assignments.contains(key) { key = ":$name" }
+    c.class_info.get(key) ?? Vec.new<str>()
+}
+
+priv fn instance_targets(mut l: Line, c: Context, first: str, tuple: bool) -> Vec<str> fails { Unsupported } {
+    let targets = Vec.new<str>()
+    let seen = Set.new<str>()
+    let target = first.clone()
+    loop {
+        let items = class_info(c, target)
+        if items.is_empty() { items.push(instance_target(mut l, c, target)?) }
+        for resolved in items {
+            require(seen.insert(resolved.clone()))?
+            targets.push(resolved.clone())
+        }
+        if !tuple || !l.accept(",") || l.peek() == ")" { break }
+        target = l.name()?
+    }
+    if tuple { require(l.accept(")"))? }
+    targets
+}
+
+// Capture identities here, not spellings to resolve again at the guard.
+fn class_info_rhs(mut l: Line, c: Context) -> Vec<str> fails { Unsupported } {
+    if l.peek() != "=" || l.pos + 1 >= l.tokens.len() { return [] }
+    if l.pos + 2 != l.tokens.len() && l.tokens[l.pos + 1].value != "(" { return [] }
+    let rhs = l.clone()
+    rhs.pos = rhs.pos + 1
+    let tuple = rhs.accept("(")
+    let first = rhs.peek()
+    if !identifier(first) { return [] }
+    if tuple {
+        if rhs.pos + 1 >= rhs.tokens.len() { return [] }
+        let next = rhs.tokens[rhs.pos + 1].value
+        if next != "," && next != "." { return [] }
+    }
+    if class_info(c, first).is_empty() && !" bool int float str bytes list tuple ".contains(" $first ") &&
+        !(tuple && c.module.aliases.contains(first)) { return [] }
+    let _ = rhs.name()?
+    let targets = instance_targets(mut rhs, c, first, tuple)?
+    require(rhs.peek().is_empty())?
+    l.pos = rhs.pos
+    targets
+}
+
+// Walk runtime bases only: assignment promotion does not make int a float.
+priv fn runtime_subclass(m: Module, child: str, parent: str) -> bool {
+    if child == parent { return true }
+    if parent == "list[Any]" { return child.starts_with("list[") }
+    if parent == "tuple[Any, ...]" { return child.starts_with("tuple[") }
+    if parent == "object" { return true }
+    let order = m.bases.get(child) ?? Vec.new<str>()
+    order.contains(parent)
+}
+
+fn instance_guard(mut l: Line, c: Context, elif_arm: bool = false) -> InstanceTest fails { Unsupported } {
+    let negate = l.accept("not")
+    require(l.accept("isinstance") && l.accept("("))?
+    let name = l.name()?
+    for flag in c.truth_guards { require(name != flag)? }
+    require(l.accept(","))?
+    let tuple = l.accept("(")
+    let target = l.name()?
+    require_builtin(c, "isinstance")?
+    require(!c.module.functions.contains("isinstance") && !c.module.bases.contains("isinstance") && !c.vars.contains(":isinstance"))?
+    if !tuple && target == "Mapping" {
+        require(l.accept(")"))?
+        require(!negate && !c.vars.contains("${c.scope}:$target") && !c.assignments.contains("${c.scope}:$target") &&
+                (c.module.aliases.get(target) ?? "") == "@Mapping")?
+        let key = "${c.scope}:$name"
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        require(!binding.discard && !binding.optional)?
+        if binding.current.starts_with("Mapping[") || binding.current.starts_with("dict[") {
+            require(!binding.current.contains(" | "))?
+            return InstanceTest { key, entry: binding.current.clone(), yes: binding.current.clone() }
+        }
+        require(c.module.is_dynamic(binding.current) || binding.current == "object")?
+        return InstanceTest {
+            key, entry: binding.current.clone(), yes: "Mapping[Any, Any]", no: binding.current.clone()
+        }
+    }
+    let targets = instance_targets(mut l, c, target, tuple)?
+    require(l.accept(")"))?
+    let key = "${c.scope}:$name"
+    let binding = c.vars.get(key) ?? { fail Unsupported {} }
+    require(!binding.class_receiver && !binding.discard && !binding.optional && !c.module.aliases.contains(name))?
+    // Avoid unions requiring subtype simplification or promotion-dependent ordering.
+    let arms = binding.current.split(" | ")
+    for arm in arms { require(!c.module.protocols.contains(arm))? }
+    let numeric = arms.contains("int") || arms.contains("bool")
+    require(!(arms.contains("bool") && arms.contains("int")))?
+    require(!(numeric && arms.contains("float") && arms.contains("str")))?
+    let candidates = Vec.new<str>()
+    let no = Vec.new<str>()
+    for arm in arms {
+        require(" object bool int float str bytes None ".contains(" $arm ") ||
+            arm.starts_with("list[") || arm.starts_with("tuple[") || c.module.is_dynamic(arm) ||
+            (arm.contains(":") && c.module.bases.contains(arm)))?
+        let covered = false
+        for item in targets {
+            if runtime_subclass(c.module, arm, item) {
+                covered = true
+                if !candidates.contains(arm) { candidates.push(arm.clone()) }
+            } else if c.module.is_dynamic(arm) || runtime_subclass(c.module, item, arm) {
+                if !candidates.contains(item) { candidates.push(item.clone()) }
+            } else if arm.contains(":") && item.contains(":") {
+                // A shared layout or an unmarked mixin may require an intersection.
+                require(c.module.final_classes.contains(arm) || c.module.final_classes.contains(item) ||
+                    c.module.incompatible_bases(arm, item))?
+            }
+        }
+        if !covered { no.push(arm.clone()) }
+    }
+    // Keep input order, then classinfo order, dropping redundant subclasses.
+    let matches = Vec.new<str>()
+    for item in candidates {
+        let redundant = for other in candidates {
+            if item != other && runtime_subclass(c.module, item, other) { break true }
+        } else { false }
+        if !redundant { matches.push(item.clone()) }
+    }
+    // A final elif can consume the entire remaining union. Never check a dead suite.
+    require(!matches.is_empty() && (!no.is_empty() || (elif_arm && !negate)))?
+    let yes = std.text.join(matches, " | ")
+    let other = std.text.join(no, " | ")
+    InstanceTest {
+        key, entry: binding.current.clone(),
+        yes: if negate { other.clone() } else { yes.clone() },
+        no: if negate { yes.clone() } else { other.clone() }
+    }
+}
+
+// Find the guard before checking the text to its left. A nested argument
+// or parenthesized expression owns its own conditional.
+priv fn conditional_at(l: Line) -> u64 {
+    let nested: u64 = 0
+    for i in l.pos..l.tokens.len() {
+        let token = l.tokens[i].value.clone()
+        if token == "(" || token == "[" || token == "{" { nested = nested + 1 }
+        else if token == ")" || token == "]" || token == "}" {
+            if nested == 0 { break }
+            nested = nested - 1
+        } else if nested == 0 {
+            if token == "if" { return i }
+            if token == "," || token == "else" || token == ":" { break }
+        }
+    }
+    l.tokens.len()
+}
+
+priv fn collect_arms(v: Value, mut arms: Vec<Alternative>) {
+    if v.alternatives.is_empty() {
+        for typ in v.typ.split(" | ") {
+            arms.push(Alternative { typ: typ.clone(), literal: v.literal.clone() })
+        }
+    } else {
+        for arm in v.alternatives { arms.push(arm.clone()) }
+    }
+}
+
+priv fn conditional_result(yes: Value, no: Value, row: u64, col: u64) -> Value fails { Unsupported } {
+    require(!yes.void_call && !no.void_call)?
+    let arms = Vec.new<Alternative>()
+    collect_arms(yes, mut arms)
+    collect_arms(no, mut arms)
+    for arm in arms {
+        require(" bool int float str bytes object None ".contains(" ${arm.typ} "))?
+    }
+    combined_result(arms, row, col, no.end_row)
+}
+
+priv fn combined_result(arms: Vec<Alternative>, row: u64, col: u64, end_row: u64) -> Value {
+    let plain = Set.new<str>()
+    for arm in arms {
+        if arm.literal.is_empty() { let _ = plain.insert(arm.typ.clone()) }
+    }
+    let result = Value { typ: "object", row, col, end_row }
+    if plain.contains("object") { return result }
+    // Eliminate subsumed literals before widening. Keep int and float distinct:
+    // numeric assignment promotion is not a runtime subtype relationship.
+    let types = Vec.new<str>()
+    let seen = Set.new<str>()
+    let literals = Set.new<str>()
+    for arm in arms {
+        if arm.typ == "bool" && plain.contains("int") { continue }
+        if !arm.literal.is_empty() && plain.contains(arm.typ) { continue }
+        if !literals.insert("${arm.typ}:${arm.literal}") { continue }
+        if seen.insert(arm.typ.clone()) { types.push(arm.typ.clone()) }
+        result.alternatives.push(arm.clone())
+    }
+    result.typ = std.text.join(types, " | ")
+    result
 }
 
 fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     require(depth < 64)?
+    let at = conditional_at(l)
+    if at == l.tokens.len() { return boolean_value(mut l, mut c, depth, revealing)? }
+    let start = l.pos
+    l.pos = at + 1
+    let guard = InstanceTest {}
+    let flag = ""
+    if l.peek() == "isinstance" || (l.peek() == "not" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "isinstance") {
+        guard = instance_guard(mut l, c)?
+        require(!guard.no.is_empty())?
+    } else {
+        let _ = l.accept("not")
+        let condition = boolean_value(mut l, mut c, depth + 1, false)?
+        if condition.typ == "bool" {
+            require(condition.literal.is_empty())?
+            flag = condition.name.clone()
+        } else { require(proven_truth_test(c.module, condition)?)? }
+    }
+    require(l.accept("else"))?
+    let alternate = l.pos
+    l.pos = start
+    if !flag.is_empty() { c.truth_guards.push(flag.clone()) }
+    if !guard.key.is_empty() { refine(mut c, guard.key, guard.yes)? }
+    let yes = boolean_value(mut l, mut c, depth + 1, revealing)?
+    require(l.pos == at)?
+    l.pos = alternate
+    if !guard.key.is_empty() { refine(mut c, guard.key, guard.no)? }
+    let no = parse_value(mut l, mut c, depth + 1, revealing)?
+    if !guard.key.is_empty() { refine(mut c, guard.key, guard.entry)? }
+    if !flag.is_empty() { let _ = c.truth_guards.pop() ?? { fail Unsupported {} } }
+    conditional_result(yes, no, l.tokens[start].row, l.tokens[start].col)?
+}
+
+// With only non-narrowing Boolean predicates, both precedence levels
+// have the same result and neither changes the environment of the next test.
+priv fn boolean_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let start = l.pos
+    let value = comparison(mut l, mut c, depth, revealing)?
+    while l.accept("and") || l.accept("or") {
+        require(value.typ == "bool" && (value.predicate || value.method_result))?
+        let next = comparison(mut l, mut c, depth, revealing)?
+        require(next.typ == "bool" && (next.predicate || next.method_result))?
+        value = Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: next.end_row, predicate: true }
+    }
+    value
+}
+
+priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
+    let start = l.pos
+    let negate = l.accept("not")
+    let operand = l.pos
+    let left = set_expression(mut l, mut c, depth, revealing)?
+    if l.peek() == "in" || l.peek() == "not" {
+        let _ = l.accept("not")
+        require(!c.module.supplied_builtins && l.accept("in"))?
+        let right = set_expression(mut l, mut c, depth, revealing)?
+        require(!left.void_call && !right.void_call)?
+        if c.module.bases.contains(class_head(right.typ)) {
+            let target = method_target(c.module, right.typ, "__contains__")?
+            if !target.is_empty() {
+                let _ = c.call(target, [Argument { keyword: "", value: left }], l.tokens[operand].row, l.tokens[operand].col, right.end_row, true, right.typ)?
+                return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
+            }
+        }
+        require(" str bytes bool int float complex object None ".contains(" ${left.typ} "))?
+        require(" str bool int float complex object None ".contains(" ${right.typ} "))?
+        let msg = if right.typ != "str" {
+            "Unsupported right operand type for in (\"${right.typ}\")"
+        } else if left.typ != "str" {
+            "Unsupported operand types for in (\"${left.typ}\" and \"str\")"
+        } else { "" }
+        if !msg.is_empty() {
+            c.diagnostics.range_error(l.tokens[operand].row, l.tokens[operand].col, right.end_row, msg, "operator")
+        }
+        return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row, predicate: true }
+    }
+    if negate {
+        require(l.peek() != "==" && ((left.predicate && left.typ == "bool") || proven_truth_test(c.module, left)?))?
+        return Value { typ: "bool", row: l.tokens[start].row, col: l.tokens[start].col, end_row: left.end_row, predicate: true }
+    }
+    let op = l.peek()
+    if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
+    let _ = l.take()?
+    let right = set_expression(mut l, mut c, depth, revealing)?
+    require(orderable(left.typ) && orderable(right.typ))?
+    let typ = "bool"
+    if op != "!=" && (left.typ == "str") != (right.typ == "str") {
+        let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
+        c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")
+        typ = "<error>"
+    }
+    Value { typ, row: left.row, col: left.col, end_row: right.end_row, predicate: true }
+}
+
+priv fn string_join(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    let clause = generator_clause(l)
+    let arg = if clause.index < l.tokens.len() {
+        generator_argument(mut l, mut c, depth + 1, clause, "str")?
+    } else { expression(mut l, mut c, depth + 1, "list[str]")? }
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+    let item = if generator_type(arg.typ) { generator_item(arg.typ) }
+        else if sequence_union(arg.typ) || arg.typ == "list[Any]" { "*" }
+        else {
+            require(arg.typ.starts_with("list[") && !arg.typ.contains(" | "))?
+            container_args(arg.typ)[0].clone()
+        }
+    if !c.module.subtype(item, "str") {
+        let msg = "Argument 1 to \"join\" of \"str\" has incompatible type \"${arg.typ}\"; expected \"Iterable[str]\""
+        c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+    }
+    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].row }
+}
+
+priv fn starts_string(l: Line) -> bool {
+    l.pos < l.tokens.len() && (quoted(l.tokens[l.pos].value) || !l.tokens[l.pos].fields.is_empty())
+}
+
+priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> Value fails { Unsupported } {
+    let row = l.tokens[l.pos].row
+    let col = l.column()?
+    let decoded = ""
+    let formatted = false
+    // One logical expression, including mypy's per-row duplicate name suppression.
+    let seen = Map.new<str, str>()
+    while starts_string(l) {
+        if !l.tokens[l.pos].fields.is_empty() {
+            require(!static_only)?
+            formatted = true
+        }
+        if !formatted { decoded.push(l.tokens[l.pos].decoded) }
+        for field in l.tokens[l.pos].fields {
+            // Mypy anchors the root expression at '{', but operands at their own spans.
+            let subtract = !field.length.is_empty()
+            let at = if field.indexed || subtract { field.name_col } else { field.col }
+            let value = ""
+            if field.call {
+                let target = c.module.resolve_name(field.name)
+                for key in [":${field.name}", "${c.scope}:${field.name}"] {
+                    require(!c.vars.contains(key) && !c.assignments.contains(key))?
+                }
+                let args = Vec.new<Argument>()
+                for arg in field.args {
+                    let t = field_name(mut c, arg.name, field.row, arg.col, mut seen)?
+                    let v = Value { typ: t, row: field.row, col: arg.col, end_row: field.row }
+                    args.push(Argument { keyword: "", value: v })
+                }
+                if field.member.is_empty() {
+                    require((target == "format" || c.module.functions.contains(target)) && !c.module.bases.contains(target))?
+                    value = c.call(target, args, field.row, at, field.row, true)?
+                    require(value != "None")?
+                } else {
+                    value = call_member(c, field.name, args, field.member)?
+                }
+            } else {
+                value = field_name(mut c, field.name, field.row, at, mut seen)?
+                if !field.member.is_empty() { value = attribute_type(c, value, field.member)? }
+            }
+            if field.indexed {
+                let site = if subtract { field.name_col } else { field.col }
+                value = field_item(mut c, value, field.row, site)?
+            }
+            // Bytes formatting has a separate str-bytes-safe diagnostic.
+            for arm in value.split(" | ") { require(arm != "bytes")? }
+            if subtract {
+                let arg = field_name(mut c, field.length, field.row, field.arg_col, mut seen)?
+                check_length(mut c, arg, field.row, field.arg_col)?
+                if value == "str" {
+                    field_error(mut c, field.row, field.col, "Unsupported operand types for - (\"str\" and \"int\")", "operator")
+                } else { require(c.module.subtype(value, "float"))? }
+            }
+        }
+        l.pos = l.pos + 1
+    }
+    let literal = if !formatted { string_repr(decoded) } else { "" }
+    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
+}
+
+priv fn invalid_string_index(mut c: Context, row: u64, col: u64, end_row: u64, actual: str) {
+    let bound = "SupportsIndex | None"
+    let expected = "SupportsIndex | slice[$bound, $bound, $bound]"
+    c.diagnostics.range_error(row, col, end_row, "Invalid index type \"$actual\" for \"str\"; expected type \"$expected\"", "index", true)
+}
+
+priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupported } {
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    let types = ["None", "None", "None"]
+    let invalid = false
+    for i in 0..3 {
+        if l.peek() != ":" && l.peek() != "]" {
+            let part = expression(mut l, mut c, depth, "", true)?
+            require(!part.void_call && !c.module.is_dynamic(part.typ))?
+            // Nominal classes can implement __index__ outside our modeled builtins.
+            for arm in part.typ.split(" | ") {
+                require(" int bool str float bytes object None <error> ".contains(" $arm ") || container_type(arm))?
+            }
+            if i == 0 && l.accept("]") {
+                if !c.module.subtype(part.typ, "int") {
+                    invalid_string_index(mut c, part.row, part.col, part.end_row, part.typ)
+                }
+                return
+            }
+            types[i] = if part.typ == "<error>" { "Any" } else { part.typ.clone() }
+            if !c.module.subtype(part.typ, "int | None") {
+                invalid = true
+                c.diagnostics.range_error(part.row, part.col, part.end_row, "Slice index must be an integer, SupportsIndex or None", "misc", true)
+            }
+        }
+        if i > 0 && l.peek() == "]" { break }
+        require(i < 2 && l.accept(":"))?
+    }
+    let end_row = l.tokens[l.pos - 1].end_row
+    require(l.accept("]"))?
+    if invalid {
+        invalid_string_index(mut c, row, col, end_row, "slice[${types[0]}, ${types[1]}, ${types[2]}]")
+    }
+}
+
+priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool = false, name: str = "", context: str = "") -> Vec<Argument> fails { Unsupported } {
+    let args = Vec.new<Argument>()
+    let keywords = Set.new<str>()
+    if !l.accept(")") {
+        loop {
+            let keyword = ""
+            require(l.peek() != "*")?
+            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+                keyword = l.name()?
+                require(keywords.insert(keyword.clone()) && l.accept("="))?
+            } else { require(keywords.len() == 0)? }
+            // Like reveal_type, type can diagnose an undefined operand without a parameter type.
+            let v = if name == "type" && target == name && !c.module.functions.contains(name) {
+                parse_value(mut l, mut c, depth + 1, true)?
+            } else if target.is_empty() && (l.peek() == "{" || l.peek() == "[") {
+                container_literal(mut l, mut c, depth + 1, "Any")?
+            } else { argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword, context)? }
+            require(!v.void_call)?
+            args.push(Argument { keyword, value: v })
+            if l.accept(")") { break }
+            require(l.accept(","))?
+            if l.accept(")") { break }
+        }
+    }
+    args
+}
+
+priv fn invalid_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64, typ: str) -> Value fails { Unsupported } {
+    let _ = call_arguments(mut l, mut c, depth, "")?
+    let end_row = l.tokens[l.pos - 1].row
+    let display = c.diagnostics.display(typ)
+    let code = if typ == "None" { "misc" } else { "operator" }
+    c.diagnostics.range_error(row, col, end_row, "\"$display\" not callable", code)
+    Value { typ: "<error>", row, col, end_row }
+}
+
+priv fn unary_hook(m: Module, receiver: str, target: str) -> str fails { Unsupported } {
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    require(sig.params.len() == 1 && !sig.declaration_only)?
+    if sig.returns_self { return receiver.clone() }
+    require(m.specialize_signature(receiver, target.split("@")[0], mut sig))?
+    sig.result.clone()
+}
+
+priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsupported } {
+    let order = m.bases.get(class_head(receiver)) ?? { fail Unsupported {} }
+    for owner in order {
+        if m.functions.contains("$owner@$member") { return "$owner@$member" }
+    }
+    ""
+}
+
+// A method result is a temporary: testing it never narrows the receiver.
+// For nominal types require a validated truth hook, not default object truth.
+fn proven_truth_test(m: Module, v: Value) -> bool fails { Unsupported } {
+    if v.method_result && (" bool int float str bytes ".contains(" ${v.typ} ") || container_type(v.typ)) { return true }
+    m.bases.contains(v.typ) && !method_target(m, v.typ, "__bool__")?.is_empty()
+}
+
+priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, target: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let args = call_arguments(mut l, mut c, depth, target)?
+    let end_row = l.tokens[l.pos - 1].row
+    let typ = c.call(target, args, row, col, end_row, true, receiver)?
+    // Mypy marks explicit bottom-returning calls unreachable, not infix operations.
+    if typ == "@typing.NoReturn" { c.terminating_call = true }
+    if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
+    Value { void_call: typ == "None", method_result: true, predicate: target.ends_with("@__bool__"), typ, row, col, end_row }
+}
+
+// Typeshed preserves the input type even if the explicit hook returns a different class.
+priv fn copy_call(mut c: Context, name: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 1 || args.len() == 2)?
+    require(args[0].keyword.is_empty() || args[0].keyword == "x")?
+    let result = args[0].value.typ.clone()
+    require(result == "None" || c.module.class_argument(result) || container_type(result))?
+    if args.len() == 2 {
+        let memo = args[1].value.clone()
+        let kw = args[1].keyword.clone()
+        if name == "copy" {
+            require(kw.is_empty())?
+            c.diagnostics.range_error(row, col, end_row, "Too many arguments for \"copy\"", "call-arg")
+        } else {
+            require(kw.is_empty() || kw == "memo")?
+            require(!memo.typ.contains(" | "))?
+            let expected = "dict[int, Any] | None"
+            if !c.module.subtype(memo.typ, expected) {
+                let actual = c.diagnostics.display(memo.typ)
+                let label = if kw.is_empty() { "2" } else { "\"memo\"" }
+                c.type_error(memo, expected, "Argument $label to \"deepcopy\" has incompatible type \"$actual\"; expected \"$expected\"", "arg-type")?
+            }
+        }
+    }
+    result
+}
+
+priv fn rounding_operand(m: Module, t: str) fails { Unsupported } {
+    require(t == "None" || (m.bases.contains(t) && m.parameters(t).is_empty() && tuple_shape(m, t).is_empty()))?
+}
+
+priv fn round_call(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() == 1 || args.len() == 2)?
+    require(args[0].keyword.is_empty() || args[0].keyword == "number")?
+    let number = args[0].value.typ.clone()
+    rounding_operand(c.module, number)?
+    let types: Vec<str> = ["\"${c.diagnostics.display(number)}\""]
+    let supplied = args.len() == 2 && args[1].value.typ != "None"
+    let valid = true
+    if args.len() == 2 {
+        require(args[1].keyword.is_empty() || args[1].keyword == "ndigits")?
+        let precision = args[1].value.typ.clone()
+        rounding_operand(c.module, precision)?
+        types.push("\"${c.diagnostics.display(precision)}\"")
+        valid = !supplied || c.module.subtype(precision, "int") || !method_target(c.module, precision, "__index__")?.is_empty()
+    }
+    if valid {
+        if number == "bool" || number == "int" { return "int" }
+        if number == "float" { return if supplied { "float" } else { "int" } }
+        if number != "None" {
+            let key = method_target(c.module, number, "__round__")?
+            if c.module.functions.lookup(key) is .Some(sig) {
+                // SupportsIndex is converted by round, not by direct method calls.
+                if !sig.variants.is_empty() {
+                    for v in sig.variants {
+                        if (v.params.len() == 2) == supplied {
+                            return if v.returns_self { number } else { v.result.clone() }
+                        }
+                    }
+                } else if (sig.params.len() == 2) == supplied || (sig.params.len() == 2 && sig.params[1].has_default) {
+                    return if sig.returns_self { number } else { sig.result.clone() }
+                }
+            }
+        }
+    }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, "round", types, row, col)
+    for msg in ["    def [_T] round(number: _SupportsRound1[_T], ndigits: None = ...) -> _T",
+        "    def [_T] round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
+priv fn math_round(mut c: Context, name: str, t: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    rounding_operand(c.module, t)?
+    if " bool int float ".contains(" $t ") { return "int" }
+    if t != "None" {
+        let key = method_target(c.module, t, "__${name}__")?
+        if !key.is_empty() { return c.call(key, [], row, col, end_row, true, t)? }
+        if name != "trunc" && (!method_target(c.module, t, "__float__")?.is_empty() ||
+            !method_target(c.module, t, "__index__")?.is_empty()) { return "int" }
+    }
+    // Failed trunc inference can introduce Never and context-dependent errors.
+    require(name != "trunc" && c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, name, ["\"${c.diagnostics.display(t)}\""], row, col)
+    let protocol = if name == "floor" { "_SupportsFloor" } else { "_SupportsCeil" }
+    for msg in ["    def [_T] $name(${protocol}[_T], /) -> _T", "    def $name(SupportsFloat | SupportsIndex, /) -> int"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
+// Only the real component accepts SupportsComplex. A string must stand alone.
+priv fn complex_call(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    require(args.len() <= 2)?
+    let valid = true
+    let types = Vec.new<str>()
+    for i in 0..args.len() {
+        let arg = args[i].value.clone()
+        let t = arg.typ.clone()
+        require(!arg.void_call && (t == "None" || c.module.bases.contains(t)))?
+        types.push("\"${c.diagnostics.display(t)}\"")
+        if c.module.subtype(t, "complex") || (t == "str" && args.len() == 1) { continue }
+        if t.contains(":") {
+            require(tuple_shape(c.module, t).is_empty() && c.module.parameters(t).is_empty())?
+            if !method_target(c.module, t, "__float__")?.is_empty() ||
+                !method_target(c.module, t, "__index__")?.is_empty() ||
+                (i == 0 && !method_target(c.module, t, "__complex__")?.is_empty()) { continue }
+        }
+        valid = false
+    }
+    if valid { return "complex" }
+    require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+    overload_failure(mut c, "complex", types, row, col)
+    for msg in ["    def complex(real: complex | SupportsComplex | SupportsFloat | SupportsIndex = ..., imag: complex | SupportsFloat | SupportsIndex = ...) -> complex",
+        "    def complex(real: str | SupportsComplex | SupportsFloat | SupportsIndex | complex) -> complex"] {
+        c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+    }
+    "<error>"
+}
+
+// For linked nominal classes the conversion protocols reduce to validated
+// receiver-only methods. An index suffices for both numeric constructors.
+priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let typ = arg.typ.clone()
+    require(tuple_shape(c.module, typ).is_empty() && c.module.parameters(typ).is_empty())?
+    let name = if target == "@index" { "index" } else { target.clone() }
+    let result = if name == "float" { "float" } else { "int" }
+    if !method_target(c.module, typ, "__index__")?.is_empty() { return result }
+    if name != "index" && !method_target(c.module, typ, "__${name}__")?.is_empty() { return result }
+    let display = c.diagnostics.display(typ)
+    if target == "int" {
+        if !method_target(c.module, typ, "__trunc__")?.is_empty() { return "int" }
+        require(c.diagnostics.cli && row == end_row && !c.diagnostics.ignores.contains(row))?
+        overload_failure(mut c, "int", ["\"$display\""], row, col)
+        for msg in ["    def int(str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc = ..., /) -> int",
+            "    def int(str | bytes | bytearray, /, base: SupportsIndex) -> int"] {
+            c.diagnostics.add(Diagnostic { row, col, msg: msg.clone() })
+        }
+        return "<error>"
+    }
+    let expected = if target == "float" { "str | Buffer | SupportsFloat | SupportsIndex" } else { "SupportsIndex" }
+    let msg = "Argument 1 to \"$name\" has incompatible type \"$display\"; expected \"$expected\""
+    c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+    result
+}
+
+priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    if operand == "int" || operand == "bool" { return "int" }
+    if operand == "complex" { return if op == "abs" { "float" } else { "complex" } }
+    if operand == "float" { return "float" }
+    if c.module.bases.contains(operand) {
+        let member = if op == "-" { "__neg__" } else if op == "+" { "__pos__" } else { "__abs__" }
+        let target = method_target(c.module, operand, member)?
+        if !target.is_empty() {
+            return c.call(target, [], row, col, end_row, true, operand)?
+        }
+    } else { require(" str bytes None object ".contains(" $operand "))? }
+    // Failed SupportsAbs inference can introduce Never and contextual errors.
+    require(op != "abs")?
+    let display = c.diagnostics.display(operand)
+    c.diagnostics.range_error(row, col, end_row, "Unsupported operand type for unary $op (\"$display\")", "operator")
+    "<error>"
+}
+
+priv fn case_suffix(l: Line) -> bool {
+    l.peek() == "." && l.pos + 1 < l.tokens.len() &&
+        case_method(l.tokens[l.pos + 1].value)
+}
+
+priv fn string_case(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    require(!c.module.supplied_builtins && l.accept("."))?
+    let method = l.name()?
+    require(l.accept("("))?
+    let args = call_arguments(mut l, mut c, depth, "")?
+    let end_row = l.tokens[l.pos - 1].row
+    for arg in args {
+        let problem = if arg.keyword.is_empty() { "Too many arguments" }
+            else { "Unexpected keyword argument \"${arg.keyword}\"" }
+        c.diagnostics.range_error(row, col, end_row, "$problem for \"$method\" of \"str\"", "call-arg", true)
+    }
+    Value { typ: "str", row, col, end_row, method_result: true }
+}
+
+priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str = "") -> Value fails { Unsupported } {
+    let start = l.pos
+    let op = l.peek()
+    if op == "-" || op == "+" {
+        require(depth < 64)?
+        let col = l.column()?
+        let row = l.tokens[start].row
+        l.pos = start + 1
+        let operand = primary(mut l, mut c, depth + 1, revealing)?
+        require(!operand.void_call)?
+        let end_row = operand.end_row
+        let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
+        let literal = ""
+        if operand.typ == "int" && !operand.literal.is_empty() {
+            literal = operand.literal.clone()
+            if op == "-" && literal != "0" {
+                literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
+            }
+        }
+        return Value { typ, literal, row, col, end_row }
+    }
+    let value = atom_value(mut l, mut c, depth, revealing, context)?
+    if l.peek() == "[" && c.module.bases.contains(class_head(value.typ)) {
+        let target = method_target(c.module, value.typ, "__getitem__")?
+        if c.module.functions.lookup(target) is .Some(sig) && (!sig.declaration_only || !sig.variants.is_empty()) {
+            let _ = l.take()?
+            let key = expression(mut l, mut c, depth + 1)?
+            require(!key.void_call && l.accept("]"))?
+            let end_row = l.tokens[l.pos - 1].row
+            let result = c.call(target, [Argument { keyword: "", value: key }], value.row, value.col, end_row, true, value.typ)?
+            return Value { typ: result, row: value.row, col: value.col, end_row }
+        }
+    }
+    if l.peek() == "[" && c.module.functions.lookup("${value.typ}@__getitem__") is .Some(item) {
+        require(item.params.len() == 2 && item.params[1].typ == "*")?
+        let result = item.result.clone()
+        if result != "*" { require(value.typ.starts_with("typing:_") && result == "object")? }
+        // mypy checkexpr.visit_index_with_type preserves the canonical form,
+        // unlike explicit __getitem__ calls and identical user declarations.
+        if value.typ == "typing:_SpecialForm" {
+            require(result == "object" && c.module.final_classes.contains(value.typ))?
+            result = value.typ.clone()
+        }
+        let _ = l.take()?
+        loop {
+            if bare_class(mut l, c, ",")?.is_empty() {
+                let arg = expression(mut l, mut c, depth + 1)?
+                require(!arg.void_call)?
+            }
+            if !l.accept(",") || l.peek() == "]" { break }
+        }
+        require(l.accept("]"))?
+        return Value { typ: result, row: value.row, col: value.col,
+            end_row: l.tokens[l.pos - 1].row, dynamic_item: item.result == "*" }
+    }
+    if l.peek() == "[" && !c.module.mapping_view(value.typ).is_empty() {
+        let _ = l.take()?
+        let typ = mapping_index(mut l, mut c, value.typ, depth)?
+        value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
+    while c.module.typed_dicts.contains(value.typ) {
+        if l.accept(".") {
+            require(l.accept("get") && l.accept("("))?
+            value = dict_get(mut l, mut c, value.typ, depth, value.row, value.col)?
+            continue
+        }
+        if !l.accept("[") { break }
+        let typ = dict_index(mut l, mut c, value.typ, depth, false)?
+        value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
+    while value.typ == "str" {
+        if case_suffix(l) {
+            value = string_case(mut l, mut c, depth, l.tokens[start].row, l.tokens[start].col)?
+            continue
+        }
+        if !l.accept("[") { break }
+        require(!c.module.supplied_mapping)?
+        string_subscript(mut l, mut c, depth + 1)?
+        value = Value { typ: "str", row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
+    }
+    // Power binds tighter than a sign on its left, but accepts a signed
+    // right operand. Recursing here also makes chained powers associate right.
+    if l.accept("**") {
+        let right = primary(mut l, mut c, depth + 1, revealing)?
+        let typ = binary_result(mut c, value, right, "**")?
+        return Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+    }
+    value
+}
+
+priv fn Context.stored_target(c: Context, name: str) -> str {
+    let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return "" }
+    binding.projected.clone()
+}
+
+// A bound limits inference; it does not erase a constructor or the
+// parameter names of a concrete function passed through a generic call.
+priv fn projected_target(m: Module, target: str, args: Vec<Argument>, typ: str) -> str fails { Unsupported } {
+    if !typ.starts_with("type[") && !typ.starts_with("Callable[") { return "" }
+    let sig = m.functions.get(target) ?? { return "" }
+    if !m.upper_bounds.contains(sig.result) { return "" }
+    let projected = ""
+    for i in 0..args.len() {
+        if sig.argument_type(i, args[i].keyword, 0) != sig.result { continue }
+        let value = args[i].value.clone()
+        require(value.typ == typ && projected.is_empty())?
+        projected = value.projected.clone()
+        if typ.starts_with("Callable[") && !value.name.is_empty() {
+            let origin = m.resolve_name(value.name)
+            if m.functions.contains(origin) { projected = origin.clone() }
+        }
+    }
+    projected
+}
+
+// Outside a direct call, only inferred bindings and reveals keep the target.
+priv fn projection_context(l: Line, start: u64, revealing: bool) -> bool {
+    if revealing { return l.peek() == ")" }
+    l.peek().is_empty() && (start == 0 || (start == 2 && l.tokens[1].value == "="))
+}
+
+// A ParamSpec projection retains the checked declaration as its call target.
+// Never feed a keyword-only signature to the positional callback encoder.
+priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Unsupported } {
+    let param = Param { name: "decorator", typ: "" }
+    if target == "@typing.no_type_check_decorator" {
+        require(c.module.supplied_mapping && c.module.decorators.contains("no_type_check_decorator"))?
+    } else {
+        if c.module.functions.lookup(target) is .Some(sig) {
+            if !sig.forwards_parameters { return "" }
+            param = sig.params[0].clone()
+        } else { return "" }
+    }
+    if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+        require(!param.positional_only && l.accept(param.name) && l.accept("="))?
+    } else { require(!param.keyword_only)? }
+    let atom = l.name()?
+    let name = l.qualified(atom)?
+    let _ = l.accept(",")
+    require(l.accept(")") && !c.module.private_members.contains(name) && !c.module.excluded.contains(atom))?
+    let stored = c.stored_target(name)
+    if !stored.is_empty() {
+        require(name == atom && (!c.assignments.contains("${c.scope}:$atom") || c.vars.contains("${c.scope}:$atom")))?
+        let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? { fail Unsupported {} }
+        require(binding.current == "#forwarded")?
+        return stored
+    }
+    for key in [":$atom", "${c.scope}:$atom"] {
+        require(!c.vars.contains(key) && !c.assignments.contains(key))?
+    }
+    let origin = c.module.resolve_name(name)
+    require(!c.module.bases.contains(origin) && !origin.contains("@"))?
+    let sig = c.module.functions.get(origin) ?? { fail Unsupported {} }
+    require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
+    require(sig.result != "*" && !sig.result.contains(" | ") && !sig.result.contains("Literal["))?
+    for p in sig.params { require(p.typ != "*" && !p.typ.contains("Literal[") && !p.typ.contains(" | "))? }
+    origin
+}
+
+priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str) -> Value fails { Unsupported } {
+    require(depth < 64)?
+    if starts_string(l) {
+        let text = string_value(mut l, mut c)?
+        if case_suffix(l) || !l.accept(".") { return text }
+        require(l.accept("join") && l.accept("("))?
+        return string_join(mut l, mut c, depth, text.row, text.col)?
+    }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    // A predicate used as a value checks classinfo but exports no refinements.
+    if l.peek() == "isinstance" && l.pos + 4 < l.tokens.len() && l.tokens[l.pos + 4].value == "Mapping" {
+        require(!c.module.supplied_mapping && !c.module.supplied_generic)?
+        let _ = instance_guard(mut l, c)?
+        return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
+    }
+    let start = l.pos
     let atom = l.take()?
     if atom == "(" {
-        let inner = parse_value(mut l, mut c, depth + 1, revealing)?
+        let inner = if context.is_empty() { parse_value(mut l, mut c, depth + 1, revealing)? }
+            else { expression(mut l, mut c, depth + 1, context, revealing)? }
         require(l.accept(")"))?
         return inner
     }
     let typ = ""
     let literal = ""
+    let callback_call = false
+    let projected = ""
+    let stored = ""
     let void_call = false
-    if quoted(atom) {
-        typ = "str"
-        let content = atom[1..atom.len() - 1].clone()
-        literal = if content.contains("'") { "\"$content\"" } else { "'$content'" }
-    } else if digit(atom.byte(0)) {
-        if atom.contains(".") { typ = "float" }
+    if digit(atom.byte(0)) {
+        // The lexer keeps identifiers separate. Only an adjacent suffix is imaginary.
+        if l.peek() == "j" || l.peek() == "J" {
+            require(l.tokens[l.pos].row == row && l.tokens[l.pos].col == col + atom.len())?
+            l.pos = l.pos + 1
+            typ = "complex"
+        } else if atom.contains(".") { typ = "float" }
         else {
             require(atom.len() == 1 || !atom.starts_with("0"))?
             typ = "int"
@@ -191,56 +3317,362 @@ fn parse_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Valu
         literal = atom.clone()
     } else if atom == "None" { typ = "None" }
     else if identifier(atom) {
+        // Leave chainable operations to the postfix parser.
+        if l.peek() == "." {
+            let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
+            if c.module.typed_dicts.contains(binding.current) || (binding.current == "str" && case_suffix(l)) {
+                let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+                return Value { typ: receiver, row, col, end_row: row }
+            }
+        }
         let name = l.qualified(atom)?
-        let target = c.module.resolve_name(name)
+        if name != atom && l.peek() == "(" {
+            let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
+            if binding.current.starts_with("typing:_") {
+                let parts = name.split(".")
+                require(parts.len() == 2)?
+                let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+                let method = method_target(c.module, receiver, parts[1])?
+                require(!method.is_empty() && l.accept("("))?
+                return method_call(mut l, mut c, depth, receiver, method, row, col)?
+            }
+        }
+        if c.module.resolve_name(name) == "@typing.cast" {
+            require(c.module.verified_cast && c.module.supplied_mapping && l.accept("("))?
+            let spelling = l.type_name()?
+            let root = spelling.split(".")[0].clone()
+            for key in [atom.clone(), root] {
+                for slot in [":$key", "${c.scope}:$key"] {
+                    require(!c.vars.contains(slot) && !c.assignments.contains(slot))?
+                }
+            }
+            require(!c.module.private_members.contains(spelling) && !c.module.excluded.contains(atom))?
+            typ = c.module.resolve_name(spelling)
+            require((c.module.bases.contains(typ) || (typ == "Any" && c.module.dynamic) || typ == "None") && l.accept(","))?
+            if c.module.private_members.lookup(name) is .Some(owner) {
+                let parts = name.split(".")
+                c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
+            }
+            // A cast changes the result, not the context for checking the operand.
+            let operand = expression(mut l, mut c, depth + 1, "", true)?
+            let _ = l.accept(",")
+            require(!operand.void_call && l.accept(")"))?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
+        if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
+            let callee = c.module.resolve_name(name)
+            require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
+                callee == "@typing.no_type_check_decorator" || !c.stored_target(name).is_empty() ||
+                (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
+                (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
+        }
+        let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
+        if local.class_receiver {
+            require(!revealing && l.accept("("))?
+            let receiver = local.declared.clone()
+            if name == atom {
+                let args = call_arguments(mut l, mut c, depth, receiver)?
+                let end_row = l.tokens[l.pos - 1].row
+                typ = c.call(receiver, args, row, col, end_row, true)?
+                return Value { typ, row, col, end_row, self_instance: true }
+            }
+            let parts = name.split(".")
+            require(parts.len() == 2)?
+            let method = method_target(c.module, receiver, parts[1])?
+            let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
+            require(sig.class_method)?
+            let value = method_call(mut l, mut c, depth, receiver, method, row, col)?
+            value.self_instance = sig.returns_self
+            return value
+        }
+        let dynamic_member = name != atom && !c.scope.is_empty() && local.current == "*"
+        if dynamic_member {
+            require(local.declared == "*" && !c.module.aliases.contains(atom))?
+        }
+        if !dynamic_member && name != atom && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom")) {
+            let parts = name.split(".")
+            require(parts.len() == 2)?
+            let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            if l.accept("(") {
+                if receiver.starts_with("Mapping[") && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
+                    let _ = call_arguments(mut l, mut c, depth, "")?
+                    let end_row = l.tokens[l.pos - 1].row
+                    let owner = c.diagnostics.display(receiver)
+                    c.diagnostics.range_error(row, col, end_row, "\"$owner\" has no attribute \"${parts[1]}\"", "attr-defined")
+                    return Value { typ: "<error>", row, col, end_row }
+                }
+                if parts[1] == "add" && (receiver.starts_with("set[") || receiver.starts_with("frozenset[")) {
+                    let arg = expression(mut l, mut c, depth + 1)?
+                    let _ = l.accept(",")
+                    require(!arg.void_call && l.accept(")"))?
+                    let end_row = l.tokens[l.pos - 1].row
+                    if receiver.starts_with("frozenset[") {
+                        c.diagnostics.range_error(row, col, end_row, "\"$receiver\" has no attribute \"add\"", "attr-defined")
+                        return Value { typ: "<error>", row, col, end_row }
+                    }
+                    let item = scalar_iterable_item(receiver)
+                    if !c.module.subtype(arg.typ, item) {
+                        let got = c.diagnostics.display(arg.typ)
+                        c.type_error(arg, item, "Argument 1 to \"add\" of \"set\" has incompatible type \"$got\"; expected \"$item\"", "arg-type")?
+                    }
+                    return Value { typ: "None", row, col, end_row, void_call: true }
+                }
+                if parts[1] == "join" && receiver == "str" {
+                    return string_join(mut l, mut c, depth, row, col)?
+                }
+                if c.module.bases.contains(class_head(receiver)) && (!parts[1].starts_with("__") || iteration_method(parts[1]) || comparison_method(parts[1]) || numeric_method(parts[1]) || copy_method(parts[1]) || parts[1] == "__format__" || parts[1] == "__reduce__" || parts[1] == "__bool__") {
+                    let method = method_target(c.module, receiver, parts[1])?
+                    if !method.is_empty() { return method_call(mut l, mut c, depth, receiver, method, row, col)? }
+                    if parts[1] == "__hash__" && attribute_type(c, receiver, parts[1])? == "None" {
+                        return invalid_call(mut l, mut c, depth, row, col, "None")?
+                    }
+                }
+                if parts[1] == "upper" || parts[1] == "encode" || parts[1] == "append" {
+                    let member = parts[1].clone()
+                    if member == "append" {
+                        let arg = expression(mut l, mut c, depth + 1)?
+                        require(!arg.void_call)?
+                        let _ = l.accept(",")
+                    }
+                    require(l.accept(")"))?
+                    let end_row = l.tokens[l.pos - 1].row
+                    if member == "upper" && (receiver == "str" || receiver == "bytes") {
+                        return Value { typ: receiver, row, col, end_row }
+                    }
+                    if member == "encode" && receiver == "str" { return Value { typ: "bytes", row, col, end_row } }
+                    let arms = receiver.split(" | ")
+                    for arm in arms {
+                        require(" bytes bool int float str object None ".contains(" $arm ") ||
+                            arm.starts_with("list[") || arm.starts_with("tuple["))?
+                        require(member != "append" || !arm.starts_with("list["))?
+                        require(member == "append" || (arm != "str" && !(arm == "bytes" && member == "upper")))?
+                        let hint = if member == "encode" && arm == "bytes" { "; maybe \"decode\"?" } else { "" }
+                        let label = c.diagnostics.display(arm)
+                        let msg = "\"$label\" has no attribute \"$member\"$hint"
+                        if arms.len() > 1 {
+                            let union = c.diagnostics.display(receiver)
+                            msg = "Item \"$label\" of \"$union\" has no attribute \"$member\"$hint"
+                        }
+                        c.diagnostics.range_error(row, col, end_row, msg, if arms.len() > 1 { "union-attr" } else { "attr-defined" })
+                    }
+                    return Value { typ: "<error>", row, col, end_row }
+                }
+                require(parts[1] == "write" && !stream_item(receiver).is_empty())?
+                let arg = expression(mut l, mut c, depth + 1)?
+                let _ = l.accept(",")
+                require(!arg.void_call && l.accept(")"))?
+                let end_row = l.tokens[l.pos - 1].row
+                typ = check_write(mut c, receiver, arg, row, col, end_row)?
+                return Value { typ, row, col, end_row }
+            }
+            typ = attribute_type(c, receiver, parts[1])?
+            if typ.starts_with("dict[") && l.accept("[") {
+                let item = mapping_index(mut l, mut c, typ, depth)?
+                return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: typ == "dict[Any, Any]" }
+            }
+            if l.peek() == "[" { return tuple_index(mut l, mut c, depth, typ, row, col)? }
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
+        if name != atom && !c.scope.is_empty() && !dynamic_member {
+            // A local root hides the imported module, including its exported values.
+            require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
+        }
+        let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
         let owner = c.module.private_members.get(name) ?? ""
-        if !owner.is_empty() {
+        if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")
             c.diagnostics.private_access(row, col, owner, parts[parts.len() - 1])
         }
-        if l.accept("(") {
-            require(!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+        if target == "@typing.FrozenSet" || (target == "frozenset" && !c.module.functions.contains(target) && !c.module.bases.contains(target)) {
+            if target == "frozenset" { check_builtin(c, target)? }
+            require(owner.is_empty() && !c.module.excluded.contains(atom) && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
+            typ = frozen_constructor(mut l, mut c, depth, context, row, col)?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
+        let mapping = if !c.scope.is_empty() && !local.current.is_empty() { "" } else { special_map_head(target) }
+        if !mapping.is_empty() {
+            require(owner.is_empty() && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom") && l.accept("("))?
+            typ = mapping_constructor(mut l, mut c, depth, mapping)?
+            return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
+        if !context.is_empty() && !c.module.parameters(class_head(context)).is_empty() {
+            require(class_head(context) == target && !c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
+            target = context.clone()
+        } else if !c.module.parameters(target).is_empty() && l.peek() == "[" {
+            let args = l.class_arguments()?
+            for arg in args {
+                let root = arg.split(".")[0].clone()
+                require(!c.assignments.contains("${c.scope}:$root") && !c.vars.contains("${c.scope}:$root"))?
+            }
+            target = c.module.resolve_name(applied("!$name", args))
+            require(!target.is_empty() && l.peek() == "(")?
+        }
+        if name != atom && target == name && l.peek() == "(" {
+            let parts = name.split(".")
+            let member = parts[parts.len() - 1].clone()
+            let prefix = std.text.join(parts.slice(0, parts.len() - 1), ".")
+            let receiver = c.module.resolve_name(prefix)
+            if c.module.bases.contains(receiver) {
+                require(!c.module.private_members.contains(prefix) && l.accept("("))?
+                let method = method_target(c.module, receiver, member)?
+                if member == "__hash__" && method.is_empty() && attribute_type(c, receiver, member, true)? == "None" {
+                    return invalid_call(mut l, mut c, depth, row, col, "None")?
+                }
+                let sig = c.module.functions.get(method) ?? { fail Unsupported {} }
+                require(sig.class_method)?
+                return method_call(mut l, mut c, depth, receiver, method, row, col)?
+            }
+        }
+        if name != atom && target == name && c.module.bases.contains(c.module.resolve_name(atom)) {
+            let parts = name.split(".")
+            require(parts.len() == 2)?
+            typ = attribute_type(c, c.module.resolve_name(atom), parts[1], true)?
+        } else if target == "@argv" {
+            typ = "list[str]"
+            if l.accept("[") {
+                let index = parse_value(mut l, mut c, depth + 1, false)?
+                require(index.typ == "int" && l.accept("]"))?
+                typ = "str"
+            }
+        } else if (name == "chr" || name == "range") && target == name && !c.module.functions.contains(name) &&
+            !c.module.bases.contains(name) && l.accept("(") {
+            typ = index_builtin(mut l, mut c, depth, name, row, col)?
+        } else if name == "all" && target == name && !c.module.functions.contains(name) &&
+            !c.module.bases.contains(name) && !c.module.aliases.contains(name) && l.accept("(") {
+            check_builtin(c, name)?
+            require(!c.module.excluded.contains(name))?
+            let clause = generator_clause(l)
+            require(clause.index < l.tokens.len())?
+            // all accepts any item type, but the body still needs checking.
+            let _ = generator_argument(mut l, mut c, depth + 1, clause, "object")?
+            if clause.wrapped { let _ = l.accept(",") }
+            require(l.accept(")"))?
+            typ = "bool"
+        } else if l.accept("(") {
+            if !dynamic_member && (c.vars.contains("${c.scope}:$atom") || c.vars.contains(":$atom") ||
+                c.partials.contains("${c.scope}:$atom")) {
+                require(name == atom)?
+                let ordinary = target == atom && atom != "reveal_type" && !builtin_name(atom) &&
+                    !c.module.known(atom) && !c.module.functions.contains(atom) && !c.module.aliases.contains(atom)
+                target = c.variable(atom, name, target, row, col, false)?
+                stored = c.stored_target(name)
+                if c.module.bases.contains(class_head(target)) {
+                    let method = method_target(c.module, target, "__call__")?
+                    if !method.is_empty() { return method_call(mut l, mut c, depth, target, method, row, col)? }
+                }
+                let mapping = target.starts_with("dict[")
+                if target == "None" || (!target.contains(" | ") && ((mapping && l.peek() == ")") ||
+                    (ordinary && (mapping || target.starts_with("list[") || target.starts_with("tuple[") ||
+                        " bool int float str bytes ".contains(" $target "))))) {
+                    return invalid_call(mut l, mut c, depth, row, col, target)?
+                }
+                if target.starts_with("type[") {
+                    target = if stored.is_empty() { class_object_target(c.module, target)? } else { stored.clone() }
+                } else { require(target.starts_with("Callable[") || (target == "#forwarded" && !stored.is_empty()))? }
+            }
+            if c.module.typed_dicts.contains(target) {
+                return typed_literal(mut l, mut c, depth, target, row, col, true)?
+            }
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
-                let v = parse_value(mut l, mut c, depth + 1, true)?
+                let v = if l.peek() == "{" { expression(mut l, mut c, depth + 1)? }
+                    else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
-                let shown = c.revealed(v)
+                if v.typ == "#forwarded" { require(!revealing && !v.projected.is_empty() && l.peek().is_empty())? }
+                let shown = c.revealed(v)?
                 c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
-                return Value { typ: v.typ.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone() }
+                return Value { typ: v.typ.clone(), projected: v.projected.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
-            let args = Vec.new<Value>()
-            if !l.accept(")") {
-                loop {
-                    let v = expression(mut l, mut c, depth + 1)?
-                    require(!v.void_call)?
-                    args.push(move v)
-                    if l.accept(")") { break }
-                    require(l.accept(","))?
-                    if l.accept(")") { break }
+            let forwarded = forwarded_target(mut l, c, target)?
+            if !forwarded.is_empty() {
+                if !l.accept("(") {
+                    require(projection_context(l, start, revealing))?
+                    return Value { typ: "#forwarded", projected: forwarded, row, col, end_row: l.tokens[l.pos - 1].row }
                 }
+                stored = forwarded.clone()
             }
-            typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row)?
-            void_call = typ == "None"
-        } else if target == "*" { typ = "*" }
-        else {
-            let key = "${c.scope}:$name"
-            require(!c.assignments.contains(key) || c.vars.contains(key))?
-            let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
-                require(revealing && atom == name && target == name && !c.module.known(atom) && !c.module.functions.contains(atom))?
-                require(!c.assignments.contains(":$atom") && !builtin_name(atom) && !(c.module.typing && atom == "typing"))?
+            let callee = if stored.is_empty() { target.clone() } else { stored.clone() }
+            let args = call_arguments(mut l, mut c, depth, callee, dynamic_member, name, context)?
+            if name == "bool" && target == name && args.len() == 1 && args[0].keyword.is_empty() {
+                require_builtin(c, name)?
+                require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?
+                require(proven_truth_test(c.module, args[0].value)?)?
+                return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
+            }
+            if !stored.is_empty() {
+                callback_call = true
+                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", true)?
+            } else if target.starts_with("Callable[") {
+                callback_call = true
+                typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
+            } else if name == "type" && l.accept(".") {
+                typ = call_member(c, name, args, l.name()?)?
+            } else if c.module.excluded.contains(atom) && atom == name && target == name && !c.module.functions.contains(atom) && !c.module.known(atom) {
+                require(!builtin_name(atom) && !c.assignments.contains(":$atom") && !c.assignments.contains("${c.scope}:$atom"))?
                 c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
-                return Value { typ: "<error>", row, col, end_row: row }
+                typ = "<error>"
+            } else {
+                typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row, false, "", context)?
+                projected = projected_target(c.module, target, args, typ)?
             }
-            typ = binding.current.clone()
+            if !projected.is_empty() && l.accept("(") {
+                let more = call_arguments(mut l, mut c, depth, projected)?
+                typ = c.call(projected, more, row, col, l.tokens[l.pos - 1].row)?
+                projected = ""
+            }
+            let inferred_result = target == "#forwarded" || !forwarded.is_empty()
+            while typ.starts_with("Callable[") && l.accept("(") {
+                inferred_result = false
+                callback_call = true
+                let more = call_arguments(mut l, mut c, depth, typ)?
+                typ = invoke_callback(mut c, typ, more, row, col, l.tokens[l.pos - 1].row)?
+            }
+            void_call = typ == "None" && !inferred_result
+        } else {
+            typ = c.variable(atom, name, target, row, col, revealing)?
+            if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {
+                projected = c.stored_target(name)
+                if typ == "#forwarded" { require(!projected.is_empty() && projection_context(l, start, revealing))? }
+                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name, projected }
+            }
         }
-    } else { fail Unsupported {} }
+    } else { fail Unsupported { reason: "unsupported expression", row, col } }
+    if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
+        return tuple_index(mut l, mut c, depth, typ, row, col)?
+    }
+    if (typ.starts_with("dict[") || typ.starts_with("Mapping[")) && l.accept("[") {
+        let item = mapping_index(mut l, mut c, typ, depth)?
+        let dynamic = item == "*"
+        return Value { typ: item, row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: dynamic }
+    }
+    if typ.contains(" | ") && (typ.contains("list[") || typ.contains("tuple[")) && l.accept("[") {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call && l.accept("]"))?
+        require(c.module.subtype(index.typ, "int") && !c.module.is_dynamic(index.typ))?
+        if sequence_union(typ) {
+            return Value { typ: "*", row, col, end_row: l.tokens[l.pos - 1].row, dynamic_item: true }
+        }
+        let items = Vec.new<str>()
+        for arm in typ.split(" | ") {
+            let item = if arm.starts_with("list[") { container_args(arm)[0].clone() }
+                else if repeated_tuple(arm) { repeated_item(arm) }
+                else { fail Unsupported {} }
+            require(" int str bytes ".contains(" $item "))?
+            if !items.contains(item) { items.push(item.clone()) }
+        }
+        return Value { typ: std.text.join(items, " | "), row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     if l.accept("(") {
-        require(l.accept(")") && typ != "*")?
+        if c.module.bases.contains(class_head(typ)) {
+            let method = method_target(c.module, typ, "__call__")?
+            if !method.is_empty() { return method_call(mut l, mut c, depth, typ, method, row, col)? }
+        }
+        require(l.accept(")") && typ != "*" && !typ.contains(" | "))?
         let display = c.diagnostics.display(typ)
         c.diagnostics.range_error(row, col, l.tokens[l.pos - 1].row, "\"$display\" not callable", "operator")
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].row, literal, void_call }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call, projected }
 }

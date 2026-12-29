@@ -1,9 +1,357 @@
 namespace checker
 
+test "the target selects a single declaration, independent of the host" {
+    let src = "import sys\nif sys.platform == 'win32':\n    def f() -> str: ...\nelif sys.version_info >= (3, 12):\n    def f() -> int: ...\n"
+    for platform in ["linux", "win32"] {
+        let m = new_module()
+        m.stub = true
+        let d = new_diagnostics("m.pyi", "m", true)
+        let _ = declarations(src, mut m, mut d, Target { platform: platform.clone() })?
+        let f = m.functions.get("f") ?? { fail Unsupported {} }
+        let expected = if platform == "win32" { "str" } else { "int" }
+        assert f.result == expected && m.target_guard
+    }
+}
+
+test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
+    let m = new_module()
+    assert m.subtype("tuple[()]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, int, bool]", "tuple[int, ...]")
+    assert m.subtype("tuple[bool, ...]", "tuple[int, ...]")
+    assert !m.subtype("tuple[int, ...]", "tuple[int, int]")
+    assert !m.subtype("tuple[int, ...]", "tuple[bool, ...]")
+    assert !m.subtype("tuple[int, str]", "tuple[int, ...]")
+    assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
+}
+
+test "variance follows the declaring base after swapping parameters" {
+    let m = new_module()
+    m.bases.insert("Pair", ["Pair", "object"])
+    m.bases.insert("Swap", ["Swap", "Pair", "object"])
+    m.classes.insert("Pair", ClassSpec { params: ["%K", "%V"] })
+    m.classes.insert("Swap", ClassSpec { params: ["%X", "%Y"], arguments: ["%Y", "%X"] })
+    m.variance.insert("%K", "covariant")
+    m.variance.insert("%V", "contravariant")
+    let types = ["bool", "int", "object"]
+    for i in 0..types.len() {
+        for j in 0..types.len() {
+            let got = applied("Swap", [types[i].clone(), types[j].clone()])
+            assert m.specialize(got, "Pair", "%K") == types[j]
+            assert m.specialize(got, "Pair", "%V") == types[i]
+            assert m.subtype(got, "Pair[int, int]") == (j <= 1 && i >= 1)
+        }
+    }
+}
+
+test "literal result contexts check each matching parameter at its argument" {
+    let src = "from typing import Literal, TypeVar, Union\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\ndef pick(x: T, y: T) -> T: return y\n"
+    src.push("a: Union[int, Literal['a']] = echo('a')\nb: Union[int, Literal['a']] = echo('b')\n")
+    src.push("c: Literal[1] | str = pick(2, 3)\nf1: int | Literal['a'] = echo(1)\n")
+    src.push("U = TypeVar('U')\ndef keep(x: U, y: T) -> T: return y\n")
+    src.push("g: int | Literal['a'] = keep('x', 'a')\nh: int | Literal['a'] = keep(1, 'x')\n")
+    let want = "m.py:6:36: error: Argument 1 to \"echo\" has incompatible type \"Literal['b']\"; expected \"int | Literal['a']\"  [arg-type]\n"
+    want.push("m.py:7:28: error: Argument 1 to \"pick\" has incompatible type \"Literal[2]\"; expected \"Literal[1] | str\"  [arg-type]\n")
+    want.push("m.py:7:31: error: Argument 2 to \"pick\" has incompatible type \"Literal[3]\"; expected \"Literal[1] | str\"  [arg-type]\n")
+    want.push("m.py:12:33: error: Argument 2 to \"keep\" has incompatible type \"Literal['x']\"; expected \"int | Literal['a']\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "nested calls inherit literal expectations but operands and later calls do not" {
+    let src = "from typing import Literal, TypeVar, Union\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\ndef take(x: int | Literal['a']) -> None: pass\n"
+    src.push("take(echo(echo(x='c')))\ndef f(x: str) -> Literal['a'] | int:\n")
+    src.push("    return echo(x)\nreveal_type(echo('a'))\n")
+    src.push("d: int | str = echo(1.5)\ne: int | Literal['a'] = echo('x') + 'y'\n")
+    src.push("i: int | Literal['a'] = (echo('x'))\nj: str | Literal['a'] = echo(2)\n")
+    src.push("k: Literal[1] | float = echo('x')\nm: Literal[1] | bool | int = echo('x')\n")
+    let want = "m.py:5:18: error: Argument \"x\" to \"echo\" has incompatible type \"Literal['c']\"; expected \"int | Literal['a']\"  [arg-type]\n"
+    want.push("m.py:7:17: error: Argument 1 to \"echo\" has incompatible type \"str\"; expected \"Literal['a'] | int\"  [arg-type]\n")
+    want.push("m.py:8:13: note: Revealed type is \"str\"\n")
+    want.push("m.py:9:16: error: Incompatible types in assignment (expression has type \"float\", variable has type \"int | str\")  [assignment]\n")
+    want.push("m.py:10:25: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int | Literal['a']\")  [assignment]\n")
+    want.push("m.py:11:31: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"int | Literal['a']\"  [arg-type]\n")
+    want.push("m.py:12:30: error: Argument 1 to \"echo\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    want.push("m.py:13:30: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"Literal[1] | float\"  [arg-type]\n")
+    want.push("m.py:14:35: error: Argument 1 to \"echo\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "forwarded parameter slots are solved independently on every call" {
+    let src = "from typing import Callable, ParamSpec, TypeVar\nP = ParamSpec('P')\nT = TypeVar('T')\n"
+    src.push("def keep(f: Callable[P, T]) -> Callable[P, T]: return f\n")
+    src.push("def a(x: int, /) -> int: return x\ndef b(*, x: str) -> str: return x\n")
+    src.push("first = keep(a)\nsecond = keep(b)\nreveal_type(first(1))\nreveal_type(second(x='ok'))\n")
+    let want = "m.py:9:13: note: Revealed type is \"int\"\nm.py:10:13: note: Revealed type is \"str\"\n"
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["wrong: int = first", "wrong: int = keep(b)", "keep(keep)", "def bad() -> int: return first"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "upper bounds check each call without promoting a subtype" {
+    let src = "from typing import TypeVar\nN = TypeVar('N', bound=int)\ndef keep(x: N) -> N: return x\n"
+    src.push("reveal_type(keep(True))\nkeep('bad')\nreveal_type(keep(2))\n")
+    let want = "m.py:4:13: note: Revealed type is \"bool\"\n"
+    want.push("m.py:5:1: error: Value of type variable \"N\" of \"keep\" cannot be \"str\"  [type-var]\n")
+    want.push("m.py:6:13: note: Revealed type is \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "generic solutions belong to calls, not declarations" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
+    let values = ["True", "1", "2.5", "'s'"]
+    let types = ["bool", "int", "float", "str", "object"]
+    for i in 0..values.len() {
+        for j in 0..values.len() {
+            let join = if i != j && (i == 3 || j == 3) { 4 } else if i > j { i } else { j }
+            let calls = "reveal_type(pick(${values[i]}, ${values[j]}))\nreveal_type(wrap(${values[i]}))\n"
+            let want = "m.py:5:13: note: Revealed type is \"${types[join]}\"\nm.py:6:13: note: Revealed type is \"${types[i]}\"\n"
+            assert render_source("$src$calls", "m.py", true, false)? == want
+        }
+    }
+}
+
+test "generator expressions shadow only while checking the item" {
+    let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
+test "partial lists keep independent bindings and report the original declaration" {
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "data = []\ndef f() -> None:\n    data = []\n    data.extend(['a'])\nclass C:\n    def f(self) -> None:\n        data = []\ndata += [1]\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partials.len() == 0
+    for key in [":data", "f:data", "C@f:data"] {
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        let expected = if key == ":data" { "list[int]" } else if key == "f:data" { "list[str]" } else { "list[Any]" }
+        assert binding.declared == expected && binding.current == expected
+    }
+    assert c.diagnostics.entries.len() == 1
+    let error = c.diagnostics.entries[0]
+    assert error.row == 7 && error.col == 9 && error.code == "var-annotated"
+}
+
+test "partial dictionaries fix both components together without touching another scope" {
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "data = {}\ndef f() -> None:\n    data = {}\n    data.update({'v': True})\ndata['missing'] = None\ndata[1] = 'ok'\ndata['bad'] = 3\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partials.len() == 0 && c.partial_reads.len() == 0
+    let local = c.vars.get("f:data") ?? { fail Unsupported {} }
+    let outer = c.vars.get(":data") ?? { fail Unsupported {} }
+    assert local.declared == "dict[str, bool]" && outer.declared == "dict[int, str]"
+    let errors = c.diagnostics.entries
+    assert errors.len() == 3
+    assert errors[0].row == 1 && errors[0].code == "var-annotated"
+    assert errors[1].row == 7 && errors[1].code == "index"
+    assert errors[2].row == 7 && errors[2].code == "assignment"
+}
+
+test "loop append fixes the partial element type without requiring a trip" {
+    let src = "def f(items: list[int]) -> list[int]:\n    out = []\n    for item in items:\n        out.append(item)\n    out.append('bad')\n"
+    let bad = "m.py:5:16: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    assert render_source("$src    return out\n", "m.py", true, false)? == bad
+    let late = try render_source("$src    out.append(*items)\n    return out\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "frozen generators bind only their body and set algebra checks both operands" {
+    let src = "i = 'outer'\nxs = frozenset(chr(i) for i in range(4)) | frozenset(chr(10))\nouter: str = i\n"
+    assert render_source("$src\nys: frozenset[str] = xs - frozenset('x')\n", "m.py", true, false)?.is_empty()
+    let bad = "$src\nys: frozenset[int] = frozenset(i for i in 'x')\n"
+    assert render_source(bad, "m.py", true, false)? == "m.py:5:32: error: Generator has incompatible item type \"str\"; expected \"int\"  [misc]\n"
+    let late = try render_source("${bad}z = xs | frozenset([1])\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "string joins check the item type and return str" {
+    let src = "sep = ','\nxs: list[str] = ['ok']\nnums: list[int] = [1]\ntext: str = sep.join(xs)\n''.join(nums)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: Argument 1 to \"join\" of \"str\" has incompatible type \"list[int]\"; expected \"Iterable[str]\"  [arg-type]\n"
+}
+
+test "conditional refinements end before the next argument" {
+    let src = "def pair(a: str, b: int) -> None: pass\ndef f(x: str | int) -> None:\n    pair(x if isinstance(x, str) else 'none', x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"
+}
+
+test "an unmatched method guard leaves a return obligation" {
+    let src = "class Probe:\n    def ready(self) -> bool: return True\ndef f(x: Probe) -> int:\n    if x.ready():\n        return 1\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:1: error: Missing return statement  [return]\n"
+    assert render_source("$src    else:\n        raise ValueError\n", "m.py", true, false)?.is_empty()
+    let late = try render_source("$src    else:\n        int(1)\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "substring predicates check both operands and join both arms" {
+    let src = "def pick(s: str, n: int) -> str:\n    return s if 'x' not in s or n in s else n\n"
+    let want = "m.py:2:12: error: Incompatible return value type (got \"str | int\", expected \"str\")  [return-value]\n"
+    want.push("m.py:2:33: error: Unsupported operand types for in (\"int\" and \"str\")  [operator]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "string case calls retain the result type after argument errors" {
+    let src = "def bad(s: str) -> int:\n    return s.lower().upper(1)\n"
+    let want = "m.py:2:12: error: Too many arguments for \"upper\" of \"str\"  [call-arg]\n"
+    want.push("m.py:2:12: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "method guards check inherited signatures and every returning arm" {
+    let src = "class Base:\n    def ready(self, n: int) -> bool: return True\nclass Child(Base): pass\n"
+    src.push("def choose(x: Child) -> str:\n    if x.ready(1):\n        return 'yes'\n")
+    src.push("    elif not x.ready('bad'):\n        return 2\n    return 'other'\n")
+    let want = "m.py:7:22: error: Argument 1 to \"ready\" of \"Base\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    want.push("m.py:8:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "compound guards check only the continuing types" {
+    let src = "def f(x: int | str, flag: bool) -> int:\n    if not (isinstance(x, int) and flag):\n        raise ValueError\n    return x\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let bad = "def g(x: int | str) -> None:\n    if isinstance(x, int) or x < 0:\n        pass\n"
+    assert render_source(bad, "m.py", true, false)? == "m.py:2:34: error: Unsupported operand types for < (\"str\" and \"int\")  [operator]\n"
+    let unsupported = try render_source("$bad    if not unknown():\n        pass\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
+test "tuple classinfo leaves only unmatched arms after an exit" {
+    let src = "def f(x: str | int | None) -> None:\n    if isinstance(x, (int, str)):\n        reveal_type(x)\n        return\n    reveal_type(x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:21: note: Revealed type is \"str | int\"\nm.py:5:17: note: Revealed type is \"None\"\n"
+    let late = try render_source("$src    if isinstance(x, (int, missing)):\n        pass\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "nearest marked bases conflict only across incomparable branches" {
+    let m = new_module()
+    for root in ["Left", "Right"] {
+        m.bases.insert(root.clone(), [root.clone(), "Common", "object"])
+        let _ = m.disjoint_classes.insert(root.clone())
+        m.bases.insert("${root}Child", ["${root}Child", root.clone(), "Common", "object"])
+    }
+    m.bases.insert("Common", ["Common", "object"])
+    let _ = m.disjoint_classes.insert("Common")
+    m.bases.insert("Mixin", ["Mixin", "object"])
+    m.bases.insert("Sibling", ["Sibling", "Left", "Common", "object"])
+    let names = ["Left", "Right", "LeftChild", "RightChild", "Common", "Mixin", "Sibling"]
+    for a in names {
+        for b in names {
+            let conflict = ((a.starts_with("Left") || a == "Sibling") && b.starts_with("Right")) ||
+                ((b.starts_with("Left") || b == "Sibling") && a.starts_with("Right"))
+            assert m.incompatible_bases(a, b) == conflict
+        }
+    }
+}
+
+test "isinstance removes only the terminated path" {
+    let src = "def f(x: int | str | None) -> str:\n    if isinstance(x, int):\n        raise ValueError()\n    if isinstance(x, str):\n        pass\n    else:\n        raise TypeError()\n    return x\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let both = "def g(x: int | str) -> int:\n    if isinstance(x, int):\n        return x\n    else:\n        return x\n"
+    assert render_source(both, "m.py", true, false)? == "m.py:5:16: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+}
+
+test "exhaustive exits in a loop leave the empty path reachable" {
+    let src = "def f(xs: list[int]) -> int:\n    for x in xs:\n        if x < 0:\n            return x\n        else:\n            raise ValueError\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Missing return statement  [return]\n"
+    assert render_source("$src    return 0\n", "m.py", true, false)?.is_empty()
+    let dead = try render_source("$src        pass\n", "m.py", true, false)
+    assert dead.is_err()
+}
+
+test "interpolation looks up fields and yields str, not a literal" {
+    let src = "name = \"root\"\ndef describe(n: int) -> str:\n    return F'{{{name}}}: { n }'\nreveal_type(f\"{name}\")\nbad: int = f\"é{missing} {missing} {other}\"\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:4:13: note: Revealed type is \"str\"\nsample.py:5:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\nsample.py:5:16: error: Name \"missing\" is not defined  [name-defined]\nsample.py:5:36: error: Name \"other\" is not defined  [name-defined]\n"
+    let escaped = "n = 1\ns: str = f'\\'{{unknown}}\\\\\\n{n}'\ns = f\"{missing}\"  # type: ignore[name-defined]\n"
+    assert render_source(escaped, "m.py", true, false)?.is_empty()
+}
+
+test "adjacent strings preserve token boundaries and check the whole run" {
+    let src = "n = 1\ns: str = (f'{n}' 'more'\n          f'{missing}')"
+    let d = new_diagnostics("m.py", "m", true)
+    let lines = logical_lines(src, mut d)?
+    let tokens = lines[1].tokens.clone()
+    assert tokens[5].row == 2 && tokens[5].col == 11
+    assert tokens[6].decoded == "more"
+    assert tokens[7].end_row == 3 && tokens[7].end_col == 23
+    assert render_source(src, "m.py", true, false)? == "m.py:3:13: error: Name \"missing\" is not defined  [name-defined]\n"
+}
+
+test "unsupported interpolations discard earlier diagnostics" {
+    for tail in [
+        "f'{}'", "f'{n'", "f'{n}}'", "f'{n}{'", "f'{class}'", "f'{n!r}'",
+        "f'{n:02q}'", "f'{n=}'", "f'{n.x}'", "f'{n()}'", "f'{n[x]}'", "f'{n + 1}'",
+        "f'{n}\\xGG'", "f'\\{n}'", "f'{{n}}'", "rf'{n}'", "f'''{n}{}'''",
+        "f'{n}' 'more' f'{unknown(n)}'", "f'{len}'", "f'{later}'\nlater = 1"
+    ] {
+        let attempt = try render_source("n = 1\nbad: str = n\ns = $tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+    for src in [
+        "s: f'{n}' = 1", "__all__ = [f'{n}']", "def f(s: str = f'{n}') -> None: pass",
+        "def f() -> str:\n    s = f'{n}'\n    n = 2\n    return s",
+        "len = 1\ns = f'{missing:{n-len(n)}}'",
+        "s = f'''{missing}\n{n:>{later}}'''\nlater = 1",
+        "s = f'{missing} {unknown(n)}'",
+        "def fmt(n: int) -> int: return n\ndef use(fmt: int) -> str: return f'{fmt(n)}'"
+    ] {
+        let attempt = try render_source("n = 1\n$src", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "optional parameter with a None default and numeric promotion" {
+    let src = "from __future__ import annotations\ndef benchmark(\n    compare_to: float | None = None,\n) -> float | None:\n    return compare_to\nbenchmark()\nbenchmark(None)\nbenchmark(1)\nbenchmark(\"bad\")\nreveal_type(benchmark())\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:9:11: error: Argument 1 to \"benchmark\" has incompatible type \"str\"; expected \"float | None\"  [arg-type]\nsample.py:10:13: note: Revealed type is \"float | None\"\n"
+}
+
+test "all source arms must match but may use different destinations" {
+    let src = "def convert(x: int | str) -> float | str | None: return x\ndef bad(x: str | None) -> int | str: return x\nx: int | str = None\nreveal_type(convert(1))\n"
+    assert render_source(src, "sample.py", true, false)? == "sample.py:2:45: error: Incompatible return value type (got \"str | None\", expected \"int | str\")  [return-value]\nsample.py:3:16: error: Incompatible types in assignment (expression has type \"None\", variable has type \"int | str\")  [assignment]\nsample.py:4:13: note: Revealed type is \"float | str | None\"\n"
+    assert render_source("x: str | None = None\nreveal_type(x)", "m.py", false, false)? == "main:2: note: Revealed type is \"builtins.str | None\"\n"
+}
+
+test "a possible None is neither always None nor always a number" {
+    let src = "def number(x: float) -> None: pass\ndef bad(x: float | None) -> None:\n    number(x)\n    return x\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:12: error: Argument 1 to \"number\" has incompatible type \"float | None\"; expected \"float\"  [arg-type]\nm.py:4:5: error: No return value expected  [return-value]\n"
+}
+
+test "unsupported pipes discard earlier diagnostics" {
+    for tail in [
+        "x = 1 | 2", "Alias = int | str", "x: int | str = 1 | 2", "x: int |",
+        "x: int | Missing", "x: int | 'str'", "x: int | int", "x: None | int",
+        "x: int | list[str]", "x = 1  # type: int | str", "class C: pass\nx: C | None",
+        "def f(x: int | str = 1 | 2) -> None: pass", "from typing import Any\nx: Any | int"
+    ] {
+        let attempt = try render_source("bad: int = 's'\n$tail", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "return and assignment diagnostic order and columns" {
     let src = "def make() -> 'Widget':\n    return Other()\nclass Widget: pass\nclass Other: pass\nw: Widget = Other()\n"
     let errors = render_source(src, "factory.py", true, false)?
     assert errors == "factory.py:2:12: error: Incompatible return value type (got \"Other\", expected \"Widget\")  [return-value]\nfactory.py:5:13: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"Widget\")  [assignment]\n"
+}
+
+test "postponed annotations preserve nominal types across declarations" {
+    let src = "# header\n'''module'''\nfrom __future__ import (\n    annotations,\n)\nfrom __future__ import annotations as feature\nitem: Later\ndef echo(x: Later) -> 'Later': return x\nclass Box:\n    def __init__(self, x: Later): pass\nclass Later: pass\nclass Child(Later): pass\nitem = echo(Child())\nBox(item)\nBox(1)\n"
+    assert render_source(src, "main.py", true, false)? == "main.py:15:5: error: Argument 1 to \"Box\" has incompatible type \"int\"; expected \"Later\"  [arg-type]\n"
+}
+
+test "future annotations do not turn unresolved types into Any" {
+    for tail in ["x: Missing", "def f(x: Missing) -> None: pass", "def f() -> 'Missing': return 1", "def f(x: 'a..B') -> None: pass", "class C(Missing): pass\nclass Missing: pass"] {
+        let attempt = try render_source("from __future__ import annotations\n$tail", "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "future directives are restricted to the module prologue" {
+    for src in ["x = 1\nfrom __future__ import annotations", "import typing\nfrom __future__ import annotations", "def f():\n    from __future__ import annotations", "from __future__ import annotations,", "from __future__ import annotations, division", "from __future__ import (annotations) junk", "from __future__ import annotations as", "from __future__ import annotations\n'not a docstring'\nfrom __future__ import annotations"] {
+        let attempt = try render_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
 }
 
 test "inherited constructor and argument compatibility" {
@@ -17,8 +365,25 @@ test "shadowing, type comments, nested calls and non-ascii strings" {
 }
 
 test "reject unsupported inputs instead of claiming clean" {
-    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List", "x = 1 + 1", "x = int({}, 2)"] {
+    for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List, UnsupportedType", "x = 1 ** 1", "x = int({}, 2)"] {
         let attempt = try render_source(src, "main.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "named calls preserve constructor offsets and parameter kinds" {
+    let src = "class A:\n    def __init__(self, label: str, *, size: int = 1): pass\ndef echo(x: str, /) -> str: return x\nA(size=3, label=echo('ok'))\necho(x='bad')"
+    assert render_source(src, "main.py", true, false)? == "main.py:5:1: error: Unexpected keyword argument \"x\" for \"echo\"  [call-arg]\n"
+}
+
+test "an invalid default is diagnosed once and does not widen the parameter" {
+    let src = "def f(x: str = 1) -> None: pass\nf()\nf('ok')\nf(2)"
+    assert render_source(src, "main.py", true, false)? == "main.py:1:16: error: Incompatible default for parameter \"x\" (default has type \"int\", parameter has type \"str\")  [assignment]\nmain.py:4:3: error: Argument 1 to \"f\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+}
+
+test "unsupported signature shapes do not become permissive calls" {
+    for params in ["*args, *rest", "**kwargs, extra", "x: int = int()", "x: str = 1 + 2", "x: int = 1, y: int", "*,", "x, /, /", "x, *, y, /", "*, x, *, y"] {
+        let attempt = try render_source("def f($params): pass", "main.py", true, false)
         assert attempt.is_err()
     }
 }
@@ -42,6 +407,18 @@ test "dynamic and nominal Any are distinct" {
 priv fn render_source(src: str, path: str, cli: bool, warn: bool) -> str fails { Unsupported } {
     let diagnostics = check_source(src, path, cli, warn)?
     diagnostics.render()
+}
+
+test "repeated bodies have distinct scopes and the first signature keeps the name" {
+    let m = new_module()
+    let d = new_diagnostics("lib.py", "lib", true)
+    let src = "def pick(x: int) -> int: return x\ndef pick(x: str) -> str: return x\n"
+    let body = declarations(src, mut m, mut d)?
+    assert body[0].scope != body[1].scope
+    let sig = m.functions.get("pick") ?? { fail Unsupported {} }
+    assert sig.result == "int"
+    let later = m.functions.get(body[1].scope) ?? { fail Unsupported {} }
+    assert later.result == "str"
 }
 
 test "a user function named reveal_type is checked normally" {
@@ -86,7 +463,7 @@ test "bare return requires a value even for object but not dynamic Any" {
 }
 
 test "invalid reveals and unsupported trailing syntax do not leak notes" {
-    for src in ["reveal_type()", "reveal_type(1, 2)", "reveal_type(1)\nx = []", "reveal_type = 2\nreveal_type(1)", "def f() -> None: pass\nx = f()"] {
+    for src in ["reveal_type()", "reveal_type(1, 2)", "reveal_type(1)\nx = []\nx.append(*x)", "reveal_type = 2\nreveal_type(1)", "def f() -> None: pass\nx = f()"] {
         let attempt = try check_source(src, "main.py", true, false)
         assert attempt.is_err()
     }
@@ -99,6 +476,90 @@ test "logical lines keep one-based byte spans, including after UTF-8" {
     let literal = lines[0].tokens[2].clone()
     assert literal.row == 4 && literal.col == 2 && literal.end_col == 6
     assert lines[0].tokens[4].col == 8 && lines[0].tokens[6].row == 5
+}
+
+test "container diagnostics and verbose reveals in fixture mode" {
+    let src = "xs: list[float] = [1, 'bad']\nd: dict[str, int] = {False: 1}\nreveal_type(xs)\nreveal_type(d)\n"
+    let output = render_source(src, "main.py", false, false)?
+    assert output == "main:1: error: List item 1 has incompatible type \"str\"; expected \"float\"\nmain:2: error: Dict entry 0 has incompatible type \"bool\": \"int\"; expected \"str\": \"int\"\nmain:3: note: Revealed type is \"builtins.list[builtins.float]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.int]\"\n"
+}
+
+test "bare mapping guard keeps the view read-only and checks its loop body" {
+    let src = "from typing import Mapping\ndef visit(x: object) -> None:\n    if isinstance(x, Mapping):\n        for k in x:\n            reveal_type(x[k])\n            x[k] = 1\n"
+    assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"Any\"\nmain:6: error: Unsupported target for indexed assignment (\"Mapping[Any, Any]\")\n"
+}
+
+test "mapping signatures preserve value variance and verbose reveals" {
+    let src = "from typing import Mapping, Any\ndef view(data: Mapping[str, float]) -> Mapping[str, Any]:\n    return data\ncounts: dict[str, int] = {}\nreveal_type(view(counts))\n"
+    assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"
+}
+
+test "dictionary inference keeps mutable nested arguments intact" {
+    let src = "d = {'x': [{'key': 1}]}\nreveal_type(d)\nrows = {'k': ['a', ['b']]}\nreveal_type(rows)\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[builtins.dict[builtins.str, builtins.int]]]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[typing.Sequence[builtins.str]]]\"\n"
+}
+
+test "declared list elements contextualize later assignments" {
+    let src = "x: list[int]\nx = [True, 's']\nreveal_type(x)\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:12: error: List item 1 has incompatible type \"str\"; expected \"int\"  [list-item]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
+test "mixed delimiters join lines without inferring containers" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "x = [\n {'k': (\n  ']}', # )\n )}\n]\npass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[1].row == 6
+    assert lines[0].tokens[7].row == 3 && lines[0].tokens[7].col == 3
+    assert lines[0].tokens[11].value == "]" && lines[0].tokens[11].row == 5
+    for code in [src, "x = {**values}", "x = [1]", "x: list[Missing]", "reveal_type(1)\nx = a[0]"] {
+        let result = try check_source(code, "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "reject crossed stray and unclosed delimiters during scanning" {
+    for code in ["([)]", "{[}]", "(]", "[}", "]", "}", ")", "[\n# ]", "{", "([{}]"] {
+        let d = new_diagnostics("m.py", "m", true)
+        let result = try logical_lines(code, mut d)
+        assert result.is_err()
+    }
+}
+
+test "docstrings preserve indentation, content and physical byte spans" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "  '''start\n\n# type: ignore [ }\né'' end''' # ok\n  pass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 5
+    let doc = lines[0].tokens[0].clone()
+    assert doc.value == "'''start\n\n# type: ignore [ }\né'' end'''"
+    assert doc.row == 1 && doc.col == 3 && doc.end_row == 4 && doc.end_col == 12
+    assert d.ignores.len() == 0
+}
+
+test "embedded strings retain spelling, decoded content and physical spans" {
+    let d = new_diagnostics("m.py", "m", true)
+    let src = "  f('''a\\n\n\n# type: ignore ]\né''', '\\u005C')\npass"
+    let lines = logical_lines(src, mut d)?
+    assert lines.len() == 2 && lines[0].indent == 2 && lines[1].row == 5
+    let t = lines[0].tokens[2].clone()
+    assert t.value == "'''a\\n\n\n# type: ignore ]\né'''"
+    assert t.decoded == "a\n\n\n# type: ignore ]\né"
+    assert t.row == 1 && t.col == 5 && t.end_row == 4 && t.end_col == 6
+    assert lines[0].tokens[4].decoded == "\\" && lines[0].tokens[4].col == 8
+    assert d.ignores.len() == 0
+}
+
+test "module class and function docs do not hide later errors" {
+    let src = "# header\n\"\"\"module\n''' ]\n\"\"\"\nclass C:\n  '''class\n  doc'''\ndef f() -> int:\n  \"\"\"function\n  \\\"\"\" # type: ignore\n  \"\"\"\n  return 'bad'\nx: str = 1"
+    let errors = render_source(src, "m.py", true, false)?
+    assert errors == "m.py:12:10: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nm.py:13:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+}
+
+test "reject unterminated docs, misplaced standalone strings and unmodeled string expressions" {
+    for src in ["'''", "\"\"\"a\n'''", "'''a\n''", "'''a''' + 1", "'a' f'{missing}'", "'''a''' # type: int", "'''a'''\n'''b'''", "pass\n'''late'''", "if bool():\n  '''no'''", "f'''x'''", "'''\\xzz'''", "def f() -> int:\n  '''only'''", "def f():\n'''bad'''", "reveal_type(1)\n'''unterminated"] {
+        let result = try check_source(src, "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "implicit and explicit joins use the expression's physical location" {
@@ -152,4 +613,105 @@ test "module exports require a string sequence" {
     let d = check_source(src, "api.py", true, false)?
     assert d.render() == "api.py:1:1: error: Type of __all__ must be \"Sequence[str]\", not \"bool\"  [misc]\napi.py:2:13: note: Revealed type is \"bool\"\n"
     assert render_source("def f() -> None:\n    __all__ = False", "api.py", true, false)?.is_empty()
+}
+
+test "C3 preserves local precedence without duplicating the common ancestor" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "class O: ...\nclass A(O): ...\nclass B(O): ...\nclass C(O): ...\nclass X(A, B): ...\nclass Y(B, C): ...\nclass Z(X, Y): ...\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    let order = c.module.bases.get("Z") ?? Vec.new<str>()
+    assert std.text.join(order, ",") == "Z,X,A,Y,B,C,O,object"
+    assert c.module.subtype("Z", "C")
+    assert !c.module.subtype("X", "C")
+    assert !c.module.subtype("Y", "X")
+}
+
+test "abstract obligations follow the nearest method declaration" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "from abc import abstractmethod as required\nclass Base:\n    @required\n    def read(self) -> int: ...\nclass Ready(Base):\n    def read(self) -> int: ...\nclass Pending(Ready):\n    @required\n    def read(self) -> int: ...\n"
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert !c.diagnostics.has_errors
+    assert c.module.obligations.contains("Base")
+    assert !c.module.obligations.contains("Ready")
+    assert c.module.obligations.contains("Pending")
+}
+
+priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics fails { Unsupported } {
+    let m = new_module()
+    let display = if cli { path.clone() } else { "main" }
+    let module_name = if cli { path[0..path.len() - 3].clone() } else { "__main__" }
+    let diagnostics = new_diagnostics(display, module_name, cli)
+    let body = declarations(src, mut m, mut diagnostics)?
+    let c = check_body(m, body, diagnostics, warn)?
+    c.diagnostics.clone()
+}
+
+test "misc covers overload children on their own row, never the reverse" {
+    let d = new_diagnostics("m.pyi", "m", true)
+    let _ = logical_lines("\n\nx: int  # type: ignore[override,misc]\ny: int  # type: ignore[overload-cannot-match]\n", mut d)?
+    assert d.ignored(3, "overload-cannot-match") && d.ignored(3, "overload-overlap")
+    assert !d.ignored(3, "assignment") && !d.ignored(2, "overload-cannot-match")
+    assert !d.ignored(4, "misc") && !d.ignored(4, "overload-overlap")
+}
+
+test "bare dict is concrete with dynamic keys and values" {
+    let src = "data: dict = {0: [{'a': []}]}\nreveal_type(data)\nreveal_type(data[0])\ndata = 1\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[Any, Any]\"\nmain:3: note: Revealed type is \"Any\"\nmain:4: error: Incompatible types in assignment (expression has type \"int\", variable has type \"dict[Any, Any]\")\n"
+    let shadow = try render_source("bad: int = 'x'\ndict = 1\ndata: dict = {}", "main.py", true, false)
+    assert shadow.is_err()
+}
+
+test "a provisional extension factory can describe keys but is not an exported alias" {
+    let m = new_module()
+    m.special.insert("@typing.TypedDict", "TypedDict")
+    let d = new_diagnostics("main.py", "main", true)
+    let src = "from typing_extensions import TypedDict as Record\nclass Row(Record):\n    value: int\n"
+    let body = declarations(src, mut m, mut d)?
+    let shape = m.typed_dicts.get("Row") ?? { fail Unsupported {} }
+    assert shape.items.len() == 1 && shape.items[0].name == "value" && shape.items[0].typ == "int"
+    assert !m.aliases.contains("Record") && m.extension_factories.contains("Record")
+    assert !body.is_empty() && body[0].line.peek() == "from"
+}
+
+test "nullable mapping signatures retain arguments, defaults and pending alias ownership" {
+    let m = new_module()
+    m.stub = true
+    let d = new_diagnostics("api.pyi", "api", true)
+    let src = "from typing import Mapping, Any\ndef collect(data: Mapping[int, Any] | None = None) -> dict[str, Item]: ...\n"
+    let _ = declarations(src, mut m, mut d)?
+    let sig = m.functions.get("collect") ?? { fail Unsupported {} }
+    assert sig.params.len() == 1 && sig.params[0].default_type == "None"
+    assert sig.params[0].typ == "Mapping[int, Any] | None"
+    assert m.resolve_name(sig.result).is_empty()
+    m.aliases.insert("Item", "Any")
+    let _ = m.hidden.insert("Item")
+    assert m.resolve_name(sig.result) == "dict[str, Any]"
+    assert m.subtype("None", sig.params[0].typ) && !m.subtype("int", sig.params[0].typ)
+}
+
+test "guarded typing imports preserve separate product and visibility identities" {
+    let m = new_module()
+    m.stub = true
+    m.special.insert("@typing.Concatenate", "Concatenate")
+    m.special.insert("@typing.TypeGuard", "TypeGuard")
+    let d = new_diagnostics("forms.pyi", "forms", true)
+    let src = "import sys\nif sys.version_info >= (3, 10):\n    from typing import (Concatenate as Join, TypeGuard as TypeGuard)\nelse:\n    from typing import Future as Future\n"
+    let _ = declarations(src, mut m, mut d)?
+    assert (m.aliases.get("Join") ?? "") == "@typing.Concatenate"
+    assert (m.aliases.get("TypeGuard") ?? "") == "@typing.TypeGuard"
+    assert m.hidden.contains("Join") && !m.hidden.contains("TypeGuard")
+    assert !m.aliases.contains("Future") && !m.typing_names.contains("Future")
+}
+
+test "non-callable bindings check their arguments before publishing diagnostics" {
+    let src = "def use(flag: bool, ratio: float) -> None:\n    flag(ratio())\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:5: error: \"bool\" not callable  [operator]\nm.py:2:10: error: \"float\" not callable  [operator]\n"
+    let refused = try render_source("${src}    flag(*unknown)\n", "m.py", true, false)
+    assert refused.is_err()
 }

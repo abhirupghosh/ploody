@@ -2419,6 +2419,26 @@ priv fn concrete_set(t: str) -> bool {
     (t.starts_with("set[") || t.starts_with("frozenset[")) && !t.contains(" | ")
 }
 
+priv fn set_predicate(mut l: Line, mut c: Context, depth: u64, receiver: str, member: str, row: u64, col: u64) -> Value fails { Unsupported } {
+    let clause = generator_clause(l)
+    if clause.index < l.tokens.len() {
+        let _ = generator_argument(mut l, mut c, depth + 1, clause, "object")?
+        if clause.wrapped { let _ = l.accept(",") }
+    } else {
+        let arg = iterable_source(mut l, mut c, depth + 1, "object", false)?
+        let _ = l.accept(",")
+        require(!arg.void_call && !arg.typ.contains(" | "))?
+        if iterable_element(c.module, arg.typ)?.is_empty() {
+            require(" bool int float complex None object ".contains(" ${arg.typ} "))?
+            let owner = if receiver.starts_with("set[") { "set" } else { "frozenset" }
+            let msg = "Argument 1 to \"$member\" of \"$owner\" has incompatible type \"${arg.typ}\"; expected \"Iterable[object]\""
+            c.diagnostics.range_error(arg.row, arg.col, arg.end_row, msg, "arg-type")
+        }
+    }
+    require(l.accept(")"))?
+    Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row }
+}
+
 priv fn set_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
     let a = left.typ.clone()
     let b = right.typ.clone()
@@ -3496,6 +3516,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     let owner = c.diagnostics.display(receiver)
                     c.diagnostics.range_error(row, col, end_row, "\"$owner\" has no attribute \"${parts[1]}\"", "attr-defined")
                     return Value { typ: "<error>", row, col, end_row }
+                }
+                if concrete_set(receiver) && " issubset issuperset isdisjoint ".contains(" ${parts[1]} ") {
+                    return set_predicate(mut l, mut c, depth, receiver, parts[1], row, col)?
                 }
                 if parts[1] == "add" && (receiver.starts_with("set[") || receiver.starts_with("frozenset[")) {
                     let arg = expression(mut l, mut c, depth + 1)?

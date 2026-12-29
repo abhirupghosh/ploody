@@ -865,7 +865,10 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     resolved
 }
 
-struct Binding { declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false, class_receiver: bool = false, projected: str = "" }
+struct Binding {
+    declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false,
+    class_receiver: bool = false, projected: str = "", parameter: bool = false
+}
 struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {

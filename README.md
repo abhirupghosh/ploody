@@ -746,6 +746,13 @@ Boolean locals can narrow to `Literal[True]` or `Literal[False]`. Joins
 requiring new unions outside the input type, constant truth operands,
 and value-producing boolean expressions are unsupported.
 
+A direct test like `if x.member:` can narrow a resolved `T | None` attribute
+on a function parameter. The true arm sees `T`; the false arm keeps the
+union because a non-None value may be falsy. The fact belongs only to that
+parameter and member. Rebinding the parameter, writing the member, longer
+chains and scalar types requiring literal refinements (`bool`, `int`, `str`,
+`bytes`) are outside this rule.
+
 The same suites accept `if isinstance(x, str):` and `if not isinstance(x, str):`
 on a typed local or parameter. The second argument can also be a flat,
 nonempty tuple of distinct classes, as in `isinstance(x, (int, models.Item))`.

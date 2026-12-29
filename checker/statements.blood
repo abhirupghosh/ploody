@@ -1197,7 +1197,20 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         let value = expression(mut atom, mut c, depth)?
         require(atom.peek().is_empty())?
         require(!method_only || value.method_result)?
-        if !value.predicate && !proven_truth_test(c.module, value)? {
+        if n == 3 && l.tokens[1].value == "." && value.typ.contains(" | ") {
+            let root = "${c.scope}:${l.peek()}"
+            let receiver = c.vars.get(root) ?? { fail Unsupported {} }
+            require(receiver.parameter && !receiver.class_receiver && !c.assignments.contains(root))?
+            let arms = value.typ.split(" | ")
+            require(arms.len() == 2 && arms[1] == "None")?
+            let present = arms[0].clone()
+            // These scalars need literal refinements on the false edge.
+            require(c.module.bases.contains(present) && !" int bool str bytes ".contains(" $present "))?
+            let key = "$root.${l.tokens[2].value}"
+            require(!c.assignments.contains(key))?
+            c.vars.insert(key.clone(), Binding { declared: value.typ.clone(), current: value.typ.clone() })
+            paths.insert(key, Paths { entry: value.typ.clone(), yes: present, no: value.typ.clone() })
+        } else if !value.predicate && !proven_truth_test(c.module, value)? {
             require(!value.method_result)?
             require(identifier(l.peek()))?
             if !compound && !elif_arm && l.peek() != "all" && !sequence_union(value.typ) {
@@ -1778,7 +1791,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             if p.variadic && !m.stub { require(!p.typ.contains(" | ") && !type_variable(p.typ))? }
             let local = p.local_type()
-            vars.insert("$scope:${p.name}", Binding { declared: local.clone(), current: local, class_receiver: sig.class_method && i == 0 })
+            vars.insert("$scope:${p.name}", Binding { parameter: true, declared: local.clone(), current: local, class_receiver: sig.class_method && i == 0 })
         }
         if !sig.text_variable.is_empty() {
             require(sig.variables.len() == 1 && (m.stub || sig.result == sig.text_variable))?
@@ -1849,6 +1862,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             for name in stmt.targets { let _ = assignments.insert("${stmt.scope}:$name") }
         } else if tokens.len() >= 5 && tokens[0].value == "with" && tokens[tokens.len() - 3].value == "as" {
             let _ = assignments.insert("${stmt.scope}:${tokens[tokens.len() - 2].value}")
+        } else if tokens.len() > 3 && tokens[1].value == "." && (tokens[3].value == "=" || tokens[3].value == ":") {
+            let _ = assignments.insert("${stmt.scope}:${tokens[0].value}.${tokens[2].value}")
         } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == "+=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
         } else if tokens.len() > 2 && tokens[0].value == "(" {

@@ -271,19 +271,32 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
         d.add(Diagnostic { row: l.row, col, msg: "Suggestion: wrap argument types in parentheses" })
         return "*"
     }
-    let inferred = comment.accept("...")
+    let prior_errors = d.entries.len()
+    let ellipses: u64 = 0
     let types = Vec.new<str>()
-    if !inferred && comment.peek() != ")" {
+    if comment.peek() != ")" {
         loop {
-            types.push(comment_type(mut comment, mut d)?)
-            if !comment.accept(",") || comment.peek() == ")" { break }
+            if comment.accept("...") {
+                ellipses = ellipses + 1
+            } else { types.push(comment_type(mut comment, mut d)?) }
+            if !comment.accept(",") { break }
+            if comment.peek() == ")" {
+                require(ellipses == 0)?
+                break
+            }
         }
     }
     require(comment.accept(")") && comment.accept("->"))?
     let result = comment_type(mut comment, mut d)?
     require(comment.peek().is_empty())?
-    if !inferred {
+    if ellipses != 1 || !types.is_empty() {
         for p in params { require(p.typ == "*")? }
+        if ellipses > 0 {
+            require(d.entries.len() == prior_errors)?
+            // An invalid signature leaves the whole function untyped, including its result.
+            d.error(l.row, col, "Ellipses cannot accompany other parameter types in function type signature", "syntax")
+            return "*"
+        }
         if types.len() != params.len() {
             let count = if types.len() > params.len() { "many" } else { "few" }
             d.error(l.row, col, "Type signature has too $count parameters", "syntax")

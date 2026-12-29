@@ -731,8 +731,12 @@ includes an unmatched guard without a final `else`.
 Scalar `!=` also works as a
 non-narrowing comparison. Nested `if` suites start with their enclosing
 arm's refinements. An inner return or raise ends only that path; an
-exhaustive pair of exits also ends the enclosing arm. Assignments directly
-in arms outside loops remain unsupported.
+exhaustive pair of exits also ends the enclosing arm. A named boolean can
+also guard a suite. In a function's top-level `if`/`else`, both arms can
+initialize the same fresh locals with `str`, `bytes`, `bool`, `int` or
+`float` values. The first arm sets the inferred type, not a value visible
+to the second arm. Incompatible initializers report assignment errors;
+partial definitions and joins requiring subtype widening are unsupported.
 
 Checked functions can test typed method calls in `if` and `elif` arms.
 The call uses the inherited signature and checks arguments before testing

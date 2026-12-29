@@ -917,7 +917,9 @@ re-exports retain the same covariant type. Calls, returns, iteration and
 through qualified imports, aliases and explicit re-exports. For builtin
 scalar elements, `frozenset` is covariant and `set` is invariant; both
 satisfy covariant `AbstractSet` views. Iteration and `len` preserve this
-distinction, and only mutable sets accept a positional `add`. Frozen
+distinction, and only mutable sets accept a positional `add`. Both concrete
+sets support `issubset`, `issuperset` and `isdisjoint` with a single positional
+iterable, regardless of its element type. These methods return `bool`. Frozen
 construction takes a modeled scalar iterable (including strings, bytes,
 homogeneous tuples, list literals, mapping keys, set views, deques, ranges
 and generators), or no arguments with an element context. A single generator

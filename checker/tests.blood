@@ -773,6 +773,13 @@ test "guarded typing imports preserve separate product and visibility identities
     assert !m.aliases.contains("Future") && !m.typing_names.contains("Future")
 }
 
+test "set predicates accept unrelated iterable items and reject unsupported calls atomically" {
+    let src = "def f(s: set[int]) -> bool:\n    s.isdisjoint(1)\n    return s.issuperset('ab')\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:18: error: Argument 1 to \"isdisjoint\" of \"set\" has incompatible type \"int\"; expected \"Iterable[object]\"  [arg-type]\n"
+    let refused = try render_source("s = frozenset('x')\ns.issubset(1)\ns.issuperset()\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "non-callable bindings check their arguments before publishing diagnostics" {
     let src = "def use(flag: bool, ratio: float) -> None:\n    flag(ratio())\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:5: error: \"bool\" not callable  [operator]\nm.py:2:10: error: \"float\" not callable  [operator]\n"

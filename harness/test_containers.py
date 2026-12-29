@@ -47,6 +47,37 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_set_predicates(self):
+        self.check('''letters = frozenset("abc")
+def check(s: str, nums: set[int], m: dict[int, str]) -> bool:
+    try:
+        ok = letters.issuperset(s)
+    except TypeError:
+        raise TypeError("bad") from None
+    reveal_type(ok)
+    reveal_type(nums.issubset(s))
+    reveal_type(letters.isdisjoint(nums))
+    nums.isdisjoint([s],)
+    nums.issuperset(m)
+    letters.issubset(i for i in range(3))
+    return ok
+''', '''main.py:7:17: note: Revealed type is "bool"
+main.py:8:17: note: Revealed type is "bool"
+main.py:9:17: note: Revealed type is "bool"
+''')
+        self.check('''def test(a: set[str], b: frozenset[int]) -> str:
+    a.issubset(1)
+    b.issuperset(None)
+    return a.isdisjoint(b)
+''', '''main.py:2:16: error: Argument 1 to "issubset" of "set" has incompatible type "int"; expected "Iterable[object]"  [arg-type]
+main.py:3:18: error: Argument 1 to "issuperset" of "frozenset" has incompatible type "None"; expected "Iterable[object]"  [arg-type]
+main.py:4:12: error: Incompatible return value type (got "bool", expected "str")  [return-value]
+''')
+        for args in ("", "s='a'", "'a', 'b'", "*['a']", "i for i in range(3) if i"):
+            with self.subTest(args=args):
+                self.check("a = frozenset('abc')\na.issubset(1)\n"
+                           f"a.isdisjoint({args})\n", None)
+
     def test_non_callable_bindings(self):
         signature = "def process(ids: list[int], label: str, pair: tuple[int, str], index: dict[str, int]) -> None:\n"
         self.check(signature + """

@@ -1284,6 +1284,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     m.uses_builtin_protocol = true
                     d.error(row, col, "Incompatible types in assignment (expression has type \"None\", base class \"object\" defined the type as \"Callable[[], int]\")", "assignment")
+                } else if l.accept("=") {
+                    require(!m.stub && !shared && !m.protocols.contains(context.owner))?
+                    // Only literals are independent of class namespace lookup.
+                    let start = l.pos
+                    let _ = l.literal_value()?
+                    require(l.tokens[l.pos - 1].fields.is_empty())?
+                    let rhs = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
+                    body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone() })
                 }
                 require(l.peek().is_empty())?
                 m.class_binding_rows.insert(key.clone(), row)

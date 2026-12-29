@@ -401,6 +401,31 @@ main.py:19:17: note: Revealed type is "list[tuple[str, Any, bool]]"
         self.check(source.replace("item, False", "item, 1"),
                    'main.py:7:24: error: Generator has incompatible item type "tuple[int, int]"; expected "tuple[int, bool]"  [misc]\n')
 
+    def test_class_literal_initializers(self):
+        self.check('''class Packet:
+    size: int = -2
+    valid: bool = True
+    label: str = None
+    limit: int = "x"
+p = Packet()
+reveal_type(p.label)
+''', '''main.py:4:18: error: Incompatible types in assignment (expression has type "None", variable has type "str")  [assignment]
+main.py:5:18: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:7:13: note: Revealed type is "str"
+''')
+        self.check('''class Settings:
+    retries: int | None = None
+    tag: str = "ok"
+    enabled: bool = 1  # type: ignore[assignment]
+settings = Settings()
+reveal_type(settings.retries)
+''', 'main.py:6:13: note: Revealed type is "int | None"\n')
+
+    def test_class_initializer_refusal_is_atomic(self):
+        for rhs in ("size", "1 + 2", "int(1)", "[]", "True extra", ""):
+            with self.subTest(rhs=rhs):
+                self.check(f"class Packet:\n    size: int = 'bad'\n    limit: int = {rhs}\n", None)
+
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}
 def f() -> None:

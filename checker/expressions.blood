@@ -658,6 +658,12 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     if target.starts_with("@copy.") {
         return copy_call(mut c, target.split(".")[1], args, row, col, end_row)?
     }
+    if target == "print" && !constructor && !c.module.functions.contains(target) {
+        check_builtin(c, target)?
+        require(!c.module.excluded.contains(target) && !c.module.supplied_builtins)?
+        c.needs_intrinsic_builtins = true
+        return print_call(mut c, args, row, col, end_row)?
+    }
     if target == "round" && !constructor && !c.module.functions.contains(target) {
         check_builtin(c, target)?
         require(!c.module.excluded.contains(target))?
@@ -685,7 +691,6 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             left.col = 0
             return binary_result(mut c, left, args[1].value, target)?
         }
-        if target == "print" && !constructor { return "None" }
         if args.len() == 1 {
             let arg = args[0].value.typ.clone()
             if target.starts_with("@math.") {
@@ -2269,6 +2274,36 @@ priv fn field_item(mut c: Context, typ: str, row: u64, col: u64) -> str fails { 
     if typ == "str" || typ == "<error>" || c.module.is_dynamic(typ) { return typ.clone() }
     require(" int float bool object None ".contains(" $typ "))?
     field_error(mut c, row, col, "Value of type \"$typ\" is not indexable", "index")
+    "<error>"
+}
+
+priv fn print_call(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let valid = true
+    for arg in args {
+        let key = arg.keyword
+        if key.is_empty() { continue }
+        let typ = arg.value.typ
+        if key == "file" {
+            // Custom writers require structural write/flush protocol checks.
+            require(typ == "None")?
+        } else if key == "sep" || key == "end" {
+            valid = valid && c.module.subtype(typ, "str | None")
+        } else if key == "flush" {
+            valid = valid && c.module.subtype(typ, "bool")
+        } else { valid = false }
+    }
+    if valid { return "None" }
+    require(row == end_row && !c.diagnostics.ignores.contains(row))?
+    let types = Vec.new<str>()
+    for arg in args {
+        let typ = arg.value.typ
+        require(" None int str bool float complex bytes ".contains(" $typ "))?
+        types.push("\"$typ\"")
+    }
+    overload_failure(mut c, "print", types, row, col)
+    let prefix = "    def print(*values: object, sep: str | None = ..., end: str | None = ..., file: "
+    c.diagnostics.add(Diagnostic { row, col, msg: "${prefix}SupportsWrite[str] | None = ..., flush: Literal[False] = ...) -> None" })
+    c.diagnostics.add(Diagnostic { row, col, msg: "${prefix}_SupportsWriteAndFlush[str] | None = ..., flush: bool) -> None" })
     "<error>"
 }
 

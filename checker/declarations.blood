@@ -1351,6 +1351,38 @@ priv fn plain_namespace(lines: Vec<Line>, mut m: Module) {
     m.import_prefix = true
 }
 
+// Keep a closed try suite as one statement. No writes on the protected
+// path, and handler-local names cannot escape (Python deletes the target).
+priv fn closed_handlers(move lines: Vec<Line>, mut regions: Map<u64, Vec<Line>>) -> Vec<Line> fails { Unsupported } {
+    let remaining = Vec.new<Line>()
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i].clone()
+        remaining.push(l.clone())
+        i = i + 1
+        if !l.accept("try") { continue }
+        require(l.annotation.is_empty() && l.accept(":"))?
+        if !l.accept("pass") {
+            require(i < lines.len() && lines[i].indent > l.indent && lines[i].annotation.is_empty() &&
+                lines[i].tokens.len() == 1 && lines[i].peek() == "pass")?
+            i = i + 1
+        }
+        require(l.peek().is_empty())?
+        let suite = Vec.new<Line>()
+        while i < lines.len() && lines[i].indent == l.indent && lines[i].peek() == "except" {
+            suite.push(lines[i].clone())
+            i = i + 1
+            while i < lines.len() && lines[i].indent > l.indent {
+                suite.push(lines[i].clone())
+                i = i + 1
+            }
+        }
+        require(!suite.is_empty() && (i == lines.len() || lines[i].indent <= l.indent))?
+        regions.insert(l.row, move suite)
+    }
+    remaining
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -1402,7 +1434,29 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
         }
     }
-    if !m.stub && m.resolved && d.ignores.is_empty() {
+    let regions = Map.new<u64, Vec<Line>>()
+    for line in lines {
+        if line.peek() != "except" { continue }
+        for token in line.tokens {
+            if token.value == "as" { m.bound_handlers = true }
+        }
+    }
+    if m.bound_handlers {
+        require(!m.stub && !warn_unreachable && d.ignores.is_empty())?
+        lines = closed_handlers(move lines, mut regions)?
+        m.bases.insert("BaseException", ["BaseException", "object"])
+        // Only plain nominal classes have a known zero-argument constructor.
+        for line in lines {
+            if line.peek() == "class" {
+                require(line.tokens[line.tokens.len() - 1].value == "pass")?
+            } else if line.peek() == "import" {
+                require(line.tokens.len() == 2 && line.tokens[1].value == "typing")?
+            } else {
+                require(line.peek() == "def" || line.peek() == "pass" || line.peek() == "try")?
+            }
+        }
+    }
+    if !m.bound_handlers && !m.stub && m.resolved && d.ignores.is_empty() {
         for i in 0..lines.len() {
             let head = lines[i].peek()
             if head == "try" && lines[i].indent == 0 {
@@ -1751,6 +1805,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 require(exits || head == "pass" || identifier(head))?
                 if exits { let _ = terminate(mut stack) }
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, branch_exit: exits })
+                continue
+            }
+            if regions.lookup(l.row) is .Some(suite) {
+                require(!context.conditional && context.owner.is_empty())?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, handlers: suite.clone() })
                 continue
             }
             if head == "try" || head == "except" {

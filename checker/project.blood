@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    bound_handlers: bool = false,
     verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
     target: Target,
@@ -1235,6 +1236,33 @@ test "builtin bases compare identities without leaking conditional or member bin
     assert pos == lines.len()
 }
 
+// Syntax validation alone does not prove a handler class or that calls
+// to its inherited constructor may omit every argument.
+priv fn exception_provider(lines: Vec<Line>, ids: Map<str, str>) fails { Unsupported } {
+    for name in ["object", "BaseException"] {
+        require((ids.get(name) ?? "") == "class:$name")?
+        for i in 0..lines.len() {
+            let l = lines[i].clone()
+            if l.indent != 0 || !l.accept("class") || !l.accept(name) { continue }
+            if name == "BaseException" && l.accept("(") { require(l.accept("object") && l.accept(")"))? }
+            require(l.accept(":"))?
+            if l.accept("pass") || l.accept("...") { continue }
+            require(i + 1 < lines.len() && lines[i + 1].indent > 0)?
+            let init = lines[i + 1].clone()
+            require(init.accept("def") && init.accept("__init__") && init.accept("(") && init.accept("self"))?
+            if init.accept(",") {
+                require(init.accept("*"))?
+                let _ = init.name()?
+                require(init.accept(":") && init.accept("object"))?
+            }
+            require(init.accept(")"))?
+            if init.accept("->") { require(init.accept("None"))? }
+            require(init.accept(":") && (init.accept("pass") || init.accept("...")) &&
+                (i + 2 == lines.len() || lines[i + 2].indent == 0))?
+        }
+    }
+}
+
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
     if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     if !p.shared.is_empty() { return }
@@ -1261,6 +1289,7 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
         let ids = Map.new<str, str>()
         provider_suite(lines, mut pos, false, mut ids, p.verified_override)?
         require(pos == lines.len())?
+        if p.bound_handlers { exception_provider(lines, ids)? }
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }
     }
@@ -1571,6 +1600,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             e => fail e.context("unsupported declaration")
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
+    }
+    if m.bound_handlers {
+        require(p.single_entry && p.active.len() == 1 && p.shared.is_empty() && !p.method_provider)?
+        p.bound_handlers = true
     }
     if !m.data_signatures.is_empty() {
         require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?

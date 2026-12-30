@@ -1059,6 +1059,71 @@ priv fn exception_class(c: Context, name: str) fails { Unsupported } {
     require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
 }
 
+priv fn handler_class(c: Context, name: str, row: u64) fails { Unsupported } {
+    require(!c.module.aliases.contains(name) && !c.vars.contains("${c.scope}:$name"))?
+    if name == "object" || name == "BaseException" { return }
+    let declared = c.module.class_rows.get(name) ?? { fail Unsupported {} }
+    require(!c.scope.is_empty() || declared < row)?
+    let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || base == "BaseException" || c.module.class_rows.contains(base))?
+    }
+}
+
+priv fn handler_local(c: Context, mut locals: Set<str>, name: str) fails { Unsupported } {
+    require(!builtin_name(name) && !c.module.bases.contains(name) && !c.module.aliases.contains(name) &&
+        !c.module.functions.contains(name) && !c.vars.contains("${c.scope}:$name") && locals.insert(name.clone()))?
+}
+
+priv fn check_handlers(mut c: Context, suite: Vec<Line>, mut locals: Set<str>) fails { Unsupported } {
+    let i: u64 = 0
+    while i < suite.len() {
+        let header = suite[i].clone()
+        i = i + 1
+        require(header.annotation.is_empty() && header.accept("except"))?
+        let caught = header.name()?
+        handler_class(c, caught, header.row)?
+        require(c.module.subtype(caught, "BaseException"))?
+        let target = if header.accept("as") { header.name()? } else { "" }
+        if !target.is_empty() { handler_local(c, mut locals, target)? }
+        require(header.accept(":"))?
+        if header.accept("pass") {
+            require(header.peek().is_empty())?
+            continue
+        }
+        require(header.peek().is_empty() && i < suite.len() && suite[i].indent > header.indent)?
+        let indent = suite[i].indent
+        let declarations = Map.new<str, str>()
+        while i < suite.len() && suite[i].indent > header.indent {
+            let l = suite[i].clone()
+            i = i + 1
+            require(l.indent == indent && l.annotation.is_empty())?
+            if l.accept("pass") { require(l.peek().is_empty())?; continue }
+            let name = l.name()?
+            if l.accept(":") {
+                handler_local(c, mut locals, name)?
+                let typ = l.name()?
+                handler_class(c, typ, l.row)?
+                require(l.peek().is_empty())?
+                declarations.insert(name.clone(), typ.clone())
+                continue
+            }
+            require(name == target && l.accept("="))?
+            let col = l.column()?
+            let rhs = l.name()?
+            let actual = if l.accept("(") {
+                handler_class(c, rhs, l.row)?
+                require(l.accept(")"))?
+                rhs.clone()
+            } else { declarations.get(rhs) ?? { fail Unsupported {} } }
+            require(l.peek().is_empty())?
+            if !c.module.subtype(actual, caught) {
+                c.diagnostics.error(l.row, col, "Incompatible types in assignment (expression has type \"$actual\", variable has type \"$caught\")", "assignment")
+            }
+        }
+    }
+}
+
 struct TryFlow {
     protected: bool = false, handler: bool = false, normal_exit: bool = false,
     fresh: Vec<str> = [], normal: Map<str, Binding>
@@ -2322,7 +2387,7 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
             require(!m.text_subclasses.contains(base))?
             if m.text_subclasses.contains(owner) {
                 require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
-            } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
+            } else { require(base == "object" || (m.bound_handlers && base == "BaseException") || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
@@ -3160,6 +3225,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
     let reported = Set.new<str>()
+    let handler_names = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
@@ -3375,6 +3441,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             assignment(mut l, mut c, false, false)?
             require(l.peek().is_empty())?
+            continue
+        }
+        if !stmt.handlers.is_empty() {
+            require(!unchecked.contains(c.scope))?
+            check_handlers(mut c, stmt.handlers, mut handler_names)?
             continue
         }
         if !stmt.guard && l.peek() == "try" {

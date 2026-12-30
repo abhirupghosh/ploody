@@ -2241,9 +2241,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let active = Vec.new<str>()
     let fields = Vec.new<str>()
     for stmt in move body {
-        if c.scope != stmt.scope {
-            clear_imports(mut c, mut active)
-            // A different method cannot complete an earlier partial field.
+        if c.scope != stmt.scope { clear_imports(mut c, mut active) }
+        // Class suites share the module's empty scope, but not its partials.
+        if !fields.is_empty() && (c.scope != stmt.scope || stmt.line.indent == 0) {
             for key in move fields {
                 if c.partials.contains(key) { finish_partial(mut c, key, "")? }
             }

@@ -426,6 +426,58 @@ reveal_type(settings.retries)
             with self.subTest(rhs=rhs):
                 self.check(f"class Packet:\n    size: int = 'bad'\n    limit: int = {rhs}\n", None)
 
+    def test_partial_field_scopes(self):
+        self.check('''class Bucket:
+    shared = []
+    def __init__(this) -> None:
+        this.labels = {}
+        this.names = []
+        this.items = []
+        if bool():
+            this.names = [1]
+            this.labels[2] = 'ok'
+    def add(this) -> None:
+        this.items.append(1)
+        this.shared.append('a')
+reveal_type(Bucket().names)
+reveal_type(Bucket().items)
+reveal_type(Bucket().labels)
+reveal_type(Bucket().shared)
+''', '''main.py:2:5: error: Need type annotation for "shared" (hint: "shared: list[<type>] = ...")  [var-annotated]
+main.py:6:9: error: Need type annotation for "items" (hint: "items: list[<type>] = ...")  [var-annotated]
+main.py:13:13: note: Revealed type is "list[int]"
+main.py:14:13: note: Revealed type is "list[Any]"
+main.py:15:13: note: Revealed type is "dict[int, str]"
+main.py:16:13: note: Revealed type is "list[Any]"
+''')
+
+    def test_partial_field_atomic_refusals(self):
+        prefix = """class Box:
+    def __init__(self) -> None:
+        self.data = []
+"""
+        hint = 'main.py:3:9: error: Need type annotation for "data" (hint: "data: list[<type>] = ...")  [var-annotated]\n'
+        self.check(prefix + """        alias = self
+        alias.data = [True]
+        alias.data.append(True)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + 'main.py:7:13: note: Revealed type is "list[Any]"\n')
+        self.check(prefix + """        reveal_type(self.data)
+        self.data.append(1)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + """main.py:4:21: note: Revealed type is "list[Any]"
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+        self.check("""class Store:
+    xs = []
+    def f(self) -> None:
+        self.xs.append('a')
+    xs.append(1)
+reveal_type(Store().xs)
+""", None, rejected_oracle="""main.py:4:24: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}
 def f() -> None:

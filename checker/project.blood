@@ -1612,7 +1612,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if !m.typing_names.is_empty() || m.uses_list {
         // Supplied overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+        let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("ClassVar") ||
             (!p.cli && m.typing_names.contains("overload"))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {

@@ -10,6 +10,19 @@ from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
 SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+PROVIDER_BINDINGS = (
+    ("Alias = int\nclass Bad(Alias, int): ...", 'Duplicate base class "int"'),
+    ("class Base: ...\nAlias = Base\nclass Bad(Base, Alias): ...", 'Duplicate base class "Base"'),
+    ("__debug__: int", 'Name "__debug__" already defined'),
+    ("__debug__ = int", "Incompatible types in assignment"),
+    ("from typing import Any as __debug__", 'Incompatible import of "__debug__"'),
+    ("import typing as __debug__", "INTERNAL ERROR"),
+    ("def f(*__debug__): ...", "INTERNAL ERROR"),
+    ("def f(__debug__): ...", ""),
+    ("def f(**__debug__): ...", ""),
+    ("class C:\n    def m(self, __debug__): ...", ""),
+    ("class Base: ...\nclass Other: ...\nAlias = Base\nclass Good(Alias, Other): ...", ""),
+)
 DESCRIPTOR_WRITE = """class Slot:
     def __get__(self, obj: object, owner: object) -> str: return 'ok'
     def __set__(self, obj: object, value: int) -> None: pass
@@ -235,6 +248,59 @@ if sys.version_info >= (9, 0):
                              text=True, capture_output=True, timeout=15)
         self.assertEqual(run.returncode, 2)
         self.assertIn('shadows library module "builtins"', run.stderr)
+
+    def test_builtin_bindings_are_atomic(self):
+        for root in ("stubs", "tmp"):
+            for suffix, error in PROVIDER_BINDINGS:
+                with self.subTest(root=root, suffix=suffix):
+                    self.write(root + "/builtins.pyi", BUILTINS + suffix + "\n")
+                    self.check(SCALAR_CALL, unknown=bool(error))
+                    if error:
+                        self.check("reveal_type(1)\nx: int = 'bad'\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_builtin_binding_visibility(self):
+        import contextlib
+        import io
+        import shutil
+        from importlib.metadata import version
+        from unittest.mock import patch
+        from mypy.build import BuildSource, build
+        from mypy.options import Options
+
+        self.assertEqual(version("mypy"), "1.20.2")
+        relative = "test-data/unit/lib-stub"
+        shutil.copytree(Path(SOURCE, relative), self.cwd / relative)
+        provider = self.cwd / relative / "builtins.pyi"
+        original = provider.read_text()
+        # Fixture dependencies silence non-blocking errors. Check identical
+        # bytes as a source too, without changing the search path.
+        with patch.dict(os.environ, MYPY_TEST_PREFIX=str(self.cwd)):
+            for suffix, error in PROVIDER_BINDINGS:
+                provider.write_text(original + "\n" + suffix + "\n")
+                for explicit in (False, True):
+                    with self.subTest(suffix=suffix, explicit=explicit):
+                        opts = Options()
+                        opts.incremental = False
+                        opts.cache_dir = os.devnull
+                        opts.use_builtins_fixtures = True
+                        opts.python_version = (3, 9)
+                        sources = [BuildSource("main", "__main__", SCALAR_CALL)]
+                        if explicit:
+                            sources.append(BuildSource(str(provider), "builtins", None))
+                        if error == "INTERNAL ERROR":
+                            with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(SystemExit) as exc:
+                                build(sources=sources, options=opts)
+                            self.assertEqual(exc.exception.code, 2)
+                            self.assertIn(error, log.getvalue())
+                            continue
+                        result = build(sources=sources, options=opts)
+                        self.assertEqual(Path(result.graph["builtins"].path), provider)
+                        if explicit and error:
+                            self.assertEqual(len(result.errors), 1)
+                            self.assertIn(error, result.errors[0])
+                        else:
+                            self.assertEqual(result.errors, [])
 
     def test_literal_format_provider(self):
         (self.cwd / "stubs/typing.pyi").unlink()

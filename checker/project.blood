@@ -408,7 +408,15 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         if !p.cli { require(locate(p.stub_root, target)?.is_empty())? }
     }
     if edge.member == "*" {
-        require(!m.stub && p.load(target, mut loaded)?)?
+        require(!m.stub)?
+        if !p.load(target, mut loaded)? {
+            // Only a proven absent top-level module has no names to publish.
+            require(target == top && !standard && !stdlib_module(top) && top != "typing_extensions")?
+            if !p.cli { require(locate(p.stub_root, top)?.is_empty())? }
+            require(p.private_typing.is_empty() || !p.interfaces.contains(d.module_name))?
+            m.missing_import(edge.row, target)
+            return
+        }
         let exports = p.done.get(target) ?? { fail Unsupported {} }
         require(exports.explicit && !exports.names.contains("__getattr__"))?
         m.link(exports)?
@@ -1284,7 +1292,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     }
     if !p.shared.is_empty() {
-        if !m.typed_dicts.is_empty() && m.typing_names.contains("TypedDict") {
+        if (m.uses_typing_dict || !m.typed_dicts.is_empty()) && m.typing_names.contains("TypedDict") {
             require(p.shared.contains("@typed-dict-base") || (!m.uses_typing_dict && p.extension_fallback && !m.extension_factories.is_empty()))?
         }
         if m.uses_abc {
@@ -1351,6 +1359,19 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(!m.supplied_generic || !m.uses_list)?
         }
     }
+    for stmt in body {
+        if !stmt.line.percent_statement() && !stmt.line.scalar_tuple_assignment() { continue }
+        if p.cli {
+            p.require_intrinsic("typing")?
+            p.require_intrinsic("builtins")?
+        } else if !p.interface_path("typing")?.is_empty() || !p.interface_path("builtins")?.is_empty() {
+            let proved = format_providers(p.interface_dependency("typing")?,
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?)?
+            m.numeric_formats = proved.contains("numeric")
+            m.tuple_literals = proved.contains("tuple")
+        }
+        break
+    }
     // A dependency named sys is not the checker's intrinsic module.
     if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let _ = p.active.remove(id)
@@ -1371,7 +1392,22 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
+    if c.uses_str_format {
+        if p.cli || p.interface_path("builtins")?.is_empty() {
+            p.require_intrinsic("builtins")?
+            require(c.missing_format_members.is_empty())?
+        } else {
+            let typing = if p.interface_path("typing")?.is_empty() { "" } else { p.interface_dependency("typing")? }
+            let protocols = if p.interface_path("_typeshed")?.is_empty() { "" } else { p.interface_dependency("_typeshed")? }
+            validate_format_interface(p.interface_dependency("builtins")?, typing, protocols, c.missing_format_members)?
+        }
+    }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
+    if c.needs_closed_scalars || c.needs_scalar_addition {
+        // Intrinsic sums are known, but negative member lookups need closed declarations.
+        let classes = p.validate_typing(Set.new<str>(), false, true)?
+        require(!c.needs_closed_scalars || !classes.is_empty())?
+    }
     if c.diagnostics.has_errors { p.has_errors = true }
     if !id.is_empty() {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
@@ -1469,7 +1505,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.needs_intrinsic_builtins && c.diagnostics.entries.is_empty())?
+    require(!c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

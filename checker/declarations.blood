@@ -221,30 +221,110 @@ priv fn dict_total(mut l: Line) -> bool fails { Unsupported } {
     total
 }
 
-priv fn functional_dict(mut l: Line, mut m: Module) fails { Unsupported } {
+priv fn dict_keyword(mut l: Line) -> str fails { Unsupported } {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "=" { return "" }
     let name = l.name()?
-    require(!m.bases.contains(name) && !m.functions.contains(name) && !m.aliases.contains(name))?
-    require(l.annotation.is_empty() && l.accept("="))?
-    let first = l.name()?
-    let factory = l.qualified(first)?
-    require(typing_form(m, factory) == "@typing.TypedDict")?
-    if !m.extension_factories.contains(factory) { m.uses_typing_dict = true }
-    require(l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
-    let _ = l.take()?
-    require(l.accept(",") && l.accept("{"))?
-    let shape = DictShape {}
-    let overrides = Set.new<str>()
+    l.pos = l.pos + 1
+    name
+}
+
+// Only accept simple expressions whose bindings are known even on error.
+priv fn dict_atom(mut l: Line, m: Module) fails { Unsupported } {
+    let value = l.take()?
+    if value == "b" || value == "B" {
+        require(quoted(l.peek()) && l.tokens[l.pos].col == l.tokens[l.pos - 1].end_col)?
+        let text = l.take()?
+        for i in 0..text.len() { require(text.byte(i) < 128)? }
+    } else { require(value == "dict" || m.bases.contains(value))? }
+}
+
+priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides: Set<str>,
+    mut errors: Vec<Diagnostic>) -> bool fails { Unsupported } {
+    if !l.accept("{") {
+        dict_atom(mut l, m)?
+        return false
+    }
+    let keys = Set.new<str>()
     while !l.accept("}") {
-        require(quoted(l.peek()))?
-        let key = l.tokens[l.pos].decoded
-        require(!key.contains("\"") && string_repr(key) == "'$key'")?
-        let _ = l.take()?
-        require(l.accept(":"))?
-        if dict_item(mut l, m, mut shape, key)? { let _ = overrides.insert(key.clone()) }
+        require(!l.peek().is_empty())?
+        let token = l.tokens[l.pos]
+        let key = token.decoded
+        if quoted(l.peek()) {
+            require(!key.contains("\"") && string_repr(key) == "'$key'")?
+            let _ = l.take()?
+            if keys.is_empty() && errors.is_empty() && l.peek() != ":" {
+                let _ = l.accept(",")
+                require(l.accept("}"))?
+                return false
+            }
+            require(keys.insert(key.clone()))?
+        } else {
+            dict_atom(mut l, m)?
+            require(errors.is_empty() || errors[0].code == "misc")?
+            if errors.is_empty() {
+                errors.push(Diagnostic { row: token.row, col: token.col, msg: "Invalid TypedDict() field name", code: "misc" })
+            }
+        }
+        require(l.accept(":") && !l.peek().is_empty())?
+        let value = l.tokens[l.pos]
+        if digit(value.value.byte(0)) {
+            let n = l.take()?
+            require(n.len() <= 18 && !n.contains(".") && (n == "0" || !n.starts_with("0")))?
+            require(errors.is_empty() || errors[0].code == "valid-type")?
+            errors.push(Diagnostic { row: value.row, col: value.col, msg: "Invalid type: try using Literal[$n] instead?", code: "valid-type" })
+        } else if !quoted(token.value) {
+            dict_atom(mut l, m)?
+        } else if dict_item(mut l, m, mut shape, key)? { let _ = overrides.insert(key.clone()) }
         if l.accept("}") { break }
         require(l.accept(","))?
     }
-    shape.total = dict_total(mut l)?
+    true
+}
+
+priv fn functional_dict(mut l: Line, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
+    let name = l.name()?
+    require(!m.bases.contains(name) && !m.functions.contains(name) && !m.aliases.contains(name))?
+    require(l.annotation.is_empty() && l.accept("="))?
+    let call = l.tokens[l.pos]
+    let first = l.name()?
+    let factory = l.qualified(first)?
+    require(typing_form(m, factory) == "@typing.TypedDict" && l.accept("("))?
+    if !m.extension_factories.contains(factory) { m.uses_typing_dict = true }
+    let _ = m.typing_names.insert("TypedDict")
+    let shape = DictShape {}
+    let overrides = Set.new<str>()
+    let errors = Vec.new<Diagnostic>()
+    let message = "Too few arguments for TypedDict()"
+    let code = "misc"
+    if l.peek() != ")" {
+        let keyword = dict_keyword(mut l)?
+        require(!l.peek().is_empty())?
+        let literal = quoted(l.peek())
+        let label = l.tokens[l.pos].decoded
+        if literal { let _ = l.take()? }
+        else { dict_atom(mut l, m)? }
+        if l.accept(",") && l.peek() != ")" {
+            let second = dict_keyword(mut l)?
+            require(keyword.is_empty() || (!second.is_empty() && second != keyword))?
+            let mapping = dict_fields(mut l, m, mut shape, mut overrides, mut errors)?
+            let third = l.peek() == "," && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value != ")"
+            require(!third || second.is_empty())?
+            let positional = third && l.tokens[l.pos + 1].value != "total"
+            if positional {
+                require(l.accept(","))?
+                dict_atom(mut l, m)?
+                let _ = l.accept(",")
+            } else { shape.total = dict_total(mut l)? }
+            if !second.is_empty() || positional { message = "Unexpected arguments to TypedDict()" }
+            else if !literal { message = "TypedDict() expects a string literal as the first argument" }
+            else if !mapping { message = "TypedDict() expects a dictionary literal as the second argument" }
+            else if label != name {
+                require(identifier(label))?
+                message = "First argument \"$label\" to TypedDict() does not match variable name \"$name\""
+                code = "name-match"
+            } else { message = "" }
+        }
+    }
     require(l.accept(")") && l.peek().is_empty())?
     for item in mut shape.items {
         if !overrides.contains(item.name) { item.required = shape.total }
@@ -252,7 +332,17 @@ priv fn functional_dict(mut l: Line, mut m: Module) fails { Unsupported } {
         // annotation (notably infix unions) as a type in this position.
         require((identifier(item.typ) || item.typ == "None") && m.known(item.typ))?
     }
-    let _ = m.typing_names.insert("TypedDict")
+    if !message.is_empty() || !errors.is_empty() {
+        require(!m.stub && l.tokens[l.pos - 1].row == l.row && !d.ignores.contains(l.row))?
+        if !message.is_empty() {
+            require(errors.is_empty())?
+            d.error(call.row, call.col, message, code)
+        }
+        for error in errors { d.range_error(error.row, error.col, error.row, error.msg, error.code, true) }
+        // Do not expose a partially checked shape to callers or imports.
+        m.aliases.insert(name.clone(), "@invalid_class")
+        return
+    }
     m.class_order.push(name.clone())
     m.bases.insert(name.clone(), ["object"])
     m.typed_dicts.insert(name.clone(), move shape)
@@ -684,6 +774,16 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
+priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Unsupported } {
+    let form = l.name()?
+    require((m.aliases.get(form) ?? "") == "@typing.ClassVar")?
+    require(!m.attributes.contains("$owner@$form") && !m.functions.contains("$owner@$form"))?
+    require(l.accept("["))?
+    let typ = l.annotation_type(m.aliases)?
+    require(l.accept("]"))?
+    typ
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -703,7 +803,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let group = ""
     let decorator_row: u64 = 0
     let variant_body = false
-    let lines = logical_lines(src, mut d)?
+    let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
     if warn_unreachable {
         // Reject implicit branches and unsupported suites before any
         // declaration shortcuts (including import fallback) can consume them.
@@ -1112,7 +1212,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             if root && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
                 let factory = m.resolve_name(l.tokens[2].value)
                 if factory == "@typing.TypedDict" || (factory == "@typing" && l.tokens.len() > 4 && l.tokens[4].value == "TypedDict") {
-                    functional_dict(mut l, mut m)?
+                    functional_dict(mut l, mut m, mut d)?
                     continue
                 }
                 if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
@@ -1352,20 +1452,23 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                require(!m.attributes.contains(key) && l.annotation.is_empty())?
+                require(!m.attributes.contains(key))?
                 let disabled = member == "__hash__" && m.stub
                 require(!member.starts_with("__") || disabled)?
-                let annotated = l.accept(":")
-                require(annotated || (disabled && l.peek() == "="))?
-                let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
-                if shared {
-                    let form = l.take()?
-                    require(!m.attributes.contains("${context.owner}@$form"))?
-                    require(l.accept("["))?
+                let typ = "None"
+                if !l.annotation.is_empty() {
+                    require(!m.stub && l.peek() == "=")?
+                    let comment = Line { row, indent: 0, tokens: [] }
+                    scan_annotation(l.annotation, mut comment, mut d)?
+                    typ = shared_field_type(mut comment, m, context.owner)?
+                    require(comment.peek().is_empty())?
                     let _ = m.class_vars.insert(key.clone())
-                }
-                let typ = if annotated { l.annotation_type(m.aliases)? } else { "None" }
-                require(!shared || l.accept("]"))?
+                } else if l.accept(":") {
+                    if (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar" {
+                        typ = shared_field_type(mut l, m, context.owner)?
+                        let _ = m.class_vars.insert(key.clone())
+                    } else { typ = l.annotation_type(m.aliases)? }
+                } else { require(disabled && l.peek() == "=")? }
                 if disabled {
                     require(typ == "None" && !m.protocols.contains(context.owner))?
                     let col = l.tokens[0].col
@@ -1376,11 +1479,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     m.uses_builtin_protocol = true
                     d.error(row, col, "Incompatible types in assignment (expression has type \"None\", base class \"object\" defined the type as \"Callable[[], int]\")", "assignment")
                 } else if l.accept("=") {
-                    require(!m.stub && !shared && !m.protocols.contains(context.owner))?
-                    // Only literals are independent of class namespace lookup.
+                    require(!m.stub && !m.protocols.contains(context.owner))?
                     let start = l.pos
-                    let _ = l.literal_value()?
-                    require(l.tokens[l.pos - 1].fields.is_empty())?
+                    if m.class_vars.contains(key) && m.class_order.contains(l.peek()) {
+                        // Only a prior, unshadowed module class can be called here.
+                        let constructor = l.name()?
+                        require(constructor != context.owner && !m.class_binding_rows.contains("${context.owner}@$constructor"))?
+                        require(l.accept("(") && l.accept(")"))?
+                    } else {
+                        let _ = l.literal_value()?
+                        require(l.tokens[l.pos - 1].fields.is_empty())?
+                    }
                     let rhs = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
                     body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone() })
                 }
@@ -1394,6 +1503,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
+                if m.class_vars.contains(key) {
+                    l.pos = 0
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+                    continue
+                }
                 let reassign_final = m.final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?

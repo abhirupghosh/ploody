@@ -91,6 +91,49 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_literal_format_provider(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        api = """class object: ...
+class int: ...
+class bool(int): ...
+class float: ...
+class str:
+    def format(self, *items: object, **named: object) -> str: ...
+"""
+        self.write("tmp/builtins.pyi", api)
+        program = "'{key.missing}'.format(key=42)\n"
+        self.check(program, 'main:1: error: "int" has no attribute "missing"\n')
+        for old, new in (("**named", "*named"), ("*items: object", "*items: int"),
+                         ("-> str", "-> int"), ("**named", "**items"),
+                         ("class bool(int)", "class bool(str)"), ("format(", "other("),
+                         ("class int: ...", "class int:\n    def missing(self) -> int: ...")):
+            with self.subTest(new=new):
+                self.write("tmp/builtins.pyi", api.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_format_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = "'{1.unknown} {0}'.format(1, 'a')\n"
+        self.check(program, 'main:1: error: "str" has no attribute "unknown"\n')
+        self.check(program.replace("unknown", "split"), unknown=True)
+        for name, old, new in (
+            ("builtins", "**kwargs: object", "**kwargs: int"),
+            ("builtins", "class str(Sequence[str])", "class str(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", builtins)
@@ -296,6 +339,43 @@ reveal_type(box.size)
                 self.check("import api\nimport first", unknown=True)
                 self.check(PROGRAM, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_union_overload_calls(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import overload, Union as Either, Optional as Maybe
+@overload
+def classify(value: None) -> int: ...
+@overload
+def classify(value: str) -> str: ...
+def classify(value: object) -> object: return value
+@overload
+def accept(value: Either[int, str]) -> str: ...
+@overload
+def accept(value: object) -> object: ...
+def accept(value: object) -> object: return value
+item: Maybe[str]
+arg: Either[str, int]
+reveal_type(classify(item))
+reveal_type(accept(arg))
+"""
+        for impl in (program, program.replace("classify(value: object) -> object",
+                                              "classify(value: str) -> str")):
+            expected = self.oracle(impl, files["typing"])
+            self.assertEqual(len(expected), 2 if impl == program else 4)
+            self.check(impl, "".join(line + "\n" for line in expected))
+        for suffix in ("arg[0]", "other: Maybe[str] = item[0]", "other: Maybe[Missing]",
+                       "other: Either[int, str] = accept(arg)", "classify(arg)"):
+            with self.subTest(suffix=suffix):
+                self.check(program + suffix, unknown=True)
+        for marker in ("Union", "Optional", "overload"):
+            with self.subTest(marker=marker):
+                self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
+                self.check(program, unknown=True)
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0
@@ -391,6 +471,18 @@ bad: str = choose("x")
         self.check(source.replace("@variant", "variant = 1\n@variant", 1), unknown=True)
         self.check(source + "unknown_call()\n", unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_scalar_member_absence_requires_closed_declarations(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        program = "count = 3\ncount.label\nlabel\n"
+        self.check(program, 'main:2: error: "int" has no attribute "label"\n'
+                   'main:3: error: Name "label" is not defined\n')
+        supplied = (unit / "builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", supplied.replace("class int:", "class int:\n    label: str"))
+        self.check(program, unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):
@@ -451,6 +543,32 @@ reveal_type(Inventory.count)
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_percent_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "fixtures/typing-medium.pyi").read_text()
+        primitives = (unit / "fixtures/primitives.pyi").read_text()
+        tuples = (unit / "fixtures/tuple.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        program = "n = 3, 2\n'%*.*f' % (*n, 7)\n'%(id)u' % {'id': 9}\n"
+        for builtin in (primitives, tuples):
+            with self.subTest(builtin=builtin[:35]):
+                self.list_interfaces(typing, builtin)
+                self.check(program)
+                self.list_interfaces(typing.replace("def __float__", "def __str__"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing.replace("class SupportsInt(Protocol)", "class SupportsInt"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class int:", "class integer:"))
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class tuple(", "class pair("))
+                self.check(program, unknown=True)
+        self.list_interfaces((unit / "lib-stub/typing.pyi").read_text(), tuples)
+        self.check("b'%s' % (b'abc',)\n")
+        self.check(program, unknown=True)
+        self.write("tmp/_typeshed.pyi", "class SupportsKeysAndGetItem: pass\n")
+        self.check("b'%s' % (b'abc',)\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_class_var(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()
@@ -466,6 +584,41 @@ bad: int = Settings.title
         expected = self.oracle(program, files["typing"])
         self.assertEqual(len(expected), 2)
         self.check(program, "".join(line + "\n" for line in expected))
+        fields = """from typing import ClassVar as Shared
+class State: pass
+class Record:
+    state = State()  # type: Shared[State]
+    limit: Shared[int] = 6
+class Derived(Record): pass
+def make() -> Record:
+    return Record()
+"""
+        for tail in (
+            "Derived.limit = 3\nreveal_type(Record().limit)\nreveal_type(Derived.state)",
+            "Record.limit = True\ny: bool = Record.limit",
+            "Record.limit = True\nreveal_type(Record.limit)\nreveal_type(Record().limit)\n"
+            "reveal_type(Derived.limit)\ndef read() -> None:\n    reveal_type(Record.limit)\n"
+            "Record.limit = 2\nreveal_type(Record.limit)",
+            "class Next(State): pass\nDerived.state = Next()\n"
+            "reveal_type(Record.state)\nreveal_type(Derived.state)\nreveal_type(Derived().state)",
+            "Record.limit = 'bad'\nDerived().limit = 'bad'\nmake().state = State()",
+            "class Other:\n    label = 0  # type: Shared[str]\n    weight: Shared[int] = 'bad'",
+            "class Owner:\n    rate: Shared[int]\n    def __init__(self) -> None:\n        self.rate = 5",
+        ):
+            with self.subTest(tail=tail):
+                sample = fields + tail
+                lines = self.oracle(sample, files["typing"])
+                self.check(sample, "".join(line + "\n" for line in lines))
+        for tail in (
+            "Record.unknown = 4",
+            "class Other:\n    count = 3  # type: Shared[int, str]",
+            "class Other:\n    Shared: int\n    value = 1  # type: Shared[int]",
+            "class Other:\n    State: int\n    value = State()  # type: Shared[State]",
+            "class Other:\n    value = make()  # type: Shared[Record]",
+            "class Other:\n    count: Shared[int] = 1  # type: Shared[int]",
+        ):
+            with self.subTest(tail=tail):
+                self.check(fields + "Record().limit = 9\n" + tail, unknown=True)
         self.write("stubs/typing.pyi", files["typing"])
         for name, old, new in (
             ("typing", "ClassVar = 0", ""),
@@ -478,6 +631,7 @@ bad: int = Settings.title
             with self.subTest(name=name, new=new):
                 self.assertIn(old, files[name])
                 self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(fields + "Record.limit = 3", unknown=True)
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
@@ -691,6 +845,7 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            prefix + errors + 'Other = Record("Wrong", {})',
             prefix + """from typing import Literal
 reveal_type(u.get("uid"))
 reveal_type(u.get("uid", "fallback"))
@@ -717,6 +872,23 @@ bad_default: str = u.get("nick", 5)
 unknown: int = u.get("absent", 1)
 """,
             functional,
+            """from typing import TypedDict as Schema
+Missing = Schema('Missing',)
+Extra = Schema('Extra', {'size': int}, str)
+Named = Schema(label='Named', fields={'size': int})
+Raw = Schema(b'Raw', {'qty': int})
+NotText = Schema(str, {})
+SetFields = Schema('SetFields', {'qty'})
+BadKey = Schema('BadKey', {str: int, int: str})
+ByteKey = Schema('ByteKey', {b'kind': str})
+BadValue = Schema('BadValue', {'a': 22, 'b': 22, 'c': 7})
+Mismatch = Schema('Other', {})
+Good = Schema('Good', {'qty': int}, total=False)
+reveal_type(Good())
+""",
+            """import typing as t
+Item = t.TypedDict('Item')
+""",
             """from typing import TypedDict, Literal
 Entry = TypedDict("Entry", {"": int}, total=False)
 entry = Entry()
@@ -811,6 +983,7 @@ reveal_type(p["data"])
         self.assertIn('has no attribute "TypedDict"', "\n".join(missing))
         self.check(prefix, unknown=True)
         self.check(functional, unknown=True)
+        self.check('from typing import TypedDict as T, NotRequired\nBad = T("Bad")\n', unknown=True)
         union = functional + 'Bad = Record("Bad", {"x": int | str})\n'
         self.assertIn("Use dict literal for nested TypedDict", "\n".join(self.oracle(union, stub)))
         self.check(union, unknown=True)
@@ -871,6 +1044,7 @@ reveal_type(r.get(key))
                 self.write(dest, original.replace(old, new))
                 self.check(prefix + errors, unknown=True)
                 self.check(functional, unknown=True)
+                self.check('from typing import TypedDict as T, NotRequired\nBad = T("Bad")\n', unknown=True)
                 self.write(dest, original)
 
         for name in ("abc", "_typeshed"):
@@ -886,7 +1060,7 @@ reveal_type(r.get(key))
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
         for tail in ('u.get("uid", {})', 'u.pop("uid")', 'u.update(u)', 'len(u)',
-                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})',
+                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})\nreveal_type(Other)',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
             with self.subTest(tail=tail):
@@ -917,7 +1091,14 @@ reveal_type(Row(id=1))
 bad: Row = {}
 """
         for tail in (
-            'Other = Record("Wrong", {})', 'Other = Record(name, {})',
+            'Other = Record("Wrong", {})\nOther()', 'Other = Record(name, {})',
+            'Other = Record("Other")\nreveal_type(Other)',
+            'Other = Record("Other")\nint(1)',
+            'Other = Record("Other", {"x": 2, "y": Unknown})',
+            'Other = Record("Other", {"x": 2, "x": str})',
+            'Other = Record("Other", {"x", : int})',
+            'Other = Record("Other")  # type: ignore',
+            'Other = Record("Other", {b "bad": int})',
             'Other = Record("Other", fields)', 'Other = Record("Other", dict(x=int))',
             'Other = Record("Other", {key: str})', 'Other = Record("Other", {1: str})',
             'Other = Record("Other", {"x": str, "x": int})',

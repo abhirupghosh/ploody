@@ -706,6 +706,15 @@ a diagnostic within its expression span, not an unsupported construct.
 File-wide ignores, arbitrary type expressions and general syntax recovery are
 not supported. See the [fastparse replay](harness/README.md) for the pinned subset.
 
+Column-one `# mypy: ` comments in Python sources support `warn-unused-ignores`
+for bare ignores on single-line module name assignments, and
+`enable-error-code` / `disable-error-code` for `name-defined` (enable wins).
+The checker reports unknown settings, unterminated quotes and prohibited
+`strict` and `python-version` settings. It refuses unmodeled options rather
+than treating them as unknown. Truthiness lists are accepted only without
+statements. The inline parser in `config` reserves the mypy 1.20.2 option
+names and is called only by the lexer.
+
 A declaration pass records base
 classes, constructors and signatures, then a second pass checks expressions and
 statements in module and function scopes. Rules include nominal inheritance,
@@ -1536,6 +1545,15 @@ union across variants. Multiple union arguments, container parameters, nontrivia
 variant bodies, overload overrides and uncertain overlaps are unsupported.
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
 after building and setting up the pinned harness.
+
+In source classes, a directly imported `ClassVar[T]` (including aliases)
+can annotate a field inline or in a type comment. Initializers can be
+literals or zero-argument calls to earlier, unshadowed local classes.
+Simple module-level writes through a local class check the declared
+concrete field type and narrow subsequent module-level reads on that
+class only. Writes through instances, including zero-argument
+constructor or function results, are errors. Bare ClassVar inference,
+field overrides and union-typed class writes remain unsupported.
 
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an

@@ -593,6 +593,13 @@ priv fn Module.accepts_field(m: Module, source: DictItem, target: DictItem) -> b
     invariant_match(source.typ, target.typ)
 }
 
+fn Module.scalar_sequence_item(m: Module, actual: str) -> str {
+    if m.supplied_builtins { return "" }
+    if m.nominal(actual, "str") { return "str" }
+    if actual == "range" || m.nominal(actual, "bytes") { return "int" }
+    ""
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "@typing.NoReturn" || actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
@@ -627,10 +634,7 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         if sequence && actual.starts_with("typing:Iterable[") { return false }
         let item = view_item(actual)
         if actual.starts_with("list[") { item = container_args(actual)[0].clone() }
-        if !m.supplied_builtins {
-            if actual == "str" { item = "str" }
-            if actual == "bytes" || actual == "range" { item = "int" }
-        }
+        if item.is_empty() { item = m.scalar_sequence_item(actual) }
         if !sequence {
             if !iterator_item(actual).is_empty() { item = iterator_item(actual) }
             if generator_type(actual) { item = generator_item(actual) }

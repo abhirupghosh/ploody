@@ -378,6 +378,13 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
     }
 }
 
+priv fn iterator_notes(mut d: Diagnostics, source: Value, got: str, want: str, item: str) {
+    for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
+        "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
+        d.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
+    }
+}
+
 fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
@@ -393,6 +400,14 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         return
     }
     let actual = v.typ.clone()
+    if expected.starts_with("typing:Iterable[") {
+        let item = c.module.scalar_sequence_item(actual)
+        if item.is_empty() { return }
+        let want = c.diagnostics.display(view_item(expected))
+        let got = c.diagnostics.display(actual)
+        iterator_notes(mut c.diagnostics, v, got, want, item)
+        return
+    }
     if expected.contains("typing:Container[") {
         require(!actual.contains(" | "))?
         if actual == "str" || actual == "bytes" {
@@ -985,7 +1000,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         if type_variable(variable) {
             require(!specialized && args.len() == 1 && variable == sig.result)?
             let source = args[i].value.typ.clone()
-            let item = iterable_element(c.module, source)?
+            let item = c.module.scalar_sequence_item(source)
+            if item.is_empty() { item = iterable_element(c.module, source)? }
             require(c.module.class_argument(item) && !c.module.is_dynamic(item))?
             require(c.module.subtype(source, "${class_head(expected)}[$item]"))?
             solutions.insert(variable, item)
@@ -2420,10 +2436,7 @@ priv fn frozen_constructor(mut l: Line, mut c: Context, depth: u64, context: str
         c.diagnostics.range_error(source.row, source.col, source.end_row,
             "Argument 1 to \"frozenset\" has incompatible type \"$got\"; expected \"Iterable[$want]\"", "arg-type")
         if c.diagnostics.entries.len() > before && (got == "str" || got == "bytes" || got == "range") {
-            for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
-                "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
-                c.diagnostics.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
-            }
+            iterator_notes(mut c.diagnostics, source, got, want, item)
         }
     }
     "frozenset[$want]"

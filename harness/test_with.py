@@ -119,11 +119,65 @@ with Session() as item:
             with self.subTest(api=api):
                 self.project("bad: str = 1\n" + source, None, api, stub=True)
 
+    def test_manager_call_sites(self):
+        source = """class Broken:
+    def __enter__(self, token) -> None: pass
+    def __exit__(self, kind, value) -> None: pass
+class Empty: pass
+with Broken(), Empty():
+    pass
+"""
+        self.project(source, """main.py:5:6: error: Too few arguments for "__enter__" of "Broken"  [call-arg]
+main.py:5:6: error: Too many arguments for "__exit__" of "Broken"  [call-arg]
+main.py:5:16: error: "Empty" has no attribute "__enter__"  [attr-defined]
+main.py:5:16: error: "Empty" has no attribute "__exit__"  [attr-defined]
+""")
+        self.project(source.replace("Broken(), Empty()", "Broken() as invalid"), None)
+        self.project(source.replace("kind, value", "kind, value, tb, extra")
+                     .replace("self, token", "self").replace(", Empty()", ""),
+                     'main.py:5:6: error: Too few arguments for "__exit__" of "Broken"  [call-arg]\n')
+
+    def test_duplicate_hooks_keep_first_column_per_line(self):
+        source = """class CM:
+    def __enter__(self, n: int) -> str: return 'ok'
+    def __exit__(self, k, v, t) -> None: pass
+with CM(), CM():
+    pass
+class Other: pass
+with CM(), Other(), CM(), Other():
+    pass
+with Other(), CM():
+    pass
+"""
+        self.project(source, """main.py:4:6: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+main.py:7:6: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+main.py:7:12: error: "Other" has no attribute "__enter__"  [attr-defined]
+main.py:7:12: error: "Other" has no attribute "__exit__"  [attr-defined]
+main.py:9:6: error: "Other" has no attribute "__enter__"  [attr-defined]
+main.py:9:6: error: "Other" has no attribute "__exit__"  [attr-defined]
+main.py:9:15: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+""")
+        self.project(source + "with CM(), CM(), missing():\n    pass\n", None)
+
+    def test_multiple_fresh_targets(self):
+        source = """from api import take
+class Resource:
+    def __enter__(self) -> str: return "ready"
+    def __exit__(self, kind, value, tb) -> None: pass
+with Resource() as a, Resource() as b:
+    take(a)
+take(b)
+"""
+        self.project(source, "main.py:6:10: " + ERROR + "main.py:7:6: " + ERROR)
+        self.project(source.replace("take(a)", "take(1)").replace("take(b)", "take(2)"), "")
+        self.project(source.replace("as b", "as a"), None)
+        self.project(source.replace("-> None: pass", "-> bool: return True"), None)
+
     def test_no_partial_diagnostics(self):
         prefix = 'from api import Session, take\ntake("bad")\n'
         prelude = "from typing import Any\n" + prefix + "unknown: Any = 1\nresult = 1\n"
         self.project(prelude, "main.py:3:6: " + ERROR)
-        for header in ("object()", "absent()", "Session(), Session()", "Session() as (a,b)",
+        for header in ("object()", "absent()", "Session(), absent()", "Session() as (a,b)",
                        "Session() as take", "Session() as result", "unknown"):
             with self.subTest(header=header):
                 self.project(prelude + f"with {header}:\n    pass\n", None)

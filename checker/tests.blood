@@ -2359,6 +2359,14 @@ test "receiver definitions are shared but subtype refinements are not" {
     }
 }
 
+test "a terminal constructor write does not narrow the field for other methods" {
+    let src = "class A:\n    x: object\n    def __init__(me) -> None:\n        me.x = 1\n"
+    let other = "    def show(self) -> None:\n        reveal_type(self.x)\n"
+    assert render_source("$src$other", "m.py", true, false)? == "m.py:6:21: note: Revealed type is \"object\"\n"
+    let refused = try render_source("${src}        reveal_type(me.x)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "shared field writes check the receiver and the value independently" {
     let src = "from typing import ClassVar as Shared\nclass Meter:\n    level = 1  # type: Shared[int]\n"
     src.push("Meter.level = 2\nvalue: int = Meter().level\n")

@@ -37,6 +37,19 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_terminal_constructor_field_writes(self):
+        for annotation in ("object", "object = 0", "int | str", "ClassVar[object]"):
+            with self.subTest(annotation=annotation):
+                src = (f"from typing import ClassVar\nclass A:\n    x: {annotation}\n"
+                       "    def __init__(self, peer: A) -> None:\n        self.x = 1\n")
+                error = ('main.py:5:9: error: Cannot assign to class variable "x" via instance  [misc]\n'
+                         if annotation.startswith("ClassVar") else "")
+                self.check(src, error)
+                peer = "int | str" if annotation == "int | str" else "object"
+                self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n", None,
+                           reference=error + 'main.py:6:21: note: Revealed type is "int"\n'
+                           f'main.py:7:21: note: Revealed type is "{peer}"\n')
+
     def test_field_ownership(self):
         head = "class A:\n    x = 1  # type: int\nclass B(A):\n"
         self.check(head + "    x: str\n", 'main.py:4:5: error: Incompatible types in assignment '

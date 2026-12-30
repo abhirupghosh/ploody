@@ -208,6 +208,20 @@ priv fn check_slot(mut c: Context, l: Line, receiver: str, member: str) {
 @derive(Copy)
 struct WriteAccess { via_class: bool = false, temporary: bool = false }
 
+// A strict subtype write narrows self, not the declaration or other instances.
+// Without receiver flow state, only allow it at the end of its constructor.
+priv fn terminal_field_write(mut c: Context, l: Line, key: str, expected: str, actual: str) fails { Unsupported } {
+    require(c.module.ordinary_classes.contains(c.scope) && key.split("@")[0] == c.scope &&
+        c.module.class_binding_rows.contains(key) && c.module.field_sites.contains(key) &&
+        !c.module.final_fields.contains(key) && !c.module.descriptor_fields.contains(key) &&
+        !c.module.properties.contains(key) && plain_field_type(c.module, expected) &&
+        plain_field_type(c.module, actual))?
+    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+    require(!sig.params.is_empty() && l.tokens[0].value == sig.params[0].name && l.tokens[3].value == "=")?
+    c.module.needs_field_providers = true
+    let _ = c.narrowed_constructors.insert(c.scope.clone())
+}
+
 priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str, access: WriteAccess = WriteAccess {}) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
     let owner = c.module.field_owner(c.module.bases.get(class_head(receiver)) ?? Vec.new<str>(), member)
@@ -279,8 +293,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         require(concrete_member_type(c.module, v.typ))?
         c.class_refinements.insert("$receiver@$member", v.typ.clone())
     } else if !descriptor && (!access.temporary || (generic && c.module.supplied_generic)) {
-        // No receiver-specific narrowing survives this assignment.
-        require(v.typ == expected)?
+        if v.typ != expected {
+            require(!access.temporary && plain)?
+            terminal_field_write(mut c, l, "$owner@$member", expected, v.typ)?
+        }
     }
 }
 
@@ -3598,6 +3614,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let previous_pass = false
     let confined = if has_arm_writes { confined_writes(body) } else { Set.new<u64>() }
     for stmt in move body {
+        require(!c.narrowed_constructors.contains(stmt.scope))?
         // A pass beside another statement is real fallthrough, not an empty body.
         let pass_stmt = stmt.line.peek() == "pass"
         if c.scope == stmt.scope && (previous_pass || pass_stmt) && required.contains(stmt.scope) {
@@ -3797,7 +3814,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 c.module.attributes.insert(stmt.attribute.clone(), v.typ.clone())
                 continue
             }
-            if !c.scope.is_empty() && v.typ != expected { require(!c.module.subtype(v.typ, expected))? }
+            if !c.scope.is_empty() && v.typ != expected && c.module.subtype(v.typ, expected) {
+                terminal_field_write(mut c, l, stmt.attribute, expected, v.typ)?
+            }
             if !c.module.subtype(v.typ, expected) {
                 require(!fields_overridden.contains(stmt.attribute))?
                 let got = c.diagnostics.contrast(v.typ, expected)

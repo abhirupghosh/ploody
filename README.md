@@ -871,6 +871,14 @@ narrows the receiver. Outside loops and exception handlers, `elif` requires
 a direct method call, optionally negated or parenthesized. Dynamic and
 void method results are unsupported as conditions.
 
+A single name can declare `Optional[int]`, `Optional[str]` or `Optional[bool]`
+in an assignment type comment. At module level and in checked functions,
+standalone `is None` and `is not None` guards split these types. For an
+explicit `Any`, the non-None arm keeps `Any`. For nullable integers,
+`if x:` narrows to `int` on success and `Literal[0] | None` on failure;
+`if not x:` swaps those arms. Only continuing arms rejoin. Conditional
+writes to the tested nullable name remain unsupported.
+
 Checked function guards can combine comparisons and the scalar tests below
 with `not`, `and` and `or` (in decreasing precedence) and parentheses.
 An unchained `==` between two builtin strings checks both operands without

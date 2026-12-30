@@ -734,7 +734,15 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             l.peek() == "=" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
             head = "@typing.List"
         }
-        declared = if head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
+        if head == "@typing.Optional" {
+            require(!conditional && !stable_writes && !parens && name != "_" && !name.contains(".") && !c.module.stub)?
+            require(comment.tokens.len() == 4 && l.peek() == "=")?
+            let scalar = comment.tokens[2].value.clone()
+            require(scalar == "int" || scalar == "bool" || scalar == "str")?
+            require_builtin(c, scalar)?
+            require(!c.module.functions.contains(scalar) && !c.module.class_order.contains(scalar))?
+        }
+        declared = if head == "@typing.Optional" || head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
         local_annotation(c, comment, 0)?
@@ -2105,7 +2113,7 @@ priv fn joined(p: Paths, m: Module) -> str fails { Unsupported } {
     // A partial subclass match rejoins its surviving base, including bool/int.
     for member in members {
         if ordered.contains(member) { continue }
-        let subsumed = member == "bool" && ordered.contains("int")
+        let subsumed = (member == "bool" || member == "Literal[0]") && ordered.contains("int")
         for arm in ordered {
             if member.contains(":") && m.subtype(member, arm) { subsumed = true }
         }
@@ -2133,9 +2141,41 @@ priv fn guard_join(entry: str, a: str, b: str) -> str fails { Unsupported } {
     std.text.join(arms, " | ")
 }
 
+priv fn nullable_scalar(typ: str) -> bool {
+    typ == "int | None" || typ == "str | None" || typ == "bool | None"
+}
+
+// Only standalone tests: compound guards and loops need their own joins.
+priv fn nullable_guard(l: Line, c: Context, mut paths: Map<str, Paths>) -> bool fails { Unsupported } {
+    let n = l.tokens.len()
+    let identity = (n == 3 || n == 4) && l.tokens[1].value == "is" && l.tokens[n - 1].value == "None"
+    let negative = n == 2 && l.peek() == "not"
+    if !identity && !negative && n != 1 { return false }
+    let name = l.tokens[if negative { 1 } else { 0 }].value.clone()
+    let key = "${c.scope}:$name"
+    let binding = c.vars.get(key) ?? { return false }
+    let entry = binding.current.clone()
+    if !identity && entry != "int | None" { return false }
+    require(identifier(name) && !binding.optional && !binding.discard && !c.module.aliases.contains(name))?
+    let yes = "int"
+    let no = "Literal[0] | None"
+    if identity {
+        require(n == 3 || l.tokens[2].value == "not")?
+        require(nullable_scalar(entry) || (entry == "Any" && c.module.is_dynamic(entry)))?
+        yes = if entry == "Any" { entry.clone() } else { entry.split(" | ")[0].clone() }
+        no = "None"
+    }
+    if negative || (identity && n == 3) {
+        paths.insert(key, Paths { entry, yes: no, no: yes })
+    } else { paths.insert(key, Paths { entry, yes, no }) }
+    true
+}
+
 priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false, restricted_elif: bool = false) -> Map<str, Paths> fails { Unsupported } {
     let n = l.tokens.len()
     require(n > 0 && depth < 64)?
+    let paths = Map.new<str, Paths>()
+    if depth == 0 && !compound && !elif_arm && nullable_guard(l, c, mut paths)? { return paths }
     let nesting: u64 = 0
     let wrapped = l.peek() == "("
     let split = n
@@ -2199,7 +2239,6 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         return paths
     }
     let atom = l.clone()
-    let paths = Map.new<str, Paths>()
     if l.peek() == "isinstance" {
         require(!restricted_elif || depth == 0)?
         let test_result = instance_guard(mut atom, c, elif_arm)?
@@ -2316,7 +2355,7 @@ priv fn update_arm(mut parent: GuardFlow, key: str, entry: str, after: str) {
 priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<Iteration>, l: Line, elif_arm: bool, exiting: bool, closing_handler: bool = false) fails { Unsupported } {
     loop {
         let loop_indent = if iterations.is_empty() { 0 } else { iterations[iterations.len() - 1].indent }
-        if !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent {
+        if !flows.is_empty() && (iterations.is_empty() || flows[flows.len() - 1].indent > loop_indent) {
             let top = flows.len() - 1
             if closing_handler && flows[top].handler { return }
             if !closing_handler && flows[top].scope == c.scope && l.indent > flows[top].indent {
@@ -2341,7 +2380,7 @@ priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<It
             flow.live = flow.live || !flow.exited
             let dead = !flow.live && !flow.unmatched
             if sibling && dead { fail l.problem(Unsupported {}, "statement after terminating branch") }
-            let nested = !flows.is_empty() && flows[flows.len() - 1].indent > loop_indent
+            let nested = !flows.is_empty() && (iterations.is_empty() || flows[flows.len() - 1].indent > loop_indent)
             for key in flow.paths.keys() {
                 let p = flow.paths.get(key) ?? { fail Unsupported {} }
                 if !flow.exited { p.live.push(p.yes.clone()) }
@@ -3823,7 +3862,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let _ = ended.insert(c.scope.clone())
             }
         }
-        if stmt.guard && stmt.ordered && c.scope.is_empty() {
+        if stmt.guard && stmt.ordered && c.scope.is_empty() && l.peek() == "__name__" {
             require_builtin(c, "__name__")?
             require(!c.module.functions.contains("__name__") && !c.module.bases.contains("__name__"))?
             continue
@@ -3839,6 +3878,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let _ = may_fall_through.insert(c.scope.clone())
             let flow = if stmt.elif_arm { flows.pop() ?? { fail Unsupported {} } }
                 else { GuardFlow { scope: c.scope.clone(), indent: l.indent } }
+            if c.scope.is_empty() {
+                require(paths.len() == 1 && !stmt.elif_arm && !warn_unreachable && flows.is_empty())?
+                for token in l.tokens { require(token.value != "and" && token.value != "or")? }
+                for key in paths.keys_view() {
+                    let p = paths.get(key) ?? { fail Unsupported {} }
+                    require(!p.yes.is_empty() && !p.no.is_empty() && (nullable_scalar(p.entry) || p.entry == "Any"))?
+                }
+            }
             let continuing = flow.paths.len() != 0
             for key in paths.keys_view() {
                 let p = paths.get(key) ?? { fail Unsupported {} }

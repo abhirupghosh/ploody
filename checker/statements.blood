@@ -3006,6 +3006,90 @@ priv fn module_hook(m: Module, name: str, sig: Signature, mut d: Diagnostics) fa
     d.error(sig.row, sig.col, "Invalid signature \"Callable[[$params], $result]\" for \"__getattr__\"", "misc")
 }
 
+priv fn local_scalar(t: str) -> bool {
+    t == "int" || t == "str" || t == "bool" || t == "float" || t == "object" || t == "None"
+}
+
+priv fn isolated_name(m: Module, name: str) fails { Unsupported } {
+    require(identifier(name) && !builtin_name(name) && !local_scalar(name) && name != "bytes")?
+    require(name != "reveal_type" && name != "reveal_locals" && name != "_")?
+    require(!m.aliases.contains(name) && !m.bases.contains(name) && !m.functions.contains(name) && !m.values.contains(name))?
+}
+
+// A closed operand grammar keeps free reads (including f-string fields)
+// out of both suites. The normal expression checker still checks each value.
+priv fn local_atom(mut l: Line, sig: Signature) fails { Unsupported } {
+    for p in sig.params {
+        if l.accept(p.name) { return }
+    }
+    let _ = l.literal_value()?
+}
+
+// Prove both scopes before checking either. The parent can only call its
+// child or evaluate constant sums; no import, alias or write can rebind it.
+// The child can read its own parameters and fresh locals, never a closure.
+priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Signature) fails { Unsupported } {
+    let key = outer.local_key.clone()
+    let inner = m.functions.get(key) ?? { fail Unsupported {} }
+    let label = inner.local_name.clone()
+    isolated_name(m, label)?
+    let owner = if parent.contains("@") { parent.split("@")[0].clone() } else { "" }
+    require(outer.result == "None" && !outer.conditional && outer.variants.is_empty() && outer.identity_decorator.is_empty())?
+    require(!outer.abstract_method && !outer.class_method && !outer.static_method && !m.bases.contains(parent))?
+    for p in outer.params {
+        isolated_name(m, p.name)?
+        require(p.name != label && !p.variadic && !p.has_default && (local_scalar(p.typ) || p.typ == owner))?
+    }
+    require(local_scalar(inner.result) || (inner.result == "*" && inner.empty_body))?
+    for p in inner.params {
+        isolated_name(m, p.name)?
+        require(!p.keyword_only && !p.positional_only && !p.has_default && !p.variadic && p.comment_row == 0)?
+        require(local_scalar(p.typ) || (p.typ == "*" && inner.empty_body))?
+    }
+    let locals = Set.new<str>()
+    let returned = false
+    for stmt in body {
+        if stmt.scope != parent && stmt.scope != key { continue }
+        require(!stmt.conditional && !stmt.guard && stmt.local_alias.is_empty() && stmt.handlers.is_empty())?
+        let l = stmt.line.clone()
+        let name = l.peek()
+        require(!returned || stmt.scope == parent)?
+        if stmt.scope == key && l.tokens.len() == 3 && l.tokens[1].value == "=" {
+            require(locals.insert(name.clone()))?
+            isolated_name(m, name)?
+            for p in inner.params { require(p.name != name)? }
+            require(l.annotation.is_empty() || local_scalar(l.annotation) || l.annotation == owner)?
+            l.pos = 2
+            local_atom(mut l, inner)?
+        } else {
+            require(l.annotation.is_empty())?
+            if stmt.scope == parent && l.accept(label) {
+                require(l.row > inner.row && l.accept("("))?
+                if !l.accept(")") {
+                    loop {
+                        if !owner.is_empty() && l.accept(owner) {
+                            require(!m.functions.contains(owner) && m.bases.lookup(owner) is .Some(bases) && bases.len() == 2 && bases[1] == "object")?
+                            require(l.accept("(") && l.accept(")"))?
+                        } else { local_atom(mut l, outer)? }
+                        if l.accept(")") { break }
+                        require(l.accept(","))?
+                    }
+                }
+            } else if stmt.scope == key && l.accept("return") {
+                local_atom(mut l, inner)?
+                returned = true
+            } else if stmt.scope == key && locals.contains(name) {
+                require(l.accept(name) && l.accept("(") && l.accept(")"))?
+            } else {
+                let _ = l.literal_value()?
+                require(l.accept("+"))?
+                let _ = l.literal_value()?
+            }
+        }
+        require(l.peek().is_empty())?
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -3056,6 +3140,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        if !sig.local_key.is_empty() { isolated_suite(m, body, scope, sig)? }
         let class_owner = scope.split("@")[0].clone()
         let method = scope.contains("@") || m.bases.contains(scope)
         if method {

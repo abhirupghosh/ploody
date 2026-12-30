@@ -225,17 +225,21 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
     require(!c.module.final_fields.contains("$owner@$member"))?
+    let stored = expected.clone()
     let generic = type_variable(expected)
     if generic {
         expected = c.module.specialize(receiver, owner, expected)
         require(!expected.is_empty())?
     }
+    let descriptor = c.module.descriptor_fields.contains("$owner@$member")
     let shared = c.module.class_vars.contains("$owner@$member")
-    require(!access.temporary || shared)?
+    require(!access.temporary || shared || descriptor)?
     if access.via_class {
         // Only track straight-line writes to concrete fields.
         require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
+    } else if descriptor {
+        expected = descriptor_type(mut c, receiver, expected, true, l.row, l.tokens[0].col)?
     } else if shared {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
     } else if c.module.properties.contains("$owner@$member") {
@@ -245,6 +249,14 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
+    if descriptor && !access.temporary {
+        // Mypy can narrow future reads only when RHS <: getter <: setter.
+        let key = c.module.descriptor_hook(stored, "__get__")
+        let read = if key.is_empty() { stored.clone() }
+            else if c.module.functions.lookup(key) is .Some(getter) { getter.result.clone() }
+            else { "*" }
+        require(v.typ == read || !c.module.subtype(v.typ, read) || !c.module.subtype(read, expected))?
+    }
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
@@ -321,6 +333,33 @@ priv fn fresh_local(c: Context, name: str) -> str fails { Unsupported } {
     require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
     require(!c.class_info.contains(key) && !c.partials.contains(key) && !c.vars.contains(key) && !c.assignments.contains(":$name"))?
     key
+}
+
+// Flat unpacking of fresh literals has no aliasing or RHS name reads.
+priv fn empty_targets(l: Line) -> u64 {
+    let tokens = l.tokens
+    if tokens.len() < 4 || (tokens[1].value != "=" && tokens[1].value != ",") { return 0 }
+    let count: u64 = 0
+    let pos: u64 = 0
+    loop {
+        if pos + 1 >= tokens.len() || !identifier(tokens[pos].value) { return 0 }
+        count = count + 1
+        pos = pos + 2
+        if tokens[pos - 1].value == "=" { break }
+        if tokens[pos - 1].value != "," { return 0 }
+    }
+    for i in 0..count {
+        if pos + 1 >= tokens.len() { return 0 }
+        let open = tokens[pos].value
+        let close = tokens[pos + 1].value
+        if !(open == "[" && close == "]") && !(open == "{" && close == "}") { return 0 }
+        pos = pos + 2
+        if i + 1 < count {
+            if pos >= tokens.len() || tokens[pos].value != "," { return 0 }
+            pos = pos + 1
+        }
+    }
+    if pos == tokens.len() { count } else { 0 }
 }
 
 priv fn chain_target(l: Line, pos: u64) -> bool {
@@ -2250,6 +2289,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     pos = pos + 2
                 }
             }
+        } else if tokens.len() > 1 && tokens[1].value == "," {
+            for i in 0..empty_targets(stmt.line) {
+                let _ = assignments.insert("${stmt.scope}:${tokens[2 * i].value}")
+            }
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
@@ -2364,6 +2407,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let direction = c.module.variance.get(typ) ?? ""
             require(direction.is_empty() || (direction == "covariant" && c.module.properties.contains(key)))?
         } else { require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))? }
+        let descriptor = !c.module.descriptor_hook(typ, "__get__").is_empty() || !c.module.descriptor_hook(typ, "__set__").is_empty()
+        require(descriptor == c.module.descriptor_fields.contains(key))?
+        if descriptor {
+            require(c.module.parameters(parts[0]).is_empty() && c.module.parameters(typ).is_empty() && c.module.protocols.is_empty())?
+        }
         validate_annotation(c, typ, parts[0], c.module.class_binding_rows.get(key) ?? 0)?
         c.module.attributes.insert(key.clone(), typ)
     }
@@ -2463,6 +2511,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.peek().is_empty() && !c.terminating_call)?
             continue
         }
+        let partial_count = empty_targets(l)
         let augmented = l.tokens.len() >= 3 && l.tokens[1].value == "+="
         if stmt.ordered && !stmt.guard && !writes_flag && !augmented && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             // A read-only subscript cannot rebind a guarded variable.
@@ -2472,6 +2521,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
+        if unchecked.contains(c.scope) && c.module.descriptor_fields.contains(stmt.attribute) {
+            require(!check_untyped && c.scope == stmt.attribute.split("@")[0])?
+            let _ = l.literal_value()?
+            require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
+            continue
+        }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
@@ -2484,6 +2539,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 for i in l.pos..l.tokens.len() {
                     require(!c.assignments.contains("${c.scope}:${l.tokens[i].value}"))?
                 }
+            }
+            if !c.scope.is_empty() && c.module.descriptor_fields.contains(stmt.attribute) {
+                require(l.pos > 0)?
+                l.pos = l.pos - 1
+                let receiver = c.scope.clone()
+                restricted_write(mut l, mut c, receiver, stmt.attribute.split("@")[1])?
+                require(l.peek().is_empty())?
+                continue
             }
             let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
             if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
@@ -2583,6 +2646,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             flows.push(move flow)
             continue
         } else if stmt.guard {
+            if stmt.definition_guard {
+                let binding = c.vars.get(":${l.peek()}") ?? { fail Unsupported {} }
+                require(c.module.is_dynamic(binding.declared) && c.module.is_dynamic(binding.current))?
+            }
             let _ = expression(mut l, mut c, 0)?
         } else if l.accept("break") || l.accept("continue") {
             require(stmt.branch_exit && !iterations.is_empty())?
@@ -2676,17 +2743,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
-        } else if !stmt.conditional && l.tokens.len() == 4 &&
-            l.tokens[1].value == "=" && ((l.tokens[2].value == "[" && l.tokens[3].value == "]") ||
-            (l.tokens[2].value == "{" && l.tokens[3].value == "}")) &&
-            l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
-            let name = l.name()?
-            let key = "${c.scope}:$name"
-            require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
-            require(!c.scope.is_empty() || !name.starts_with("__"))?
-            require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(!c.partials.contains(key) && !c.class_info.contains(key) && !attempt.protected && !attempt.handler)?
-            c.partials.insert(key, PartialContainer { name, row: l.row, col: l.tokens[0].col, mapping: l.tokens[2].value == "{" })
+        } else if !stmt.conditional && l.annotation.is_empty() && partial_count > 0 &&
+            (l.tokens[1].value == "," || !c.vars.contains("${c.scope}:${l.tokens[0].value}")) {
+            require(!c.module.stub && !attempt.protected && !attempt.handler)?
+            let rhs = 2 * partial_count
+            for i in 0..partial_count {
+                let target = l.tokens[2 * i]
+                let name = target.value.clone()
+                let key = "${c.scope}:$name"
+                require(name != "_" && !typing_binding(c.module, name))?
+                require(!c.scope.is_empty() || !name.starts_with("__"))?
+                require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
+                require(!c.vars.contains(key) && !c.partials.contains(key) && !c.class_info.contains(key))?
+                let mapping = l.tokens[rhs + 3 * i].value == "{"
+                c.partials.insert(key, PartialContainer { name, row: target.row, col: target.col, mapping })
+            }
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && c.partials.contains("${c.scope}:${l.peek()}") {
             partial_write(mut l, mut c)?
@@ -2712,6 +2783,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     e => fail l.problem(e, "unsupported augmented addition")
                 }
             }
+        } else if !stmt.class_call.is_empty() {
+            class_body_call(mut l, mut c, stmt.class_call)?
+        } else if !c.module.stub && !c.scope.is_empty() && l.tokens.len() == 3 && l.tokens[1].value == "+" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
             (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {

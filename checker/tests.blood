@@ -473,6 +473,29 @@ test "forwarded parameter slots are solved independently on every call" {
     }
 }
 
+test "constrained arguments join before promotion and reset after invalid calls" {
+    let src = "from typing import TypeVar\nV = TypeVar('V', int, str)\nclass Word(str): pass\nclass Label(str):\n    pass\n"
+    src.push("def choose(a: V, b: V) -> V: return a\nreveal_type(choose(Word(), Label()))\n")
+    src.push("reveal_type(choose(Word(), 1))\nreveal_type(choose(True, 1))\n")
+    let want = "m.py:7:13: note: Revealed type is \"str\"\n"
+    want.push("m.py:8:13: error: Value of type variable \"V\" of \"choose\" cannot be \"object\"  [type-var]\n")
+    want.push("m.py:8:13: note: Revealed type is \"object\"\nm.py:9:13: note: Revealed type is \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["class Raw(bytes): pass\nchoose(Word(), Raw())", "Word('value')", "class Child(Word): pass", "class Rich(str):\n    field: int"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "constrained placeholders retain argument checking in both modes" {
+    let src = "from typing import TypeVar\nV = TypeVar('V', str, bytes)\nclass Blob(bytes): pass\n"
+    src.push("def echo(x: V) -> V: pass\ndef consume(x: bytes) -> None: pass\nconsume(echo(Blob()))\nconsume(echo('x'))\n")
+    let error = "Argument 1 to \"consume\" has incompatible type \"str\"; expected \"bytes\""
+    assert render_source(src, "m.py", false, false)? == "main:7: error: $error\n"
+    let want = "m.py:4:1: error: Missing return statement  [empty-body]\nm.py:7:9: error: $error  [arg-type]\n"
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "upper bounds check each call without promoting a subtype" {
     let src = "from typing import TypeVar\nN = TypeVar('N', bound=int)\ndef keep(x: N) -> N: return x\n"
     src.push("reveal_type(keep(True))\nkeep('bad')\nreveal_type(keep(2))\n")

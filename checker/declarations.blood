@@ -720,7 +720,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
-        let placeholder = !m.stub && (class_method || (instance && result != "None"))
+        let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained)
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1171,7 +1172,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 m.functions.insert(context.scope.clone(), move sig)
                 continue
             }
-            if context.conflict {
+            if context.conflict || (in_class && m.text_subclasses.contains(context.owner)) {
                 require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
                 continue
             }
@@ -1525,6 +1526,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             direct.push(l.qualified(next)?)
                         }
                         require(l.accept(")"))?
+                        if base == "str" || base == "bytes" {
+                            require(!m.stub && !sealed && !disjoint && !type_only && direct.len() == 1 && !m.classes.contains(name))?
+                            let _ = m.text_subclasses.insert(name.clone())
+                        }
                         let header = l.clone()
                         header.pos = 0
                         let pair = Vec.new<str>()

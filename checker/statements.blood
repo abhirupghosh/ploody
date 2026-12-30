@@ -2082,7 +2082,10 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
                 (m.bases.get(base) ?? Vec.new<str>()).is_empty()) {
                 break true
             }
-            require(base == "object" || base.contains(":") || ready.contains(base))?
+            require(!m.text_subclasses.contains(base))?
+            if m.text_subclasses.contains(owner) {
+                require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
+            } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
@@ -2342,8 +2345,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Fixture mode permits placeholder methods; the CLI checks missing returns.
-                if (diagnostics.cli || !scope.contains("@")) && !m.subtype("None", sig.result) {
+                // Fixture defaults allow trivial bodies; CLI checks the constrained
+                // signature once, even when several specializations fall through.
+                let placeholder = scope.contains("@") || m.constraints.contains(result_key)
+                if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
             } else { let _ = required.insert(scope.clone()) }

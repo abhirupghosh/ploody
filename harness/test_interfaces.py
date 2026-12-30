@@ -778,7 +778,7 @@ reveal_type(Row())
 """, """main:4: note: Revealed type is "TypedDict('__main__.Row', {'n'?: builtins.int})"
 """)
 
-    def oracle(self, program, changed):
+    def oracle(self, program, changed, *, allow_empty_bodies=False):
         if sys.path[0] != SOURCE:
             sys.path.insert(0, SOURCE)
             self.addCleanup(sys.path.pop, 0)
@@ -787,6 +787,7 @@ reveal_type(Row())
 
         self.write("tmp/typing.pyi", changed)
         opts = Options()
+        opts.allow_empty_bodies = allow_empty_bodies
         opts.incremental = False
         opts.cache_dir = os.devnull
         opts.use_builtins_fixtures = True
@@ -959,6 +960,23 @@ def identity(x: T) -> T: ...
 C = TV("C", int, str)
 def promote(x: C) -> C: ...
 """)
+        constrained = """from typing import TypeVar
+Value = TypeVar("Value", str, bytes)
+class Record(bytes): pass
+def select(x: Value) -> Value: pass
+def narrow(x: Record) -> None: pass
+reveal_type(select(Record()))
+narrow(select(Record()))
+"""
+        expected = self.oracle(constrained, stub, allow_empty_bodies=True)
+        self.assertTrue(expected)
+        self.check(constrained, "".join(line + "\n" for line in expected))
+        for parent in ("class bytes(str): pass", "class bytes:\n    def __init__(self, n: int) -> None: pass"):
+            changed = files["builtins"].replace("class bytes: pass", parent)
+            self.assertNotEqual(changed, files["builtins"])
+            self.write("tmp/builtins.pyi", changed)
+            self.check(constrained, unknown=True)
+        self.write("tmp/builtins.pyi", files["builtins"])
         prefix = """from typing import TypeVar as TV
 T = TV('T')
 U = TV('U')

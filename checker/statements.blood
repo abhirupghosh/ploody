@@ -400,7 +400,80 @@ priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
     if !closer.is_empty() { require(l.accept(closer))? }
 }
 
+struct UnpackSlot { typ: str, col: u64 }
+
+// Parentheses group a single name; commas and list targets introduce slots.
+// Record the shape separately so equal leaf counts cannot hide different nesting.
+priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<UnpackSlot>, target: bool, close: str, depth: u64) -> str fails { Unsupported } {
+    require(depth < 32)?
+    let shape = ""
+    let sequence = close == "]"
+    loop {
+        if l.accept("(") {
+            shape.push(unpack_shape(mut l, c, mut slots, target, ")", depth + 1)?)
+        } else if target && l.accept("[") {
+            shape.push(unpack_shape(mut l, c, mut slots, target, "]", depth + 1)?)
+        } else {
+            let col = l.column()?
+            let name = l.name()?
+            require(name != "_" && !builtin_name(name) && !c.module.aliases.contains(name))?
+            let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
+            let typ = binding.current.clone()
+            require(binding.final_name.is_empty() && !binding.optional && binding.projected.is_empty() && typ == binding.declared)?
+            require(c.module.class_argument(typ) && !c.module.protocols.contains(typ))?
+            require(!c.module.tuple_bases.contains(typ) && !c.module.classes.contains(typ) && !typ.contains(":"))?
+            slots.push(UnpackSlot { typ, col })
+            shape.push(".")
+        }
+        if !l.accept(",") { break }
+        sequence = true
+        if l.peek() == close { break }
+    }
+    if !close.is_empty() { require(l.accept(close))? }
+    if sequence { "($shape)" } else { shape }
+}
+
+priv fn unpack_names(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(c.scope.is_empty() && !c.module.stub && l.annotation.is_empty())?
+    for token in l.tokens { require(token.row == l.row)? }
+    let targets = Vec.new<UnpackSlot>()
+    let values = Vec.new<UnpackSlot>()
+    let shape = unpack_shape(mut l, c, mut targets, true, "=", 0)?
+    require(shape != "." && shape == unpack_shape(mut l, c, mut values, false, "", 0)? && l.peek().is_empty())?
+    for i in 0..targets.len() {
+        let want = targets[i].typ
+        let v = values[i]
+        if v.typ == want { continue }
+        // A proper subtype would change the flow type after the write.
+        require(!c.module.subtype(v.typ, want))?
+        let got = v.typ
+        c.diagnostics.range_error(l.row, v.col, l.row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment", true)
+    }
+}
+
+priv fn unpack_target(l: Line) -> bool {
+    if l.peek() == "[" { return true }
+    if l.peek() != "(" { return l.tokens.len() > 1 && l.tokens[1].value == "," }
+    for token in l.tokens {
+        if token.value == "=" { break }
+        if token.value == "," || token.value == "[" { return true }
+    }
+    false
+}
+
+priv fn tuple_spread(l: Line) -> bool {
+    for token in l.tokens {
+        if token.value == "*" { return true }
+    }
+    false
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
+    if unpack_target(l) {
+        require(!stable_writes)?
+        unpack_names(mut l, mut c)?
+        return
+    }
     if chain_target(l, 0) && chain_target(l, 2) {
         require(!conditional && !stable_writes)?
         local_chain(mut l, mut c)?
@@ -538,20 +611,38 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.vars.insert(key.clone(), move binding)
             return
         }
-        if l.scalar_tuple_assignment() && binding.declared.is_empty() && binding.current.is_empty() {
+        let fresh = binding.declared.is_empty() && binding.current.is_empty()
+        if l.scalar_tuple_assignment() && (fresh || tuple_spread(l)) {
             require(l.pos == 2 && !c.partials.contains(key))?
             require(c.module.tuple_literals && !conditional && !stable_writes && !c.module.stub && name != "__all__")?
             let wrapped = l.accept("(")
             let fields = Vec.new<str>()
             loop {
-                require(l.peek() != "-" && l.peek() != "+")?
-                let literal = l.literal_value()?
-                require(literal != "None")?
-                fields.push(literal_fallback(literal_type(literal)))
+                if l.accept("*") {
+                    require(c.scope.is_empty() && name != "_" && !c.module.aliases.contains(name))?
+                    let source = l.name()?
+                    let item = c.vars.get("${c.scope}:$source") ?? { fail Unsupported {} }
+                    let t = item.current
+                    require(scalar_tuple(t) && t == item.declared && !item.optional && !c.module.aliases.contains(source))?
+                    for field in tuple_fields(t) {
+                        require(fields.len() < 256)?
+                        fields.push(field.clone())
+                    }
+                } else {
+                    require(l.peek() != "-" && l.peek() != "+")?
+                    let literal = l.literal_value()?
+                    require(literal != "None")?
+                    fields.push(literal_fallback(literal_type(literal)))
+                }
                 if !l.accept(",") || l.peek().is_empty() || (wrapped && l.peek() == ")") { break }
             }
-            require(!wrapped || l.accept(")"))?
+            require(!fields.is_empty() && (!wrapped || l.accept(")")))?
             let typ = applied("tuple", fields)
+            if !fresh {
+                require(binding.final_name.is_empty() && !binding.optional && !binding.parameter)?
+                require(binding.declared == typ && binding.current == typ)?
+                return
+            }
             c.vars.insert(key, Binding { declared: typ.clone(), current: typ })
             return
         }
@@ -2979,6 +3070,7 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
 }
 
 fn is_call(l: Line) -> bool {
+    if l.peek() == "(" && unpack_target(l) { return false }
     let i = l.pos + 1
     loop {
         if i >= l.tokens.len() { return false }

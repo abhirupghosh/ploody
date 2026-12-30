@@ -526,6 +526,40 @@ main.py:7:13: note: Revealed type is "typing.Sequence[object]"
             with self.subTest(tail=tail):
                 self.check(prefix + tail + "\n", None, reference=note)
 
+    def test_replacing_decorators(self):
+        fixed = """from typing import Callable, Any
+def d(x) -> Callable[[str], int]: return x
+@d
+def g(a:int)->int:return a
+"""
+        self.check(fixed + """g("a")
+g(1)
+g()
+g("a", 1)
+label: str = g("a")
+""", """main.py:6:3: error: Argument 1 to "g" has incompatible type "int"; expected "str"  [arg-type]
+main.py:7:1: error: Too few arguments for "g"  [call-arg]
+main.py:8:1: error: Too many arguments for "g"  [call-arg]
+main.py:9:14: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+""")
+        dynamic = fixed.replace("Callable[[str], int]", "Any")
+        self.check(dynamic + 'g(1+"bad")\n',
+                   'main.py:5:5: error: Unsupported operand types for + ("int" and "str")  [operator]\n')
+        self.check(dynamic.replace("def d(", "def before() -> None:\n    g()\ndef d(") + 'g("a", more=1)\n')
+        self.check("def erase(fn): pass\n@erase\ndef g(x: int) -> int: return x\ng()\n")
+        for source in (fixed, dynamic):
+            for variant in (
+                "g(1)\n" + source,
+                source.replace("@d", "d = 42\n@d"),
+                source.replace("@d", "@d\n@d"),
+                source.replace("d(x)", "d(*, x)"),
+                source + "g = 42\n",
+                source + "h: Callable[[int], int] = g\n",
+                source + "g(x=1, x=2)\n",
+            ):
+                with self.subTest(variant=variant):
+                    self.check(variant, None)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

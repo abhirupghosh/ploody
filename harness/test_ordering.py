@@ -37,6 +37,85 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_final_field_initializers(self):
+        header = """from typing import Final
+class Parent:
+    token: Final[str]
+"""
+        init = """    def __init__(self, value: str) -> None:
+        self.token = value
+"""
+        self.check(header + init)
+        self.check(header + """    def update(self) -> None:
+        self.token = 'bad'
+""" + init + """        self.token = 'again'
+class Child(Parent):
+    token = 'new'
+    def __init__(self) -> None:
+        self.token = 'child'
+class Leaf(Child): pass
+leaf: Leaf
+leaf.token = 'later'
+""", """main.py:5:9: error: Cannot assign to final attribute "token"  [misc]
+main.py:8:9: error: Cannot assign to final attribute "token"  [misc]
+main.py:10:5: error: Cannot assign to final name "token"  [misc]
+main.py:12:9: error: Cannot assign to final attribute "token"  [misc]
+main.py:15:1: error: Cannot assign to final attribute "token"  [misc]
+""")
+        self.check(header + """    initial: Final[int] = 1
+    def __init__(self) -> None:
+        self.initial = 2
+        self.token = 3
+""", """main.py:6:9: error: Cannot assign to final attribute "initial"  [misc]
+main.py:7:22: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+""")
+        self.check(header + """class Child(Parent):
+    def __init__(self) -> None:
+        self.token = 'child'
+""", """main.py:3:5: error: Final name must be initialized with a value  [misc]
+main.py:6:9: error: Cannot assign to final attribute "token"  [misc]
+""")
+
+    def test_final_field_slot_writes(self):
+        missing = 'error: Trying to assign name "code" that is not in "__slots__" of type "main.Record"  [misc]\n'
+        final = 'main.py:7:1: error: Cannot assign to final attribute "code"  [misc]\n'
+        for slots in ("()", "('other',)", "('code',)", "('__dict__',)"):
+            with self.subTest(slots=slots):
+                src = f"""from typing import Final
+class Record:
+    __slots__ = {slots}
+    def __init__(self) -> None:
+        self.code: Final[int] = 1
+record: Record
+record.code = """
+                expected = final
+                if slots in ("()", "('other',)"):
+                    expected = "main.py:5:9: " + missing + final + "main.py:7:1: " + missing
+                self.check(src + "2\n", expected)
+                self.check(src + "'bad'\n", expected +
+                           'main.py:7:15: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+
+    def test_final_field_refusals(self):
+        head = "from typing import Final\nclass Record:\n"
+        self.check(head + """    tag: Final[int]
+    def __init__(self, flag: bool) -> None:
+        if flag:
+            self.tag = 1
+""", None, reference="")
+        self.check(head + """    def __init__(self) -> None:
+        self.tag: Final[int] = 1
+    tag = 2
+""", None, reference="""main.py:4:9: error: Cannot redefine an existing name as final  [misc]
+main.py:4:9: error: Attribute "tag" already defined on line 5  [no-redef]
+""")
+        self.check(head + """    tag: Final[int]
+    def reset(self) -> None:
+        self.tag = 2
+int(1)
+""", None, reference="""main.py:3:5: error: Final name must be initialized with a value  [misc]
+main.py:5:9: error: Cannot assign to final attribute "tag"  [misc]
+""")
+
     def test_string_equality_guards(self):
         header = """def take(n: int) -> None: pass
 def f(outer: bool, flag: bool, s: str, other: str) -> None:

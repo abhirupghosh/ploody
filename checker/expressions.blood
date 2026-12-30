@@ -2239,6 +2239,12 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         let _ = c.partial_reads.insert(key)
         return if origin.mapping { "dict[Any, Any]" } else { "list[Any]" }
     }
+    if name != atom && target == name && c.module.module_fallbacks.lookup(atom) is .Some(result) {
+        let parts = name.split(".")
+        require(parts.len() == 2 && !parts[1].starts_with("__") && !c.module.aliases.contains(name) &&
+            !c.vars.contains(":$atom") && !c.assignments.contains(":$atom"))?
+        return result.clone()
+    }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
         if c.diagnostics.cli && name == "__file__" && target == name {
@@ -3079,6 +3085,18 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
     let _ = l.take()?
     let right = set_expression(mut l, mut c, depth, revealing)?
+    // Same-type ordering still tries the mirror. Both methods, if present,
+    // have already been checked to return bool.
+    if op != "!=" && left.typ == right.typ && c.module.class_order.contains(left.typ) {
+        require(!left.void_call && !right.void_call)?
+        let less = if op == "<" || op == ">" { "__lt__" } else { "__le__" }
+        let greater = if op == "<" || op == ">" { "__gt__" } else { "__ge__" }
+        let direct = op == "<" || op == "<="
+        let first = binary_target(c.module, left.typ, if direct { less } else { greater })?
+        let second = binary_target(c.module, right.typ, if direct { greater } else { less })?
+        require(accepts_operand(c.module, first, left.typ, right.typ)? || accepts_operand(c.module, second, right.typ, left.typ)?)?
+        return Value { typ: "bool", row: left.row, col: left.col, end_row: right.end_row, predicate: true }
+    }
     require(orderable(left.typ) && orderable(right.typ))?
     let typ = "bool"
     if op != "!=" && (left.typ == "str") != (right.typ == "str") {
@@ -4343,7 +4361,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     let member = l.name()?
                     require(!member.starts_with("__"))?
                     if !l.accept("(") {
-                        let field = instance_read(mut c, typ, member, row, col, true)?
+                        let shared_only = !c.module.container_fields.contains("$typ@$member")
+                        let field = instance_read(mut c, typ, member, row, col, shared_only)?
                         return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].row }
                     }
                     let method = method_target(c.module, typ, member)?

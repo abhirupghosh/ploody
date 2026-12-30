@@ -497,6 +497,77 @@ def f() -> None:
 main.py:4:14: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
 """)
 
+    def test_partial_field_slots(self):
+        for initial, write in (("[]", ".append(1)"), ("{}", "[1] = 'ok'"), ("[]", " = [1]")):
+            for layout in ("()", "('other',)", "('items',)", "('__dict__',)", None):
+                with self.subTest(initial=initial, write=write, layout=layout):
+                    src = "class Box:\n"
+                    if layout:
+                        src += f"    __slots__ = {layout}\n"
+                    src += f"""    def __init__(self) -> None:
+        self.items = {initial}
+        self.items{write}
+"""
+                    expected = ""
+                    if layout in ("()", "('other',)"):
+                        rows = (4, 5) if write.startswith(" =") else (4,)
+                        for row in rows:
+                            expected += (f'main.py:{row}:9: error: Trying to assign name "items" '
+                                         'that is not in "__slots__" of type "main.Box"  [misc]\n')
+                    self.check(src, expected)
+
+    def test_partial_field_scopes(self):
+        self.check('''class Bucket:
+    shared = []
+    def __init__(this) -> None:
+        this.labels = {}
+        this.names = []
+        this.items = []
+        if bool():
+            this.names = [1]
+            this.labels[2] = 'ok'
+    def add(this) -> None:
+        this.items.append(1)
+        this.shared.append('a')
+reveal_type(Bucket().names)
+reveal_type(Bucket().items)
+reveal_type(Bucket().labels)
+reveal_type(Bucket().shared)
+''', '''main.py:2:5: error: Need type annotation for "shared" (hint: "shared: list[<type>] = ...")  [var-annotated]
+main.py:6:9: error: Need type annotation for "items" (hint: "items: list[<type>] = ...")  [var-annotated]
+main.py:13:13: note: Revealed type is "list[int]"
+main.py:14:13: note: Revealed type is "list[Any]"
+main.py:15:13: note: Revealed type is "dict[int, str]"
+main.py:16:13: note: Revealed type is "list[Any]"
+''')
+
+    def test_partial_field_atomic_refusals(self):
+        prefix = """class Box:
+    def __init__(self) -> None:
+        self.data = []
+"""
+        hint = 'main.py:3:9: error: Need type annotation for "data" (hint: "data: list[<type>] = ...")  [var-annotated]\n'
+        self.check(prefix + """        alias = self
+        alias.data = [True]
+        alias.data.append(True)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + 'main.py:7:13: note: Revealed type is "list[Any]"\n')
+        self.check(prefix + """        reveal_type(self.data)
+        self.data.append(1)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + """main.py:4:21: note: Revealed type is "list[Any]"
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+        self.check("""class Store:
+    xs = []
+    def f(self) -> None:
+        self.xs.append('a')
+    xs.append(1)
+reveal_type(Store().xs)
+""", None, rejected_oracle="""main.py:4:24: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}
 def f() -> None:

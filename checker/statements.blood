@@ -534,6 +534,27 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         return
     }
     if parens { require(l.accept(")"))? }
+    if name.contains(".") && c.scope.is_empty() && c.module.module_fallbacks.lookup(first) is .Some(result) {
+        let parts = name.split(".")
+        if !c.module.aliases.contains("$first.${parts[1]}") {
+            require(!parens && !conditional && !stable_writes && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
+            require(!parts[1].starts_with("__") && (parts.len() == 2 || result == "*"))?
+            require(l.annotation.is_empty() && l.accept("="))?
+            let expected = result.clone()
+            let v = expression(mut l, mut c, 0, expected)?
+            require(!v.void_call)?
+            // A subtype write can narrow this member on later reads.
+            if expected != "*" {
+                require(" int str bytes bool float ".contains(" ${v.typ} ") && (v.typ == expected || !c.module.subtype(v.typ, expected)))?
+            }
+            if !c.module.subtype(v.typ, expected) {
+                let got = c.diagnostics.contrast(v.typ, expected)
+                let want = c.diagnostics.contrast(expected, v.typ)
+                c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+            }
+            return
+        }
+    }
     if name.contains(".") && c.scope.is_empty() && (c.module.aliases.get(first) ?? "") == "*" {
         require(!parens && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
         require(l.annotation.is_empty() && l.accept("="))?
@@ -1193,6 +1214,29 @@ priv fn method_cases(sig: Signature) -> Vec<Variant> {
     [Variant { params: sig.params.clone(), result: sig.result.clone(), row: sig.row, col: sig.col, decorator_row: 0 }]
 }
 
+// Normalize both methods to (left, right). For a strict subclass the
+// reverse result must fit the forward result; otherwise the order flips.
+priv fn check_add_overlap(m: Module, mut d: Diagnostics, owner: str, reverse: Signature) fails { Unsupported } {
+    let left = reverse.params[1].typ.clone()
+    if left == owner || reverse.result == "object" { return }
+    let order = m.bases.get(left) ?? { fail Unsupported {} }
+    for base in order {
+        require(!m.attributes.contains("$base@__add__"))?
+        if m.functions.lookup("$base@__add__") is .Some(forward) {
+            require(forward.params.len() == 2 && forward.variants.is_empty())?
+            let right = forward.params[1].typ.clone()
+            if !arms_overlap(m, owner, right) { return }
+            let safe = if m.subtype(owner, left) { m.subtype(reverse.result, forward.result, true) }
+                else { m.subtype(forward.result, reverse.result, true) }
+            if !safe {
+                let msg = "Signatures of \"__radd__\" of \"$owner\" and \"__add__\" of \"$left\" are unsafely overlapping"
+                d.error(reverse.row, reverse.col, msg, "misc")
+            }
+            return
+        }
+    }
+}
+
 // A reflected method may win over a wider forward signature. Do not
 // silently accept incompatible results where both signatures apply.
 priv fn check_reflected_overlap(m: Module, owner: str, reverse: Variant, member: str) fails { Unsupported } {
@@ -1298,6 +1342,17 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
             }
         }
         let op = binary_operator(parts[1])
+        if !m.stub && !parts[0].contains(":") && (op == "+" || !ordering_operator(parts[1]).is_empty()) {
+            require(sig.params.len() == 2 && !sig.variadic() && sig.variables.is_empty() && !sig.returns_self)?
+            let arg = sig.params[1].typ.clone()
+            require(concrete_member_type(m, arg) && concrete_member_type(m, sig.result))?
+            require(arg == "object" || (op == "+" && m.class_order.contains(arg)))?
+            require(m.parameters(parts[0]).is_empty())?
+            for typ in [parts[0].clone(), arg.clone()] {
+                for base in m.bases.get(typ) ?? Vec.new<str>() { require(!base.contains(":") && !m.classes.contains(base))? }
+            }
+            if parts[1] == "__radd__" { check_add_overlap(m, mut d, parts[0], sig)? }
+        }
         if !op.is_empty() {
             require(sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
             require(!sig.variadic() && (sig.variants.is_empty() || sig.declaration_only))?
@@ -2321,6 +2376,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?
             }
         }
+        if !stmt.container_field.is_empty() { continue }
         if !stmt.local_alias.is_empty() {
             let key = "${stmt.scope}:${stmt.local_alias}"
             require(!imports.contains(key))?
@@ -2475,8 +2531,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
+    let fields = Vec.new<str>()
     for stmt in move body {
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
+        // Class suites share the module's empty scope, but not its partials.
+        if !fields.is_empty() && (c.scope != stmt.scope || stmt.line.indent == 0) {
+            for key in move fields {
+                if c.partials.contains(key) { finish_partial(mut c, key, "")? }
+            }
+            fields = Vec.new<str>()
+        }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
         if warn_unreachable && (ended.contains(c.scope) || stmt.dead_arm != 0) {
@@ -2581,6 +2645,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
+        }
+        if !stmt.container_field.is_empty() {
+            require(!stmt.ordered && !attempt.protected && !attempt.handler)?
+            if !c.scope.is_empty() { require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))? }
+            if stmt.inferred { fields.push(stmt.container_field.clone()) }
+            check_container_field(mut l, mut c, stmt.container_field, stmt.inferred)?
+            require(l.peek().is_empty())?
+            continue
         }
         if !stmt.attribute.is_empty() {
             require(!c.module.properties.contains(stmt.attribute) && (c.scope.is_empty() || !c.module.class_vars.contains(stmt.attribute)))?
@@ -2978,7 +3050,73 @@ priv fn finish_partial(mut c: Context, key: str, inferred: str) fails { Unsuppor
         c.diagnostics.error(origin.row, origin.col, msg, "var-annotated")
         if inferred.is_empty() { typ = if origin.mapping { "dict[Any, Any]" } else { "list[Any]" } }
     }
+    if origin.field {
+        c.module.attributes.insert(key.clone(), typ)
+        return
+    }
     c.vars.insert(key.clone(), Binding { declared: typ.clone(), current: typ })
+}
+
+priv fn append_error(mut c: Context, row: u64, col: u64, end: u64, item: str, expected: str) {
+    let msg = "Argument 1 to \"append\" of \"list\" has incompatible type \"$item\"; expected \"$expected\""
+    c.diagnostics.range_error(row, col, end, msg, "arg-type")
+}
+
+priv fn field_scalar(mut l: Line, mut c: Context) -> str fails { Unsupported } {
+    // Bare class expressions cannot use module lookup for a class-local name.
+    if c.scope.is_empty() {
+        let literal = l.literal_value()?
+        require(literal != "None")?
+        return literal_fallback(literal_type(literal))
+    }
+    let item = list_element(mut l, mut c, "")?
+    require(" bool int float str bytes ".contains(" $item "))?
+    item
+}
+
+priv fn check_container_field(mut l: Line, mut c: Context, key: str, origin: bool) fails { Unsupported } {
+    let parts = key.split("@")
+    let bases = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
+    require(bases.len() == 2 && bases[1] == "object" && c.module.parameters(parts[0]).is_empty())?
+    if !c.scope.is_empty() && l.peek() == "=" { check_slot(mut c, l, parts[0], parts[1]) }
+    if origin {
+        let mapping = l.tokens[l.pos + 1].value == "{"
+        c.partials.insert(key.clone(), PartialContainer { field: true, name: parts[1].clone(), row: l.row, col: l.tokens[0].col, mapping })
+        l.pos = l.tokens.len()
+        return
+    }
+    let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
+    // Returning to a class suite after method checking would require
+    // deferring those methods until all class-level evidence is known.
+    require(!c.scope.is_empty() || (typ != "list[Any]" && typ != "dict[Any, Any]"))?
+    let pending = c.partials.contains(key)
+    let mapping = if c.partials.lookup(key) is .Some(field) { field.mapping } else { typ.starts_with("dict[") }
+    if mapping {
+        require(l.accept("["))?
+        let index = field_scalar(mut l, mut c)?
+        require(l.accept("]") && l.accept("="))?
+        let value = field_scalar(mut l, mut c)?
+        if pending { infer_dict(mut c, key, index, value)? }
+        else { require(typ == "dict[Any, Any]" || typ == "dict[$index, $value]")? }
+        return
+    }
+    let append = l.accept(".")
+    if append { require(l.accept("append") && l.accept("("))? }
+    else { require(l.accept("=") && l.accept("["))? }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let item = field_scalar(mut l, mut c)?
+    let end = l.tokens[l.pos - 1].end_row
+    require(l.accept(if append { ")" } else { "]" }))?
+    if pending { finish_partial(mut c, key, "list[$item]")? }
+    else {
+        require(typ.starts_with("list["))?
+        let expected = container_args(typ)[0].clone()
+        if expected != "Any" && !c.module.subtype(item, expected) {
+            require(append)?
+            append_error(mut c, row, col, end, item, c.diagnostics.display(expected))
+        }
+    }
 }
 
 priv fn partial_field(mut l: Line, mut c: Context) -> str fails { Unsupported } {
@@ -3115,8 +3253,7 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
             c.diagnostics.range_error(row, col, end, msg, "misc")
             return true
         }
-        let msg = "Argument 1 to \"append\" of \"list\" has incompatible type \"$item\"; expected \"$expected\""
-        c.diagnostics.range_error(row, col, end, msg, "arg-type")
+        append_error(mut c, row, col, end, item, expected)
     }
     true
 }

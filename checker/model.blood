@@ -95,6 +95,8 @@ struct ClassSpec {
 
 struct Module {
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    module_fallbacks: Map<str, str> = Map.new<str, str>(),
+    container_fields: Set<str> = Set.new<str>(),
     import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.
     class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
@@ -917,7 +919,7 @@ struct Binding {
     declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false,
     class_receiver: bool = false, projected: str = "", parameter: bool = false
 }
-struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
+struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
     uses_star_args: bool = false,

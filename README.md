@@ -207,8 +207,10 @@ a closed hierarchy and no spelling suggestion.
 
 Private names, unresolved providers, descriptor collisions and instance
 writes that need subtype narrowing are refused rather than guessing the
-next read. A constructor can end with a narrower write to its own plain
-class-body field. Only the declaring constructor can initialize a deferred `Final`.
+next read. A constructor can write a narrower value to its own plain
+class-body field without changing peer or class reads. A straight-line
+overwrite clears the previous refinement. Only the declaring constructor
+can initialize a deferred `Final`.
 This does not check definite initialization.
 
 ## Static protocol checks

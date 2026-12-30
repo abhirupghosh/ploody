@@ -1460,6 +1460,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let candidates = Map.new<str, str>()
     let qualified_names = Map.new<str, Set<str>>()
     let delayed = Map.new<str, u64>()
+    let inferred_writes = Map.new<str, u64>()
     let pending_final = false
     let pending_disjoint = false
     let pending_type_only = false
@@ -2272,6 +2273,18 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
+                // A method can precede the class declaration it writes to.
+                // Recheck its provisional definition as an ordinary assignment.
+                if inferred_writes.lookup(key) is .Some(index) {
+                    require(l.peek() == ":" && l.tokens.len() > 2 && !m.class_binding_rows.contains(key))?
+                    let form = m.aliases.get(l.tokens[2].value) ?? ""
+                    require(form == "@typing.ClassVar" || form == "@Final")?
+                    body[index].line.pos = 0
+                    body[index].attribute = ""
+                    body[index].inferred = false
+                    let _ = m.attributes.remove(key)
+                    let _ = m.field_sites.remove(key)
+                }
                 let field_key = final_write_target(m, l, context.owner, member)
                 if !field_key.is_empty() {
                     // A class binding takes precedence over a method declaration,
@@ -2380,6 +2393,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
                 let existing = declared_field(m, context.owner, member)
+                if existing.is_empty() && l.peek() == "=" && context.scope != context.owner {
+                    inferred_writes.insert(key.clone(), body.len())
+                }
                 if l.peek() == "=" && !existing.is_empty() && !m.final_fields.contains(existing) &&
                     (existing != key || m.class_vars.contains(key) || context.scope != context.owner) {
                     l.pos = 0
@@ -2396,6 +2412,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 if l.accept(":") {
                     if m.attributes.contains(key) {
+                        let _ = inferred_writes.remove(key)
                         let prior = m.field_sites.get(key) ?? { fail Unsupported {} }
                         require(prior.inferred && !prior.constructed && !m.final_fields.contains(key) && !m.class_vars.contains(key))?
                         m.needs_field_providers = true

@@ -208,18 +208,51 @@ priv fn check_slot(mut c: Context, l: Line, receiver: str, member: str) {
 @derive(Copy)
 struct WriteAccess { via_class: bool = false, temporary: bool = false }
 
-// A strict subtype write narrows self, not the declaration or other instances.
-// Without receiver flow state, only allow it at the end of its constructor.
-priv fn terminal_field_write(mut c: Context, l: Line, key: str, expected: str, actual: str) fails { Unsupported } {
-    require(c.module.ordinary_classes.contains(c.scope) && key.split("@")[0] == c.scope &&
+// Track one invalidated access path per scope, never the shared declaration.
+priv fn narrow_field(mut c: Context, l: Line, key: str, expected: str, actual: str) fails { Unsupported } {
+    let owner = key.split("@")[0].clone()
+    require(c.module.ordinary_classes.contains(owner) && !c.narrowed_fields.contains(c.scope) &&
         c.module.class_binding_rows.contains(key) && c.module.field_sites.contains(key) &&
-        !c.module.final_fields.contains(key) && !c.module.descriptor_fields.contains(key) &&
+        !c.module.descriptor_fields.contains(key) &&
         !c.module.properties.contains(key) && plain_field_type(c.module, expected) &&
         plain_field_type(c.module, actual))?
-    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-    require(!sig.params.is_empty() && l.tokens[0].value == sig.params[0].name && l.tokens[3].value == "=")?
+    require(l.tokens.len() >= 5 && l.tokens[1].value == "." && l.tokens[3].value == "=")?
+    let root = l.tokens[0].value.clone()
+    if c.scope.is_empty() {
+        require(l.indent == 0 && (c.module.final_fields.contains(key) || c.module.class_vars.contains(key)))?
+    } else {
+        require(owner == c.scope && !c.module.final_fields.contains(key))?
+        let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+        require(!sig.params.is_empty() && root == sig.params[0].name)?
+    }
     c.module.needs_field_providers = true
-    let _ = c.narrowed_constructors.insert(c.scope.clone())
+    c.narrowed_fields.insert(c.scope.clone(), NarrowedField { root, member: l.tokens[2].value.clone(), actual: actual.clone() })
+}
+
+priv fn check_narrowed_field(mut c: Context, stmt: Statement) fails { Unsupported } {
+    let path = c.narrowed_fields.get(stmt.scope) ?? { return }
+    let tokens = stmt.line.tokens
+    require(!stmt.conditional && !stmt.ordered && !stmt.guard && stmt.handlers.is_empty())?
+    for token in tokens { require(token.fields.is_empty())? }
+    // A constructor returning a non-None scalar is an error under either
+    // type. The diagnostic observes neither the declared nor narrowed type.
+    if !stmt.scope.is_empty() && tokens.len() == 4 && tokens[0].value == "return" &&
+        tokens[1].value == path.root && tokens[2].value == "." && tokens[3].value == path.member {
+        let sig = c.module.functions.get(stmt.scope) ?? { fail Unsupported {} }
+        require(sig.result == "None" && !c.module.implicit_generators.contains(stmt.scope) &&
+            " bool int str float bytes ".contains(" ${path.actual} "))?
+        return
+    }
+    // A direct overwrite kills the old refinement, but its RHS still sees it.
+    let overwrite = tokens.len() >= 5 && tokens[0].value == path.root && tokens[1].value == "." &&
+        tokens[2].value == path.member && tokens[3].value == "="
+    for i in 0..tokens.len() {
+        if tokens[i].value == path.root { require(overwrite && i == 0)? }
+    }
+    if overwrite {
+        require(!stmt.scope.is_empty() || stmt.line.indent == 0)?
+        let _ = c.narrowed_fields.remove(stmt.scope)
+    }
 }
 
 priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str, access: WriteAccess = WriteAccess {}) fails { Unsupported } {
@@ -294,8 +327,8 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         c.class_refinements.insert("$receiver@$member", v.typ.clone())
     } else if !descriptor && (!access.temporary || (generic && c.module.supplied_generic)) {
         if v.typ != expected {
-            require(!access.temporary && plain)?
-            terminal_field_write(mut c, l, "$owner@$member", expected, v.typ)?
+            require(!access.temporary && (plain || immutable) && c.module.ordinary_classes.contains(receiver))?
+            narrow_field(mut c, l, "$owner@$member", expected, v.typ)?
         }
     }
 }
@@ -3614,7 +3647,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let previous_pass = false
     let confined = if has_arm_writes { confined_writes(body) } else { Set.new<u64>() }
     for stmt in move body {
-        require(!c.narrowed_constructors.contains(stmt.scope))?
+        check_narrowed_field(mut c, stmt)?
         // A pass beside another statement is real fallthrough, not an empty body.
         let pass_stmt = stmt.line.peek() == "pass"
         if c.scope == stmt.scope && (previous_pass || pass_stmt) && required.contains(stmt.scope) {
@@ -3815,7 +3848,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             if !c.scope.is_empty() && v.typ != expected && c.module.subtype(v.typ, expected) {
-                terminal_field_write(mut c, l, stmt.attribute, expected, v.typ)?
+                narrow_field(mut c, l, stmt.attribute, expected, v.typ)?
             }
             if !c.module.subtype(v.typ, expected) {
                 require(!fields_overridden.contains(stmt.attribute))?

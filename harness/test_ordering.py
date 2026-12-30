@@ -37,7 +37,7 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
-    def test_terminal_constructor_field_writes(self):
+    def test_constructor_field_flow(self):
         for annotation in ("object", "object = 0", "int | str", "ClassVar[object]"):
             with self.subTest(annotation=annotation):
                 src = (f"from typing import ClassVar\nclass A:\n    x: {annotation}\n"
@@ -46,9 +46,45 @@ class Ordering(unittest.TestCase):
                          if annotation.startswith("ClassVar") else "")
                 self.check(src, error)
                 peer = "int | str" if annotation == "int | str" else "object"
+                self.check(src + "        reveal_type(peer.x)\n",
+                           error + f'main.py:6:21: note: Revealed type is "{peer}"\n')
+                self.check(src + "        n: int = peer.x\n",
+                           error + 'main.py:6:18: error: Incompatible types in assignment '
+                           f'(expression has type "{peer}", variable has type "int")  [assignment]\n')
+                self.check(src + "        return self.x\n",
+                           error + "main.py:6:9: error: No return value expected  [return-value]\n")
+                if error:
+                    self.check(src + "        reveal_type(A.x)\n",
+                               error + 'main.py:6:21: note: Revealed type is "object"\n')
+                self.check(src + "        reveal_type(peer.x)\n        reveal_type(self.x)\n", None)
+                self.check(src + "        self.x = self.x\n", None)
+                self.check(src + '        print(f"{self.x}")\n', None)
                 self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n", None,
                            reference=error + 'main.py:6:21: note: Revealed type is "int"\n'
                            f'main.py:7:21: note: Revealed type is "{peer}"\n')
+
+    def test_restricted_field_flow(self):
+        for decl in ("ClassVar[int]", "Final[int]", "Final[int] = 1"):
+            prefix = f"from typing import ClassVar, Final\nclass A:\n    x: {decl}\n"
+            missing = "main.py:3:5: error: Final name must be initialized with a value  [misc]\n" if decl == "Final[int]" else ""
+            reason = ('Cannot assign to class variable "x" via instance' if decl.startswith("ClassVar")
+                      else 'Cannot assign to final attribute "x"')
+            start = prefix + "class B(A): pass\nb = B()\nb.x = True\n"
+            errors = missing + "".join(f"main.py:{row}:1: error: {reason}  [misc]\n" for row in (6, 7))
+            for value in ("1", '"bad"'):
+                mismatch = ('main.py:7:7: error: Incompatible types in assignment '
+                            '(expression has type "str", variable has type "int")  [assignment]\n'
+                            if value != "1" else "")
+                self.check(start + f"b.x = {value}\nreveal_type(b.x)\n",
+                           errors + mismatch + 'main.py:8:13: note: Revealed type is "int"\n')
+            self.check(start + "b.x = True\nreveal_type(b.x)\n", None,
+                       reference=errors + 'main.py:8:13: note: Revealed type is "bool"\n')
+            self.check(start + "b.x = b.x\n", None)
+            method = ("from typing import ClassVar, Final\nclass A:\n    def reset(me) -> None:\n"
+                      f"        me.x = 1\n        reveal_type(me.x)\n    x: {decl}\n")
+            self.check(method, f"main.py:4:9: error: {reason}  [misc]\n"
+                       'main.py:5:21: note: Revealed type is "int"\n' + missing.replace(":3:", ":6:"))
+            self.check(method.replace("me.x = 1", "me.x = True"), None)
 
     def test_field_ownership(self):
         head = "class A:\n    x = 1  # type: int\nclass B(A):\n"

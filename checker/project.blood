@@ -418,7 +418,21 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             return
         }
         let exports = p.done.get(target) ?? { fail Unsupported {} }
-        require(exports.explicit && !exports.names.contains("__getattr__"))?
+        require(!exports.names.contains("__getattr__"))?
+        if !exports.explicit {
+            // A local declaration stub has a closed namespace. Imported
+            // helpers are private unless the stub explicitly re-exports them.
+            require(exports.path.ends_with(".pyi") && !exports.path.ends_with("/__init__.pyi") &&
+                !p.interfaces.contains(target) && exports.values.is_empty())?
+            for name in exports.names.keys_view() {
+                if name.starts_with("_") || exports.hidden.contains(name) { continue }
+                require(!m.aliases.contains(name) && name != "reveal_type")?
+                let key = exports.names.get(name) ?? { fail Unsupported {} }
+                require(key == "$target:$name" && (exports.bases.contains(key) || exports.functions.contains(key)))?
+                let _ = exports.public_names.insert(name.clone())
+            }
+            require(!exports.public_names.is_empty())?
+        }
         m.link(exports)?
         for name in exports.names.keys_view() {
             if exports.public_names.contains(name) {
@@ -559,6 +573,12 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
                 if exports.hidden.contains(edge.member) {
                     d.private_access(edge.row, edge.col, target, edge.member)
                 }
+                if exports.module_ids.lookup(edge.member) is .Some(identity) {
+                    let child = p.done.get(identity) ?? { fail Unsupported {} }
+                    m.bind_module(child, edge.alias)?
+                    m.module_rows.insert(edge.alias.clone(), edge.row)
+                    return
+                }
                 m.link(exports)?
                 m.bind(exports, edge.member, edge.alias)?
                 return
@@ -567,7 +587,15 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let child = dotted(target, edge.member)
         if !p.load(child, mut loaded)? {
             require(p.private_typing.is_empty() || !p.interfaces.contains(d.module_name))?
-            missing_member(p.done.get(target) ?? { fail Unsupported {} }, edge.member)?
+            let exports = p.done.get(target) ?? { fail Unsupported {} }
+            let fallback = exports.fallback.clone()
+            if !m.stub && !fallback.is_empty() {
+                require(!edge.member.starts_with("__") && !edge.alias.starts_with("__") && !m.aliases.contains(edge.alias))?
+                m.bind_name(edge.alias, "$target:${edge.member}")?
+                m.values.insert(edge.alias.clone(), Binding { declared: fallback.clone(), current: fallback })
+                return
+            }
+            missing_member(exports, edge.member)?
             d.error(edge.row, edge.col, "Module \"$target\" has no attribute \"${edge.member}\"", "attr-defined")
             m.bind_name(edge.alias, "*")?
             return
@@ -582,7 +610,47 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         deferred.push(move child)
         return
     }
+    // A child imported from its own package remains accessible even
+    // without the explicit same-name re-export required for other stub names.
+    if m.stub && !edge.member.is_empty() && target.starts_with("${d.module_name}.") {
+        let _ = m.hidden.remove(edge.alias)
+    }
+    if edge.alias.contains(".") {
+        // Only a plain dotted import introduces the package root.
+        let prefix = ""
+        for part in target.split(".") {
+            prefix = dotted(prefix, part)
+            if prefix == target { break }
+            let parent = p.done.get(prefix) ?? { fail Unsupported {} }
+            m.bind_module(parent, prefix)?
+            m.module_rows.insert(prefix.clone(), edge.row)
+        }
+    }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
+    m.module_rows.insert(edge.alias.clone(), edge.row)
+}
+
+// A from-import can load a child without introducing its parent locally.
+// Attach it only to names that independently bind that parent.
+priv fn Project.attach_children(p: Project, edges: Vec<Import>, mut m: Module) fails { Unsupported } {
+    if m.module_ids.is_empty() || m.stub { return }
+    for edge in edges {
+        if edge.alias.starts_with("#") { continue }
+        let target = m.module_ids.get(edge.alias) ?? edge.target.clone()
+        if !target.contains(".") { continue }
+        let parent = ""
+        for part in target.split(".") {
+            let id = dotted(parent, part)
+            if !parent.is_empty() && p.done.lookup(id) is .Some(child) {
+                for alias in m.module_ids.keys() {
+                    if (m.module_ids.get(alias) ?? "") != parent { continue }
+                    let path = dotted(alias, part)
+                    if !m.aliases.contains(path) { m.bind_module(child, path)? }
+                }
+            }
+            parent = move id
+        }
+    }
 }
 
 fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 needs { std.sys.Fs } fails { Unsupported } {
@@ -1237,6 +1305,16 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     true
 }
 
+priv fn Project.validate_sequence(p: Project) needs { std.sys.Fs } fails { Unsupported } {
+    if p.cli || p.interface_path("builtins")?.is_empty() {
+        p.require_intrinsic("typing")?
+        p.require_intrinsic("builtins")?
+    } else {
+        validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
+            p.interface_dependency("_typeshed")?)?
+    }
+}
+
 priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, generic: bool, string_addition: bool = false) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
     let backing = uses_list || names.contains("List") || generic
     if p.cli {
@@ -1463,10 +1541,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         loaded.reverse()
         for child in loaded { children.push(child) }
     }
+    p.attach_children(edges, mut m)?
     children.reverse()
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
-    if m.uses_abc || m.uses_tuple || m.uses_list || !m.typing_names.is_empty() {
+    if m.uses_abc || m.uses_tuple || m.uses_list || m.uses_dict_call || !m.typing_names.is_empty() {
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     }
     if !p.shared.is_empty() {
@@ -1508,29 +1587,41 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if m.uses_abc { p.require_intrinsic("abc")? }
     if !m.layouts.is_empty() {
         require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
-        if p.cli || p.interface_path("builtins")?.is_empty() {
-            p.require_intrinsic("typing")?
-            p.require_intrinsic("builtins")?
-        } else {
-            validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
-                p.interface_dependency("_typeshed")?)?
-        }
+        p.validate_sequence()?
     }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?
     }
+    let supplied_tuple = m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
+    if supplied_tuple {
+        require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
+        p.validate_sequence()?
+        m.supplied_builtins = true
+        let _ = m.bases.remove("complex")
+    }
     if (m.typing_names.contains("Type") && !p.special.contains("@typing.Type")) || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty()) ||
+        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
         m.supplied_mapping = p.validate_mapping(m.typing_names)?
     }
-    if m.supplied_mapping {
+    if m.supplied_mapping && !m.typed_dicts.is_empty() { m.uses_dict_call = false }
+    if m.uses_dict_call {
+        require(!m.supplied_mapping && p.shared.is_empty())?
+        if p.cli || (p.interface_path("typing")?.is_empty() && p.interface_path("builtins")?.is_empty()) {
+            p.require_intrinsic("builtins")?
+            p.require_intrinsic("typing")?
+        } else {
+            validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
+            m.supplied_builtins = true
+        }
+    } else if m.supplied_mapping {
         require(!m.uses_list)?
-    } else if !m.typing_names.is_empty() || m.uses_list {
+    } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
         // Supplied overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
@@ -1577,8 +1668,19 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if low == index { p.component(id)? }
         return
     }
+    p.check_resolved(id, path, index, supplied_tuple, move m, move body, move diagnostics)?
+}
+
+// Keep the body-checking context off the recursive import traversal's stack.
+priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, supplied_tuple: bool, move m: Module,
+    move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
+    }
+    if supplied_tuple { require(c.needs_tuple_ops)? }
+    if c.needs_tuple_ops {
+        if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
+        if !supplied_tuple { p.validate_sequence()? }
     }
     if c.uses_star_args { p.validate_star_args()? }
     if c.uses_str_format {
@@ -1694,7 +1796,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
+    require(!c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

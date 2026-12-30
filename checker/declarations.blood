@@ -634,6 +634,8 @@ priv fn direct_callback_call(line: Line, parameter: str) fails { Unsupported } {
             let _ = l.name()?
             require(l.accept("="))?
         }
+        // A sign invokes __neg__ or __pos__, not proved by a scalar slot.
+        require(l.peek() != "-" && l.peek() != "+")?
         let _ = l.literal_value()?
         if l.accept(")") { break }
         require(l.accept(","))?
@@ -836,7 +838,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
     if !m.slot_imports.is_empty() {
         require(params.len() == 1 && params[0].typ.starts_with("Callable[[#slot~") && !params[0].has_default)?
-        require(!m.slot_imports.contains(name) && !m.aliases.contains(name) && !m.bases.contains(name))?
+        require(!name.starts_with("__") && !m.slot_imports.contains(name) && !m.aliases.contains(name) && !m.bases.contains(name))?
         require((result == "*" || result == "None") && l.annotation.is_empty() && l.pos + 1 == l.tokens.len())?
     }
     if getter {

@@ -1615,7 +1615,7 @@ priv fn Project.slot_imports(p: Project, src: str, mut m: Module) needs { std.sy
     if requested.is_empty() { return }
     for edge in edges {
         if edge.target == "typing" {
-            require(edge.member == "Callable" && !m.slot_imports.contains(edge.alias) && !m.bases.contains(edge.alias))?
+            require(edge.member == "Callable" && !edge.alias.starts_with("__") && !m.slot_imports.contains(edge.alias) && !m.bases.contains(edge.alias))?
         }
     }
     require(p.single_entry && p.active.len() == 1 && !p.cli && p.shared.is_empty() && p.dependencies.is_empty())?
@@ -1624,8 +1624,9 @@ priv fn Project.slot_imports(p: Project, src: str, mut m: Module) needs { std.sy
         for name in ["typing", "mypy_extensions"] { require(locate(root, name)?.is_empty())? }
     }
     let typing = p.interface_dependency("typing")?
-    validate_slot_provider(p.interface_dependency("mypy_extensions")?, typing, requested)?
-    if !p.interface_path("builtins")?.is_empty() {
+    let minimal = p.interface_path("builtins")?.is_empty()
+    validate_slot_provider(p.interface_dependency("mypy_extensions")?, typing, requested, minimal)?
+    if !minimal {
         let _ = validate_mapping_interface(typing, Set.new<str>(), "", p.interface_dependency("builtins")?,
             p.interface_dependency("_typeshed")?, true)?
     }

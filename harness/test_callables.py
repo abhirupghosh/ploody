@@ -31,6 +31,32 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_callable_instances(self):
+        source = """class A:
+    def __call__(self, x: int = 1) -> int: return x
+class Child(A): pass
+a = Child()
+"""
+        self.check(source + "a()\nvalue: int = Child()(x=2)\n")
+        self.check(source + 'a("bad")\nChild()(1, 2)\n', '''main.py:5:3: error: Argument 1 to "__call__" of "A" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:1: error: Too many arguments for "__call__" of "A"  [call-arg]
+''')
+        self.check(source + 'a("bad")\nChild()(*unknown)\n', None)
+        for decorator in ("classmethod", "staticmethod", "property"):
+            self.check(source.replace("    def", f"    @{decorator}\n    def"), None)
+
+    def test_instance_call_does_not_prove_callback_compatibility(self):
+        source = """from typing import Callable
+class A:
+    def __call__(self, x: int) -> int: return x
+a = A()
+"""
+        self.check(source + "factory: Callable[[], A] = A\n")
+        for tail in ("f: Callable[[int], int] = a", "f: Callable[[int], int] = A()",
+                     "def f(x: Callable[[int], int]) -> None: pass\nf(a)",
+                     "def f() -> Callable[[int], int]: return a"):
+            self.check(source + tail + "\n", None, reference="")
+
     def test_extended_slots_require_a_direct_provider(self):
         typing = "Callable = 0\nTypeVar = 0\nOptional = 0\n"
         provider = """from typing import TypeVar, Optional
@@ -72,6 +98,11 @@ def use(cb: C[[A(int, 'x')], int]) -> None:
                 provider.replace("def Arg", "@decorator\ndef Arg"),
                 provider + "Arg = 1\n", provider + "other = Arg = 1\n",
                 provider + "T = str\n", provider + provider.splitlines()[2] + "\n",
+                provider + "def bad\n", provider + "abc =\n",
+                provider + "def bad(x: int, x: int) -> None: ...\n",
+                provider + "def bad(x: int = ..., y: str) -> None: ...\n",
+                provider + "class Bad:\n", provider + "class Bad: ...\n    def f(self) -> int: ...\n",
+                provider + "class Bad:\n    def f(self, self: str) -> int: ...\n",
             ):
                 stub.write_text(invalid)
                 run(source)
@@ -87,6 +118,9 @@ def use(cb: C[[A(int, 'x')], int]) -> None:
                 source.replace("Arg as A", "Arg as C").replace("A(int", "C(int"),
                 source.replace("def use", "A = 1\ndef use"),
                 source.replace("def use", "def A"),
+                source.replace("def use", "def __all__"),
+                source.replace("def use", "def __getattr__"),
+                source.replace("as C", "as __all__").replace("C[[", "__all__[["),
                 source.replace("cb", "A"),
                 source.replace("'x'", "unknown"),
                 source.replace("A(int, 'x')", "A(int, 'x'), int"),
@@ -96,36 +130,14 @@ def use(cb: C[[A(int, 'x')], int]) -> None:
             ):
                 run(invalid)
             run(source, error)
+            for operand in ("-1", "+1", "x=-0", "x=+0"):
+                run(source + f"    cb({operand})\n")
             run(source.replace("Arg as A", "DefaultArg as A").replace("cb(x=1)", "cb()"), error)
             rest = source.replace("A(int, 'x')", "A(int)")
+            run(rest.replace("Arg as A", "VarArg as A").replace("cb(x=1)", "cb(1, -1)"))
+            run(rest.replace("Arg as A", "KwArg as A") + "    cb(x=1, y=+1)\n")
             run(rest.replace("Arg as A", "VarArg as A").replace("cb(x=1)", "cb(1, 2)"), error)
             run(rest.replace("Arg as A", "KwArg as A").replace("cb('bad')", "cb(y=2, z=3)"), "")
-
-    def test_callable_instances(self):
-        source = """class A:
-    def __call__(self, x: int = 1) -> int: return x
-class Child(A): pass
-a = Child()
-"""
-        self.check(source + "a()\nvalue: int = Child()(x=2)\n")
-        self.check(source + 'a("bad")\nChild()(1, 2)\n', '''main.py:5:3: error: Argument 1 to "__call__" of "A" has incompatible type "str"; expected "int"  [arg-type]
-main.py:6:1: error: Too many arguments for "__call__" of "A"  [call-arg]
-''')
-        self.check(source + 'a("bad")\nChild()(*unknown)\n', None)
-        for decorator in ("classmethod", "staticmethod", "property"):
-            self.check(source.replace("    def", f"    @{decorator}\n    def"), None)
-
-    def test_instance_call_does_not_prove_callback_compatibility(self):
-        source = """from typing import Callable
-class A:
-    def __call__(self, x: int) -> int: return x
-a = A()
-"""
-        self.check(source + "factory: Callable[[], A] = A\n")
-        for tail in ("f: Callable[[int], int] = a", "f: Callable[[int], int] = A()",
-                     "def f(x: Callable[[int], int]) -> None: pass\nf(a)",
-                     "def f() -> Callable[[int], int]: return a"):
-            self.check(source + tail + "\n", None, reference="")
 
     def test_nested_callable_conversions_refuse_atomically(self):
         source = """from typing import Callable

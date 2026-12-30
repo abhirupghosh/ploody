@@ -453,7 +453,7 @@ direct imports from supplied `typing` and `mypy_extensions` stubs. Import
 aliases are allowed. Named slots accept a positional or matching keyword
 argument; defaulted slots also allow omission. Rest slots take only
 positional or only keyword arguments. This checks direct calls with scalar
-literals, not callback assignment or forwarding. Mixed slots, ambiguous
+literals, not signed expressions, callback assignment or forwarding. Mixed slots, ambiguous
 bindings and unverified providers are unsupported.
 
 A fixed positional `Callable` can supply lambda parameter types at declaration,

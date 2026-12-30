@@ -1603,7 +1603,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
     }
     if m.bound_handlers {
-        require(p.single_entry && p.active.len() == 1 && p.shared.is_empty() && !p.method_provider)?
+        require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?
         p.bound_handlers = true
     }
     if !m.data_signatures.is_empty() {

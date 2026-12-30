@@ -1437,8 +1437,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         }
     }
     if m.bound_handlers {
-        require(!m.stub && !warn_unreachable && d.ignores.is_empty())?
+        require(!m.stub && !warn_unreachable && d.ignores.is_empty() && !d.has_errors)?
         lines = closed_handlers(move lines, mut regions)?
+        require(regions.len() != 0)?
         m.bases.insert("BaseException", ["BaseException", "object"])
         // Only plain nominal classes have a known zero-argument constructor.
         for line in lines {
@@ -1446,7 +1447,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 require(line.tokens[line.tokens.len() - 1].value == "pass")?
                 for token in line.tokens { require(token.value != "," && token.value != "[")? }
             } else if line.peek() == "import" {
-                require(line.tokens.len() == 2 && line.tokens[1].value == "typing")?
+                require(line.tokens.len() == 2 && identifier(line.tokens[1].value))?
             } else {
                 require(line.peek() == "def" || line.peek() == "pass" || line.peek() == "try")?
                 if line.peek() == "def" {

@@ -1111,7 +1111,7 @@ priv fn check_handlers(mut c: Context, suite: Vec<Line>, mut locals: Set<str>) f
         let header = suite[i].clone()
         i = i + 1
         require(header.annotation.is_empty() && header.accept("except"))?
-        require(header.indent == suite[0].indent)?
+        require(header.indent == suite[0].indent && header.tokens[header.tokens.len() - 1].row == header.row)?
         let caught = caught_type(mut c, mut header)?
         let target = if header.accept("as") { header.name()? } else { "" }
         if !target.is_empty() { handler_local(c, mut locals, target)? }
@@ -3528,7 +3528,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if !stmt.handlers.is_empty() {
             require(!unchecked.contains(c.scope))?
-            check_handlers(mut c, stmt.handlers, mut handler_names)?
+            try { check_handlers(mut c, stmt.handlers, mut handler_names)? } catch {
+                e => fail l.problem(e, "unsupported exception binding")
+            }
             continue
         }
         if !stmt.guard && l.peek() == "try" {

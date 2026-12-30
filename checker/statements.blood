@@ -391,6 +391,8 @@ priv fn module_assignment(mut l: Line, mut c: Context) -> bool fails { Unsupport
             if !key.starts_with("$source.") { continue }
             let alias = name.clone()
             alias.push(key[source.len()..key.len()])
+            // A write would narrow one spelling without updating its peers.
+            require(!c.assignments.contains(":$key") && !c.assignments.contains(":$alias"))?
             let target = c.module.aliases.get(key) ?? { fail Unsupported {} }
             c.module.aliases.insert(alias.clone(), move target)
             if c.module.private_members.lookup(key) is .Some(owner) {
@@ -458,6 +460,12 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     require(binding.current != "<unbound>" && binding.current != "<deleted>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
+    if name.contains(".") && c.module.module_ids.contains(first) {
+        let target = c.module.aliases.get(name) ?? { fail Unsupported {} }
+        for peer in c.module.aliases.keys_view() {
+            require(peer == name || (c.module.aliases.get(peer) ?? "") != target)?
+        }
+    }
     if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&
         !builtin_name(name) && name != "_" {
         let targets = class_info_rhs(mut l, c)?

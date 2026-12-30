@@ -16,6 +16,56 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_package_identity(self):
+        files = {"orchard/__init__.py": "size = 10",
+                 "orchard/tree/__init__.py": "size = 'large'",
+                 "orchard/tree/leaf.py": "size = 1.5",
+                 "orchard/other.py": "size = True"}
+        for source, expected in [
+            ("import orchard.tree.leaf\nreveal_type(orchard.size)\n"
+             "reveal_type(orchard.tree.size)\nreveal_type(orchard.tree.leaf.size)\nleaf.size",
+             'main.py:2:13: note: Revealed type is "int"\n'
+             'main.py:3:13: note: Revealed type is "str"\n'
+             'main.py:4:13: note: Revealed type is "float"\n'
+             'main.py:5:1: error: Name "leaf" is not defined  [name-defined]\n'),
+            ("import orchard.tree.leaf as node\nreveal_type(node.size)\norchard.size",
+             'main.py:2:13: note: Revealed type is "float"\n'
+             'main.py:3:1: error: Name "orchard" is not defined  [name-defined]\n'),
+            ("from orchard.tree import leaf\nimport orchard as root\nreveal_type(root.tree.leaf.size)",
+             'main.py:3:13: note: Revealed type is "float"\n'),
+            ("import orchard.tree.leaf as node\ncopy = another = node\nlast = copy\n"
+             "reveal_type(last.size)\nimport orchard.other as peer\ncopy = peer\nreveal_type(copy.size)",
+             'main.py:4:13: note: Revealed type is "float"\n'
+             'main.py:6:1: error: Cannot assign multiple modules to name "copy" without explicit '
+             '"types.ModuleType" annotation  [misc]\n'
+             'main.py:7:13: note: Revealed type is "float"\n'),
+        ]:
+            with self.subTest(source=source):
+                self.project({**files, "main.py": source}, expected, oracle=True)
+        self.project({**files, "main.py": "import orchard.tree.leaf\nreveal_type(orchard.size)\norchard.other.size"},
+                     unsupported=True, oracle=True, reference='main.py:2:13: note: Revealed type is "int"\n'
+                     'main.py:3:1: error: Module has no attribute "other"  [attr-defined]\n')
+
+    def test_module_alias_writes_refuse_atomically(self):
+        for writer in ("origin", "view"):
+            source = ("import origin\nview = origin\nreveal_type(view.field)\n"
+                      f"{writer}.field = 1\nreveal_type(origin.field)\nreveal_type(view.field)")
+            self.project({"main.py": source, "origin.py": "field: object = 0"},
+                         unsupported=True, oracle=True,
+                         reference='main.py:3:13: note: Revealed type is "object"\n'
+                         'main.py:5:13: note: Revealed type is "int"\n'
+                         'main.py:6:13: note: Revealed type is "int"\n')
+
+    def test_child_stub_identity(self):
+        files = {"forest/__init__.pyi": "from . import tree",
+                 "forest/tree.pyi": "class Branch:\n    color: str"}
+        self.project({**files, "main.py": "from forest import tree as t\nb = t.Branch()\nreveal_type(b.color)"},
+                     'main.py:3:13: note: Revealed type is "str"\n', oracle=True)
+        self.project({**files, "forest/__init__.pyi": "from .tree import Branch",
+                      "main.py": "from forest import Branch"},
+                     'main.py:1:1: error: Module "forest" does not explicitly export attribute "Branch"  [attr-defined]\n',
+                     oracle=True)
+
     def test_import_fallback_atomic(self):
         files = {
             "first.py": 'x: int = "bad"\n',

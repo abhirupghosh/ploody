@@ -2,7 +2,7 @@ namespace checker
 
 test "module assignment chains retain concrete exports and reject changing identity" {
     let src = "copy = other = library\nlast = copy\nreveal_type(last.item)\nother = second\nreveal_type(other.item)\n"
-    for tail in ["", "last = 1\n", "last.unknown\n", "if bool():\n    copy = second\n"] {
+    for tail in ["", "last = 1\n", "last.unknown\n", "copy.item = \"new\"\n", "if bool():\n    copy = second\n"] {
         let m = new_module()
         let d = new_diagnostics("main.py", "main", true)
         let body = declarations("$src$tail", mut m, mut d)?

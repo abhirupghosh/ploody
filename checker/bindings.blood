@@ -113,6 +113,10 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = fals
         // A cyclic namespace must not recursively expand a.b.a.b...
         if direct && name.contains(".") { continue }
         let qualified = dotted(alias, name)
+        if e.module_ids.lookup(name) is .Some(identity) {
+            require((m.module_ids.get(qualified) ?? identity.clone()) == identity)?
+            m.module_ids.insert(qualified.clone(), identity.clone())
+        }
         if e.hidden.contains(name.split(".")[0]) {
             m.private_members.insert(qualified.clone(), e.id.clone())
         }

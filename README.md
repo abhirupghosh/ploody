@@ -1610,6 +1610,16 @@ subclass, wholly unreachable tests, and uses of the invalid class still
 decline. This does not infer markers from slots or support the full
 `datetime` dependency.
 
+Local single-inheritance classes can declare `__slots__` as a string
+or tuple of literal names, including the empty tuple. A slot permits
+storage, but only a field definition makes an attribute known. The
+checker distinguishes writes to undefined members from writes to known
+fields outside a closed layout. An unslotted class or `__dict__` opens
+the layout for descendants. This subset covers constructor fields and
+direct instance writes, not dynamic layouts, descriptors, multiple
+inheritance or imported layouts. Supplied tuple providers must prove the
+covariant sequence contract.
+
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The
 marker preserves static class behavior; it makes no runtime guarantee.
@@ -1742,6 +1752,15 @@ does not emit an error if the other matches. Positional explicit calls
 check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
+
+Source classes can also define plain, annotated `__add__` and `__radd__`
+methods with a local nominal operand or `object`. Dispatch follows the
+same defining-class rules as stub addition. Separately, a reverse declaration
+can report unsafe overlap with the left type's forward method, even when
+the expression selects the forward result. This check does not promote
+`int` to `float`. Same-type ordering can use a matching `bool`-returning
+method accepting `object` or its mirror (for example, `>` via `__lt__`). Generic, decorated,
+and overloaded source operators are outside this subset.
 
 Stub `__sub__`, `__floordiv__`, `__truediv__` and their reflected methods
 can have ordered overloads. The first
@@ -1953,8 +1972,13 @@ match the item type; inside a checked body these names
 have types `tuple[int, ...]` and `dict[str, str]`. For example,
 `def send(x: int, /, *xs: int, flag: bool, **kw: str) -> None: pass`
 accepts `send(1, 2, flag=True, x="label")`: the keyword `x` goes to
-`kw`, and `flag` is still required. Caller unpacking (`send(*args)`,
-`send(**opts)`) remains unsupported even for literals. Variadic overloads,
+`kw`, and `flag` is still required. Direct calls to ordinary local functions
+can unpack fixed tuples, lists and dynamic values. Tuple fields bind
+individually; a list or dynamic value can fill all remaining positional
+parameters up to a keyword-only boundary, including a variadic tail.
+Diagnostics retain the source argument number and starred container.
+Repeated tuples, general iterables, `**opts`, and unpacking into signatures
+with positional-only parameters or keyword packs remain unsupported. Variadic overloads,
 conversion to a fixed callback, and union or type-variable item annotations
 in source bodies also stop the check.
 

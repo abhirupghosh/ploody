@@ -54,6 +54,30 @@ def take(x: Any) -> int:
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_checked_reveal_ignores(self):
+        start = "def f():\n    x: int = 1\n    reveal_type(x)  # type: ignore"
+        for suffix in ("", "[misc]", "[assignment, misc]"):
+            with self.subTest(suffix=suffix):
+                self.project(start + suffix + "\n", CHECK, "")
+        self.project(
+            start + "[assignment]\n    take('bad')\n", CHECK,
+            'main.py:4:17: note: Revealed type is "int"\n'
+            'main.py:4:17: note: Error code "misc" not covered by "type: ignore" comment\n'
+            "main.py:5:10: " + ERROR,
+        )
+        self.project(
+            start + "\n    reveal_type(missing)  # type: ignore[name-defined]\n", CHECK,
+            'main.py:5:17: note: Revealed type is "Any"\n'
+            'main.py:5:17: note: Error code "misc" not covered by "type: ignore" comment\n',
+        )
+        self.project(
+            "def f():\n    x: int = 1\n    reveal_type(reveal_type(x))  # type: ignore[assignment]\n",
+            CHECK,
+            'main.py:4:17: note: Revealed type is "int"\n'
+            'main.py:4:17: note: Error code "misc" not covered by "type: ignore" comment\n',
+        )
+        self.project(start + "\n    int(1)\n", CHECK, None, reference="")
+
     def test_implicit_method_override(self):
         source = """class Base:
     def apply(this, value: int) -> None: pass

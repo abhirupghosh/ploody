@@ -5133,7 +5133,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(l.accept(")"))?
                 if v.typ == "#forwarded" { require(!revealing && !v.projected.is_empty() && l.peek().is_empty())? }
                 let shown = c.revealed(v)?
-                c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
+                c.diagnostics.reveal(v.row, v.col, v.end_row, shown)
                 return Value { typ: v.typ.clone(), projected: v.projected.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
             if c.module.functions.lookup(target) is .Some(sig) && !sig.callback_spec.is_empty() {

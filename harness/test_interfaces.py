@@ -1286,6 +1286,26 @@ bad: str = choose("x")
             self.write("stubs/typing.pyi", API + f"class {name}: pass")
             self.check(f"from typing import {name}", unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_reveal_ignore_span(self):
+        unit = Path(SOURCE, "test-data/unit")
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.write("tmp/builtins.pyi", (unit / "lib-stub/builtins.pyi").read_text())
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        src = """def identity(x: int) -> int: return x
+reveal_type(identity(
+    1  # type: ignore
+))
+reveal_type(
+    1
+)  # type: ignore
+reveal_type(identity('bad'))  # type: ignore[misc]
+reveal_type(identity('bad'))  # type: ignore[arg-type]
+"""
+        expected = self.oracle(src, typing)
+        self.assertTrue(expected)
+        self.check(src, "".join(line + "\n" for line in expected))
+
     def test_repeated_literal_reveal(self):
         self.check("from typing import Literal\nx: Literal[2, 2]\nreveal_type(x)",
                    'main:3: note: Revealed type is "Literal[2] | Literal[2]"\n')

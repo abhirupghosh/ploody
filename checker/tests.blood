@@ -1257,6 +1257,29 @@ test "unrelated roots compare bound methods in MRO order and report sorted names
     }
 }
 
+test "arity notes use the declaring method receiver and filter as misc" {
+    let error = "error: Too many arguments for \"send\" of \"Sender\"  [call-arg]\n"
+    let note = "note: Looks like the first special argument in a method is not named \"self\", \"cls\", or \"mcs\", maybe it is missing?\n"
+    let base = "class Sender:\n    def send(this, x: int) -> None: pass\n"
+    assert render_source("${base}Sender().send(1, 2)\n", "m.py", true, false)? ==
+        "m.py:3:1: ${error}m.py:3:1: $note"
+    let other = "class Peer:\n    def send(self, x: int) -> None: pass\n"
+    let call = "$base${other}class Bus(Sender, Peer): pass\nBus().send(1, 2, 3)"
+    assert render_source("$call\n", "m.py", true, false)? == "m.py:6:1: ${error}m.py:6:1: $note"
+    assert render_source("$call  # type: ignore[call-arg]\n", "m.py", true, false)? ==
+        "m.py:6:1: ${note}m.py:6:1: note: Error code \"misc\" not covered by \"type: ignore\" comment\n"
+    assert render_source("$call  # type: ignore[misc]\n", "m.py", true, false)? ==
+        "m.py:6:1: ${error}m.py:6:1: note: Error code \"call-arg\" not covered by \"type: ignore\" comment\n"
+    for suffix in ["", "[call-arg,misc]"] {
+        assert render_source("$call  # type: ignore$suffix\n", "m.py", true, false)?.is_empty()
+    }
+    for name in ["self", "cls", "mcs"] {
+        assert render_source(call.replace("this", name), "m.py", true, false)? == "m.py:6:1: $error"
+    }
+    let refused = try render_source("$call\nint(1)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "bound method names cannot select a different positional slot" {
     let src = "class Sender:\n    def send(self, data: int, count: int = 1) -> None: pass\n"
     let leaf = "class Link(Sender, Channel): pass\n"

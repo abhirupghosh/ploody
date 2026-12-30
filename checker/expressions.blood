@@ -1028,6 +1028,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
+    let receiver_note = (bound_method || (constructor && key != "object" && !generated)) &&
+        !sig.static_method && !sig.params.is_empty() && !" self cls mcs ".contains(" ${sig.params[0].name} ")
     let too_many = false
     let misplaced = Set.new<u64>()
     let duplicates = Set.new<u64>()
@@ -1045,6 +1047,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             // Positional extras precede keyword extras at the same call site.
             if !too_many {
                 c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg")
+                if receiver_note { c.diagnostics.receiver_note(row, col, end_row) }
                 too_many = true
             }
             continue
@@ -1171,6 +1174,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         } else if misplaced.contains(i) && (!generated || !positional_error) {
             positional_error = true
             c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
+            if receiver_note { c.diagnostics.receiver_note(row, col, end_row) }
         }
     }
     let missing = Vec.new<str>()

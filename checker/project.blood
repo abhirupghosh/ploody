@@ -331,7 +331,36 @@ priv fn Module.bind_datetime(mut m: Module, edge: Import) fails { Unsupported } 
     }
 }
 
-fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>, mut deferred: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
+// Dependencies load backwards. Bind closed source namespaces in lexical
+// order so a conflicting later import checks against the first binding.
+priv fn Project.bind_stars(p: Project, stars: Vec<Import>, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
+    for edge in stars {
+        let e = p.done.get(edge.target) ?? { fail Unsupported {} }
+        m.link(e)?
+        let conflicts: u64 = 0
+        for name in e.names.keys_view() {
+            if name.starts_with("_") { continue }
+            require(name != "reveal_type" && !name.contains(".") && !e.hidden.contains(name))?
+            let key = e.names.get(name) ?? { fail Unsupported {} }
+            require(key.contains(":") && !e.module_ids.contains(name))?
+            if e.values.lookup(name) is .Some(value) {
+                require(value.final_name.is_empty() && value.projected.is_empty() &&
+                    (value.declared == "int" || value.declared == "str"))?
+                if m.values.lookup(name) is .Some(local) {
+                    if local.declared != value.declared {
+                        conflicts = conflicts + 1
+                        require(conflicts == 1)?
+                        d.error(edge.row, edge.col, "Incompatible import of \"$name\" (imported name has type \"${value.declared}\", local name has type \"${local.declared}\")", "assignment")
+                    }
+                    continue
+                }
+            } else { require(e.functions.contains(key) || e.bases.contains(key))? }
+            m.bind(e, name, name)?
+        }
+    }
+}
+
+fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnostics, mut loaded: Vec<u64>, mut deferred: Vec<Import>, mut stars: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     let target = edge.target.clone()
     let top = target.split(".")[0].clone()
     let standard = " typing abc builtins collections _typeshed sys ".contains(" $top ")
@@ -422,6 +451,11 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         let exports = p.done.get(target) ?? { fail Unsupported {} }
         require(!exports.names.contains("__getattr__"))?
         if !exports.explicit {
+            if exports.plain_source && exports.path.ends_with(".py") && !exports.path.ends_with("/__init__.py") {
+                require(m.import_prefix && p.active.len() == 1 && p.single_entry)?
+                stars.push(edge.clone())
+                return
+            }
             // A local declaration stub has a closed namespace. Imported
             // helpers are private unless the stub explicitly re-exports them.
             require(exports.path.ends_with(".pyi") && !exports.path.ends_with("/__init__.pyi") &&
@@ -1627,6 +1661,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     p.stack.push(id.clone())
     let deferred = Vec.new<Import>()
     let children = Vec.new<u64>()
+    let stars = Vec.new<Import>()
     edges.reverse()
     for edge in edges {
         // A dotted import also binds its top-level package in Python.
@@ -1641,7 +1676,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(binding != "@IO" && binding != "@final" && binding != "@typing" && !binding.starts_with("@typing.") && !binding.starts_with("@abc") && binding != "abc:ABC")?
         }
         let loaded = Vec.new<u64>()
-        try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred)? } catch {
+        try { p.resolve(edge, mut m, mut diagnostics, mut loaded, mut deferred, mut stars)? } catch {
             e => fail e.context("cannot resolve import ${edge.target}", edge.row, edge.col)
         }
         if m.import_defaults.lookup(edge.alias) is .Some(expected) {
@@ -1662,6 +1697,13 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         loaded.reverse()
         for child in loaded { children.push(child) }
+    }
+    if !stars.is_empty() {
+        require(stars.len() == edges.len())?
+        let classes = p.validate_typing(Set.new<str>(), false, true)?
+        if !classes.is_empty() { require(classes.contains("int") && classes.contains("str"))? }
+        stars.reverse()
+        p.bind_stars(stars, mut m, mut diagnostics)?
     }
     p.attach_children(edges, mut m)?
     children.reverse()
@@ -1845,6 +1887,14 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
             validate_format_interface(p.interface_dependency("builtins")?, typing, protocols, c.missing_format_members)?
         }
     }
+    if c.needs_literal_mapping {
+        if p.cli || p.interface_path("builtins")?.is_empty() {
+            p.require_intrinsic("builtins")?
+        } else {
+            let _ = validate_mapping_interface(p.interface_dependency("typing")?, c.module.typing_names, "",
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
+        }
+    }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
     if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
@@ -1948,7 +1998,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
+    require(!c.needs_literal_mapping && !c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

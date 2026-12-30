@@ -643,7 +643,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
-    let hook = method && m.stub && iteration_method(name)
+    let hook = method && ((m.stub && iteration_method(name)) || (name == "__call__" && decorator.is_empty()))
     if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
     let descriptor = method && !m.stub && (name == "__get__" || name == "__set__")
     if descriptor { require(decorator.is_empty() && !m.protocols.contains(owner) && m.parameters(owner).is_empty())? }
@@ -1317,6 +1317,40 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
     result
 }
 
+// Prove namespace shape before declaration lowering can consume a binding.
+// The linker still checks every imported identity and every exported value.
+priv fn plain_namespace(lines: Vec<Line>, mut m: Module) {
+    if m.stub || lines.is_empty() { return }
+    let forwarding = true
+    let literals = true
+    let started = false
+    let revealing = false
+    for l in lines {
+        if l.tokens.is_empty() || l.indent != 0 || !l.annotation.is_empty() { return }
+        let n = l.tokens.len()
+        if l.peek() == "from" {
+            literals = false
+            if started { return }
+            if l.tokens[n - 1].value == "*" { forwarding = false }
+        } else {
+            forwarding = false
+            started = true
+            if n == 4 && l.peek() == "reveal_type" && l.tokens[1].value == "(" &&
+                identifier(l.tokens[2].value) && l.tokens[3].value == ")" {
+                literals = false
+                revealing = true
+                continue
+            }
+            if revealing || n != 3 || !identifier(l.peek()) || l.tokens[1].value != "=" { return }
+            let value = l.tokens[2].value.clone()
+            if !quoted(value) && !digit(value.byte(0)) { return }
+        }
+    }
+    m.forwards_only = forwarding
+    m.scalar_source = literals
+    m.import_prefix = true
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -1338,6 +1372,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_row: u64 = 0
     let placeholder_body = false
     let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
+    if d.ignores.is_empty() && !d.has_errors { plain_namespace(lines, mut m) }
     if !m.stub && !warn_unreachable && !lines.is_empty() {
         let first = lines[0].clone()
         if first.accept("from") && first.accept("typing") && first.accept("import") {

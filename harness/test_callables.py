@@ -742,6 +742,31 @@ def work(timer: int) -> float:
             with self.subTest(call=call):
                 self.check(f'import timeit\nx: int = "bad"\ntimeit.{call}\n', None)
 
+    def test_projected_call_errors_per_line(self):
+        source = """from typing import Callable, TypeVar
+from typing_extensions import ParamSpec
+P = ParamSpec("P")
+R = TypeVar("R")
+def keep(cb: Callable[P, R]) -> Callable[P, R]: return cb
+def target(*, x: int, y: str) -> int: return 1
+def other(*, x: int, y: str) -> int: return 1
+def combine(a: int, b: int) -> int: return a
+"""
+        first = 'keep(target)("s", 1)'
+        second = 'keep(other)("s", 1)'
+
+        def errors(row):
+            return (f'main.py:{row}:9: error: Too many positional arguments  [misc]\n'
+                    f'main.py:{row}:22: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]\n'
+                    f'main.py:{row}:27: error: Argument 2 has incompatible type "int"; expected "str"  [arg-type]\n')
+
+        self.check(source + f"combine({first}, {first})\n", errors(9))
+        self.check(source + f"combine({first}, {second})\n", errors(9))
+        self.check(source + f"combine({first},\n        {first})\n", errors(9) + errors(10))
+        self.check(source + 'combine(target(1, "s"), other(1, "s"))\n',
+                   'main.py:9:9: error: Too many positional arguments for "target"  [misc]\n'
+                   'main.py:9:25: error: Too many positional arguments for "other"  [misc]\n')
+
     def test_extension_forwarding(self):
         prefix = """from typing import Callable, TypeVar
 from typing_extensions import ParamSpec

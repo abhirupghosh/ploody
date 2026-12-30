@@ -296,7 +296,7 @@ fn keyword_hint(m: Module, sig: Signature, offset: u64, kw: str, actual: str) ->
 
 fn Context.keyword_error(mut c: Context, row: u64, col: u64, end_row: u64, msg: str, target: str, first: bool) {
     let before = c.diagnostics.entries.len()
-    c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
+    c.diagnostics.range_error(row, col, end_row, msg, "call-arg", true)
     if !first || c.diagnostics.entries.len() == before { return }
     let parts = target.split(":")
     if parts.len() == 2 {
@@ -434,7 +434,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
     }
     let before = c.diagnostics.entries.len()
-    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code, code == "arg-type")
     if before == c.diagnostics.entries.len() { return }
     if c.module.protocols.contains(expected) {
         protocol_notes(c.module, mut c.diagnostics, v, expected)
@@ -1059,7 +1059,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             }
             // Positional extras precede keyword extras at the same call site.
             if !too_many {
-                c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg")
+                c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg", true)
                 too_many = true
             }
             continue
@@ -1182,10 +1182,10 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         if duplicates.contains(i) {
             let kw = sig.params[i].name.clone()
             let subject = if anonymous { "Function" } else { "\"$name\"" }
-            c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc")
+            c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc", true)
         } else if misplaced.contains(i) && !positional_error {
             positional_error = true
-            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
+            c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc", true)
         }
     }
     let missing = Vec.new<str>()
@@ -1226,13 +1226,13 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         if missing.is_empty() { missing_pos_only = true }
     }
     if anonymous && (missing_pos_only || !missing.is_empty()) {
-        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg", true)
     } else if missing_pos_only {
-        c.diagnostics.range_error(row, col, end_row, "Too few arguments for \"$name\"", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Too few arguments for \"$name\"", "call-arg", true)
     } else if !missing.is_empty() {
         let noun = if missing.len() == 1 { "argument" } else { "arguments" }
         let list = std.text.join(missing, ", ")
-        c.diagnostics.range_error(row, col, end_row, "Missing positional $noun $list in call to \"$name\"", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Missing positional $noun $list in call to \"$name\"", "call-arg", true)
     }
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\"$destination", target, !anonymous && i == 0)

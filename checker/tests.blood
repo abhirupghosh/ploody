@@ -934,6 +934,32 @@ test "reject unsupported inputs instead of claiming clean" {
     }
 }
 
+test "generated constructors preserve defaults and move keyword-only fields last" {
+    let src = "from dataclasses import dataclass, field\n@dataclass\nclass Ticket:\n"
+    src.push("    priority: int = field(kw_only=True)\n    title: str\n    count: int = 1\n")
+    src.push("    cached: bool = field(init=False, default=True)\nitem = Ticket('new', priority=2)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("reveal_type(Ticket)\nreveal_type(item.cached)\nTicket('bug')\nTicket(3, priority='x')\n")
+    let expected = "m.py:9:13: note: Revealed type is \"def (title: str, count: int =, *, priority: int) -> m.Ticket\"\n"
+    expected.push("m.py:10:13: note: Revealed type is \"bool\"\n")
+    expected.push("m.py:11:1: error: Missing named argument \"priority\" for \"Ticket\"  [call-arg]\n")
+    expected.push("m.py:12:8: error: Argument 1 to \"Ticket\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:12:20: error: Argument \"priority\" to \"Ticket\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "dataclass defaults report at the declaration or field call" {
+    let src = "from dataclasses import dataclass, field\n@dataclass()\nclass Data:\n    x: int = field(default='x')\n    y: str\n"
+    let expected = "m.py:4:14: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    expected.push("m.py:5:5: error: Attributes without a default cannot follow attributes with one  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["    x: int", "    z: int = field(default_factory=int)", "    z: int = field(init=True, init=False)",
+                 "    def __init__(self) -> None: pass", "field = 1", "reveal_type(Data)\nint(1)"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
 test "named calls preserve constructor offsets and parameter kinds" {
     let src = "class A:\n    def __init__(self, label: str, *, size: int = 1): pass\ndef echo(x: str, /) -> str: return x\nA(size=3, label=echo('ok'))\necho(x='bad')"
     assert render_source(src, "main.py", true, false)? == "main.py:5:1: error: Unexpected keyword argument \"x\" for \"echo\"  [call-arg]\n"

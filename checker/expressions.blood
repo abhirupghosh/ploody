@@ -902,7 +902,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if anonymous { require(!sig.variadic())? }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
-    let check_types = c.module.named_records || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let generated = c.module.data_signatures.contains(target)
+    let check_types = generated || c.module.named_records || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
@@ -1028,12 +1029,14 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             c.diagnostics.range_error(v.row, v.col, v.end_row, msg, "operator")
         }
     }
+    let positional_error = false
     for i in offset..sig.params.len() {
         if duplicates.contains(i) {
             let kw = sig.params[i].name.clone()
             let subject = if anonymous { "Function" } else { "\"$name\"" }
             c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc")
-        } else if misplaced.contains(i) {
+        } else if misplaced.contains(i) && (!generated || !positional_error) {
+            positional_error = true
             c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
         }
     }
@@ -1048,6 +1051,19 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             else if p.keyword_only { required.push(p.name.clone()) }
             else { missing.push("\"${p.name}\"") }
         }
+    }
+    if generated && !missing.is_empty() {
+        // For invalid field order, mypy still names the first min_args
+        // parameters, not the set of required parameters.
+        let limit = offset
+        for i in offset..sig.params.len() {
+            if !sig.params[i].has_default && !sig.params[i].keyword_only { limit = limit + 1 }
+        }
+        missing = Vec.new<str>()
+        for i in offset..limit {
+            if !bound.contains(i) { missing.push("\"${sig.params[i].name}\"") }
+        }
+        missing_pos_only = missing.is_empty()
     }
     if unpacked_sources != 0 && !missing.is_empty() {
         // Mypy formats a shortage using source arguments, not expanded fields.
@@ -4794,6 +4810,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             void_call = typ == "None" && !inferred_result
         } else {
+            if revealing && atom == target && c.module.data_signatures.contains(target) && l.peek() == ")" {
+                require(!c.assignments.contains(":$atom") && !c.vars.contains(":$atom"))?
+                return Value { typ: "type[$target]", projected: target, row, col, end_row: row }
+            }
             typ = c.variable(atom, name, target, row, col, revealing)?
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {
                 projected = c.stored_target(name)

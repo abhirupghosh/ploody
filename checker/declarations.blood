@@ -1580,7 +1580,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         while l.accept(",") {
                             if m.stub && l.peek() == ")" { break }
                             let next = l.name()?
-                            direct.push(l.qualified(next)?)
+                            let other = l.qualified(next)?
+                            if l.peek() == "[" && typing_form(m, other) == "@typing.Generic" {
+                                require(!m.stub && !type_only && !disjoint && direct.len() == 1 && !m.classes.contains(name))?
+                                require(m.class_order.contains(base) && !m.classes.contains(base) && !m.aliases.contains(base))?
+                                m.classes.insert(name.clone(), ClassSpec { params: l.class_arguments()? })
+                                break
+                            }
+                            direct.push(other.clone())
                         }
                         require(l.accept(")"))?
                         if base == "str" || base == "bytes" {

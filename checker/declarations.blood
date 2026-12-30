@@ -2132,10 +2132,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 } else if head == "def" {
                     let nested = !root && !in_class && !context.definition_arm
                     if nested {
-                        // Only the first statement can introduce a local function.
-                        // Its parent cannot have an earlier use or a second def.
-                        require(suite_start && !context.scope.is_empty() && !context.conditional && !m.stub)?
-                        require(!context.scope.contains("#") && method_decorator.is_empty() && decorator_row == 0)?
+                        require(!context.scope.is_empty() && !context.conditional && !m.stub)?
+                        require(method_decorator.is_empty() && decorator_row == 0)?
                         require(l.annotation.is_empty())?
                         child.owner = ""
                     }
@@ -2147,7 +2145,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     if nested {
                         let parent = m.functions.get(context.scope) ?? { fail Unsupported {} }
+                        require(!context.scope.contains("#") || !parent.local_name.is_empty())?
                         require(parent.local_key.is_empty())?
+                        parent.local_first = suite_start
                         parent.local_key = child.scope.clone()
                         m.functions.insert(context.scope.clone(), move parent)
                     }

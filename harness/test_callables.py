@@ -72,7 +72,8 @@ main.py:3:15: error: Argument 2 to "take" has incompatible type "int"; expected 
     def test_nested_binding_boundaries(self):
         head = "def outer(x: int) -> None:\n"
         decl = "    def g(y: int) -> None: pass\n"
-        for body in ["    g(1)\n" + decl, "    def g() -> int: return x\n",
+        self.check(head + "    def g() -> int: return x\n")
+        for body in ["    g(1)\n" + decl,
                      "    def x() -> None: pass\n", decl + decl,
                      "    if x:\n        def g() -> None: pass\n",
                      "    def g() -> None: return g()\n"]:
@@ -80,6 +81,23 @@ main.py:3:15: error: Argument 2 to "take" has incompatible type "int"; expected 
         for tail in ["g(bad)", "g(*bad)", "g(f'{bad}')", "g(x=bad)", "a = g",
                      "from typing import Any as int", "g = 1", "int = 2", "g('s', 1)"]:
             self.check(head + decl + "    g('s')\n    " + tail + "\n", None)
+
+    def test_closure_boundaries(self):
+        head = "def outer(x: int) -> None:\n"
+        writer = "    def g() -> None:\n        nonlocal x\n        x = 's'\n"
+        self.check(head + writer + "        x = 1\n",
+                   'main.py:4:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+        for tail in ["        reveal_type(x)", "    x = 2", "    alias = g",
+                     "    g(x=1)", "    del x", "    g(f'{x}')"]:
+            self.check(head + writer + tail + "\n", None)
+        for body in ["    def g() -> str:\n        return f'{x}'",
+                     "    def g() -> str: return f'{x}'",
+                     "    def g() -> int: return x\n    y = f'{g}'",
+                     "    return\n    def g() -> None:\n        x = 1\n        x = 's'"]:
+            self.check(head + body + "\n", None, reference="")
+        for body in ["    def g() -> int: return x\n    x = 1",
+                     "    def g() -> None:\n        nonlocal x\n        x = 1\n    x = 2"]:
+            self.check("def outer() -> None:\n" + body + "\n", None)
 
     def test_callable_instances(self):
         source = """class A:

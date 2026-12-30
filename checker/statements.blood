@@ -677,6 +677,19 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     require(!typing_binding(c.module, name))?
     let key = "${c.scope}:$name"
     require(!c.class_info.contains(key))?
+    // A deferred store checks the owner's declaration, never its caller's flow.
+    if c.captures.lookup(key) is .Some(owner) {
+        require(!conditional && l.annotation.is_empty() && l.accept("="))?
+        let expected = c.cell_type(owner)?
+        let v = expression(mut l, mut c, 0, expected)?
+        require(!v.void_call)?
+        if !c.module.subtype(v.typ, expected) {
+            let got = c.diagnostics.contrast(v.typ, expected)
+            let want = c.diagnostics.contrast(expected, v.typ)
+            c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+        }
+        return
+    }
     if c.scope.is_empty() && name == "TYPE_CHECKING" && c.module.local_guard_row != 0 {
         require(l.row == c.module.local_guard_row && !c.module.aliases.contains(name) && !c.vars.contains(key))?
     }
@@ -3096,6 +3109,142 @@ priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Sign
     }
 }
 
+// A single chain of typed functions. Index each whole suite before resolving
+// operands. Even a later conditional assignment hides an enclosing binding.
+struct ClosureScope {
+    key: str, child: str = "", child_row: u64 = 0, writer: str = "",
+    locals: Map<str, u64> = Map.new<str, u64>()
+}
+
+priv fn closure_scope(m: Module, body: Vec<Statement>, key: str) -> ClosureScope fails { Unsupported } {
+    let sig = m.functions.get(key) ?? { fail Unsupported {} }
+    require(!key.contains("@") && !m.bases.contains(key) && !sig.conditional && sig.variants.is_empty())?
+    require(sig.variables.is_empty() && sig.function_decorator.is_empty() && !sig.abstract_method && !sig.static_method && !sig.class_method)?
+    require(local_scalar(sig.result) || m.bases.contains(sig.result))?
+    let s = ClosureScope { key: key.clone() }
+    if !sig.local_key.is_empty() {
+        let child = m.functions.get(sig.local_key) ?? { fail Unsupported {} }
+        require(sig.result == "None")?
+        s.child = child.local_name.clone()
+        s.child_row = child.row
+        isolated_name(m, s.child)?
+    }
+    for p in sig.params {
+        isolated_name(m, p.name)?
+        require(!p.keyword_only && !p.positional_only && !p.has_default && !p.variadic && p.comment_row == 0)?
+        require(p.name != s.child && (local_scalar(p.typ) || m.bases.contains(p.typ)))?
+        s.locals.insert(p.name.clone(), 0)
+    }
+    let first = true
+    let returned = false
+    let wrote = false
+    for stmt in body {
+        if stmt.scope != key { continue }
+        let l = stmt.line.clone()
+        let name = l.peek()
+        require(!returned && !stmt.ordered && stmt.dead_arm == 0 && !stmt.unpack && stmt.handlers.is_empty())?
+        // Imports and global directives are barriers, never free references.
+        require(stmt.local_alias.is_empty() && name != "import" && name != "from" && name != "global")?
+        for token in l.tokens { require(token.fields.is_empty())? }
+        if name == "nonlocal" {
+            require(first && s.child.is_empty() && !stmt.conditional && l.tokens.len() == 2 && l.annotation.is_empty())?
+            s.writer = l.tokens[1].value.clone()
+            isolated_name(m, s.writer)?
+            require(!s.locals.contains(s.writer))?
+        } else if l.tokens.len() >= 3 && l.tokens[1].value == "=" {
+            isolated_name(m, name)?
+            require(name != s.child && (l.annotation.is_empty() || local_scalar(l.annotation) || m.bases.contains(l.annotation)))?
+            if name == s.writer {
+                require(l.annotation.is_empty() && !stmt.conditional)?
+                wrote = true
+            } else {
+                if !s.child.is_empty() {
+                    require(!stmt.conditional && l.row < s.child_row && !s.locals.contains(name))?
+                }
+                if !s.locals.contains(name) { s.locals.insert(name.clone(), l.row) }
+            }
+        } else {
+            require(l.annotation.is_empty())?
+            if name == "return" {
+                require(s.child.is_empty() && !stmt.conditional)?
+                returned = true
+            }
+        }
+        first = false
+    }
+    require(s.writer.is_empty() || wrote)?
+    s
+}
+
+// Consume only actual value positions. No attribute roots, callable values,
+// embedded expressions or mutable operands can escape this grammar.
+priv fn closure_atom(mut l: Line, m: Module, s: ClosureScope, owners: Map<str, str>, mut captures: Map<str, str>) fails { Unsupported } {
+    let name = l.peek()
+    if !identifier(name) {
+        let _ = l.literal_value()?
+        return
+    }
+    let _ = l.take()?
+    if m.bases.lookup(name) is .Some(bases) {
+        require(!m.functions.contains(name) && bases.len() == 2 && bases[1] == "object")?
+        require(l.accept("(") && l.accept(")"))?
+        return
+    }
+    require(name != s.writer && name != s.child)?
+    if s.locals.lookup(name) is .Some(row) {
+        require(row < l.row)?
+        return
+    }
+    let owner = owners.get(name) ?? { fail Unsupported {} }
+    captures.insert("${s.key}:$name", owner)
+}
+
+priv fn bind_closure(m: Module, body: Vec<Statement>, root: str, mut captures: Map<str, str>, mut scopes: Set<str>) fails { Unsupported } {
+    let owners = Map.new<str, str>()
+    let key = root.clone()
+    let start = captures.len()
+    while !key.is_empty() {
+        let s = closure_scope(m, body, key)?
+        let _ = scopes.insert(key.clone())
+        require(!owners.contains(s.child))?
+        if !s.writer.is_empty() {
+            let owner = owners.get(s.writer) ?? { fail Unsupported {} }
+            captures.insert("$key:${s.writer}", owner)
+        }
+        for stmt in body {
+            if stmt.scope != key { continue }
+            let l = stmt.line.clone()
+            if l.peek() == "nonlocal" { continue }
+            if stmt.guard {
+                require(s.child.is_empty() && l.accept("int") && l.accept("(") && l.accept(")"))?
+            } else if !s.child.is_empty() && l.accept(s.child) {
+                require(l.row > s.child_row && l.accept("("))?
+                if !l.accept(")") {
+                    loop {
+                        closure_atom(mut l, m, s, owners, mut captures)?
+                        if l.accept(")") { break }
+                        require(l.accept(","))?
+                    }
+                }
+            } else if l.accept("reveal_type") {
+                require(!m.functions.contains("reveal_type") && !m.aliases.contains("reveal_type") && l.accept("("))?
+                closure_atom(mut l, m, s, owners, mut captures)?
+                require(l.accept(")"))?
+            } else {
+                if !l.accept("return") {
+                    let _ = l.name()?
+                    require(l.accept("="))?
+                }
+                closure_atom(mut l, m, s, owners, mut captures)?
+            }
+            require(l.peek().is_empty())?
+        }
+        for name in s.locals.keys_view() { owners.insert(name.clone(), "$key:$name") }
+        key = (m.functions.get(key) ?? { fail Unsupported {} }).local_key.clone()
+    }
+    require(captures.len() > start)?
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -3138,6 +3287,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let bound_variables = Set.new<str>()
     bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
+    let captures = Map.new<str, str>()
+    let closure_scopes = Set.new<str>()
     let scopes = m.functions.keys()
     for scope in scopes {
         if m.newtypes.contains(scope) {
@@ -3146,7 +3297,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
-        if !sig.local_key.is_empty() { isolated_suite(m, body, scope, sig)? }
+        if !sig.local_key.is_empty() && sig.local_name.is_empty() {
+            let child = m.functions.get(sig.local_key) ?? { fail Unsupported {} }
+            let isolated = try isolated_suite(m, body, scope, sig)
+            if !sig.local_first || !child.local_key.is_empty() || isolated.is_err() {
+                bind_closure(m, body, scope, mut captures, mut closure_scopes)?
+            }
+        }
         let class_owner = scope.split("@")[0].clone()
         let method = scope.contains("@") || m.bases.contains(scope)
         if method {
@@ -3490,7 +3647,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
     }
-    let c = Context { module: m, vars, diagnostics, assignments, warn }
+    let c = Context { module: m, vars, diagnostics, assignments, warn, captures }
+    // A supplied interface need not define ordinary builtins or integer
+    // operators. The closure grammar proves neither unrelated suites nor
+    // the unary protocols used by signed literals.
+    if !closure_scopes.is_empty() {
+        for stmt in body {
+            if !closure_scopes.contains(stmt.scope) { c.needs_intrinsic_builtins = true }
+            for token in stmt.line.tokens {
+                if token.value == "+" || token.value == "-" { c.needs_intrinsic_builtins = true }
+            }
+        }
+    }
     for name in c.module.newtypes.items_view() {
         let order = c.module.bases.get(name) ?? { fail Unsupported {} }
         require_builtin(c, order[1])?
@@ -3659,6 +3827,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        if l.peek() == "nonlocal" {
+            require(l.tokens.len() == 2 && c.captures.contains("${c.scope}:${l.tokens[1].value}"))?
+            continue
+        }
         if warn_unreachable && (ended.contains(c.scope) || stmt.dead_arm != 0) {
             require(!unchecked.contains(c.scope) && !(stmt.conditional && ended.contains(c.scope)))?
             let report = try { dead_statement(l.clone(), mut c)? } catch {

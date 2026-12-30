@@ -1060,6 +1060,20 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     c.diagnostics.clone()
 }
 
+test "overloads require the whole union product, not just paired arms" {
+    let src = "from typing import overload\n@overload\ndef pick(x: int, y: int) -> int: ...\n"
+    src.push("@overload\ndef pick(x: str, y: str) -> str: ...\ndef pick(x, y): pass\n")
+    src.push("x: int | str\ny: int | str\n")
+    let call = "pick(x, y)\n"
+    let first = "m.py:9:6: error: Argument 1 to \"pick\" has incompatible type \"int | str\"; expected \"int\"  [arg-type]\n"
+    let second = "m.py:9:9: error: Argument 2 to \"pick\" has incompatible type \"int | str\"; expected \"int\"  [arg-type]\n"
+    assert render_source("$src$call", "m.py", true, false)? == "$first$second"
+    let complete = src.replace("y: int)", "y: object)").replace("y: str)", "y: object)")
+    assert render_source("${complete}reveal_type(pick(x, y))\n", "m.py", true, false)? == "m.py:9:13: note: Revealed type is \"int | str\"\n"
+    let refused = try render_source("${src}reveal_type(x)\npick(y=y, x=x)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "supplied overloads split optional arguments without admitting subscriptions" {
     let src = "from typing import overload, Optional as Maybe\n"
     src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")

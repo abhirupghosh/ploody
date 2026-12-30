@@ -1367,6 +1367,57 @@ reveal_type(Inventory.count)
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_read_only_sequence_consumers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        protocol = (unit / "lib-stub/_typeshed.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", protocol)
+        self.list_interfaces(typing, builtin)
+        header = "from typing import Iterable, Sequence\n"
+        consume = "def take(xs: Iterable[int]) -> None: pass\n"
+        for body in (
+            consume + "s: Sequence[bool]\ntake(s)\ntake([1])\ntake((True, 2))\n",
+            consume + "take([1, 'bad'])\ntake((1, 'bad'))\ntake(1)\n",
+            consume + "s: Sequence[str]\ntake(s)\nit: Iterable[str]\ntake(it)\n",
+            "def read(xs: Sequence[int]) -> int:\n    return xs[0]\nit: Iterable[int]\nread(it)\n",
+            "def read(xs: Sequence[int]) -> str:\n    return xs[0]\n",
+            "def visit(xs: Iterable[str]) -> None:\n    for x in xs:\n        reveal_type(x)\n",
+            "def collect(*xs: int) -> None: pass\nxs: Sequence[str]\ncollect(*xs)\n",
+            "s: Sequence[str]\ns = tuple()\nreveal_type(s)\n",
+            "from typing import Tuple\na: Iterable[int] = ()\nb: Tuple[int, int] = (1, 2)\na = b\nreveal_type(a)\n",
+            "from typing import TypeVar\nT = TypeVar('T')\n"
+            "def first(xs: Sequence[T]) -> T:\n    return xs[0]\n"
+            "items: Sequence[int]\nreveal_type(first(items))\nreveal_type(first(['a']))\n",
+            "from typing import TypeVar\nT = TypeVar('T')\n"
+            "def pick(xs: Iterable[T]) -> T:\n    for x in xs:\n        return x\n"
+            "items: Iterable[str]\nreveal_type(pick(items))\n",
+        ):
+            with self.subTest(body=body):
+                self.check(header + body, self.list_oracle(header + body))
+        program = header + consume + "s: Sequence[str]\ntake(s)\n"
+        for tail in ("s.append('x')", "i: Iterable[int]\nreveal_type(i[0])",
+                     "xs: list[int] = [1]\nxs.append(2)", "for x in 'abc':\n    reveal_type(x)",
+                     "reveal_type(s[0] + 1)", "raise Exception()"):
+            self.check(program + tail + "\n", unknown=True)
+        for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "T_co', covariant=True", "T_co', covariant=False"),
+            ("tmp/typing.pyi", typing, "-> Iterator[T_co]", "-> Iterator[int]"),
+            ("tmp/typing.pyi", typing, "__next__(self) -> T_co", "__next__(self) -> str"),
+            ("tmp/typing.pyi", typing, "Sequence(Iterable[T_co])", "Sequence(Generic[T_co])"),
+            ("tmp/typing.pyi", typing, "n: Any) -> T_co", "n: Any) -> int"),
+            ("tmp/typing.pyi", typing, "__len__(self) -> int", "__len__(self) -> str"),
+            ("tmp/builtins.pyi", builtin, "Sequence[_Tco]", "Sequence[int]"),
+            ("tmp/builtins.pyi", builtin, "Iterator[_T]", "Iterator[int]"),
+            ("stubs/_typeshed.pyi", protocol, "SupportsKeysAndGetItem", "Other"),
+        ):
+            with self.subTest(path=path, old=old):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new))
+                self.check(program, unknown=True)
+                self.write(path, source)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_named_tuple_contract(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "lib-stub/typing.pyi").read_text()

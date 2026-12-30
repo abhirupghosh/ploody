@@ -124,6 +124,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         }
         return
     }
+    if !view_item(typ).is_empty() {
+        validate_annotation(c, view_item(typ), owner, row)?
+        return
+    }
     if !iterator_item(typ).is_empty() {
         validate_annotation(c, iterator_item(typ), owner, row)?
         return
@@ -2849,6 +2853,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
+            // A single covariant input can bind the same unbounded result
+            // variable. Do not publish a free TypeVar as a concrete view.
+            if sig.params[i].typ.is_empty() && annotation.starts_with("!") && type_variable(result_key) {
+                let head = class_head(annotation)
+                let form = m.resolve_name(head[1..head.len()].clone())
+                require(!m.private_members.contains(head[1..head.len()].clone()))?
+                require(form == "@typing.Sequence" || form == "@typing.Iterable")?
+                require(!method && sig.params.len() == 1 && sig.variants.is_empty() && !sig.variadic() && !sig.params[i].has_default)?
+                require(!m.constraints.contains(result_key) && !m.upper_bounds.contains(result_key) && !m.variance.contains(result_key))?
+                let args = tuple_fields(annotation, head.len() + 1)
+                require(args.len() == 1 && !m.private_members.contains(args[0]) && scoped_type(m, diagnostics.module_name, scope, args[0])? == sig.result)?
+                sig.params[i].typ = "typing:${form.split(".")[1]}[${sig.result}]"
+                sig.variables.push(sig.result.clone())
+                let _ = bound_variables.insert(result_key.clone())
+            }
             if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
                 require(!sig.params[i].variadic && !m.supplied_builtins)?
                 sig.params[i].bare_tuple = true
@@ -2970,6 +2989,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let imports = Map.new<str, u64>()
     for stmt in body {
         let tokens = stmt.line.tokens
+        // The sequence provider proves reads, not scalar operators,
+        // exception classes, mutable methods or other builtin functions.
+        if m.supplied_views {
+            for token in tokens {
+                let op = token.value
+                require(token.fields.is_empty() && !" . { += -= ~ & | ^ << >> with yield + - ** / // % < <= > >= != == raise try ".contains(" $op "))?
+                if builtin_name(op) { require(" tuple list isinstance reveal_type ".contains(" $op "))? }
+            }
+        }
         // Neither contract proves the full intrinsic operator protocols.
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {

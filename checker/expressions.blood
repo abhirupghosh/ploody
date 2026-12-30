@@ -158,6 +158,10 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return applied("tuple", fields)
     }
+    if !view_item(t).is_empty() {
+        let item = c.revealed(Value { typ: view_item(t), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        return "${class_head(t).replace(":", ".")}[$item]"
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
@@ -977,6 +981,16 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             solutions.insert(expected.clone(), text_bound(c.module, prior, args[i].value.typ)?)
             continue
         }
+        let variable = view_item(expected)
+        if type_variable(variable) {
+            require(!specialized && args.len() == 1 && variable == sig.result)?
+            let source = args[i].value.typ.clone()
+            let item = iterable_element(c.module, source)?
+            require(c.module.class_argument(item) && !c.module.is_dynamic(item))?
+            require(c.module.subtype(source, "${class_head(expected)}[$item]"))?
+            solutions.insert(variable, item)
+            continue
+        }
         // A literal result context fixes only the returned variable, for this call.
         if !specialized && type_variable(expected) && expected == sig.result && !context.is_empty() && !c.module.upper_bounds.contains(expected) {
             require(!c.module.constraints.contains(expected))?
@@ -1599,6 +1613,7 @@ priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64,
 priv fn iterable_element(m: Module, typ: str) -> str fails { Unsupported } {
     let shape = tuple_shape(m, typ)
     if !shape.is_empty() { return uniform_field(tuple_fields(shape))? }
+    if !view_item(typ).is_empty() { return view_item(typ) }
     if !iterator_item(typ).is_empty() { return iterator_item(typ) }
     if m.bases.contains(class_head(typ)) {
         let target = method_target(m, typ, "__iter__")?
@@ -1611,6 +1626,7 @@ priv fn iterable_element(m: Module, typ: str) -> str fails { Unsupported } {
     if generator_type(typ) { return generator_item(typ) }
     if typ == "dict[Any, Any]" || typ == "Mapping[Any, Any]" || typ == "list[Any]" || sequence_union(typ) { return "*" }
     if special_map(typ) || container_type(typ) { return container_args(typ)[0].clone() }
+    require(!m.supplied_views || (typ != "str" && typ != "bytes" && typ != "range"))?
     if typ == "str" { return "str" }
     if typ == "bytes" || typ == "range" { return "int" }
     let element = scalar_iterable_item(typ)
@@ -2048,7 +2064,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
         if c.module.functions.lookup(target) is .Some(sig) {
             let index = if target.contains("@") { position + 1 } else { position }
             let param = sig.argument_type(index, keyword, index - position)
-            if concrete_set(param) || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
+            if (!view_item(param).is_empty() && atom == "tuple") || concrete_set(param) || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
             else if whole_call(l) {
                 if param.contains("Literal[") || (atom == "dict" && c.module.typed_dicts.contains(param)) { expected = param.clone() }
                 else if type_variable(param) && sig.result == param { expected = context.clone() }
@@ -2756,13 +2772,29 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             let row = l.tokens[l.pos].row
             return typed_literal(mut l, mut c, depth, expected, row, col, false)?
         }
-        if sequence_union(expected) || expected.starts_with("tuple[") {
+        let element = view_item(expected)
+        if !element.is_empty() {
+            if l.peek() == "[" {
+                let context = if type_variable(element) { "" } else { "list[$element]" }
+                return container_literal(mut l, mut c, depth, context)?
+            }
+            if l.peek() == "tuple" && l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" && l.tokens[l.pos + 2].value == ")" {
+                require(!type_variable(element))?
+                check_builtin(c, "tuple")?
+                require(!c.module.excluded.contains("tuple"))?
+                let start = l.tokens[l.pos].clone()
+                l.pos = l.pos + 3
+                return Value { typ: "tuple[$element, ...]", row: start.row, col: start.col, end_row: l.tokens[l.pos - 1].row }
+            }
+        }
+        if !element.is_empty() || sequence_union(expected) || expected.starts_with("tuple[") {
             if sequence_union(expected) && l.peek() == "[" { return container_literal(mut l, mut c, depth, "list[Any]")? }
             if tuple_literal(l) && !l.tuple_operand(l.pos) {
                 require(depth < 64)?
                 let col = l.column()?
                 let row = l.tokens[l.pos].row
-                let typ = list_element(mut l, mut c, expected, depth + 1)?
+                let shape = if element.is_empty() { expected.clone() } else { "tuple[$element, ...]" }
+                let typ = list_element(mut l, mut c, shape, depth + 1)?
                 return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
             }
         }
@@ -3010,6 +3042,7 @@ priv fn known_length(m: Module, arg: str) -> bool {
         }
         return true
     }
+    if arg.starts_with("typing:Sequence[") { return !m.supplied_builtins }
     arg == "str" || special_map(arg) || container_type(arg) || m.typed_dicts.contains(arg) || sequence_union(arg) ||
         !tuple_shape(m, arg).is_empty() || !scalar_iterable_item(arg).is_empty()
 }
@@ -3858,8 +3891,8 @@ priv fn expand_star(m: Module, target: str, source: Value, number: u64, mut args
     } else {
         // Unknown length may fill every remaining positional slot, then
         // the variadic tail once. It may also be empty.
-        require(m.is_dynamic(t) || (t.starts_with("list[") && (m.uses_list || m.typing_names.contains("List"))))?
-        let item = if m.is_dynamic(t) { "*" } else { container_args(t)[0].clone() }
+        require(!view_item(t).is_empty() || m.is_dynamic(t) || (t.starts_with("list[") && (m.uses_list || m.typing_names.contains("List"))))?
+        let item = if !view_item(t).is_empty() { view_item(t) } else if m.is_dynamic(t) { "*" } else { container_args(t)[0].clone() }
         let index = slots.index(args.len(), "")
         while index < slots.end && !sig.params[index].keyword_only {
             fields.push(item.clone())
@@ -5092,6 +5125,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }
+    if typ.starts_with("typing:Sequence[") && l.accept("[") {
+        let index = expression(mut l, mut c, depth + 1)?
+        require(!index.void_call && c.module.subtype(index.typ, "int") && !c.module.is_dynamic(index.typ) && l.accept("]"))?
+        return Value { typ: view_item(typ), row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     if l.peek() == "[" && !tuple_shape(c.module, typ).is_empty() {
         return tuple_index(mut l, mut c, depth, typ, row, col)?
     }

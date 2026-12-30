@@ -606,6 +606,39 @@ test "mapping proxies widen both slots but do not supply mutable mappings" {
     assert !mapping_proxy("types:MappingProxyType[str, int]")
 }
 
+test "read-only views preserve covariance without promising mutation or indexing" {
+    let m = new_module()
+    let ints = "typing:Iterable[int]"
+    let seq = "typing:Sequence[int]"
+    for actual in ["list[bool]", "tuple[bool, int]", "tuple[int, ...]", "tuple[()]", "typing:Sequence[bool]"] {
+        assert m.subtype(actual, seq)
+        assert m.subtype(actual, ints)
+    }
+    for actual in [ints.clone(), "typing:Iterator[bool]", "set[int]", "dict[int, str]"] {
+        assert m.subtype(actual, ints)
+        assert !m.subtype(actual, seq)
+    }
+    assert !m.subtype(seq, "list[int]")
+    assert !m.subtype("tuple[int, str]", ints)
+    assert !m.subtype("typing:Iterable[int]", "typing:Iterable[bool]")
+    assert m.subtype("str", "typing:Sequence[str]")
+    m.supplied_builtins = true
+    assert !m.subtype("str", "typing:Sequence[str]")
+}
+
+test "sequence arguments bind an element per call and reject iterable-only values" {
+    let src = "from typing import Iterable, Sequence as Seq, TypeVar\nT = TypeVar('T')\n"
+    src.push("def first(xs: Seq[T]) -> T:\n    return xs[0]\n")
+    src.push("def consume(xs: Seq[int]) -> None: pass\nit: Iterable[int]\n")
+    let calls = "a: int = first([1])\nb: str = first(('s',))\nconsume(it)\n"
+    let want = "m.py:9:9: error: Argument 1 to \"consume\" has incompatible type \"Iterable[int]\"; expected \"Sequence[int]\"  [arg-type]\n"
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["it[0]\n", "first(it)\n", "bad: Seq[Missing]\n", "bad: Seq[int, str]\n"] {
+        let refused = try render_source("$src$calls$tail", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
     let m = new_module()
     assert m.subtype("tuple[()]", "tuple[int, ...]")

@@ -1025,7 +1025,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 for i in 1..l.tokens.len() {
                     if l.tokens[i].value != "[" { continue }
                     let head = l.tokens[i - 1].value
-                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
+                    let unpack = head == "*" && i >= 2 && (l.tokens[i - 2].value == "(" || l.tokens[i - 2].value == ",")
+                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," || unpack {
                         m.uses_list = true
                     }
                 }

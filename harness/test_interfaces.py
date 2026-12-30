@@ -183,6 +183,48 @@ class str:
                 if os.getenv("VERIFY_MYPY") == "1":
                     self.assertEqual(self.list_oracle(source), expected)
 
+    def test_starred_calls_validate_supplied_providers(self):
+        sources = (
+            "def empty() -> None: pass\nempty(*())\n",
+            "def take(x: int, *, y: str) -> None: pass\ntake(y='ok', *(1,))\n",
+            "from typing import Any\ndef empty() -> None: pass\nd: Any\nempty(*d)\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.list_interfaces()
+                self.check(source)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    self.assertEqual(self.list_oracle(source), "")
+                for builtins in ("broken =\n", "", BUILTINS.replace("class tuple", "class missing"),
+                                 BUILTINS.replace("class bool(int)", "class bool")):
+                    self.list_interfaces(builtins=builtins)
+                    self.check(source, unknown=True)
+                    self.check("bad: int = 'x'\n" + source, unknown=True)
+                self.list_interfaces(typing=SEQUENCES.replace("-> Element", "-> int"))
+                self.check(source, unknown=True)
+
+    def test_empty_star_without_typing_provider(self):
+        self.write("tmp/builtins.pyi", "broken =\n")
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.check("def empty() -> None: pass\nempty(*())\n", unknown=True)
+
+    def test_unreachable_star_preserves_provider_requirement(self):
+        self.write("main.py", "def f() -> None: pass\nif False:\n    f(*())\n")
+        self.list_interfaces(builtins="broken =\n")
+        run = subprocess.run([ROOT.parent / "check", "--fixture", "--warn-unreachable", "main.py"],
+                             cwd=self.cwd, text=True, capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stderr, run.stdout), (3, "UNSUPPORTED\n", ""))
+
+    def test_starred_list_requires_iterator_proof(self):
+        source = "def save(x: str) -> None: pass\nsave(*[1])\n"
+        expected = 'main:2: error: Argument 1 to "save" has incompatible type "*list[int]"; expected "str"\n'
+        self.list_interfaces()
+        self.check(source, expected)
+        if os.getenv("VERIFY_MYPY") == "1":
+            self.assertEqual(self.list_oracle(source), expected)
+        self.list_interfaces(builtins=BUILTINS.replace("-> Iterator[Item]", "-> Iterator[str]"))
+        self.check("bad: int = 'x'\n" + source, unknown=True)
+
     def test_reject_altered_interfaces_atomically(self):
         source = "bad: int = 's'\nfrom typing import List\nx: List[int] = [1]\n"
         for old, new in (

@@ -221,7 +221,7 @@ priv fn narrow_field(mut c: Context, l: Line, key: str, expected: str, actual: s
     if c.scope.is_empty() {
         require(l.indent == 0 && (c.module.final_fields.contains(key) || c.module.class_vars.contains(key)))?
     } else {
-        require(owner == c.scope && !c.module.final_fields.contains(key))?
+        require(owner == c.scope)?
         let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
         require(!sig.params.is_empty() && root == sig.params[0].name)?
     }
@@ -233,7 +233,15 @@ priv fn check_narrowed_field(mut c: Context, stmt: Statement) fails { Unsupporte
     let path = c.narrowed_fields.get(stmt.scope) ?? { return }
     let tokens = stmt.line.tokens
     require(!stmt.conditional && !stmt.ordered && !stmt.guard && stmt.handlers.is_empty())?
-    for token in tokens { require(token.fields.is_empty())? }
+    for token in tokens {
+        for field in token.fields {
+            if field.name == path.root && field.member == path.member {
+                // Simple interpolation only distinguishes bytes from non-bytes.
+                require(!field.call && !field.indexed && field.length.is_empty() &&
+                    " bool int str float ".contains(" ${path.actual} "))?
+            }
+        }
+    }
     // A constructor returning a non-None scalar is an error under either
     // type. The diagnostic observes neither the declared nor narrowed type.
     if !stmt.scope.is_empty() && tokens.len() == 4 && tokens[0].value == "return" &&
@@ -243,13 +251,21 @@ priv fn check_narrowed_field(mut c: Context, stmt: Statement) fails { Unsupporte
             " bool int str float bytes ".contains(" ${path.actual} "))?
         return
     }
-    // A direct overwrite kills the old refinement, but its RHS still sees it.
-    let overwrite = tokens.len() >= 5 && tokens[0].value == path.root && tokens[1].value == "." &&
+    // Assigning the same path to itself preserves its refinement. The
+    // ordinary assignment pass still checks storage and Final restrictions.
+    let field_write = tokens.len() >= 5 && tokens[0].value == path.root && tokens[1].value == "." &&
         tokens[2].value == path.member && tokens[3].value == "="
+    if field_write && tokens.len() == 7 && tokens[4].value == path.root &&
+        tokens[5].value == "." && tokens[6].value == path.member { return }
+    // A direct overwrite or rebinding kills the old refinement, but its
+    // RHS still sees it. Copying just the root does not copy its narrowing.
+    let rebind = tokens.len() >= 3 && tokens[0].value == path.root && tokens[1].value == "="
     for i in 0..tokens.len() {
-        if tokens[i].value == path.root { require(overwrite && i == 0)? }
+        if tokens[i].value != path.root { continue }
+        if i == 0 { require(field_write || rebind)? }
+        else { require(i + 1 == tokens.len() && tokens[i - 1].value == "=" && !rebind)? }
     }
-    if overwrite {
+    if field_write || rebind {
         require(!stmt.scope.is_empty() || stmt.line.indent == 0)?
         let _ = c.narrowed_fields.remove(stmt.scope)
     }

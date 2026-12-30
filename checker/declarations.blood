@@ -1461,7 +1461,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let candidates = Map.new<str, str>()
     let qualified_names = Map.new<str, Set<str>>()
     let delayed = Map.new<str, u64>()
-    let inferred_writes = Map.new<str, u64>()
     let pending_final = false
     let pending_disjoint = false
     let pending_type_only = false
@@ -1549,7 +1548,23 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let definition_guards = Set.new<u64>()
     let plain_chains = Set.new<str>()
     let placeholders = Set.new<u64>()
+    // Method bodies see later class annotations. Reserve the spelling only;
+    // the class suite still validates the annotation and records its type.
+    let field_forms = Map.new<str, str>()
+    let suite = ""
+    let suite_indent: u64 = 0
     for i in 1..lines.len() {
+        if lines[i - 1].indent == 0 {
+            suite = ""
+            if lines[i - 1].peek() == "class" && lines[i - 1].tokens.len() > 1 {
+                suite = lines[i - 1].tokens[1].value.clone()
+                suite_indent = lines[i].indent
+            }
+        }
+        if !suite.is_empty() && suite_indent > 0 && lines[i].indent == suite_indent &&
+            lines[i].tokens.len() >= 3 && lines[i].tokens[1].value == ":" {
+            field_forms.insert("$suite@${lines[i].tokens[0].value}", lines[i].tokens[2].value.clone())
+        }
         if lines[i - 1].peek() == "if" { parent_if = i - 1 }
         if parent_if < lines.len() && lines[i].indent <= lines[parent_if].indent { parent_if = lines.len() }
         if parent_if < lines.len() && lines[i].peek() == "if" {
@@ -2288,18 +2303,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                // A method can precede the class declaration it writes to.
-                // Recheck its provisional definition as an ordinary assignment.
-                if inferred_writes.lookup(key) is .Some(index) {
-                    require(l.peek() == ":" && l.tokens.len() > 2 && !m.class_binding_rows.contains(key))?
-                    let form = m.aliases.get(l.tokens[2].value) ?? ""
-                    require(form == "@typing.ClassVar" || form == "@Final")?
-                    body[index].line.pos = 0
-                    body[index].attribute = ""
-                    body[index].inferred = false
-                    let _ = m.attributes.remove(key)
-                    let _ = m.field_sites.remove(key)
-                }
                 let field_key = final_write_target(m, l, context.owner, member)
                 if !field_key.is_empty() {
                     // A class binding takes precedence over a method declaration,
@@ -2408,11 +2411,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
                 let existing = declared_field(m, context.owner, member)
-                if existing.is_empty() && l.peek() == "=" && context.scope != context.owner {
-                    inferred_writes.insert(key.clone(), body.len())
-                }
-                if l.peek() == "=" && !existing.is_empty() && !m.final_fields.contains(existing) &&
-                    (existing != key || m.class_vars.contains(key) || context.scope != context.owner) {
+                let form = m.aliases.get(field_forms.get(key) ?? "") ?? ""
+                let later = existing.is_empty() && context.scope != context.owner &&
+                    (form == "@typing.ClassVar" || form == "@Final")
+                if l.peek() == "=" && (later || (!existing.is_empty() && !m.final_fields.contains(existing) &&
+                    (existing != key || m.class_vars.contains(key) || context.scope != context.owner))) {
                     l.pos = 0
                     body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
                     continue
@@ -2427,7 +2430,6 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 if l.accept(":") {
                     if m.attributes.contains(key) {
-                        let _ = inferred_writes.remove(key)
                         let prior = m.field_sites.get(key) ?? { fail Unsupported {} }
                         require(prior.inferred && !prior.constructed && !m.final_fields.contains(key) && !m.class_vars.contains(key))?
                         m.needs_field_providers = true

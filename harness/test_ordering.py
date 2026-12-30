@@ -57,8 +57,11 @@ class Ordering(unittest.TestCase):
                     self.check(src + "        reveal_type(A.x)\n",
                                error + 'main.py:6:21: note: Revealed type is "object"\n')
                 self.check(src + "        reveal_type(peer.x)\n        reveal_type(self.x)\n", None)
-                self.check(src + "        self.x = self.x\n", None)
-                self.check(src + '        print(f"{self.x}")\n', None)
+                self.check(src + "        self.x = self.x\n        reveal_type(self.x)\n", None)
+                self.check(src + '        print(f"{self.x}")\n', error)
+                self.check(src + '        print(f"{self.x[0]}")\n', None)
+                self.check(src + "        other = self\n        reveal_type(other.x)\n",
+                           error + f'main.py:7:21: note: Revealed type is "{peer}"\n')
                 self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n", None,
                            reference=error + 'main.py:6:21: note: Revealed type is "int"\n'
                            f'main.py:7:21: note: Revealed type is "{peer}"\n')
@@ -79,7 +82,10 @@ class Ordering(unittest.TestCase):
                            errors + mismatch + 'main.py:8:13: note: Revealed type is "int"\n')
             self.check(start + "b.x = True\nreveal_type(b.x)\n", None,
                        reference=errors + 'main.py:8:13: note: Revealed type is "bool"\n')
-            self.check(start + "b.x = b.x\n", None)
+            self.check(start + "b.x = b.x\nreveal_type(b.x)\n", None)
+            self.check(start + "b = B()\nreveal_type(b.x)\n",
+                       missing + f"main.py:6:1: error: {reason}  [misc]\n"
+                       'main.py:8:13: note: Revealed type is "int"\n')
             method = ("from typing import ClassVar, Final\nclass A:\n    def reset(me) -> None:\n"
                       f"        me.x = 1\n        reveal_type(me.x)\n    x: {decl}\n")
             self.check(method, f"main.py:4:9: error: {reason}  [misc]\n"

@@ -812,19 +812,39 @@ priv fn for_header(mut l: Line, mut c: Context, stmt: Statement, mut frames: Vec
     }
 }
 
+priv fn manager_hook(mut c: Context, typ: str, name: str, arity: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let key = "$typ@$name"
+    let order = c.module.bases.get(typ) ?? { fail Unsupported {} }
+    if c.module.functions.lookup(key) is .Some(sig) {
+        require(!c.module.is_dynamic(sig.result) && sig.variants.is_empty())?
+        if sig.params.len() == arity + 1 { return sig.result.clone() }
+        require(!typ.contains(":"))?
+        let count = if sig.params.len() > arity + 1 { "few" } else { "many" }
+        c.diagnostics.range_error(row, col, end_row, "Too $count arguments for \"$name\" of \"$typ\"", "call-arg", true)
+    } else {
+        // Only a complete local class directly over object proves absence.
+        require(c.module.class_order.contains(typ) && order.len() == 2 && order[1] == "object")?
+        require(!c.module.attributes.contains(key) && !c.module.functions.contains("object@$name"))?
+        c.diagnostics.range_error(row, col, end_row, "\"$typ\" has no attribute \"$name\"", "attr-defined", true)
+    }
+    ""
+}
+
 fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
-    let manager = expression(mut l, mut c, 0)?
-    let typ = manager.typ.clone()
-    require(c.module.bases.contains(typ) && c.module.functions.contains("$typ@__exit__"))?
-    let enter = c.module.functions.get("$typ@__enter__") ?? { fail Unsupported {} }
-    require(!c.module.is_dynamic(enter.result))?
-    if l.accept("as") {
-        let name = l.name()?
-        let key = "${c.scope}:$name"
-        require(name != "_" && name != "__all__" && !c.module.known(name))?
-        require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
-        require(!c.vars.contains(key) && !c.vars.contains(":$name") && !c.class_info.contains(key))?
-        c.vars.insert(key, Binding { declared: enter.result.clone(), current: enter.result.clone() })
+    loop {
+        let manager = expression(mut l, mut c, 0)?
+        let result = manager_hook(mut c, manager.typ, "__enter__", 0, manager.row, manager.col, manager.end_row)?
+        let _ = manager_hook(mut c, manager.typ, "__exit__", 3, manager.row, manager.col, manager.end_row)?
+        if l.accept("as") {
+            require(!result.is_empty())?
+            let name = l.name()?
+            let key = "${c.scope}:$name"
+            require(name != "_" && name != "__all__" && !c.module.known(name))?
+            require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+            require(!c.vars.contains(key) && !c.vars.contains(":$name") && !c.class_info.contains(key))?
+            c.vars.insert(key, Binding { declared: result.clone(), current: result.clone() })
+        }
+        if !l.accept(",") { break }
     }
     require(l.accept(":"))?
 }

@@ -67,7 +67,7 @@ fn comparison_method(name: str) -> bool {
 
 struct Param {
     index_input: bool = false,
-    default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
+    default_type: str = "", default_row: u64 = 0, default_col: u64 = 0, signed_default: bool = false,
     name: str, typ: str, row: u64 = 0, col: u64 = 0, type_col: u64 = 0, comment_row: u64 = 0,
     positional_only: bool = false, keyword_only: bool = false, has_default: bool = false,
     variadic: bool = false, bare_tuple: bool = false
@@ -91,7 +91,7 @@ struct Signature {
     implicit_method: bool = false,
     function_decorator: str = "",
     replacement: str = "",
-    forwards_parameters: bool = false,
+    forwards_parameters: bool = false, forward_result: str = "",
     callback_spec: str = "", paired: bool = false,
     class_object_self: bool = false,
     text_variable: str = "", variables: Vec<str> = [], result_row: u64 = 0, result_col: u64 = 0,
@@ -157,6 +157,7 @@ struct Module {
     special: Map<str, str> = Map.new<str, str>(),
     uses_typing_dict: bool = false,
     extension_factories: Set<str> = Set.new<str>(),
+    extension_paramspec: bool = false,
     extension_decorators: Map<str, str> = Map.new<str, str>(),
     decorators: Set<str> = Set.new<str>(), overrides: Set<str> = Set.new<str>(),
     verified_cast: bool = false, private_typing: Set<str> = Set.new<str>(),

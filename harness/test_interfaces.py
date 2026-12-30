@@ -705,6 +705,98 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.check(source, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_extension_paramspec(self):
+        unit = Path(SOURCE, "test-data/unit")
+        self.write("stubs/typing_extensions.pyi", (unit / "lib-stub/typing_extensions.pyi").read_text())
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        prefix = """from typing import Callable, TypeVar
+from typing_extensions import ParamSpec
+Pack = ParamSpec("Pack")
+"""
+        relay = prefix + """R = TypeVar("R")
+def run(fn: Callable[Pack, R], *a: Pack.args, **k: Pack.kwargs) -> R:
+    return fn(*a, **k)
+def parse(n: int = ..., text: str = ...) -> str: ...
+run(parse, text="ok")
+run(parse, text=1)
+"""
+        changed = prefix + """def convert(cb: Callable[Pack, str]) -> Callable[Pack, int]: ...
+def parse(n: int, *, text: str) -> str: ...
+reveal_type(convert(parse))
+"""
+        paired = prefix + """def keep(cb: Callable[Pack, None]) -> Callable[Pack, None]: ...
+@keep
+def run(fn: Callable[Pack, None], *a: Pack.args, **k: Pack.kwargs) -> None: ...
+"""
+        calls = prefix + """R = TypeVar("R")
+def run(fn: Callable[Pack, R], *a: Pack.args, **k: Pack.kwargs) -> R:
+    return fn(*a, **k)
+def keep(fn: Callable[Pack, R]) -> Callable[Pack, R]: ...
+def parse(n: int) -> int: ...
+"""
+        for provider in ("paramspec", "dict"):
+            self.write("tmp/builtins.pyi", (unit / f"fixtures/{provider}.pyi").read_text())
+            for call in ("run(parse, {})", "keep(parse)({})"):
+                for sign in ("", "+", "-"):
+                    with self.subTest(provider=provider, call=call, sign=sign):
+                        src = calls + call.format(sign + "1") + "\n"
+                        self.check(src, unknown=bool(sign))
+                        missing = sign == "+" or (sign == "-" and provider == "dict")
+                        error = f'main:9: error: Unsupported operand type for unary {sign} ("int")'
+                        self.assertEqual(self.oracle(src, typing, allow_empty_bodies=True),
+                                         [error] if missing else [])
+                for value in ("+1", "-1", "+1.0", "-1.0"):
+                    with self.subTest(provider=provider, call=call, default=value):
+                        src = calls.replace("n: int", f"n: int = {value}") + call.format("1") + "\n"
+                        self.check(src, unknown=True)
+                for op in ("1 - 2", "abs(1)"):
+                    with self.subTest(provider=provider, call=call, op=op):
+                        self.check(calls + call.format(op) + "\n", unknown=True)
+                        body = calls.replace("-> int: ...", f"-> int: return {op}")
+                        self.check(body + call.format("1") + "\n", unknown=True)
+            mixed = calls + 'keep(parse)("s", 0)\n'
+            errors = ('main:9: error: Too many arguments\n'
+                      'main:9: error: Argument 1 has incompatible type "str"; expected "int"\n')
+            self.check(mixed, errors)
+            self.assertEqual(self.oracle(mixed, typing, allow_empty_bodies=True), errors.splitlines())
+            named = calls.replace("parse(n: int)", "parse(*, x: int, y: str)")
+            for args in ('"s", 1', '"s", 1, 1', '1, 1, 1', '1, 2, z=1', '"s", 1, 1, z=1',
+                         '1, "s"', '1, 1', '1, 2, 3', '1, "s", "e"'):
+                for target in ("keep(parse)", "saved = keep(parse)\nsaved", "parse"):
+                    with self.subTest(provider=provider, args=args, target=target):
+                        src = named + f"{target}({args})\n"
+                        messages = self.oracle(src, typing, allow_empty_bodies=True)
+                        self.assertEqual(sum("Too many positional arguments" in line for line in messages), 1)
+                        self.check(src, "".join(line + "\n" for line in messages))
+            for src, expected in (
+                (relay, 'main:9: error: Argument "text" to "run" has incompatible type "int"; expected "str"\n'),
+                (changed, 'main:6: note: Revealed type is "def (n: builtins.int, *, text: builtins.str) -> builtins.int"\n'),
+                (paired, ""),
+            ):
+                with self.subTest(provider=provider, src=src):
+                    self.check(src, expected)
+                    self.assertEqual(self.oracle(src, typing, allow_empty_bodies=True), expected.splitlines())
+        for src in (relay.replace("Pack.kwargs", "Pack.args"),
+                    relay + "run(parse, 1, n=2)\n", relay + "run(parse, fn=2)\n",
+                    changed.replace("-> str: ...", "-> int: ..."),
+                    changed.replace("reveal_type(convert(parse))", "leak = convert(parse)"),
+                    changed.replace("reveal_type(convert(parse))", "leak = reveal_type(convert(parse))"),
+                    paired.replace("Pack.args", "Pack.kwargs"),
+                    paired.replace("@keep", "keep = 1\n@keep")):
+            with self.subTest(src=src):
+                self.check(src, unknown=True)
+        provider = (unit / "lib-stub/typing_extensions.pyi").read_text()
+        for broken in ("ParamSpec = 1", "_SpecialForm = int", "from typing import *",
+                       "class Broken:", "def bad(a: int = 0, b: int) -> None: ...",
+                       "def bad(**k: int, x: int) -> None: ...", "def bad(a, a) -> None: ...",
+                       "if True:\n    del ParamSpec", "from typing import Any as ParamSpec"):
+            with self.subTest(broken=broken):
+                self.write("stubs/typing_extensions.pyi", provider + "\n" + broken + "\n")
+                self.check(relay, unknown=True)
+
     def test_list_iteration_contract(self):
         provider = BUILTINS.split("class list")[0] + (
             "class list(Iterable[Item], Generic[Item]):\n"

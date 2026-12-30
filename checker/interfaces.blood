@@ -266,6 +266,8 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         if names.contains("ParamSpec") {
             require(!packs && !needs_contract.string_addition && !names.contains("Protocol"))?
             require(exports.contains("Callable") && !names.contains("overload"))?
+            // A bare declaration uses no forwarding slots or mapping operations.
+            if names.len() == 1 && (try sequence_builtins(builtins)) is .Ok(classes) { return classes }
             return forwarding_builtins(builtins, exports)?
         }
         if packs {
@@ -2123,6 +2125,10 @@ priv fn forwarding_builtins(src: str, exports: Set<str>) -> Set<str> fails { Uns
     let imports = Set.new<str>()
     for l in move lines {
         if l.indent != 0 { continue }
+        if matches_line(l, "from _typeshed import SupportsKeysAndGetItem") {
+            require(m.symbols.insert("SupportsKeysAndGetItem"))?
+            continue
+        }
         if l.accept("from") {
             require(l.accept("typing") && l.accept("import"))?
             let grouped = l.accept("(")
@@ -2139,15 +2145,16 @@ priv fn forwarding_builtins(src: str, exports: Set<str>) -> Set<str> fails { Uns
             if name == "tuple" || name == "dict" {
                 m.slots = Map.new<str, str>()
                 require(l.accept("("))?
-                let base = if name == "tuple" { "Sequence" } else { "Mapping" }
+                let plain = name == "tuple" && l.peek() == "Generic"
+                let base = if plain { "Generic" } else if name == "tuple" { "Sequence" } else { "Mapping" }
                 require(imports.contains(base) && l.peek() == base)?
                 let head = m.contract_type(mut l, true)?
-                if name == "tuple" {
+                if plain { require(head == "Generic[@0]")? } else if name == "tuple" {
                     require(head == "Sequence[@0]" && imports.contains("Generic") && l.accept(","))?
                     require(m.contract_type(mut l, true)? == "Generic[@0]")?
                 } else { require(head == "Mapping[@0,@1]")? }
                 for key in m.slots.keys_view() {
-                    require((m.variance.get(key) ?? "") == (if name == "tuple" { "covariant" } else { "invariant" }))?
+                    require((m.variance.get(key) ?? "") == (if name == "tuple" && !plain { "covariant" } else { "invariant" }))?
                 }
                 require(l.accept(")"))?
             } else if name == "bool" {

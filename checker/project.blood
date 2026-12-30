@@ -1049,24 +1049,25 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
 
 // A standalone implicit provider need not be imported by any statement.
 // Check its declaration syntax even when no feature needs a member contract.
-priv fn builtin_stub_type(mut l: Line, depth: u64 = 0) fails { Unsupported } {
+priv fn builtin_stub_type(mut l: Line, depth: u64 = 0, extension: bool = false) fails { Unsupported } {
     require(depth < 32)?
     if quoted(l.peek()) { require(identifier(l.tokens[l.pos].decoded))? }
     if quoted(l.peek()) || l.peek() == "None" || l.peek() == "..." {
         let _ = l.take()?
         return
     }
-    let _ = l.name()?
+    if !extension || l.peek() != "[" { let _ = l.name()? }
     if l.accept("[") {
         loop {
-            builtin_stub_type(mut l, depth + 1)?
+            builtin_stub_type(mut l, depth + 1, extension)?
             if !l.accept(",") { break }
         }
         require(l.accept("]"))?
     }
+    if extension && l.accept("|") { builtin_stub_type(mut l, depth + 1, true)? }
 }
 
-priv fn provider_parameters(mut l: Line) fails { Unsupported } {
+priv fn provider_parameters(mut l: Line, extension: bool = false) fails { Unsupported } {
     require(l.accept("("))?
     let names = Set.new<str>()
     let slash = false
@@ -1077,13 +1078,19 @@ priv fn provider_parameters(mut l: Line) fails { Unsupported } {
         let args = !rest && l.accept("*")
         if args { require(!starred)? }
         starred = starred || args || rest
+        if extension && args && l.accept(",") {
+            require(identifier(l.peek()))?
+            continue
+        }
         let param = l.name()?
         // Pinned mypy fails internally on this variadic binding, but accepts
         // the same spelling for positional and double-star parameters.
         require(!(args && param == "__debug__") && names.insert(param.clone()))?
-        if l.accept(":") { builtin_stub_type(mut l)? }
+        if l.accept(":") { builtin_stub_type(mut l, 0, extension)? }
         if l.accept("=") {
-            require(!args && !rest && (l.accept("...") || l.accept("None")))?
+            require(!args && !rest)?
+            if extension && l.accept("(") { require(l.accept(")"))? }
+            else { require(l.accept("...") || l.accept("None"))? }
             defaulted = true
         } else { require(!defaulted || starred)? }
         if l.accept(")") { break }
@@ -1096,7 +1103,7 @@ priv fn provider_parameters(mut l: Line) fails { Unsupported } {
         }
         if rest { require(l.peek() == ")")? }
     }
-    if l.accept("->") { builtin_stub_type(mut l)? }
+    if l.accept("->") { builtin_stub_type(mut l, 0, extension)? }
 }
 
 priv fn provider_initializer(mut l: Line) fails { Unsupported } {
@@ -1127,26 +1134,29 @@ priv fn provider_name(mut ids: Map<str, str>, name: str, identity: str) {
     ids.insert(name.clone(), if stable { identity.clone() } else { "" })
 }
 
-priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>, verified_override: bool = false) fails { Unsupported } {
+priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>, verified_override: bool = false, extension: bool = false, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 32)?
     let indent = lines[pos].indent
     let decorated = false
     while pos < lines.len() && lines[pos].indent == indent {
         let l = lines[pos].clone()
         pos = pos + 1
         if l.accept("@") {
-            require((l.accept("overload") || (member && verified_override && l.accept("override"))) && l.peek().is_empty())?
+            if extension { require(!decorated && l.accept("final"))? }
+            else { require(l.accept("overload") || (member && verified_override && l.accept("override")))? }
+            require(l.peek().is_empty())?
             decorated = true
             continue
         }
-        require(!decorated || l.peek() == "def")?
+        require(!decorated || l.peek() == "def" || (extension && l.peek() == "class"))?
         decorated = false
         if l.accept("if") {
-            require(indent == 0)?
+            require(if extension { member } else { indent == 0 })?
             // Syntax only: even an inactive suite must parse.
             let _ = target_condition(mut l, Target {})?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
             let branch = ids.clone()
-            provider_suite(lines, mut pos, false, mut branch, verified_override)?
+            provider_suite(lines, mut pos, member, mut branch, verified_override, extension, depth + 1)?
             // A class is usable inside its guard, not unconditionally after it.
             for name in branch.keys_view() {
                 if !ids.contains(name) || (branch.get(name) ?? "") != (ids.get(name) ?? "") { ids.insert(name.clone(), "") }
@@ -1183,12 +1193,12 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
                     }
                     require(l.accept(")"))?
                 }
-            } else { provider_parameters(mut l)? }
+            } else { provider_parameters(mut l, extension)? }
             require(l.accept(":"))?
             if l.peek().is_empty() {
                 require(pos < lines.len() && lines[pos].indent > indent)?
                 if cls {
-                    provider_suite(lines, mut pos, true, mut ids, verified_override)?
+                    provider_suite(lines, mut pos, true, mut ids, verified_override, extension, depth + 1)?
                     continue
                 }
                 l = lines[pos].clone()
@@ -1200,11 +1210,14 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             require(name != "__debug__")?
             let identity = ""
             if l.accept(":") {
-                builtin_stub_type(mut l)?
+                builtin_stub_type(mut l, 0, extension)?
+                if extension && l.accept("=") { require(l.accept("..."))? }
             } else {
                 require(l.accept("="))?
                 if l.pos + 1 == l.tokens.len() { identity = ids.get(l.peek()) ?? "" }
-                provider_initializer(mut l)?
+                if extension && l.accept("typing") {
+                    require(l.accept(".") && l.accept("TypeVar") && l.accept("(") && l.literal_value()? == string_repr(name) && l.accept(")"))?
+                } else if !extension || !l.accept("0") { provider_initializer(mut l)? }
             }
             if !member { provider_name(mut ids, name, identity) }
         }
@@ -1261,6 +1274,45 @@ priv fn exception_provider(lines: Vec<Line>, ids: Map<str, str>) fails { Unsuppo
                 (i + 2 == lines.len() || lines[i + 2].indent == 0))?
         }
     }
+}
+
+// The index proves unique bindings, while the suite parser checks even
+// declarations that do not contribute to the imported special form.
+priv fn Project.check_paramspec_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
+    require(!p.interface_path("typing")?.is_empty() && !p.interface_path("builtins")?.is_empty())?
+    let ext = p.interface_dependency("typing_extensions")?
+    let idx = index_interface("", ext, "", p.target, true)?
+    require(!idx.explicit && idx.guards.is_empty() && idx.locals.contains("ParamSpec") && idx.classes.contains("_SpecialForm"))?
+    let aliases = Set.new<str>()
+    for edge in idx.edges {
+        require(edge.member != "*" && !idx.locals.contains(edge.alias) && aliases.insert(edge.alias.clone()))?
+        require(edge.target == "typing" || (edge.member.is_empty() && (edge.target == "collections" || edge.target == "sys")))?
+        require(edge.alias == (if edge.member.is_empty() { edge.target.clone() } else { edge.member.clone() }))?
+    }
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines(ext, mut d, LineOptions { contract: true })?
+    require(!d.has_errors && d.ignores.is_empty() && !lines.is_empty())?
+    let special = false
+    let marker = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        require(line.annotation.is_empty())?
+        for token in line.tokens { require(token.annotation.is_empty())? }
+        if line.indent != 0 || line.tokens.len() != 3 { continue }
+        let key = line.clone()
+        if key.accept("class") && key.accept("_SpecialForm") && key.accept(":") {
+            require(i == 0 || lines[i - 1].peek() != "@")?
+            special = true
+        } else if key.accept("ParamSpec") && key.accept(":") && key.accept("_SpecialForm") {
+            require(special)?
+            marker = true
+        }
+    }
+    require(marker)?
+    let pos: u64 = 0
+    let ids = Map.new<str, str>()
+    provider_suite(lines, mut pos, false, mut ids, false, true)?
+    require(pos == lines.len())?
 }
 
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
@@ -1722,6 +1774,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if m.descriptor_only || m.uses_staticmethod {
             require(p.single_entry && p.active.len() == 1 && edges.is_empty() && !m.stub)?
         }
+    }
+    if m.extension_paramspec {
+        require(p.single_entry && p.active.len() == 1 && edges.is_empty())?
+        if p.cli { p.require_intrinsic("typing_extensions")? }
+        else { p.check_paramspec_provider()? }
     }
     let index = p.reports.len()
     p.indices.insert(id.clone(), index)

@@ -19,6 +19,19 @@ examples/demo.py:8:7: error: Argument 1 to "adopt" has incompatible type "Animal
 OUT
 run examples/unsupported.py 3 UNSUPPORTED
 test ! -s "$work/out"
+cat >"$work/main.py" <<'PY'
+from typing import Callable
+from typing_extensions import ParamSpec
+P = ParamSpec("P")
+def use(fn: Callable[P, int]) -> None: pass
+reveal_type(use)
+PY
+run "$work/main.py" 0 SUPPORTED
+printf '%s\n' "$work/main.py:5:13: note: Revealed type is \"def [P] (fn: def (*P.args, **P.kwargs) -> int)\"" | cmp - "$work/out"
+printf 'class ParamSpec: pass\n' >"$work/typing_extensions.pyi"
+run "$work/main.py" 3 UNSUPPORTED
+test ! -s "$work/out"
+rm "$work/typing_extensions.pyi"
 printf 'def __getattribute__() -> int:\n    ...\n' >"$work/main.py"
 run "$work/main.py" 1 SUPPORTED
 cmp - "$work/out" <<OUT

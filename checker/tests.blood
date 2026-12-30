@@ -160,6 +160,37 @@ test "TypedDict views check width, mutability and key presence at every boundary
     }
 }
 
+test "TypedDict duplicate recovery drives construction and literal lookup" {
+    let src = "from typing import TypedDict\n"
+    src.push("class A(TypedDict):\n")
+    src.push("    x: int\n")
+    src.push("    x: str\n")
+    src.push("B = TypedDict(\"B\", {\"x\": int, \"x\": str})\n")
+    src.push("a = A(x=\"no\")\n")
+    src.push("b = B(x=3)\n")
+    src.push("reveal_type(a['x'])\n")
+    src.push("reveal_type(b['x'])\n")
+    let expected = "m.py:4:5: error: Duplicate TypedDict key \"x\"  [misc]\n"
+    expected.push("m.py:5:31: error: Duplicate TypedDict key \"x\"  [misc]\n")
+    expected.push("m.py:6:9: error: Incompatible types (expression has type \"str\", TypedDict item \"x\" has type \"int\")  [typeddict-item]\n")
+    expected.push("m.py:7:9: error: Incompatible types (expression has type \"int\", TypedDict item \"x\" has type \"str\")  [typeddict-item]\n")
+    expected.push("m.py:8:13: note: Revealed type is \"int\"\n")
+    expected.push("m.py:9:13: note: Revealed type is \"str\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["a.values()", "a.keys()", "C = TypedDict('C', {'a': Missing, 'a': int})", "class C(A):\n    x: str\n    x: int"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "inline TypedDict factory bases keep their own totality" {
+    let src = "from typing import TypedDict as Record\nclass Row(Record('Fields', {'id': int}, total=False)):\n    name: str\n"
+    src.push("r: Row = {'name': 'ok'}\nn: int = r['id']\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("bad = Row(id=1)\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:7: error: Missing key \"name\" for TypedDict \"Row\"  [typeddict-item]\n"
+}
+
 test "TypedDict keyword dictionaries share nested literal contexts" {
     let src = "from typing import TypedDict\nclass Entry(TypedDict):\n    sku: int\nclass Batch(TypedDict):\n    item: Entry\n"
     src.push("def submit(order: Batch) -> None: pass\nsubmit(dict(item={'sku': 1}))\n")

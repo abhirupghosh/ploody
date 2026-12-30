@@ -2439,6 +2439,28 @@ class Parcel(TypedDict, total=False):
     part: Part
 def send(parcel: Parcel) -> None: pass
 """
+        for definition in (
+            "class Item(TypedDict):\n    code: int\n    code: str",
+            "Item = TypedDict('Item', {\n    'code': int,\n    'code': str,\n})",
+            "class Item(TypedDict('Fields', {'code': int}, total=False)):\n    pass",
+        ):
+            program = ("from typing import TypedDict\n" + definition +
+                       "\na = Item(dict(code=1))\nb: Item = {'code': 'x'}\n"
+                       "reveal_type(a['code'])\nreveal_type(b.keys())\nreveal_type(a.values())\n")
+            with self.subTest(definition=definition):
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+            for tail in (
+                "abs(1)", "n = 1 + 1", "def f(n: int = -1) -> int: return n",
+                "def g(x: float = +1.5) -> float: return x", "a.values(1)", "b.keys(2)",
+            ):
+                with self.subTest(definition=definition, tail=tail):
+                    self.check(program + tail + "\n", unknown=True)
+        changed = stub.replace("def values(self) -> Iterable[T_co]", "def values(self) -> Iterable[str]")
+        self.assertNotEqual(stub, changed)
+        self.write("tmp/typing.pyi", changed)
+        self.check(program, unknown=True)
+        self.write("tmp/typing.pyi", stub)
         for body in (
             "p: Parcel = dict()\np = dict(part={'count': 3})\nsend(dict(part=Part(count=2)))",
             "p = Parcel(dict(part=dict(count='bad')))\nreveal_type(p)",
@@ -2727,10 +2749,12 @@ reveal_type(r.get(key))
                 self.check(prefix, unknown=True)
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
+        duplicate = prefix + errors + 'class Invalid(Record):\n    x: int\n    x: str'
+        self.check(duplicate, "".join(line + "\n" for line in self.oracle(duplicate, stub)))
         for tail in ('u.get("uid", {})', 'u.pop("uid", 1)', 'u.update(**u)', 'len(u)',
                      'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})\nreveal_type(Other)',
                      'class Tree(Record):\n    child: Tree',
-                     'class Invalid(Record):\n    x: int\n    x: str'):
+                     'class Invalid(Record):\n    x: int\n    x: Missing'):
             with self.subTest(tail=tail):
                 self.check(prefix + errors + tail, unknown=True)
 
@@ -2758,6 +2782,11 @@ Row = Record("Row", {"id": int})
 reveal_type(Row(id=1))
 bad: Row = {}
 """
+        duplicate = 'Other = Record("Other", {"x": str, "x": int})'
+        self.check(prefix + duplicate, """main:3: note: Revealed type is "TypedDict('__main__.Row', {'id': builtins.int})"
+main:4: error: Missing key "id" for TypedDict "Row"
+main:5: error: Duplicate TypedDict key "x"
+""")
         for tail in (
             'Other = Record("Wrong", {})\nOther()', 'Other = Record(name, {})',
             'Other = Record("Other")\nreveal_type(Other)',
@@ -2769,7 +2798,7 @@ bad: Row = {}
             'Other = Record("Other", {b "bad": int})',
             'Other = Record("Other", fields)', 'Other = Record("Other", dict(x=int))',
             'Other = Record("Other", {key: str})', 'Other = Record("Other", {1: str})',
-            'Other = Record("Other", {"x": str, "x": int})',
+            duplicate + '\nint(1)',
             'Other = Record("Other", {"x": Other})', 'Other = Record("Other", {"x": Unknown})',
             'Other = Record("Other", {"x": int()})', 'Other = Record("Other", {**fields})',
             'Other = Record("Other", {}, total=1)', 'Other = Record("Other", {}, closed=True)',

@@ -100,7 +100,7 @@ struct Signature {
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, static_method: bool = false, returns_self: bool = false
 }
 struct DictItem { name: str, typ: str, required: bool, readonly: bool = false, inherited: bool = false }
-struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
+struct DictShape { total: bool = true, items: Vec<DictItem> = [], has_parents: bool = false }
 
 // Arguments on a base edge are expressed in the child's parameters.
 struct ClassSpec {

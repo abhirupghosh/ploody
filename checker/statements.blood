@@ -335,9 +335,11 @@ priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
     if !closer.is_empty() { require(l.accept(closer))? }
 }
 
+struct UnpackSlot { typ: str, col: u64 }
+
 // Parentheses group a single name; commas and list targets introduce slots.
 // Record the shape separately so equal leaf counts cannot hide different nesting.
-priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<Value>, target: bool, close: str, depth: u64) -> str fails { Unsupported } {
+priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<UnpackSlot>, target: bool, close: str, depth: u64) -> str fails { Unsupported } {
     require(depth < 32)?
     let shape = ""
     let sequence = close == "]"
@@ -355,7 +357,7 @@ priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<Value>, target: boo
             require(binding.final_name.is_empty() && !binding.optional && binding.projected.is_empty() && typ == binding.declared)?
             require(c.module.class_argument(typ) && !c.module.protocols.contains(typ))?
             require(!c.module.tuple_bases.contains(typ) && !c.module.classes.contains(typ) && !typ.contains(":"))?
-            slots.push(Value { typ, row: l.row, col, end_row: l.row })
+            slots.push(UnpackSlot { typ, col })
             shape.push(".")
         }
         if !l.accept(",") { break }
@@ -369,8 +371,8 @@ priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<Value>, target: boo
 priv fn unpack_names(mut l: Line, mut c: Context) fails { Unsupported } {
     require(c.scope.is_empty() && !c.module.stub && l.annotation.is_empty())?
     for token in l.tokens { require(token.row == l.row)? }
-    let targets = Vec.new<Value>()
-    let values = Vec.new<Value>()
+    let targets = Vec.new<UnpackSlot>()
+    let values = Vec.new<UnpackSlot>()
     let shape = unpack_shape(mut l, c, mut targets, true, "=", 0)?
     require(shape != "." && shape == unpack_shape(mut l, c, mut values, false, "", 0)? && l.peek().is_empty())?
     for i in 0..targets.len() {
@@ -380,7 +382,7 @@ priv fn unpack_names(mut l: Line, mut c: Context) fails { Unsupported } {
         // A proper subtype would change the flow type after the write.
         require(!c.module.subtype(v.typ, want))?
         let got = v.typ
-        c.diagnostics.range_error(v.row, v.col, v.end_row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment", true)
+        c.diagnostics.range_error(l.row, v.col, l.row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment", true)
     }
 }
 

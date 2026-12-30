@@ -1498,7 +1498,7 @@ priv fn override_slot(m: Module, typ: str, params: Vec<str>, implicit: bool) -> 
 }
 
 priv fn plain_method(m: Module, sig: Signature, implicit: bool = false, owner: str = "", declaring: str = "") fails { Unsupported } {
-    require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
+    require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.function_decorator.is_empty())?
     let params = m.parameters(owner)
     require(sig.variants.is_empty() && override_slot(m, sig.result, params, implicit))?
     // Slots have been projected into owner, but variables and the inferred
@@ -2781,7 +2781,7 @@ priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported
 // A scoped callable binds P even if the function does not expose its tail.
 // Keep the projections out of ordinary tuple/dict subtyping.
 priv fn bind_callback(m: Module, scope: str, mut sig: Signature, mut d: Diagnostics) fails { Unsupported } {
-    require(!m.stub && identifier(scope) && !m.bases.contains(scope) && sig.identity_decorator.is_empty())?
+    require(!m.stub && identifier(scope) && !m.bases.contains(scope) && sig.function_decorator.is_empty())?
     require(!sig.conditional && sig.variants.is_empty() && d.ignores.is_empty())?
     let first = sig.params[0].clone()
     require(!first.variadic && !first.keyword_only && !first.has_default && first.comment_row == 0)?
@@ -3274,7 +3274,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 sig.params[i].typ = "*"
             }
             // An unannotated parameter stays Any; a literal default only makes its slot optional.
-            if annotation != "*" || m.stub || method || !sig.identity_decorator.is_empty() || !sig.variants.is_empty() {
+            if annotation != "*" || m.stub || method || !sig.function_decorator.is_empty() || !sig.variants.is_empty() {
                 check_default(m, p, mut diagnostics)?
             }
             if typing_binding(m, p.name) {
@@ -3467,15 +3467,24 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
-        if !sig.identity_decorator.is_empty() {
-            // Instantiating (T) -> T with the entire function preserves names,
-            // defaults and the unbound receiver, not just positional types.
-            let name = sig.identity_decorator
+        if !sig.function_decorator.is_empty() {
+            let name = sig.function_decorator
             let dec = c.module.functions.get(name) ?? { fail Unsupported {} }
             require(!builtin_name(name) && !c.assignments.contains(":$name") && !c.module.aliases.contains(name))?
-            require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
-            require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && sig.result != "*")?
-            for p in sig.params { require(p.typ != "*")? }
+            require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic())?
+            if dec.params[0].typ == "*" {
+                require(dec.row < sig.row && dec.variables.is_empty() && !builtin_name(scope) && !sig.conditional)?
+                require(!sig.forwards_parameters && sig.callback_spec.is_empty() && owner.is_empty())?
+                require(c.module.is_dynamic(dec.result) || (dec.result.starts_with("Callable[") && !callback(dec.result).ellipsis))?
+                // Keep the declared slots and return type for checking the body.
+                sig.replacement = dec.result.clone()
+                c.module.functions.insert(scope.clone(), sig.clone())
+            } else {
+                // (T) -> T preserves names, defaults and the unbound receiver.
+                require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
+                require(sig.result != "*")?
+                for p in sig.params { require(p.typ != "*")? }
+            }
         }
         if sig.class_method {
             let key = "$scope:${sig.params[0].name}"
@@ -3686,7 +3695,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             require(!check_untyped && !c.module.stub && !c.module.bases.contains(c.scope))?
             require(!stmt.conditional && !stmt.ordered && stmt.attribute.is_empty() && stmt.container_field.is_empty())?
-            require(sig.variants.is_empty() && sig.identity_decorator.is_empty() && !sig.conditional)?
+            require(sig.variants.is_empty() && sig.function_decorator.is_empty() && !sig.conditional)?
             require(!c.scope.contains("@") || sig.implicit_method)?
             try { unchecked_statement(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unchecked function body")
@@ -4387,7 +4396,7 @@ priv fn unchecked_value(mut l: Line, mut c: Context, statement: bool) fails { Un
     }
     let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
     require(!builtin_name(name) && !sig.conditional && sig.row > 0 && sig.row < l.row)?
-    require(sig.variants.is_empty() && sig.identity_decorator.is_empty())?
+    require(sig.variants.is_empty() && sig.function_decorator.is_empty())?
     if !l.accept(")") {
         loop {
             let _ = l.literal_value()?

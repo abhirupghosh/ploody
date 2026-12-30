@@ -88,7 +88,8 @@ struct Variant { operand_self: bool = false, returns_self: bool = false, params:
 struct Signature {
     conditional: bool = false,
     implicit_method: bool = false,
-    identity_decorator: str = "",
+    function_decorator: str = "",
+    replacement: str = "",
     forwards_parameters: bool = false,
     callback_spec: str = "", paired: bool = false,
     class_object_self: bool = false,

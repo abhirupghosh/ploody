@@ -81,7 +81,9 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
         m.bases.insert(k.clone(), move order)
     }
     for k in e.functions.keys_view() {
-        m.functions.insert(k.clone(), e.functions.get(k) ?? { fail Unsupported {} })
+        let sig = e.functions.get(k) ?? { fail Unsupported {} }
+        require(sig.replacement.is_empty())?
+        m.functions.insert(k.clone(), move sig)
     }
 }
 
@@ -117,7 +119,7 @@ priv fn Exports.fallback_type(e: Exports) -> str {
     if !e.path.ends_with(".pyi") || e.path.ends_with("/__init__.pyi") || e.explicit ||
         (e.names.get("__getattr__") ?? "") != "${e.id}:__getattr__" { return "" }
     let sig = e.functions.get("${e.id}:__getattr__") ?? { return "" }
-    if !sig.variants.is_empty() || !sig.variables.is_empty() || !sig.identity_decorator.is_empty() ||
+    if !sig.variants.is_empty() || !sig.variables.is_empty() || !sig.function_decorator.is_empty() ||
         sig.params.len() != 1 || sig.params[0].variadic || sig.params[0].keyword_only ||
         sig.params[0].has_default || (sig.params[0].typ != "str" && sig.params[0].typ != "*") { return "" }
     if !" * int str bool float bytes object ".contains(" ${sig.result} ") { return "" }

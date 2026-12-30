@@ -660,14 +660,14 @@ priv fn conditional_signature(name: str, owner: str, params: Vec<Param>, result:
 }
 
 priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64, conditional: bool) -> str fails { Unsupported } {
-    let identity_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
+    let function_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
     let static_method = decorator == "staticmethod"
     let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
-    if !identity_decorator.is_empty() { require(!name.starts_with("__") && name != "_" && group.is_empty())? }
+    if !function_decorator.is_empty() { require(!name.starts_with("__") && name != "_" && group.is_empty())? }
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
@@ -872,7 +872,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     } else if m.functions.lookup(key) is .Some(first) {
         require(decorator.is_empty() && !variant && (!method || !name.starts_with("__")))?
         require(first.row != 0 && first.variants.is_empty() && !first.declaration_only &&
-                first.identity_decorator.is_empty() && !first.abstract_method && !first.class_method)?
+                first.function_decorator.is_empty() && !first.abstract_method && !first.class_method)?
         if conditional {
             let original = conditional_signature(name, owner, first.params, first.result)?
             let replacement = conditional_signature(name, owner, params, result)?
@@ -920,7 +920,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 }
             }
         }
-        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
+        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }
@@ -1799,12 +1799,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(group.is_empty() && !m.bases.contains(form) && !d.ignores.contains(row))?
                     require(!in_class || !m.class_binding_rows.contains("${context.owner}@$form"))?
                     let sig = m.functions.get(form) ?? { fail Unsupported {} }
-                    let variable = m.resolve_name(sig.result)
-                    require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
-                    require(!m.pending_bounds.contains(variable) && !m.constraints.contains(variable))?
-                    require(sig.params.len() == 1 && sig.params[0].typ == sig.result && !sig.params[0].keyword_only)?
+                    require(sig.params.len() == 1 && !sig.params[0].keyword_only)?
                     require(!sig.variadic() && !sig.params[0].has_default && sig.variants.is_empty())?
-                    require(sig.identity_decorator.is_empty() && !d.ignores.contains(sig.row))?
+                    require(sig.function_decorator.is_empty() && !d.ignores.contains(sig.row))?
+                    if sig.params[0].typ == "*" {
+                        require(root && !sig.conditional && d.ignores.is_empty())?
+                    } else {
+                        let variable = m.resolve_name(sig.result)
+                        require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
+                        require(!m.pending_bounds.contains(variable) && !m.constraints.contains(variable))?
+                        require(sig.params[0].typ == sig.result)?
+                    }
                     decorator = "#$form"
                     continue
                 }

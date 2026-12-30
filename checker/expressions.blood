@@ -2257,12 +2257,12 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
     "<error>"
 }
 
-priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
+priv fn attribute_type(c: Context, receiver: str, member: str, shared_only: bool = false) -> str fails { Unsupported } {
     for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
-            require(!via_class || c.module.class_vars.contains("$owner@$member"))?
+            require(!shared_only || c.module.class_vars.contains("$owner@$member"))?
             let result = c.module.specialize(receiver, owner, typ)
             require(!result.is_empty())?
             return result
@@ -4097,6 +4097,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return method_call(mut l, mut c, depth, class_receiver, method, row, col)?
             }
             typ = attribute_type(c, class_receiver, class_member, true)?
+            if c.scope.is_empty() {
+                typ = c.class_refinements.get("$class_receiver@$class_member") ?? typ.clone()
+            }
         } else if target == "@argv" {
             typ = "list[str]"
             if l.accept("[") {
@@ -4193,7 +4196,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 projected = projected_target(c.module, target, args, typ)?
                 if l.peek() == "." && typ == target && c.module.class_order.contains(typ) && l.accept(".") {
                     let member = l.name()?
-                    require(!member.starts_with("__") && l.accept("("))?
+                    require(!member.starts_with("__"))?
+                    if !l.accept("(") {
+                        let field = attribute_type(c, typ, member, true)?
+                        return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].row }
+                    }
                     let method = method_target(c.module, typ, member)?
                     require(!method.is_empty())?
                     return method_call(mut l, mut c, depth, typ, method, row, col)?

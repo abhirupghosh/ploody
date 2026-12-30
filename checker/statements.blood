@@ -186,7 +186,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
 }
 
-priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
+@derive(Copy)
+struct WriteAccess { via_class: bool = false, temporary: bool = false }
+
+priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str, access: WriteAccess = WriteAccess {}) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
     let owner = ""
     for base in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
@@ -202,7 +205,13 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         expected = c.module.specialize(receiver, owner, expected)
         require(!expected.is_empty())?
     }
-    if c.module.class_vars.contains("$owner@$member") {
+    let shared = c.module.class_vars.contains("$owner@$member")
+    require(!access.temporary || shared)?
+    if access.via_class {
+        // Only track straight-line writes to concrete fields.
+        require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
+        require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
+    } else if shared {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
@@ -214,6 +223,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+    } else if access.via_class {
+        // Narrow the written class expression, not the inherited declaration.
+        require(concrete_member_type(c.module, v.typ))?
+        c.class_refinements.insert("$receiver@$member", v.typ.clone())
     }
 }
 
@@ -362,6 +375,12 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(l.annotation.is_empty() && l.accept("="))?
         let rhs = expression(mut l, mut c, 0)?
         require(!rhs.void_call)?
+        return
+    }
+    if name.contains(".") && c.scope.is_empty() && c.module.class_order.contains(first) {
+        let parts = name.split(".")
+        require(!parens && parts.len() == 2 && !conditional && !stable_writes && !c.vars.contains(":$first"))?
+        restricted_write(mut l, mut c, first, parts[1], WriteAccess { via_class: true })?
         return
     }
     if name.contains(".") && c.vars.contains("${c.scope}:$first") {
@@ -2360,7 +2379,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
         if !stmt.attribute.is_empty() {
-            require(!c.module.properties.contains(stmt.attribute) && !c.module.class_vars.contains(stmt.attribute))?
+            require(!c.module.properties.contains(stmt.attribute) && (c.scope.is_empty() || !c.module.class_vars.contains(stmt.attribute)))?
             if !c.scope.is_empty() {
                 require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
             }
@@ -2600,6 +2619,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {
             require(l.annotation.is_empty() && l.peek() != "reveal_type" && l.peek() != "reveal_locals")?
             let _ = expression(mut l, mut c, 0, "", true)?
+        } else if l.tokens.len() >= 7 && l.tokens[1].value == "(" && l.tokens[2].value == ")" &&
+            l.tokens[3].value == "." && l.tokens[5].value == "=" {
+            require(!stmt.conditional && !stmt.ordered && !attempt.protected && !attempt.handler)?
+            let call = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(0, 3) }
+            let receiver = expression(mut call, mut c, 0)?
+            require(call.peek().is_empty() && c.module.class_order.contains(receiver.typ))?
+            l.pos = 4
+            let member = l.name()?
+            restricted_write(mut l, mut c, receiver.typ, member, WriteAccess { temporary: true })?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {

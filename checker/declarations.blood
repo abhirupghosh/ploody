@@ -1469,6 +1469,12 @@ priv fn closed_handlers(move lines: Vec<Line>, mut regions: Map<u64, Vec<Line>>)
     remaining
 }
 
+priv fn local_pair_root(m: Module, name: str) -> bool {
+    if !m.class_order.contains(name) || m.disjoint_classes.contains(name) { return false }
+    let bases = m.bases.get(name) ?? { return false }
+    bases.len() == 1 && bases[0] == "object"
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -1748,7 +1754,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 m.functions.insert(context.scope.clone(), move sig)
                 continue
             }
-            if context.conflict || (in_class && m.text_subclasses.contains(context.owner)) {
+            if context.conflict || (in_class && (m.member_pairs.contains(context.owner) || m.text_subclasses.contains(context.owner))) {
                 require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
                 continue
             }
@@ -2161,6 +2167,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             if plain_chains.contains(direct[0]) && plain_chains.contains(direct[1]) {
                                 require(plain)?
                                 let _ = m.nominal_pairs.insert(name.clone())
+                            } else if !sealed && !type_only && !disjoint &&
+                                local_pair_root(m, base) && local_pair_root(m, direct[1]) {
+                                m.member_pairs.insert(name.clone(), [])
                             } else {
                                 child.conflict = true
                                 m.aliases.insert(name.clone(), "@invalid_class")

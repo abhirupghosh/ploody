@@ -1240,6 +1240,44 @@ test "tuple classinfo leaves only unmatched arms after an exit" {
     assert late.is_err()
 }
 
+test "unrelated roots compare bound methods in MRO order and report sorted names" {
+    let src = "class Wide:\n    def write(self, token: object, level: int = 0) -> int: return 2\n"
+    src.push("    def read(self) -> int: return 1\nclass Narrow:\n")
+    src.push("    def write(self, data: int) -> object: return data\n    def read(self) -> object: return 2\n")
+    assert render_source("${src}class Good(Wide, Narrow): pass\n", "m.py", true, false)?.is_empty()
+    src.push("class Bad(Narrow, Wide): pass\n")
+    let expected = ""
+    for name in ["read", "write"] {
+        expected.push("m.py:7:1: error: Definition of \"$name\" in base class \"Narrow\" is incompatible with definition in base class \"Wide\"  [misc]\n")
+    }
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["int(1)", "class Deeper(Bad): pass", "class Rich(Wide, Narrow):\n    count = 0"] {
+        let refused = try render_source("$src$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "bound method names cannot select a different positional slot" {
+    let src = "class Sender:\n    def send(self, data: int, count: int = 1) -> None: pass\n"
+    let leaf = "class Link(Sender, Channel): pass\n"
+    for args in ["n: int", "data: int", "item: int, count: int"] {
+        let other = "class Channel:\n    def send(self, $args) -> None: pass\n"
+        assert render_source("$src$other$leaf", "m.py", true, false)?.is_empty()
+    }
+    for args in ["count: int", "count: int, data: int", "n: int, data: int = 0"] {
+        let other = "class Channel:\n    def send(self, $args) -> None: pass\n"
+        assert render_source("$src$other$leaf", "m.py", true, false)? ==
+            "m.py:5:1: error: Definition of \"send\" in base class \"Sender\" is incompatible with definition in base class \"Channel\"  [misc]\n"
+    }
+}
+
+test "optional unchecked slots still change the accepted arity across roots" {
+    let src = "class Open:\n    def log(self, level=None): pass\nclass Fixed:\n    def log(self): pass\n"
+    src.push("class Good(Open, Fixed): pass\nclass Bad(Fixed, Open): pass\n")
+    assert render_source(src, "m.py", true, false)? ==
+        "m.py:6:1: error: Definition of \"log\" in base class \"Fixed\" is incompatible with definition in base class \"Open\"  [misc]\n"
+}
+
 test "nearest marked bases conflict only across incomparable branches" {
     let m = new_module()
     for root in ["Left", "Right"] {

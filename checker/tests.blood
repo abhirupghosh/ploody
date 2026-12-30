@@ -402,6 +402,18 @@ test "lambda result is checked inside the body and at the callback boundary" {
     assert render_source(src, "m.py", true, false)? == expected
 }
 
+test "scalar arithmetic requires a proven provider independent of imports" {
+    let src = "1 + 2\nx = 1 * 2\nabs(1)\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let m = new_module()
+    let d = new_diagnostics("main", "main", false)
+    let body = declarations(src, mut m, mut d)?
+    let unknown = try check_body(m.clone(), body.clone(), d.clone(), false, false, false, Arithmetic {})
+    assert unknown.is_err()
+    let c = check_body(m, body, d, false, false, false, Arithmetic { closed: true, int_add: true })?
+    assert c.diagnostics.render() == "main:2: error: Unsupported left operand type for * (\"int\")\nmain:3: error: Name \"abs\" is not defined\n"
+}
+
 test "inferred nullary lambdas retain their scalar result and check operators" {
     let src = "make = lambda: 7\nn: int = make()\n"
     assert render_source(src, "m.py", true, false)? == ""

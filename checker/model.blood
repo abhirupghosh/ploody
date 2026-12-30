@@ -1047,7 +1047,13 @@ struct Binding {
 }
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
+@derive(Copy)
+struct Arithmetic {
+    intrinsic: bool = false, closed: bool = false, int_add: bool = false, numeric: bool = false
+}
+
 struct Context {
+    arithmetic: Arithmetic = Arithmetic { intrinsic: true },
     alias_scalars: Set<str> = Set.new<str>(),
     type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,

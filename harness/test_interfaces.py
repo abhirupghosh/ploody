@@ -1387,6 +1387,38 @@ bad: str = choose("x")
         self.write("tmp/builtins.pyi", supplied.replace("class int:", "class int:\n    label: str"))
         self.check(program, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_scalar_arithmetic_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed", "builtins"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        simple = (unit / "lib-stub/builtins.pyi").read_text()
+        for provider in ("minimal", "tuple", "paramspec", "primitives"):
+            stub = simple if provider == "minimal" else (unit / f"fixtures/{provider}.pyi").read_text()
+            self.write("tmp/builtins.pyi", stub)
+            for source in (
+                "x = None * None\n", "abs(1)\ndef abs(x: int) -> int: return x\n",
+                "x = 1 * 2\nreveal_type(x)\n", "x = 1 - 2\nx = 'a'\n",
+                "x = 1.0 + 2.0\ny: str = x\n", "x = 'a' + 'b'\ny: int = x\n",
+                "def f() -> None:\n    x = 1 * 2\n    reveal_type(x)\n",
+                "1 + 2\n", "x = 1 - 2\n", "x = 1 * 2\n", "x = 'a' + 'b'\n",
+                "x = 1.0 + 2.0\n", "abs(1)\n", "x: str = abs(1)\n",
+                "def f() -> int: return 1 - 2\n",
+                "def f(x: int) -> None: pass\nf(1 * 2)\n",
+                "def abs(x: int) -> int: return x\nabs(1)\n",
+                "x: int = ''\nabs(1)\n", "abs(1)\nx: int = ''\n",
+            ):
+                with self.subTest(provider=provider, source=source):
+                    self.check(source, self.list_oracle(source))
+        for stub, source in (
+            (simple.replace("other: int", "other: str"), "1 + 2"),
+            (simple.replace("-> int:", "-> str:"), "1 + 2"),
+            (simple + "def abs(x: int) -> str: ...\n", "abs(1)"),
+            (simple.replace("class int:", "class int:\n    def __mul__(self, x: int) -> str: ..."), "x = 1 * 2"),
+        ):
+            self.write("tmp/builtins.pyi", stub)
+            self.check("bad: str = 1\n" + source + "\n", unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):

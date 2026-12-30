@@ -905,9 +905,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             // An initial None leaves the non-None component unresolved in this scope.
             require(!conditional || (stable_writes && v.typ != "None"))?
             binding.projected = v.projected.clone()
-            binding.current = v.typ.clone()
+            // At module scope mypy infers a folded constant's declaration
+            // before checking the provider's operator implementation.
+            binding.current = if c.scope.is_empty() && v.typ == "<error>" && !v.folded.is_empty() {
+                v.folded.clone()
+            } else { v.typ.clone() }
             if v.typ == "None" { binding.optional = true }
-            else { binding.declared = v.typ.clone() }
+            else { binding.declared = binding.current.clone() }
         } else if !(binding.optional && v.typ == "None") && !c.module.subtype(source_type, binding.declared) {
             let got = c.diagnostics.contrast(v.typ, binding.declared)
             let want = c.diagnostics.contrast(binding.declared, v.typ)
@@ -3096,7 +3100,7 @@ priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Sign
     }
 }
 
-priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
+priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false, arithmetic: Arithmetic = Arithmetic { intrinsic: true }) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
         require((m.aliases.get(alias) ?? "") == (m.extension_decorators.get(alias) ?? ""))?
@@ -3112,7 +3116,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     }
     if !m.record_imports.is_empty() {
         for owner in m.class_order { require(!builtin_name(owner) && owner != "reveal_type")? }
-        let c = Context { module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
+        let c = Context { arithmetic, module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
         for stmt in body {
             let l = stmt.line.clone()
             record_statement(mut l, mut c)?
@@ -3490,7 +3494,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
     }
-    let c = Context { module: m, vars, diagnostics, assignments, warn }
+    let c = Context { arithmetic, module: m, vars, diagnostics, assignments, warn }
     for name in c.module.newtypes.items_view() {
         let order = c.module.bases.get(name) ?? { fail Unsupported {} }
         require_builtin(c, order[1])?
@@ -4389,6 +4393,7 @@ priv fn scalar_addition(mut l: Line, mut c: Context) fails { Unsupported } {
     require(!binding.optional && !binding.discard && binding.final_name.is_empty() && binding.projected.is_empty())?
     let right = expression(mut l, mut c, 0)?
     require(!right.void_call && (right.typ == "str" || right.typ == "int"))?
+    require(c.arithmetic.intrinsic || (left == "int" && c.arithmetic.int_add) || (left == "str" && c.arithmetic.numeric))?
     if left != right.typ {
         let msg = "Unsupported operand types for + (\"$left\" and \"${right.typ}\")"
         c.diagnostics.range_error(right.row, right.col, right.end_row, msg, "operator")

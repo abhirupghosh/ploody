@@ -643,7 +643,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
-    let hook = method && m.stub && iteration_method(name)
+    let hook = method && ((m.stub && iteration_method(name)) || (name == "__call__" && decorator.is_empty()))
     if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
     let descriptor = method && !m.stub && (name == "__get__" || name == "__set__")
     if descriptor { require(decorator.is_empty() && !m.protocols.contains(owner) && m.parameters(owner).is_empty())? }

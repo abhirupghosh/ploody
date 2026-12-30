@@ -31,6 +31,58 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_callable_instances(self):
+        source = """class A:
+    def __call__(self, x: int = 1) -> int: return x
+class Child(A): pass
+a = Child()
+"""
+        self.check(source + "a()\nvalue: int = Child()(x=2)\n")
+        self.check(source + 'a("bad")\nChild()(1, 2)\n', '''main.py:5:3: error: Argument 1 to "__call__" of "A" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:1: error: Too many arguments for "__call__" of "A"  [call-arg]
+''')
+        self.check(source + 'a("bad")\nChild()(*unknown)\n', None)
+        for decorator in ("classmethod", "staticmethod", "property"):
+            self.check(source.replace("    def", f"    @{decorator}\n    def"), None)
+
+    def test_instance_call_does_not_prove_callback_compatibility(self):
+        source = """from typing import Callable
+class A:
+    def __call__(self, x: int) -> int: return x
+a = A()
+"""
+        self.check(source + "factory: Callable[[], A] = A\n")
+        for tail in ("f: Callable[[int], int] = a", "f: Callable[[int], int] = A()",
+                     "def f(x: Callable[[int], int]) -> None: pass\nf(a)",
+                     "def f() -> Callable[[int], int]: return a"):
+            self.check(source + tail + "\n", None, reference="")
+
+    def test_nested_callable_conversions_refuse_atomically(self):
+        source = """from typing import Callable
+class A:
+    def __call__(self, x: int) -> int: return x
+class Child(A): pass
+def factory() -> A: return A()
+"""
+        callback = "Callable[[int], int]"
+        nested = f"Callable[[], {callback}]"
+        for tail in (
+            f"f: {nested} = A",
+            f"g: {nested} = factory",
+            f"f: {nested} = Child",
+            f"make: Callable[[], A] = factory\nf: {nested} = make",
+            f"def make() -> {nested}: return factory",
+            f"def take(f: {nested}) -> None: pass\ntake(factory)",
+            f"def take(f: {callback}) -> int: return f(1)\ng: Callable[[A], int] = take",
+            f"def make() -> Callable[[], A]: return factory\ng: Callable[[], {nested}] = make",
+        ):
+            with self.subTest(tail=tail):
+                self.check(source + tail + "\n", None, reference="")
+        self.check(source + f"A()()\nf: {nested} = factory\n", None)
+        self.check(source + "f: Callable[[], A] = factory\n")
+        self.check(source + "def make() -> int: return 1\nf: Callable[[], str] = make\n",
+                   'main.py:7:24: error: Incompatible types in assignment (expression has type "Callable[[], int]", variable has type "Callable[[], str]")  [assignment]\n')
+
     def test_repeated_nominal_bounds(self):
         source = """from typing import TypeVar
 T = TypeVar('T')

@@ -374,7 +374,30 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
     }
 }
 
+// A nominal mismatch is inconclusive if a callback slot could be supplied
+// by an instance. Inspect nested results (including type[T]) and parameters.
+priv fn exclude_callable_instances(m: Module, typ: str, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 16)?
+    for arm in typ.split(" | ") {
+        let head = class_head(arm)
+        if m.bases.contains(head) { require(method_target(m, arm, "__call__")?.is_empty())? }
+        if arm.contains("[") {
+            require(arm.ends_with("]"))?
+            if head == "Callable" {
+                let sig = callback(arm)
+                exclude_callable_instances(m, sig.result, depth + 1)?
+                for p in sig.params { exclude_callable_instances(m, p.typ, depth + 1)? }
+            } else {
+                for field in tuple_fields(arm, head.len() + 1) { exclude_callable_instances(m, field, depth + 1)? }
+            }
+        }
+    }
+}
+
 fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
+    if expected.contains("Callable[") { exclude_callable_instances(c.module, v.typ)? }
+    // Parameters compare in the opposite direction.
+    if v.typ.contains("Callable[") { exclude_callable_instances(c.module, expected)? }
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
         require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?

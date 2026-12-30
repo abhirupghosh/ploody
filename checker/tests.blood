@@ -1825,6 +1825,30 @@ test "set predicates accept unrelated iterable items and reject unsupported call
     assert refused.is_err()
 }
 
+test "source callable instances bind self on stored and temporary calls" {
+    let src = "class A:\n    def __call__(self, x: int) -> int: return x\na = A()\n"
+    assert render_source("${src}a(1)\nn: int = A()(x=1)\n", "m.py", true, false)?.is_empty()
+    let bad = "${src}a()\nA()(1, 2)\na('bad')\nA()(x='bad')\ns: str = a(1)\n"
+    let want = "m.py:4:1: error: Missing positional argument \"x\" in call to \"__call__\" of \"A\"  [call-arg]\n"
+    want.push("m.py:5:1: error: Too many arguments for \"__call__\" of \"A\"  [call-arg]\n")
+    want.push("m.py:6:3: error: Argument 1 to \"__call__\" of \"A\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:7:7: error: Argument \"x\" to \"__call__\" of \"A\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:8:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n")
+    assert render_source(bad, "m.py", true, false)? == want
+    let refused = try render_source("${bad}A()(*unknown)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "nested callback slots do not publish nominal instance mismatches" {
+    let src = "from typing import Callable\nclass A:\n    def __call__(self, x: int) -> int: return x\n"
+    src.push("def factory() -> A: return A()\n")
+    for rhs in ["A", "factory"] {
+        assert render_source("${src}f: Callable[[], A] = $rhs\n", "m.py", true, false)?.is_empty()
+        let refused = try render_source("${src}A()()\nf: Callable[[], Callable[[int], int]] = $rhs\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "non-callable bindings check their arguments before publishing diagnostics" {
     let src = "def use(flag: bool, ratio: float) -> None:\n    flag(ratio())\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:5: error: \"bool\" not callable  [operator]\nm.py:2:10: error: \"float\" not callable  [operator]\n"

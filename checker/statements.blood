@@ -130,7 +130,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
-        annotation_binding(c, generator_item(typ), owner, row)?
+        for slot in [generator_item(typ), generator_result(typ)] {
+            require(c.module.known(slot))?
+            annotation_binding(c, slot, owner, row)?
+        }
         return
     }
     if typ.starts_with("type[") && typ.ends_with("]") {
@@ -166,7 +169,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
     if !container_type(typ) { return }
     if c.module.supplied_builtins {
-        require(typ.starts_with("list[") || (c.module.uses_dict_call && typ.starts_with("dict[")))?
+        require(typ.starts_with("list[") || ((c.module.uses_dict_call || c.module.dict_writes_only) && typ.starts_with("dict[")))?
     }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
@@ -763,6 +766,11 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         }
     }
     if !declared.is_empty() {
+        if c.module.dict_writes_only {
+            require(declared.starts_with("dict[") && !declared.contains(" | ") && l.peek() == "=" &&
+                l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "{")?
+            for arg in container_args(declared) { require(" int str bool float object ".contains(" $arg "))? }
+        }
         source_annotation(c.module, declared, "", l.row, c.scope)?
         let original = c.module.resolve_name(declared)
         if c.module.private_members.contains(declared) {
@@ -2525,7 +2533,7 @@ priv fn callback_statement(mut l: Line, sig: Signature, mut d: Diagnostics) -> b
 
 priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     let name = l.name()?
-    require(name != "_" && name != "NamedTuple" && name != "reveal_type" && !builtin_name(name) && !c.module.bases.contains(name))?
+    require(!" _ int str bool float object reveal_type ".contains(" $name ") && !c.module.record_imports.contains(name) && !builtin_name(name) && !c.module.bases.contains(name))?
     require(!c.assignments.contains(":$name"))?
     name
 }
@@ -2675,7 +2683,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let declarations = try declaration_methods(m, body)
         m.descriptor_only = declarations.is_ok()
     }
-    if m.named_records {
+    if !m.record_imports.is_empty() {
         for owner in m.class_order { require(!builtin_name(owner) && owner != "reveal_type")? }
         let c = Context { module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
         for stmt in body {
@@ -2794,7 +2802,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
         if generator_type(sig.result) {
-            if !m.stub { let _ = needs_yield.insert(scope.clone()) }
+            if !m.stub {
+                let _ = needs_yield.insert(scope.clone())
+                if generator_result(sig.result) != "None" { let _ = required.insert(scope.clone()) }
+            }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
                 // Fixture defaults allow trivial method and generic bodies.
@@ -2961,6 +2972,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
                     if (union_annotation || class_header) && token.value == "[" { continue }
+                    if token.value == "yield" && tokens[0].value == "yield" && needs_yield.contains(stmt.scope) {
+                        require(tokens.len() == 1 || tokens[1].value != "from")?
+                        continue
+                    }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
                 }
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?
@@ -3330,6 +3345,20 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             continue
         }
+        if c.module.dict_writes_only {
+            // Only a direct annotation or a write to its bound dictionary.
+            require(l.indent == 0 && l.annotation.is_empty() && l.tokens.len() >= 3 &&
+                identifier(l.peek()) && !builtin_name(l.peek()) && !c.module.aliases.contains(l.peek()))?
+            if l.tokens[1].value == ":" {
+                require((c.module.aliases.get(l.tokens[2].value) ?? "") == "@typing.Dict")?
+            } else {
+                let binding = c.vars.get(":${l.peek()}") ?? { fail Unsupported {} }
+                require(l.tokens[1].value == "[" && binding.current.starts_with("dict["))?
+            }
+            assignment(mut l, mut c, false, false)?
+            require(l.peek().is_empty())?
+            continue
+        }
         if !stmt.guard && l.peek() == "try" {
             for key in c.partials.keys_view() {
                 require(!key.starts_with("${c.scope}:"))?
@@ -3449,7 +3478,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if l.accept("return") {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             // The call returns an iterator, but the producer returns its third argument.
-            if generator_type(sig.result) { sig.result = "None" }
+            if generator_type(sig.result) { sig.result = generator_result(sig.result) }
             if l.peek().is_empty() {
                 if sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
@@ -3631,7 +3660,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for scope in scopes {
             if required.contains(scope) {
                 let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
-                if may_fall_through.contains(scope) {
+                if may_fall_through.contains(scope) || generator_type(sig.result) {
                     if !c.module.is_dynamic(sig.result) { c.diagnostics.error(sig.row, sig.col, "Missing return statement", "return") }
                     continue
                 }

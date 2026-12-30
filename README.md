@@ -277,6 +277,14 @@ keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
 dictionary to a typed dictionary variable preserves its declared key and
 value checks. Shadowing the builtin in the annotation scope is unsupported.
 
+In closed source modules, `from typing import NamedTuple` can introduce
+class declarations or factories like `Stop = NamedTuple("Stop", [("zone", int), ("name", str)])`.
+The first import may also bind `Tuple`, `Optional`, `Union` or `Any`; these
+do not expand the allowed field types (`int`, `str`, `bool`). Declare all
+records before using them. Literal constructor arguments, field reads and
+flat unpacking share the same field order. Defaults, field writes, indexing,
+subclassing and exporting records remain unsupported.
+
 `typing.TypedDict` records keep their fields through imports,
 including aliases, re-exports and function signatures. A contextual dict
 literal or keyword constructor checks missing and extra keys and item types.
@@ -782,8 +790,19 @@ For both forms of TypedDict, the fixture checker also resolves the closed
 method signatures and overloads before using the shape for constructors,
 key reads and writes, calls and verbose reveals. This does not enable
 general mapping methods, recursive shapes or arbitrary builtin operations.
+Across assignments, arguments and returns, a source can have extra keys.
+Writable keys must match in requiredness and value type, including equivalent
+scalar unions in different orders. With a verified fixture provider,
+`ReadOnly` scalar and scalar-union fields allow narrower values and, as in
+the pinned mypy, either requiredness. A read-only key cannot satisfy a
+writable one. Updates to shapes with read-only fields decline atomically.
 A smaller builtins contract with only a plain `dict` supports scalar record
 fields and keyword construction, not `dict(...)` or indexing.
+For module-level `typing.Dict` literals and indexed assignments without a
+constructor call, the fixture checker instead verifies the Mapping-backed
+`dict` contract, including invariant key/value slots and `__setitem__`.
+This path accepts scalar literal operands only. Reads, aliases of dictionary
+values, method calls and unary operators discard the entire result.
 A missing dependency or unverified declaration discards the whole result.
 CLI roots use the separate, restricted component contract under Import roots below.
 

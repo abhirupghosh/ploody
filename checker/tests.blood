@@ -105,6 +105,29 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     }
 }
 
+test "TypedDict views check width, mutability and key presence at every boundary" {
+    let src = "from typing import TypedDict, ReadOnly, NotRequired, Union\nclass Source(TypedDict):\n    id: int\n    extra: str\n"
+    src.push("class Target(TypedDict):\n    id: ")
+    let usage = "\ndef take(x: Target) -> None: pass\ndef convert(x: Source) -> Target:\n    return x\nx: Source\ny: Target = x\ntake(x)\n"
+    for field in ["int", "ReadOnly[object]", "NotRequired[ReadOnly[Union[int, str]]]"] {
+        assert render_source("$src$field$usage", "m.py", false, false)? == ""
+    }
+    let expected = "main:9: error: Incompatible return value type (got \"Source\", expected \"Target\")\n"
+    expected.push("main:11: error: Incompatible types in assignment (expression has type \"Source\", variable has type \"Target\")\n")
+    expected.push("main:12: error: Argument 1 to \"take\" has incompatible type \"Source\"; expected \"Target\"\n")
+    for field in ["object", "NotRequired[int]", "ReadOnly[str]", "int\n    missing: str"] {
+        let errors = render_source("$src$field$usage", "m.py", false, false)?
+        assert errors.contains("Incompatible return value type")
+        assert errors.contains("Incompatible types in assignment")
+        assert errors.contains("Argument 1")
+    }
+    assert render_source("${src}object$usage", "m.py", false, false)? == expected
+    for field in ["ReadOnly[ReadOnly[int]]", "ReadOnly[Source]", "NotRequired[ReadOnly[int, str]]"] {
+        let result = try render_source("$src$field$usage", "m.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "TypedDict keyword dictionaries share nested literal contexts" {
     let src = "from typing import TypedDict\nclass Entry(TypedDict):\n    sku: int\nclass Batch(TypedDict):\n    item: Entry\n"
     src.push("def submit(order: Batch) -> None: pass\nsubmit(dict(item={'sku': 1}))\n")
@@ -406,6 +429,25 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert bad == "m.py:9:11: error: Argument \"word\" to \"size\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nm.py:10:16: error: Argument 1 to \"send\" of \"Service\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
     let stacked = try render_source("${src}@keep\n@keep\ndef other() -> None: pass\n", "m.py", true, false)
     assert stacked.is_err()
+}
+
+test "NamedTuple factories bind scalar fields in declaration order" {
+    let src = "from typing import Tuple, NamedTuple\nRoute = NamedTuple('Route', [('stop', str), ('zone', int)])\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:6: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:6: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["Tuple = trip", "Route = trip", "trip.stop = 'River'", "trip[0]", "alias = Route"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+    for fields in ["('x', str), ('x', bool)", "('_x', int)", "('for', bool)", "('x', Tuple)", "('x', 'str')", "('x', int, 1)"] {
+        let result = try check_source("from typing import NamedTuple\nP = NamedTuple('P', [$fields])\n", "main.py", false, false)
+        assert result.is_err()
+    }
 }
 
 test "NamedTuple constructor and unpacking share ordered fields" {
@@ -904,6 +946,17 @@ test "method guards check inherited signatures and every returning arm" {
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "generator completion is distinct from the yielded item and call result" {
+    let header = "from typing import Generator\ndef done() -> Generator[int, None, str]:\n"
+    assert render_source("${header}    yield True\n    return 'done'\n", "m.py", true, false)? == ""
+    let bad = "${header}    yield 'bad'\n    return 1\n"
+    let want = "m.py:3:5: error: Incompatible types in \"yield\" (actual type \"str\", expected type \"int\")  [misc]\n"
+    want.push("m.py:4:12: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(bad, "m.py", true, false)? == want
+    let unsupported = try render_source("${header}    yield 'bad'\n    x = yield 1\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
 test "list guards and flag writes join before the next iteration" {
     let src = "from typing import Generator\ndef parts(xs: list[str], prefix: str) -> Generator[str, None, None]:\n    seen = False\n    if xs:\n        seen = True\n    for x in xs:\n        if seen:\n            yield prefix if prefix else x\n        else:\n            seen = True\n        reveal_type(seen)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:11:21: note: Revealed type is \"bool\"\n"
@@ -1316,6 +1369,26 @@ test "bare mapping guard keeps the view read-only and checks its loop body" {
 test "mapping signatures preserve value variance and verbose reveals" {
     let src = "from typing import Mapping, Any\ndef view(data: Mapping[str, float]) -> Mapping[str, Any]:\n    return data\ncounts: dict[str, int] = {}\nreveal_type(view(counts))\n"
     assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"
+}
+
+test "a supplied writer validates literals and indexed assignments without granting reads" {
+    let src = "from typing import Dict as Table\ncounts: Table[str, int] = {'a': 1}\ncounts['b'] = 'bad'\n"
+    for tail in ["", "counts[1] = 2", "counts['a']", "other = counts", "counts['a'] = -1", "counts.clear()"] {
+        let m = new_module()
+        let d = new_diagnostics("main", "__main__", false)
+        let body = declarations("$src$tail\n", mut m, mut d)?
+        m.supplied_builtins = true
+        m.dict_writes_only = true
+        if tail.is_empty() || tail == "counts[1] = 2" {
+            let c = check_body(m, body, d, false)?
+            let expected = "main:3: error: Incompatible types in assignment (expression has type \"str\", target has type \"int\")\n"
+            if !tail.is_empty() { expected.push("main:4: error: Invalid index type \"int\" for \"dict[str, int]\"; expected type \"str\"\n") }
+            assert c.diagnostics.render() == expected
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
 }
 
 test "dict joins pair values with keyword values and checks contextual slots" {

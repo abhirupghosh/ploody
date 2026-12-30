@@ -226,7 +226,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         // A scalar provider without _typeshed imports can prove nominal
         // signatures independently of sequence operations.
@@ -2125,10 +2125,10 @@ priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
 
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
-fn validate_sequence_interface(typing: str, builtins: str, protocols: str, named: bool = false) fails { Unsupported } {
+fn validate_sequence_interface(typing: str, builtins: str, protocols: str, records: Set<str>) fails { Unsupported } {
     let exports = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
-    if named { require(exports.contains("NamedTuple"))? }
+    for name in records.items_view() { require(exports.contains(name))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     let _ = sequence_builtins(builtins)?
 }
@@ -2889,7 +2889,7 @@ fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str
             if name == "Dict" || name == "List" { require(!exports.contains(name))? }
             else { require(name == "Any")? }
         } else {
-            require(exports.contains(name) && " TypedDict Mapping Required NotRequired Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " TypedDict Mapping Required NotRequired ReadOnly Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
     }
     if !constructor {
@@ -4678,7 +4678,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     if fallback { let _ = forms.insert("@mapping-fallback") }
     if annotation_form { let _ = forms.insert("_typeshed:AnnotationForm") }
     if typing.contains("_TypedDict") && typing.contains("TypedDict") {
-        for name in ["TypedDict", "Required", "NotRequired"] {
+        for name in ["TypedDict", "Required", "NotRequired", "ReadOnly"] {
             if typing.contains(name) { let _ = forms.insert(name.clone()) }
         }
         let _ = forms.insert("@typed-dict-base")

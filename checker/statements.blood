@@ -460,10 +460,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     require(binding.current != "<unbound>" && binding.current != "<deleted>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
-    if name.contains(".") && c.module.module_ids.contains(first) {
-        let target = c.module.aliases.get(name) ?? { fail Unsupported {} }
-        for peer in c.module.aliases.keys_view() {
-            require(peer == name || (c.module.aliases.get(peer) ?? "") != target)?
+    if name.contains(".") && binding.final_name.is_empty() && c.module.module_ids.lookup(first) is .Some(identity) {
+        for peer in c.module.module_ids.keys_view() {
+            require(peer == first || (c.module.module_ids.get(peer) ?? "") != identity)?
         }
     }
     if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&

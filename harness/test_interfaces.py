@@ -380,6 +380,43 @@ reveal_type(box.size)
                 self.check("import api\nimport first", unknown=True)
                 self.check(PROGRAM, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_union_overload_calls(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import overload, Union as Either, Optional as Maybe
+@overload
+def classify(value: None) -> int: ...
+@overload
+def classify(value: str) -> str: ...
+def classify(value: object) -> object: return value
+@overload
+def accept(value: Either[int, str]) -> str: ...
+@overload
+def accept(value: object) -> object: ...
+def accept(value: object) -> object: return value
+item: Maybe[str]
+arg: Either[str, int]
+reveal_type(classify(item))
+reveal_type(accept(arg))
+"""
+        for impl in (program, program.replace("classify(value: object) -> object",
+                                              "classify(value: str) -> str")):
+            expected = self.oracle(impl, files["typing"])
+            self.assertEqual(len(expected), 2 if impl == program else 4)
+            self.check(impl, "".join(line + "\n" for line in expected))
+        for suffix in ("arg[0]", "other: Maybe[str] = item[0]", "other: Maybe[Missing]",
+                       "other: Either[int, str] = accept(arg)", "classify(arg)"):
+            with self.subTest(suffix=suffix):
+                self.check(program + suffix, unknown=True)
+        for marker in ("Union", "Optional", "overload"):
+            with self.subTest(marker=marker):
+                self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
+                self.check(program, unknown=True)
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0

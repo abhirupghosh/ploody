@@ -1057,6 +1057,7 @@ struct Context {
     type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
+    signed_companions: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,
     needs_tuple_ops: bool = false,
     needs_literal_mapping: bool = false,

@@ -616,7 +616,6 @@ struct StubContract {
     inequality: Map<str, str> = Map.new<str, str>(),
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
     scalar: bool = false, brace: bool = false, scalar_members: Set<str> = Set.new<str>(),
-    int_signs: str = "",
     pending: str = "", tuples: bool = false, numeric: bool = false, generics: bool = false, shared: bool = false
 }
 
@@ -1044,12 +1043,10 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             m.signatures.insert("__call__", "self,*a:object->object")
         } else if owner == "function" { m.signatures.insert("__name__", "str") }
         else if owner == "int" {
-            if m.int_signs.is_empty() || m.int_signs.contains("-") { m.signatures.insert("__neg__", "self->int") }
-            if m.int_signs.is_empty() || m.int_signs.contains("+") { m.signatures.insert("__pos__", "self->int") }
-        } else if owner == "bool" {
-            let inherited = m.int_signs.is_empty() || m.int_signs.contains("bool")
-            expected = if !inherited && bases == "object" { "object" } else { "int" }
-        } else if owner == "list" || owner == "tuple" {
+            m.signatures.insert("__neg__", "self->int")
+            m.signatures.insert("__pos__", "self->int")
+        } else if owner == "bool" { expected = "int" }
+        else if owner == "list" || owner == "tuple" {
             expected = "Sequence[@0],Generic[@0]"
             variance = if owner == "list" { "=" } else { "+" }
             m.signatures.insert("__contains__", "self,item:object->bool")
@@ -1288,17 +1285,8 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
         m.list_add = true
         m.signatures.insert(name.clone(), "self,other:list[@0]->list[@0]")
     }
-    // A sign-only proof still checks incidental int methods, but does not
-    // require the unused operator to exist or to return int.
-    let incidental = !m.int_signs.is_empty() && m.owner == "int" && !m.signatures.contains(name)
-    if incidental {
-        let unused_sign = (name == "__neg__" && !m.int_signs.contains("-")) ||
-            (name == "__pos__" && !m.int_signs.contains("+"))
-        require((unused_sign || (!name.starts_with("_") && !m.symbols.contains(name))) &&
-            m.scalar_members.insert(name.clone()))?
-    }
     if m.brace { let _ = m.scalar_members.insert("${m.owner}.$name") }
-    let expected = if incidental { "" } else { m.signatures.remove(name) ?? { fail Unsupported {} } }
+    let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
     require(m.pending.is_empty() || m.pending == name)?
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
     m.free = ""
@@ -1330,25 +1318,10 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
     require(l.accept(":"))?
     empty_suite(mut l)?
     let actual = "${std.text.join(args, ",")}->$result"
-    if incidental {
-        require(!args.is_empty() && args[0] == "self" && (result == "int" || result == "str"))?
-        let parameters = Set.new<str>()
-        let _ = parameters.insert("self")
-        for i in 1..args.len() {
-            let parts = args[i].split(":")
-            require(parts.len() == 2 && identifier(parts[0]) && parameters.insert(parts[0].clone()) &&
-                (parts[1] == "int" || parts[1] == "str"))?
-        }
-        return
-    }
     let variants = expected.split(";")
     let positional_key = m.shared && m.module_name == "_typeshed" && m.owner == "SupportsKeysAndGetItem" &&
         name == "__getitem__" && actual == "self,key:@0,/->@1"
-    // Mypy's int_neg_callback/int_pos_callback replace the return type for
-    // known integer literals, but still check the call against the signature.
-    let folded_sign = !m.int_signs.is_empty() && m.owner == "int" &&
-        (name == "__neg__" || name == "__pos__") && !m.int_signs.contains(name) && actual == "self->str"
-    require(actual == variants[0] || positional_key || folded_sign)?
+    require(actual == variants[0] || positional_key)?
     if m.owner == "Mapping" && name == "get" && result == "@1" {
         // The verified second overload uses the covariant slot as a
         // parameter. mypy reports misc at the name, not the def or type.
@@ -2195,19 +2168,23 @@ priv fn forwarding_builtins(src: str, exports: Set<str>) -> Set<str> fails { Uns
     classes
 }
 
-priv fn sequence_builtins(builtins: str, int_signs: str = "") -> Set<str> fails { Unsupported } {
+priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
     contract_module("builtins", builtins,
-        "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true, int_signs)?
+        "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
 }
 
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
-fn validate_sequence_interface(typing: str, builtins: str, protocols: str, records: Set<str>, int_signs: str = "") fails { Unsupported } {
+fn validate_sequence_interface(typing: str, builtins: str, protocols: str, records: Set<str>) fails { Unsupported } {
+    validate_sequence_dependencies(typing, protocols, records)?
+    let _ = sequence_builtins(builtins)?
+}
+
+fn validate_sequence_dependencies(typing: str, protocols: str, records: Set<str>) fails { Unsupported } {
     let exports = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
     for name in records.items_view() { require(exports.contains(name))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    let _ = sequence_builtins(builtins, int_signs)?
 }
 
 priv fn numeric_builtins(builtins: str) -> Set<str> fails { Unsupported } {
@@ -2239,11 +2216,11 @@ fn format_providers(src: str, builtins: str, protocols: str) -> Set<str> fails {
     proved
 }
 
-priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, numeric: bool = false, tuples: bool = false, int_signs: str = "") -> Set<str> fails { Unsupported } {
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, numeric: bool = false, tuples: bool = false) -> Set<str> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     require(!d.has_errors && (!generics || d.ignores.len() == 0))?
-    let m = StubContract { module_name: module_name.clone(), generics, numeric, tuples, int_signs: int_signs.clone() }
+    let m = StubContract { module_name: module_name.clone(), generics, numeric, tuples }
     m.validate(move lines, mut d, required, RootUnit {}, CastContract {})?
 }
 

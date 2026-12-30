@@ -870,6 +870,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             if target == "abs" && !constructor {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?
+                let _ = c.signed_companions.insert("abs")
                 return unary_result(mut c, arg, "abs", row, col, end_row)?
             }
             if target == "@index" || target == "float" || target == "int" {
@@ -3376,6 +3377,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         if op != "*" && op != "/" && op != "//" && op != "%" { break }
         l.pos = l.pos + 1
         let right = primary(mut l, mut c, depth, revealing)?
+        let _ = c.signed_companions.insert(if op == "*" && left.typ == "int" && right.typ == "int" { "__mul__" } else { "other" })
         let a = left.typ.clone()
         let b = right.typ.clone()
         if op == "*" && (a.starts_with("tuple[") || b.starts_with("tuple[")) {
@@ -3476,6 +3478,8 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
+        let _ = c.signed_companions.insert(if left.typ != "int" || right.typ != "int" { "other" }
+            else if op == "+" { "__add__" } else { "__sub__" })
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")

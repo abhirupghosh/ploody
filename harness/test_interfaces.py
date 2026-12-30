@@ -240,15 +240,38 @@ class Interfaces(unittest.TestCase):
                 duplicate = stub.replace(original + ": pass", original + ": pass\n    def " + original + ": pass")
                 self.write("tmp/builtins.pyi", duplicate)
                 self.check(program, unknown=True)
-        self.write("tmp/builtins.pyi", stub.replace("bool(int)", "bool(object)"))
-        self.check("x = -1\ny = +1\n")
-        self.check("x = +True\n", unknown=True)
-        self.check("x = True\ny = -x\n", unknown=True)
-        program = "a = +1\nx: int = True\n"
-        error = ('main:2: error: Incompatible types in assignment '
-                 '(expression has type "bool", variable has type "int")\n')
-        self.assertEqual(self.list_oracle(program), error)
-        self.check(program, error)
+        for base in ("bool", "bool(object)"):
+            self.write("tmp/builtins.pyi", stub.replace("bool(int)", base))
+            self.check("x = +True\n", unknown=True)
+            self.check("x = True\ny = -x\n", unknown=True)
+            for program in ("x: int = True\n", "a = +1\nx: int = True\n",
+                            "def f(x: int = True) -> None: pass\n", "x: float = True\n"):
+                with self.subTest(base=base, program=program):
+                    error = self.list_oracle(program)
+                    self.assertIn("error: Incompatible", error)
+                    self.check(program, error)
+            for sign in "+-":
+                other = "-" if sign == "+" else "+"
+                for program in (f"def f(x: int = {sign}1) -> int: return x\n",
+                                f"x = 1\ny = {sign}x\nreveal_type(y)\n",
+                                f"x = 1\ny: int = {sign}x\n",
+                                f"def f(x: int = {sign}1) -> int: return {other}x\n"):
+                    with self.subTest(base=base, program=program):
+                        self.check(program, self.list_oracle(program))
+
+        for op, method in (("+", "__add__"), ("-", "__sub__"), ("*", "__mul__")):
+            program = f"x = -1 {op} 1\nreveal_type(x)\n"
+            signature = f"{method}(self, n: int) -> int"
+            for hook in (signature, signature.replace("n: int", "n: str"),
+                         signature.replace("-> int", "-> str"), "missing(self) -> int"):
+                provider = stub.replace("class int:", f"class int:\n    def {hook}: pass")
+                self.write("tmp/builtins.pyi", provider)
+                with self.subTest(hook=hook, op=op):
+                    self.check("x = -1\n")
+                    if hook == signature:
+                        self.check(program, self.list_oracle(program))
+                    else:
+                        self.check(program, unknown=True)
 
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)

@@ -10,6 +10,7 @@ struct PendingStub {
 
 struct Project {
     detached_bool: bool = false,
+    sign_hooks: Set<str> = Set.new<str>(),
     bound_handlers: bool = false,
     verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
@@ -1264,9 +1265,65 @@ priv fn exception_provider(lines: Vec<Line>, ids: Map<str, str>) fails { Unsuppo
     }
 }
 
+priv fn integer_annotation(mut l: Line) -> str fails { Unsupported } {
+    if !quoted(l.peek()) { return l.name()? }
+    let name = l.tokens[l.pos].decoded.clone()
+    let _ = l.take()?
+    name
+}
+
+// Validate only direct integer hooks consumed alongside evaluated signs.
+// provider_suite has already checked syntax and recorded stable identities.
+priv fn integer_provider(lines: Vec<Line>, ids: Map<str, str>, hooks: Set<str>) fails { Unsupported } {
+    require(!hooks.contains("abs") && !hooks.contains("other"))?
+    for name in ["object", "int", "str"] { require((ids.get(name) ?? "") == "class:$name")? }
+    let methods = Set.new<str>()
+    let inherited = false
+    let inside = false
+    for line in lines {
+        let l = line.clone()
+        if l.indent == 0 {
+            inside = false
+            require(l.peek() != "if")?
+            if !l.accept("class") { continue }
+            if l.accept("bool") {
+                inherited = l.accept("(") && l.accept("int") && l.accept(")") && l.accept(":") &&
+                    (l.accept("pass") || l.accept("..."))
+            } else if l.accept("int") {
+                require(l.accept(":") && l.peek().is_empty())?
+                inside = true
+            }
+            continue
+        }
+        if !inside { continue }
+        require(l.accept("def"))?
+        let name = l.name()?
+        require(methods.insert(name.clone()))?
+        let sign = (name == "__neg__" && hooks.contains("-")) || (name == "__pos__" && hooks.contains("+"))
+        if !sign && !hooks.contains(name) { continue }
+        require(l.accept("(") && l.accept("self"))?
+        if !sign {
+            require(l.accept(",") && l.name()? != "self" && l.accept(":") && integer_annotation(mut l)? == "int")?
+        }
+        require(l.accept(")") && l.accept("->"))?
+        let result = integer_annotation(mut l)?
+        // Mypy's int_neg_callback/int_pos_callback override the result only
+        // for known integer literals. Named and bool operands require int.
+        require(result == "int" || (sign && !hooks.contains(name) && result == "str"))?
+        require(l.accept(":") && (l.accept("pass") || l.accept("...")) && l.peek().is_empty())?
+    }
+    if hooks.contains("bool") { require(inherited && (ids.get("bool") ?? "") == "class:bool")? }
+    if hooks.contains("-") { require(methods.contains("__neg__"))? }
+    if hooks.contains("+") { require(methods.contains("__pos__"))? }
+    for name in ["__add__", "__sub__", "__mul__"] {
+        if hooks.contains(name) { require(methods.contains(name))? }
+    }
+}
+
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
     if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     require(!p.bound_handlers || (p.shared.is_empty() && !p.method_provider))?
+    if !p.sign_hooks.is_empty() { require(p.shared.is_empty() && !p.method_provider)? }
     if !p.shared.is_empty() { return }
     if p.method_provider {
         require(p.reports.len() == 1)?
@@ -1292,6 +1349,7 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
         provider_suite(lines, mut pos, false, mut ids, p.verified_override)?
         require(pos == lines.len())?
         if p.bound_handlers { exception_provider(lines, ids)? }
+        if !p.sign_hooks.is_empty() { integer_provider(lines, ids, p.sign_hooks)? }
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }
     }
@@ -2090,8 +2148,11 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
     if !c.module.int_signs.is_empty() && !c.needs_tuple_ops && !c.module.supplied_tuple {
         if p.cli { p.require_intrinsic("builtins")? }
         else if !p.interface_path("builtins")?.is_empty() {
-            validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
-                p.interface_dependency("_typeshed")?, Set.new<str>(), c.module.int_signs)?
+            validate_sequence_dependencies(p.interface_dependency("typing")?, p.interface_dependency("_typeshed")?, Set.new<str>())?
+            for item in ["+", "-", "__pos__", "__neg__", "bool"] {
+                if c.module.int_signs.contains(item) { let _ = p.sign_hooks.insert(item.clone()) }
+            }
+            for hook in c.signed_companions.items_view() { let _ = p.sign_hooks.insert(hook.clone()) }
         }
     }
     if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
@@ -2368,7 +2429,8 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         for line in lines {
             if line.indent != 0 || line.peek() != "class" { continue }
             let l = line.clone()
-            if l.accept("class") && l.accept("bool") && l.accept("(") && l.accept("object") && l.accept(")") && l.accept(":") {
+            if l.accept("class") && l.accept("bool") &&
+                (l.accept(":") || (l.accept("(") && l.accept("object") && l.accept(")") && l.accept(":"))) {
                 p.detached_bool = true
             }
         }

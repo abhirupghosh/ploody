@@ -204,7 +204,7 @@ fn matching_bytes(a: str, b: str) -> u64 {
 
 struct Suggestion { name: str, matches: u64, total: u64 }
 
-priv fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
+fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
     let best = Vec.new<Suggestion>()
     for name in options {
         if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }

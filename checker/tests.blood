@@ -1,5 +1,38 @@
 namespace checker
 
+test "slot storage and instance field definitions are independent" {
+    let src = "class Base:\n    __slots__ = 'key'\nclass Item(Base):\n    __slots__ = ('key', 'spare')\n"
+    src.push("    def __init__(this, k: int) -> None:\n        this.key = k\n        this.cost = 2\n")
+    src.push("item = Item(9)\nitem.cost = 5\nitem.spare = 4\n")
+    let msg = "Trying to assign name \"cost\" that is not in \"__slots__\" of type \"store.Item\"  [misc]\n"
+    let missing = "store.py:10:1: error: \"Item\" has no attribute \"spare\"  [attr-defined]\n"
+    assert render_source(src, "store.py", true, false)? == "store.py:7:9: error: ${msg}store.py:9:1: error: $msg$missing"
+    assert render_source(src.replace("'key', 'spare'", "'__dict__',"), "store.py", true, false)? == missing
+    assert render_source(src.replace("__slots__ = 'key'", "pass"), "store.py", true, false)? == missing
+}
+
+test "constructor reassignment reports Final before slot storage" {
+    let src = "from typing import Final\nclass Label:\n    __slots__ = ()\n    def __init__(self) -> None:\n"
+    src.push("        self.code: Final[int] = 1\n        self.code = 2\n")
+    let storage = "Trying to assign name \"code\" that is not in \"__slots__\" of type \"tags.Label\"  [misc]\n"
+    let frozen = "tags.py:6:9: error: Cannot assign to final attribute \"code\"  [misc]\n"
+    let expected = "tags.py:5:9: error: $storage${frozen}tags.py:6:9: error: $storage"
+    assert render_source(src, "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('other',)"), "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('code',)"), "tags.py", true, false)? == frozen
+}
+
+test "slot restrictions survive empty tuples and refuse dynamic layouts" {
+    let src = "class Box:\n    __slots__ = ()\n    def __init__(self) -> None:\n        self.id = 3\n"
+    assert render_source(src, "main.py", false, false)?.contains("of type \"__main__.Box\"")
+    for rhs in ["names", "(name,)", "('id', 4)", "('id', *other)", "('id',) + ()"] {
+        let result = try check_source(src.replace(" = ()", " = $rhs"), "main.py", false, false)
+        assert result.is_err()
+    }
+    let later = try check_source("$src    __slots__ = ('id',)\n", "main.py", false, false)
+    assert later.is_err()
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"

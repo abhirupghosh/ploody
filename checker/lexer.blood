@@ -323,7 +323,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 46 && b != 39 && b != 34 && b != 92 {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 43 && b != 46 && b != 39 && b != 34 && b != 92 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {
@@ -508,6 +508,7 @@ fn Line.scalar_tuple_assignment(l: Line) -> bool {
     if l.tokens.len() < 4 || !identifier(l.tokens[0].value) || l.tokens[1].value != "=" { return false }
     let start: u64 = if l.tokens[2].value == "(" { 3 } else { 2 }
     let atom = l.tokens[start].value
+    if atom == "*" { return start + 2 < l.tokens.len() && l.tokens[start + 2].value == "," }
     start + 1 < l.tokens.len() && l.tokens[start + 1].value == "," &&
         (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False")
 }
@@ -855,6 +856,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 }
 
 struct Statement {
+    definition_guard: bool = false, class_call: str = "",
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
     targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
     conflicting_bases: Vec<str> = [], local_alias: str = "", elif_arm: bool = false, handler_end: bool = false,

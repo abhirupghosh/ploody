@@ -1214,7 +1214,7 @@ priv fn Project.validate_star_args(p: Project) needs { std.sys.Fs } fails { Unsu
     let typing = p.interface_dependency("typing")?
     require(!builtins.is_empty())?
     // Both the sequence contract and the richer tuple contract prove tuple.
-    let sequences = try validate_interface(typing, Set.new<str>(), builtins, "", false)
+    let sequences = try validate_interface(typing, Set.new<str>(), builtins, "", InterfaceNeeds { generic: false })
     if sequences.is_ok() { return }
     let proved = format_providers(typing, builtins, p.interface_dependency("_typeshed")?)?
     require(proved.contains("tuple"))?
@@ -1237,7 +1237,7 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     true
 }
 
-priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, generic: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, generic: bool, string_addition: bool = false) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
     let backing = uses_list || names.contains("List") || generic
     if p.cli {
         if backing { p.require_intrinsic("builtins")? }
@@ -1257,7 +1257,7 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, ge
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
     try {
         let protocols = if generic { p.interface_dependency("_typeshed")? } else { "" }
-        validate_interface(src, names, definitions, protocols, generic)?
+        validate_interface(src, names, definitions, protocols, InterfaceNeeds { generic, string_addition })?
     } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }
     }
@@ -1593,9 +1593,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
     }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
-    if c.needs_closed_scalars || c.needs_scalar_addition {
+    if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
-        let classes = p.validate_typing(Set.new<str>(), false, true)?
+        let classes = p.validate_typing(Set.new<str>(), false, true, c.needs_string_addition)?
         require(!c.needs_closed_scalars || !classes.is_empty())?
     }
     if c.diagnostics.has_errors { p.has_errors = true }
@@ -1695,7 +1695,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && c.diagnostics.entries.is_empty())?
+    require(!c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

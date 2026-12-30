@@ -223,6 +223,36 @@ test "nullable callback slots preserve argument and return variance" {
     assert unknown.is_err()
 }
 
+test "a constructor binds its own pack and bound calls reuse positional slots" {
+    let src = "from typing import Generic, TypeVarTuple as Pack, Unpack\nP = Pack('P')\n"
+    src.push("class Channel(Generic[*P]):\n    def __init__(self, *items: *P) -> None: ...\n")
+    src.push("    def send(self, *data: Unpack[P]) -> None: ...\n")
+    src.push("a = Channel(1, 'text', False)\nb = Channel()\n")
+    assert render_source("${src}a.send(True, 's', False)\nb.send()\n", "m.py", true, false)? == ""
+    src.push("reveal_type(a)\nreveal_type(b.send)\na.send(1)\nb.send(1)\na.send(True, 't', 1)\n")
+    let expected = "m.py:8:13: note: Revealed type is \"m.Channel[int, str, bool]\"\n"
+    expected.push("m.py:9:13: note: Revealed type is \"def ()\"\n")
+    expected.push("m.py:10:1: error: Too few arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:11:1: error: Too many arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:12:19: error: Argument 3 to \"send\" of \"Channel\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["x: Channel[P]", "x: Channel[*P]", "x: Channel[Unpack[int]]", "x: Channel[*tuple[Missing, ...]]", "a.send(data=2)", "class D(Channel[int]): pass"] {
+        let refused = try render_source("$src$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "unpacking a repeated tuple does not replace fixed or empty packs" {
+    let src = "from typing import Generic, TypeVarTuple, Unpack as U\nP = TypeVarTuple('P')\n"
+    src.push("class Port(Generic[U[P]]):\n    def emit(self, *xs: U[P]) -> None: pass\n")
+    src.push("a: Port[U[tuple[bytes, ...]]]\nb: Port[*tuple[int, str]]\nc: Port[()]\n")
+    src.push("reveal_type(b.emit)\nreveal_type(a.emit)\nreveal_type(c.emit)\n")
+    let expected = "main:8: note: Revealed type is \"def (builtins.int, builtins.str)\"\n"
+    expected.push("main:9: note: Revealed type is \"def (*xs: builtins.bytes)\"\n")
+    expected.push("main:10: note: Revealed type is \"def ()\"\n")
+    assert render_source(src, "m.py", false, false)? == expected
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")

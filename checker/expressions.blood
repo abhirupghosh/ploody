@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    projected: str = "",
+    projected: str = "", bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
@@ -51,14 +51,17 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if constructor { require(v.projected.contains(":") || c.module.class_order.contains(v.projected))? }
         let key = if constructor { constructor_key(c.module, v.projected)? } else { v.projected.clone() }
         let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
-        require(sig.variants.is_empty() && sig.variables.is_empty() && !sig.variadic())?
+        let bound = !v.bound_receiver.is_empty()
+        if bound { require(c.module.specialize_signature(v.bound_receiver, class_head(v.bound_receiver), mut sig))? }
+        require(sig.variants.is_empty() && sig.variables.is_empty() && (bound || !sig.variadic()))?
         let fields = Vec.new<str>()
         for i in 0..sig.params.len() {
-            if constructor && i == 0 { continue }
+            if (constructor || bound) && i == 0 { continue }
             let p = sig.params[i].clone()
             if p.keyword_only && (i == 0 || !sig.params[i - 1].keyword_only) { fields.push("*") }
             let field = c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
             if !p.positional_only { field = "${p.name}: $field" }
+            if p.variadic { field = "*$field" }
             if p.has_default { field.push(" =") }
             fields.push(move field)
         }
@@ -106,6 +109,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     if t.contains("[") && !c.module.parameters(head).is_empty() {
         let args = tuple_fields(t, head.len() + 1)
         for arg in mut args {
+            if c.module.pack_class(head) {
+                if arg == "()" { continue }
+                if arg.starts_with("*tuple[") {
+                    let item = repeated_item(arg[1..arg.len()].clone())
+                    if !c.diagnostics.cli { arg = "Unpack[builtins.tuple[builtins.$item, ...]]" }
+                    continue
+                }
+            }
             arg = c.revealed(Value { typ: arg.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
         }
         let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
@@ -806,9 +817,22 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
+    let constructed = target.clone()
+    if infer_class && c.module.pack_class(target) {
+        require(owner == target && !named && sig.params.len() >= 2 && args.len() + 2 >= sig.params.len())?
+        let fields = Vec.new<str>()
+        for i in sig.params.len() - 2..args.len() {
+            require(args[i].spread.is_empty() && args[i].keyword.is_empty())?
+            fields.push(literal_fallback(args[i].value.typ))
+        }
+        require(c.module.pack_items(fields))?
+        constructed = pack_instance(target, fields)
+        infer_class = false
+    }
     if specialized {
+        if c.module.pack_class(owner) { require(!named && !unbound && unpacked_sources == 0)? }
         let instance = if infer_class { applied(target, c.module.parameters(target)) }
-            else if constructor { target.clone() } else { receiver.clone() }
+            else if constructor { constructed.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
@@ -1015,7 +1039,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if !specialized && type_variable(sig.result) {
         return solutions.get(sig.result) ?? { fail Unsupported {} }
     }
-    if constructor { target.clone() } else { sig.result.clone() }
+    if constructor { constructed } else { sig.result.clone() }
 }
 
 priv fn sequence_element(t: str) -> str {
@@ -4137,7 +4161,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let name = l.qualified(atom)?
         if name != atom && l.peek() == "(" {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if binding.current.starts_with("typing:_") {
+            if binding.current.starts_with("typing:_") || c.module.pack_class(class_head(binding.current)) {
                 let parts = name.split(".")
                 require(parts.len() == 2)?
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
@@ -4205,6 +4229,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let parts = name.split(".")
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            if revealing && l.peek() == ")" && c.module.pack_class(class_head(receiver)) {
+                let method = method_target(c.module, receiver, parts[1])?
+                require(method.starts_with("${class_head(receiver)}@"))?
+                return Value { typ: "#bound", projected: method, bound_receiver: receiver, row, col, end_row: l.tokens[l.pos - 1].row }
+            }
             if l.accept("(") {
                 if readonly_mapping(receiver) && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
                     let _ = call_arguments(mut l, mut c, depth, "")?

@@ -925,6 +925,56 @@ def make() -> Record:
                 self.write(f"tmp/{name}.pyi", files[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_source_variadic_class(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {name: (unit / f"lib-stub/{name}.pyi").read_text()
+                 for name in ("typing", "_typeshed")}
+        files["builtins"] = (unit / "fixtures/tuple.pyi").read_text()
+        (self.cwd / "stubs/typing.pyi").unlink()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        prefix = """from typing import Generic, TypeVarTuple, Unpack
+P = TypeVarTuple("P")
+class Channel(Generic[Unpack[P]]):
+    def __init__(self, *items: Unpack[P]) -> None: ...
+    def send(self, *data: Unpack[P]) -> None: ...
+"""
+        for body in (
+            "a = Channel(1, 'text', False)\nb = Channel()\nreveal_type(a)\n"
+            "reveal_type(b.send)\na.send(1)\nb.send(1)\na.send(True, 't', 1)\n",
+            "stream: Channel[Unpack[tuple[str, ...]]]\nreveal_type(stream.send)\n"
+            "stream.send('a', 'b')\nstream.send('a', 2)\n",
+            "a: Channel[Unpack[tuple[bool, int]]]\nreveal_type(a.send)\na.send(4, 7)\n",
+            "a: Channel[()]\na.send()\nb: Channel[str, int]\nb.send('ok', 3)\n",
+        ):
+            with self.subTest(body=body):
+                program = prefix + body
+                self.check(program, self.list_oracle(program))
+        error = "bad: str = 1\n"
+        for tail in ("a: Channel[P]", "a: Channel[Unpack[int]]", "a: Channel[Unpack[P]]",
+                     "a: Channel[Unpack[tuple[int, ...]], str]", "a: Channel[Unknown]",
+                     "a = Channel(1)\na.send(data=1)", "class B(Channel[int]): pass"):
+            with self.subTest(tail=tail):
+                program = prefix + error + tail + "\n"
+                self.assertIn("Incompatible types in assignment", self.list_oracle(program))
+                self.check(program, unknown=True)
+        program = prefix + error + "a: Channel[int]\nreveal_type(a.send)\n"
+        for name, old, new in (
+            ("typing", "TypeVarTuple = 0", ""),
+            ("typing", "Unpack = 0", "Unpack = TypeVar('Unpack')"),
+            ("typing", "TypeVarTuple = 0", "TypeVarTuple = 0\nTypeVarTuple = 0"),
+            ("typing", "Generic = 0", "Generic = 1"),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(provider=name, change=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.assertTrue(self.list_oracle(program))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typevar(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()

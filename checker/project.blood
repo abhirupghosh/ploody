@@ -1856,6 +1856,19 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
 // Keep the body-checking context off the recursive import traversal's stack.
 priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, supplied_tuple: bool, move m: Module,
     move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
+    // Ordered instance tests consume the callable and its scalar hierarchy,
+    // not just the typing markers in the parameter annotations.
+    if m.uses_instance_guard && p.shared.is_empty() {
+        if p.cli || p.interface_path("builtins")?.is_empty() { p.require_intrinsic("builtins")? }
+        else {
+            let symbols = validate_interface(p.interface_dependency("typing")?, m.typing_names,
+                p.interface_dependency("builtins")?, "", InterfaceNeeds { generic: true, instance: true })?
+            require(symbols.contains("isinstance"))?
+            m.supplied_builtins = true
+            let _ = m.bases.remove("bytes")
+            let _ = m.bases.remove("complex")
+        }
+    }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

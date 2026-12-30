@@ -1016,6 +1016,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     require(!sig.forwards_parameters && sig.callback_spec.is_empty())?
     if anonymous { require(!sig.variadic())? }
     if !wrapper.is_empty() { name = wrapper.clone() }
+    if !sig.local_name.is_empty() {
+        // The positional arity path skips type checks on supplied slots.
+        require(!named && (args.len() == sig.params.len() || args.is_empty() || sig.params.is_empty()))?
+        name = sig.local_name.clone()
+    }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let generated = c.module.data_signatures.contains(target)
@@ -5094,6 +5099,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
         }
         let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
+        if c.module.functions.lookup(c.scope) is .Some(parent) && !parent.local_key.is_empty() {
+            let key = parent.local_key.clone()
+            let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+            if atom == sig.local_name {
+                require(target == atom && name == atom && l.peek() == "(" && row > sig.row)?
+                target = key.clone()
+            }
+        }
         if c.scope.is_empty() && name != atom && target == name && !c.module.aliases.contains(atom) &&
             !c.module.bases.contains(atom) && !c.module.functions.contains(atom) &&
             !c.class_info.contains(":$atom") && !c.partials.contains(":$atom") &&

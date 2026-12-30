@@ -86,6 +86,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 
 struct Variant { operand_self: bool = false, returns_self: bool = false, params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
+    local_name: str = "", local_key: str = "",
     conditional: bool = false,
     implicit_method: bool = false,
     function_decorator: str = "",

@@ -659,7 +659,7 @@ priv fn conditional_signature(name: str, owner: str, params: Vec<Param>, result:
     "def $name($fields) -> $ret"
 }
 
-priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64, conditional: bool) -> str fails { Unsupported } {
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64, conditional: bool, nested: bool) -> str fails { Unsupported } {
     let function_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
@@ -682,7 +682,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     require(!abstract_method || instance)?
     require(!(class_method || static_method) || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
-    let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
+    let key = if nested { "#local${l.row}" } else if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     if decorator == "@typing.override" {
         require(instance && !name.starts_with("__") && m.overrides.insert(key.clone()))?
     }
@@ -920,7 +920,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 }
             }
         }
-        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
+        let local_name = if nested { name.clone() } else { "" }
+        m.functions.insert(key.clone(), Signature { local_name, conditional, implicit_method, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }
@@ -2128,12 +2129,26 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     child.owner = name.clone()
                 } else if head == "def" {
-                    require(root || in_class || context.definition_arm)?
+                    let nested = !root && !in_class && !context.definition_arm
+                    if nested {
+                        // Only the first statement can introduce a local function.
+                        // Its parent cannot have an earlier use or a second def.
+                        require(suite_start && !context.scope.is_empty() && !context.conditional && !m.stub)?
+                        require(!context.scope.contains("#") && method_decorator.is_empty() && decorator_row == 0)?
+                        require(l.annotation.is_empty())?
+                        child.owner = ""
+                    }
                     child.definition_arm = false
                     child.conditional = false
                     child.allows_else = false
-                    child.scope = try { function(mut l, context.owner, mut m, mut d, method_decorator, group, decorator_row, context.definition_arm)? } catch {
+                    child.scope = try { function(mut l, child.owner, mut m, mut d, method_decorator, group, decorator_row, context.definition_arm, nested)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
+                    }
+                    if nested {
+                        let parent = m.functions.get(context.scope) ?? { fail Unsupported {} }
+                        require(parent.local_key.is_empty())?
+                        parent.local_key = child.scope.clone()
+                        m.functions.insert(context.scope.clone(), move parent)
                     }
                     decorator_row = 0
                     group = if variant { child.scope.clone() } else { "" }

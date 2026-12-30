@@ -9,6 +9,37 @@ import unittest
 from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
+SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+DESCRIPTOR_WRITE = """class Slot:
+    def __get__(self, obj: object, owner: object) -> str: return 'ok'
+    def __set__(self, obj: object, value: int) -> None: pass
+class Store:
+    x = Slot()
+s = Store()
+s.x = 1
+"""
+BLOCKING_ENCODINGS = (
+    "# coding=doesnotexist", "# coding=ascii\n# café",
+    "# coding=unicode_escape\n# \\xZZ", "# coding=unknown_encoding",
+    "#!/usr/bin/python\n# -*- coding: unknown -*-",
+    "# comment\n# coding:\tASCII\n# café",
+)
+BLOCKING_COMMENTS = (
+    "def bad(x: int) -> int: ... # type: (int) -> int",
+    "def bad(x): ... # type: (",
+    "def bad(x): # type: (int) -> int\n    # type: (int) -> int\n    pass",
+    "def bad(x):\n    pass # type: int",
+    "def bad(x): ... # type: int",
+    "class X: ... # type: int",
+    "pass # type: x",
+    "def bad(x): ... # \x00",
+    "def bad(x): ... # type: ignoreNOT",
+    "class A:\n    pass\n    def bad(x): ... # type: (",
+    "def bad(*args, **kwargs): ... # type: nonsense",
+    "def bad(x):\n    ... # type: ignorefoo",
+    "def bad(x): ... # type: (int) -> int",
+    "def bad(x: int): ... # type: () -> int",
+)
 PROGRAM = "from typing import Literal\nx: Literal[1] = 2\n"
 ERROR = ('main:2: error: Incompatible types in assignment (expression has type '
          '"Literal[2]", variable has type "Literal[1]")\n')
@@ -91,6 +122,120 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_implicit_builtin_provider(self):
+        self.check(SCALAR_CALL)
+        for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):
+            self.write(path, BUILTINS)
+            self.check(SCALAR_CALL)
+            for broken in ("broken =", "class Broken:", "def bad(x: ) -> int: ...",
+                           "class Broken:\n    attr: str =", "class Broken(]: ..."):
+                with self.subTest(path=path, broken=broken):
+                    self.write(path, BUILTINS + broken + "\n")
+                    self.check(SCALAR_CALL, unknown=True)
+                    self.check("x: int = 'bad'\n", unknown=True)
+        self.write("stubs/builtins.pyi", BUILTINS)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, unknown=True)
+        self.check(DESCRIPTOR_WRITE, unknown=True)
+        self.check(SCALAR_CALL, cli=True)  # Neither directory is on the CLI search path.
+        for flag in ("--source-root", "--dependency-root"):
+            run = subprocess.run([ROOT.parent / "check", "--cli", flag, "tmp", "main.py"],
+                                 cwd=self.cwd, text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stderr, run.stdout), (3, "UNSUPPORTED\n", ""))
+        self.write("builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, cli=True, unknown=True)
+
+    def test_implicit_builtin_encoding(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"))
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            for header in ("# coding: UTF-8\n# café", "#!/usr/bin/python\n# -*- coding=utf_8 -*-",
+                           "# coding=ascii", "# comment\n# coding:\tUS-ASCII",
+                           "# first\n# second\n# coding=unknown"):
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program)
+            for header in BLOCKING_ENCODINGS:
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program, unknown=True)
+
+    def test_implicit_builtin_comments(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), DESCRIPTOR_WRITE,
+                    "x: int = 'bad'\n")
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            self.write(path, BUILTINS + "class Valid: ... # type: ignore[misc]\n")
+            self.check(SCALAR_CALL)
+            for suffix in (*BLOCKING_COMMENTS, "# \x00", "pass # type: ignore[",
+                           "def bad(x, # type: (\n        y): ...", 'def bad(x: "int["): ...',
+                           "class Bad:\n    from typing import *", "class Bad(int, int): ...",
+                           "def __debug__(): ...", "class __debug__: ..."):
+                self.write(path, BUILTINS + suffix + "\n")
+                for program in programs:
+                    with self.subTest(root=root, suffix=suffix, program=program):
+                        self.check(program, unknown=True)
+
+    def test_implicit_builtin_declaration_syntax(self):
+        provider = BUILTINS + """
+import sys
+from typing import Any, cast
+class ellipsis: ...
+EllipsisType = ellipsis
+Ellipsis = ellipsis()
+untyped = cast(Any, None)
+if sys.version_info >= (9, 0):
+    Bound = TypeVar("Bound", bound=object, covariant=True)
+    class Holder(Generic[Bound]): ...
+"""
+        self.write("tmp/builtins.pyi", provider)
+        self.check(SCALAR_CALL)
+        for old, bad in (("EllipsisType = ellipsis", "EllipsisType ="),
+                         ("cast(Any, None)", "cast(Any,) extra"),
+                         ("bound=object", "bound="),
+                         ("class Holder(Generic[Bound]): ...", "class Holder(Generic[Bound]):")):
+            with self.subTest(bad=bad):
+                self.write("tmp/builtins.pyi", provider.replace(old, bad))
+                self.check(SCALAR_CALL, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_implicit_builtin_oracle(self):
+        from mypy.errors import CompileError
+
+        valid = Path(SOURCE, "test-data/unit/lib-stub/builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", valid)
+        self.assertEqual(self.list_oracle(SCALAR_CALL), "")
+        self.assertEqual(self.list_oracle(DESCRIPTOR_WRITE), "")
+        self.check(SCALAR_CALL)
+        for header in BLOCKING_ENCODINGS:
+            with self.subTest(header=header):
+                self.write("tmp/builtins.pyi", header + "\n" + valid)
+                with self.assertRaisesRegex(CompileError, "cannot decode file"):
+                    self.list_oracle(SCALAR_CALL)
+        for suffix in BLOCKING_COMMENTS:
+            with self.subTest(suffix=suffix):
+                self.write("tmp/builtins.pyi", valid + "\n" + suffix + "\n")
+                with self.assertRaises(CompileError):
+                    self.list_oracle(SCALAR_CALL)
+                self.check(SCALAR_CALL, unknown=True)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(SCALAR_CALL)
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(DESCRIPTOR_WRITE)
+        self.check(SCALAR_CALL, unknown=True)
+        run = subprocess.run([sys.executable, "-m", "mypy", "--no-incremental", "main.py"],
+                             cwd=self.cwd, env=dict(os.environ, MYPYPATH="tmp"),
+                             text=True, capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('shadows library module "builtins"', run.stderr)
+
     def test_literal_format_provider(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         api = """class object: ...
@@ -109,6 +254,27 @@ class str:
                          ("class int: ...", "class int:\n    def missing(self) -> int: ...")):
             with self.subTest(new=new):
                 self.write("tmp/builtins.pyi", api.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_tuple_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        program = """from typing import Tuple
+bad: int = 's'
+def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
+    return (parts + parts)[3:1:-1]
+"""
+        self.write("tmp/builtins.pyi", stub)
+        self.check(program, 'main:2: error: Incompatible types in assignment (expression has type "str", variable has type "int")\n')
+        for old, new in (("__add__", "__radd__"), ("__rmul__", "scale"),
+                         ("x: slice", "x: int"), ("n: int", "n: str"),
+                         ("covariant=True", "contravariant=True")):
+            with self.subTest(old=old):
+                self.assertIn(old, stub)
+                self.write("tmp/builtins.pyi", stub.replace(old, new))
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
@@ -133,6 +299,42 @@ class str:
                 self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_overload_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/dict.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        src = """from typing import Dict as Lookup
+labels = [('pear', 4), ('kiwi', 3)]
+counts = dict(labels, plum='many')  # type: Lookup[str, int]
+codes = [(7, 'ref')]
+dict(codes, name='label')
+attrs = dict(total=2, count=4)
+attrs.unavailable
+"""
+        expected = ('main:3: error: Argument "plum" to "dict" has incompatible type "str"; expected "int"\n'
+                    'main:5: error: Keyword argument only valid with "str" key type in call to "dict"\n'
+                    'main:7: error: "dict[str, int]" has no attribute "unavailable"\n')
+        self.check(src, expected)
+        self.assertEqual(self.list_oracle(src), expected)
+        for name, old, new in (
+            ("builtins", "**kwargs: VT", "**kwargs: KT"),
+            ("builtins", "Tuple[KT, VT]", "Tuple[VT, KT]"),
+            ("builtins", "class list(Sequence[T])", "class list(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+        for member in ("keys", "update", "get", "getz"):
+            self.check(src.replace("unavailable", member), unknown=True)
 
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
@@ -417,6 +619,33 @@ reveal_type(accept(arg))
             with self.subTest(marker=marker):
                 self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
                 self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_star_import_checks_overload_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/api.pyi", """from typing import overload
+@overload
+def choose(*items: int) -> int: ...
+@overload
+def choose(*items: int) -> str: ...
+""")
+        main = "from api import *\n"
+        for provider, dependency in (("dict", "Union"), ("tuple", "Type")):
+            with self.subTest(provider=provider):
+                src = (unit / f"fixtures/{provider}.pyi").read_text()
+                self.write("tmp/builtins.pyi", src)
+                self.check(main, "tmp/api.pyi:5: error: Overloaded function signature 2 will never be "
+                                 "matched: signature 1's parameter type(s) are the same or broader\n")
+                self.check(main + "1 * 2\n", unknown=True)
+                self.write("tmp/builtins.pyi", src.replace("bool(int)", "bool(str)"))
+                self.check(main, unknown=True)
+                self.write("tmp/builtins.pyi", src)
+                typing = (unit / "lib-stub/typing.pyi").read_text()
+                self.write("tmp/typing.pyi", typing.replace(f"{dependency} = 0", ""))
+                self.check(main, unknown=True)
+                (self.cwd / "tmp/typing.pyi").unlink()
 
     def test_supplied_overloads(self):
         typing = """overload = 0

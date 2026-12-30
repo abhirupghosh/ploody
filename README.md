@@ -462,10 +462,13 @@ unconditional exit and writes requiring a back-edge fixed point are unsupported.
 
 ## Synchronous context managers
 
-One manager per indented `with` is supported, optionally binding a fresh
-simple name. A local or imported class must directly derive from `object`
+An indented `with` can list multiple managers, each optionally binding a
+fresh simple name. A local or imported class must directly derive from `object`
 and define both `__enter__(self) -> T` (known, non-dynamic T) and
 `__exit__(self, kind: object, value: object, tb: object) -> None`.
+In source, exit parameters may also be unannotated. For plain local
+classes, missing hooks and incorrect fixed positional arity are reported
+at the manager expression. An invalid enter cannot supply an `as` binding.
 An inline ellipsis stub may instead declare `kind: type[BaseException] | None`
 and/or `value: BaseException | None` with unshadowed builtins. Each of the
 three slots also accepts `object | None` in such stubs. This is a check
@@ -473,7 +476,7 @@ of implicit exit arguments, not general `type[T]` or explicit method calls.
 The checker checks the manager expression and the suite in the enclosing
 scope; `as` binds T, not the manager. Suites use the conservative guard
 rules (no returns or new inferred assignments). Use `--check-untyped-defs`
-for unannotated test functions. Unknown managers, async or multiple managers,
+for unannotated test functions. Unknown managers, async managers,
 destructuring and exception suppression are unsupported, not skipped.
 
 Replay the bad call and repair against mypy after building:
@@ -927,8 +930,15 @@ does not simulate pickling or assume the argument tuple fits that constructor.
 A repeated tuple accepts any compatible fixed tuple (including
 `tuple[()]` and singletons). It cannot promise a fixed length in reverse,
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
-use the element type, and `len` returns `int`. Slices, starred shapes,
+use the element type, and `len` returns `int`. Slices of repeated tuples, starred shapes,
 repeated tuples of tuples and variable-length tuple bases are unsupported.
+
+Fixed tuple addition, repetition by a literal integer on either side and
+slices with literal or omitted bounds preserve field order. For example,
+if `pair = (1, "x")`, then `(pair * 2)[::-2]` has type `tuple[str, str]`.
+Negative indices count from the end. An out-of-range read reports an error;
+a slice clips its bounds. Dynamic counts and slice bounds, expansions over
+256 fields and inline reveals requiring per-field literal values are unsupported.
 
 In CLI mode, a non-variadic function parameter in Python source can use
 bare `tuple`. It means `tuple[Any, ...]`: elements are dynamic, but
@@ -1749,6 +1759,15 @@ does not emit an error if the other matches. Positional explicit calls
 check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
+
+Source classes can also define plain, annotated `__add__` and `__radd__`
+methods with a local nominal operand or `object`. Dispatch follows the
+same defining-class rules as stub addition. Separately, a reverse declaration
+can report unsafe overlap with the left type's forward method, even when
+the expression selects the forward result. This check does not promote
+`int` to `float`. Same-type ordering can use a matching `bool`-returning
+method accepting `object` or its mirror (for example, `>` via `__lt__`). Generic, decorated,
+and overloaded source operators are outside this subset.
 
 Stub `__sub__`, `__floordiv__`, `__truediv__` and their reflected methods
 can have ordered overloads. The first

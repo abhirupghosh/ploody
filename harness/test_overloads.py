@@ -99,6 +99,48 @@ reveal_type(3)
                      'main.py:2:1: error: Name "repeated" already defined on line 1  [no-redef]\n',
                      unsupported=True)
 
+    def test_implicit_star_checks_provider_before_caller(self):
+        stub = """from typing import overload
+class Base: ...
+class Child(Base): ...
+@overload
+def pick(x: bytes) -> bytes: ...
+@overload
+def pick(x: Child) -> int: ...
+@overload
+def pick(x: Base) -> str: ...
+"""
+        main = "from api import *\n"
+        error = OVERLAP.replace("main.py:3", "api.pyi:7").replace("1 and 2", "2 and 3")
+        self.compare(main + "reveal_type(pick(Child()))\n",
+                     error + 'main.py:2:13: note: Revealed type is "int"\n', files={"api.pyi": stub})
+        self.compare(main, files={"api.pyi": stub.replace("-> str", "-> object")})
+        self.compare(main + "int(1)\n", error, files={"api.pyi": stub}, unsupported=True)
+
+    def test_stub_domain_direction_and_refusal(self):
+        def variants(a, b):
+            return {"api.pyi": GROUP.replace("x: int", a).replace("x: str", b)}
+
+        main = "from api import *\n"
+        shadow = ("api.pyi:5:1: error: Overloaded function signature 2 will never be matched: "
+                  "signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n")
+        flip = (OVERLAP.replace("main.py", "api.pyi") +
+                "api.pyi:3:1: note: Flipping the order of overloads will fix this error\n")
+        for a, b, expected in (
+            ("x: Any", "x: int", shadow), ("x: int", "x: Any", ""),
+            ("*items: int", "*others: int", shadow), ("*items: str", "*others: int", ""),
+            ("**fields: int", "*, tag: int", shadow), ("*, tag: int", "**fields: int", ""),
+            ("tag: int, *, key: int", "**fields: int", flip),
+            ("tag: int, *, key: str", "**fields: int", ""),
+            ("**fields: int", "tag: int, *, key: int", ""),
+        ):
+            with self.subTest(a=a, b=b):
+                self.compare(main, expected, files=variants(a, b))
+        self.compare(main + "f(1)\n", shadow, unsupported=True,
+                     files=variants("*items: int", "*others: int"))
+        self.compare(main, OVERLAP.replace("main.py", "api.pyi"), unsupported=True,
+                     files=variants("*items: int", "*others: object"))
+
     def test_only_the_first_signature_is_imported(self):
         self.compare("from api import pick\nreveal_type(pick(1))\n",
                      'api.py:2:1: error: Name "pick" already defined on line 1  [no-redef]\n'

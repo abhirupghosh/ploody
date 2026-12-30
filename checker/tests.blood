@@ -1691,6 +1691,33 @@ test "scalar augmented addition checks both operands and preserves the target" {
     assert attempt.is_err()
 }
 
+test "decorated overrides compare bound slots and keep source columns" {
+    for parent in ["classmethod", "staticmethod"] {
+        for child in ["classmethod", "staticmethod"] {
+            let first = if parent == "classmethod" { "cls, " } else { "" }
+            let second = if child == "classmethod" { "cls, " } else { "" }
+            let src = "class Base:\n    @$parent\n    def take(${first}x: int) -> None: pass\n"
+            src.push("class Child(Base):\n    @$child\n    def take(${second}x: str) -> None: pass\n")
+            let col = if child == "classmethod" { "19" } else { "14" }
+            let want = "m.py:6:$col: error: Argument 1 of \"take\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"int\"  [override]\n"
+            want.push("m.py:6:$col: note: This violates the Liskov substitution principle\n")
+            want.push("m.py:6:$col: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+            assert render_source(src, "m.py", true, false)? == want
+            assert render_source(src.replace("x: str", "x: object"), "m.py", true, false)?.is_empty()
+        }
+    }
+}
+
+test "static descriptors do not leak into ordinary method checking" {
+    let src = "class A:\n    @staticmethod\n    def f(x: int) -> None: pass\nclass B(A):\n    @classmethod\n    def f(cls, x: str) -> None: pass\n"
+    for bad in ["${src}B.f(1)", "${src}B().f", src.replace("cls, ", ""), src.replace("@classmethod", "@staticmethod"),
+        src.replace("x: str", "x: str, y: int"), src.replace("x: str", "x: str = 's'"),
+        src.replace("@classmethod", "@staticmethod\n    @classmethod"), "class staticmethod: pass\n$src"] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "override errors use the argument position and skip inherited duplicates" {
     let src = "class Base:\n    def take(self, x: object) -> None: pass\nclass Mid(Base): pass\n"
     src.push("class Leaf(Mid):\n    def take(\n        self,\n        x: str,\n    ) -> None: pass\nclass More(Leaf): pass\n")

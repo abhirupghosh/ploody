@@ -1731,7 +1731,15 @@ through a class or typed variable bind that parameter implicitly and
 check the nearest inherited signature, including defaults and keyword
 arguments. A direct `Self` return follows the receiver's static class;
 an explicit base return stays the base. Method values, stacked decorators,
-and changes of binding kind in overrides remain unsupported.
+and changes of binding kind in executable methods remain unsupported.
+
+For declaration-only classes, direct overrides can mix bare `@classmethod`
+and `@staticmethod`. The checker drops the class receiver but keeps every
+static parameter. It compares same-name, same-arity required positional
+parameters and results over `int`, `str`, `object` and `None`. This subset
+requires inline empty bodies, no imports or calls, and intrinsic builtins
+or checked minimal decorator and scalar providers. It does not model
+descriptor reads, arbitrary supplied decorators or instance-method mixing.
 
 Stub classes can declare an undecorated `def __bool__(self) -> bool: ...`
 with one unannotated receiver. The nearest C3 definition governs explicit

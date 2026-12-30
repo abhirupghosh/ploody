@@ -1142,6 +1142,44 @@ reveal_type(Row())
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_decorated_overrides(self):
+        unit = Path(SOURCE, "test-data/unit")
+        builtins = (unit / "fixtures/classmethod.pyi").read_text()
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.write("tmp/builtins.pyi", builtins)
+
+        def expected(src):
+            return "".join(line + "\n" for line in self.oracle(src, typing, allow_empty_bodies=True))
+
+        methods = {"classmethod": "cls, ", "staticmethod": ""}
+        for base, first in methods.items():
+            for child, second in methods.items():
+                src = (f"class Parent:\n    @{base}\n    def parse({first}n: int) -> int: pass\n"
+                       f"class Child(Parent):\n    @{child}\n    def parse({second}n: int) -> int: pass\n")
+                self.assertEqual(expected(src), "")
+                self.check(src)
+                base_src, child_src = src.split("class Child")
+                bad = base_src + "class Child" + child_src.replace("n: int", "n: str")
+                output = expected(bad)
+                self.assertIn('Argument 1 of "parse"', output)
+                self.check(bad, output)
+                for receiver in ("Child", "Child()"):
+                    call = f"{receiver}.parse(1)\n"
+                    self.assertEqual(expected(src + call), "")
+                    self.assertIn("Argument 1", expected(src + call.replace("1", "'a'")))
+                    self.check(src + call, unknown=True)
+                    self.check(bad + call, unknown=True)
+                self.write("tmp/builtins.pyi", builtins.replace(f"class {child}: pass", ""))
+                self.assertIn(f'Name "{child}" is not defined', expected(src))
+                self.check(bad, unknown=True)
+                self.write("tmp/builtins.pyi", builtins)
+        for change in ("staticmethod = 0", "class staticmethod(int): pass",
+                       "class staticmethod: pass\nclass staticmethod: pass"):
+            self.write("tmp/builtins.pyi", builtins.replace("class staticmethod: pass", change))
+            self.check(bad, unknown=True)
+
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         program = """from typing import ClassVar as Shared

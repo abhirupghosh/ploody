@@ -83,7 +83,7 @@ struct Signature {
     text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
-    ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
+    ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, static_method: bool = false, returns_self: bool = false
 }
 struct DictItem { name: str, typ: str, required: bool, inherited: bool = false }
 struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
@@ -125,7 +125,7 @@ struct Module {
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
-    uses_classmethod: bool = false, uses_builtin_protocol: bool = false,
+    uses_classmethod: bool = false, uses_staticmethod: bool = false, descriptor_only: bool = false, uses_builtin_protocol: bool = false,
     // Direct names during declaration; inclusive C3 orders after linking.
     attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,

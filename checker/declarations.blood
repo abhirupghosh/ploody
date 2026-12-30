@@ -621,6 +621,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let identity_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
+    let static_method = decorator == "staticmethod"
     let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
@@ -637,7 +638,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let instance = method && (descriptor || source_operator || hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
-    require(!class_method || (instance && !name.starts_with("__")))?
+    require(!(class_method || static_method) || (instance && !name.starts_with("__")))?
     require(!method || instance || protocol || allocator || name == "__init__")?
     let key = if protocol || instance { "$owner@$name" } else if method { owner.clone() } else { name.clone() }
     if decorator == "@typing.override" {
@@ -657,10 +658,16 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             let op = binary_operator(name)
             require(m.stub && method && variant && (name == "__getitem__" || name == "__call__" || name == "__round__" || op == "-" || op == "/" || op == "//"))?
         }
-        require(!abstract_method && !class_method && l.annotation.is_empty())?
+        require(!abstract_method && !class_method && !static_method && l.annotation.is_empty())?
     }
     require(l.accept("("))?
     let params = Vec.new<Param>()
+    // All method comparisons skip slot zero. A static method has no
+    // source receiver; reserve an unspellable slot for the bound view.
+    if static_method {
+        require(!m.stub)?
+        params.push(Param { name: "#static", typ: "*" })
+    }
     let names = Set.new<str>()
     let keyword_only = false
     let seen_default = false
@@ -846,11 +853,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let generic = !method && !continuing && decorator.is_empty() && (m.constraints.contains(slot) ||
             (type_variable(slot) && params.len() == 2 && params[0].typ == result && params[1].typ == result &&
              !m.pending_bounds.contains(slot) && !m.variance.contains(slot)))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
+        let placeholder = !m.stub && (static_method || class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
-        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_col, identity_decorator, abstract_method, allocator, class_method, row, col, variants, empty_body })
+        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }
@@ -1582,7 +1589,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     decorator = "#$form"
                     continue
                 }
-                if !m.stub && !(in_class && (form == "property" || form == "classmethod") && binding.is_empty()) {
+                if !m.stub && !(in_class && (form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty()) {
                     fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
                 }
                 group = ""
@@ -1603,9 +1610,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
                     if binding == "@abc.abstractmethod" { decorator = binding.clone() }
                     else {
-                        require((form == "property" || form == "classmethod") && binding.is_empty())?
+                        require((form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty())?
                         decorator = form.clone()
                         if form == "classmethod" { m.uses_classmethod = true }
+                        else if form == "staticmethod" { m.uses_staticmethod = true }
                         else { m.uses_property = true }
                     }
                 }

@@ -10,7 +10,7 @@ struct PendingStub {
 
 struct Project {
     verified_override: bool = false,
-    single_entry: bool = false,
+    single_entry: bool = false, method_provider: bool = false,
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     local_forms: Set<str> = Set.new<str>(),
@@ -1204,6 +1204,11 @@ test "builtin bases compare identities without leaking conditional or member bin
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
     if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     if !p.shared.is_empty() { return }
+    if p.method_provider {
+        require(p.reports.len() == 1)?
+        validate_method_provider(p.interface_dependency("builtins")?, p.interface_dependency("typing")?)?
+        return
+    }
     let path = p.interface_path("builtins")?
     if path.is_empty() { return }
     if path != "builtins.pyi" && !path.ends_with("/builtins.pyi") { fail Unsupported { reason: "unsupported builtins provider", path } }
@@ -1603,6 +1608,16 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if p.interfaces.contains(id) { edges = p.expand_stars(id, edges)? }
     // Preserve resolution and first-failure order. Record each import group
     // backwards so reversing the full list restores source order.
+    if m.uses_classmethod || m.uses_staticmethod {
+        if !p.cli && !p.interface_path("builtins")?.is_empty() {
+            require(p.shared.is_empty() && p.roots.len() == 1)?
+            p.method_provider = true
+            m.descriptor_only = true
+        } else { p.require_intrinsic("builtins")? }
+        if m.descriptor_only || m.uses_staticmethod {
+            require(p.single_entry && p.active.len() == 1 && edges.is_empty() && !m.stub)?
+        }
+    }
     let index = p.reports.len()
     p.indices.insert(id.clone(), index)
     p.reports.push(Report { diagnostics: diagnostics.clone(), imports: [] })
@@ -1710,7 +1725,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         let _ = m.bases.remove("complex")
     }
     if (m.typing_names.contains("Type") && !p.special.contains("@typing.Type")) || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
+        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {

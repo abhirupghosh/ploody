@@ -23,6 +23,12 @@ class Pilot(unittest.TestCase):
                     self.assertFalse(old["exact"])
                     self.assertTrue(new["exact"])  # Both frozen modes, including streams and exit.
                     gains.remove(name)
+                elif name == "testWritesCacheErrors":
+                    # The diagnostics match, but cache writes remain unverified.
+                    self.assertTrue(new["fixture"]["match"])
+                    self.assertTrue(new["cli"]["match"])
+                    self.assertTrue(new["cache_unverified"])
+                    self.assertFalse(new["exact"])
                 else:
                     self.assertEqual(new, old)
         self.assertFalse(gains)

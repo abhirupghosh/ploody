@@ -488,7 +488,8 @@ struct StubContract {
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
     inequality: Map<str, str> = Map.new<str, str>(),
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
-    pending: str = "", generics: bool = false, shared: bool = false
+    brace: bool = false, scalar_members: Set<str> = Set.new<str>(),
+    pending: str = "", tuples: bool = false, numeric: bool = false, generics: bool = false, shared: bool = false
 }
 
 priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupported } {
@@ -501,7 +502,8 @@ priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupport
     require(l.accept("import"))?
     let allowed = if m.generics {
             require(m.module_name == "builtins" && source == "typing")?
-            " Generic Iterator Sequence TypeVar "
+            if m.tuples { " Generic Iterator Sequence TypeVar Iterable Optional overload Tuple Type Self " }
+            else if m.numeric { " Generic Iterator Sequence TypeVar Mapping Iterable Tuple Union " } else { " Generic Iterator Sequence TypeVar " }
         } else if m.module_name == "typing" && source == "abc" { " ABCMeta " }
         else if m.module_name == "_collections_abc" && source == "typing" { " Generic TypeVar Iterable " }
         else if m.module_name == "builtins" && source == "_typeshed" { " SupportsKeysAndGetItem " }
@@ -663,6 +665,10 @@ priv fn StubContract.assignment(mut m: StubContract, mut l: Line, unit: RootUnit
         m.variance.insert(name, variance)
     } else if m.shared && m.module_name == "typing" && (name == "Type" || name == "ParamSpec") {
         require(l.accept("0"))?
+    } else if m.numeric && m.module_name == "typing" && name == "TYPE_CHECKING" {
+        require(l.accept("1") || l.accept("0"))?
+    } else if m.numeric && m.module_name == "typing" && " _promote no_type_check TypedDict TypeAlias LiteralString ".contains(" $name ") {
+        require(l.accept("0"))?
     } else if m.generics && m.module_name == "typing" && name != "Any" {
         require(l.accept("0"))?
         require(" cast assert_type overload Union Optional TypeVar Generic Protocol Tuple Callable NamedTuple Type ClassVar Final Literal NoReturn Never NewType ParamSpec TypeVarTuple Unpack Self TYPE_CHECKING ".contains(" $name "))?
@@ -714,6 +720,34 @@ priv fn StubContract.contract_type(mut m: StubContract, mut l: Line, base: bool,
     "${name}[${std.text.join(args, ",")}]"
 }
 
+// A literal call needs a real variadic method, not just a class called str.
+// Validate the entire scalar provider, including the bases used by lookup.
+fn validate_format_interface(src: str, typing: str, protocols: str, missing: Set<str>) fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let declared = false
+    for l in lines {
+        if l.indent != 0 { continue }
+        if l.peek() == "from" || l.peek() == "import" {
+            require(!declared && !typing.is_empty() && !protocols.is_empty())?
+        } else { declared = true }
+    }
+    let supplied = !typing.is_empty() || !protocols.is_empty()
+    let m = StubContract { module_name: "builtins", brace: true, numeric: supplied, generics: supplied }
+    let exports = m.validate(move lines, mut d, "object str int float bool", RootUnit {}, CastContract {})?
+    if supplied {
+        let _ = contract_module("typing", typing,
+            "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type Tuple Union", true)?
+        let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+        for name in ["_typeshed", "Sequence", "Generic", "TypeVar", "Iterator", "Mapping", "Iterable", "Tuple", "Union",
+                     "type", "complex", "list", "bytes", "tuple", "dict"] { require(exports.contains(name))? }
+    } else {
+        require(exports.len() == 5)?
+    }
+    for member in missing.items_view() { require(!m.scalar_members.contains(member))? }
+}
+
 priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Unsupported } {
     let owner = m.owner.clone()
     let expected = ""
@@ -740,7 +774,16 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             variance = "=+"
             m.signatures.insert("keys", "self->Iterable[@0]")
             m.signatures.insert("__getitem__", "self,key:@0->@1")
-        } else if !m.generics && owner == "Sized" {
+        } else if m.numeric && (owner == "SupportsInt" || owner == "SupportsFloat") {
+            expected = "Protocol"
+            let scalar = if owner == "SupportsInt" { "int" } else { "float" }
+            m.signatures.insert("__${scalar}__", "self->$scalar")
+        } else if m.numeric && owner == "ContextManager" {
+            expected = "Generic[@0]"
+            variance = "+"
+            m.signatures.insert("__enter__", "self->@0")
+            m.signatures.insert("__exit__", "self,exc_type:Any,exc_value:Any,traceback:Any->Any")
+        } else if (!m.generics || m.numeric) && owner == "Sized" {
             expected = "Protocol"
             m.signatures.insert("__len__", "self->int")
         } else if owner == "Iterable" {
@@ -755,7 +798,7 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             expected = if m.runtime_protocols.contains("Iterable") { "Iterable[@0],metaclass=ABCMeta" } else { "Iterable[@0]" }
             variance = "+"
             m.signatures.insert("__getitem__", "self,n:Any->@0")
-            if m.generics { m.signatures.insert("__len__", "self->int") }
+            if m.generics && !m.numeric { m.signatures.insert("__len__", "self->int") }
         } else if owner == "Mapping" {
             expected = "Iterable[@0],Generic[@0,@1],metaclass=ABCMeta"
             variance = "=+"
@@ -838,6 +881,101 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             m.signatures.insert("keys", "self->Iterable[@0]")
             m.signatures.insert("__getitem__", "self,__key:@0->@1")
         }
+    } else if m.brace && !m.numeric {
+        if owner == "str" { m.signatures.insert("format", "self,*:object,**:object->str") }
+        else if owner == "bool" { expected = "int" }
+        else { require(" object int float ".contains(" $owner "))? }
+    } else if m.tuples {
+        if owner == "object" {
+            m.signatures.insert("__init__", "self->None")
+            m.signatures.insert("__new__", "cls->Self")
+        } else if owner == "type" {
+            m.signatures.insert("__init__", "self,*a:object->None")
+            m.signatures.insert("__call__", "self,*a:object->object")
+        } else if owner == "function" { m.signatures.insert("__name__", "str") }
+        else if owner == "int" {
+            m.signatures.insert("__neg__", "self->int")
+            m.signatures.insert("__pos__", "self->int")
+        } else if owner == "bool" { expected = "int" }
+        else if owner == "list" || owner == "tuple" {
+            expected = "Sequence[@0],Generic[@0]"
+            variance = if owner == "list" { "=" } else { "+" }
+            m.signatures.insert("__contains__", "self,item:object->bool")
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+            if owner == "list" {
+                m.signatures.insert("__getitem__", "self,i:int->@0;self,s:slice->list[@0]")
+            } else {
+                m.signatures.insert("__hash__", "self->int")
+                m.signatures.insert("__new__", "cls:Type[@F],iterable:Iterable[@0]=...->@F")
+                m.signatures.insert("__getitem__", "self,x:int->@0;self,x:slice->Tuple[@0,...]")
+                m.signatures.insert("__mul__", "self,n:int->Tuple[@0,...]")
+                m.signatures.insert("__rmul__", "self,n:int->Tuple[@0,...]")
+                m.signatures.insert("__add__", "self,x:Tuple[@0,...]->Tuple[@0,...]")
+                m.signatures.insert("count", "self,obj:object->int")
+            }
+        } else { require(" str bytes float dict ellipsis classmethod slice bytearray BaseException ".contains(" $owner "))? }
+    } else if m.numeric {
+        if owner == "object" {
+            m.signatures.insert("__init__", "self->None")
+            m.signatures.insert("__str__", "self->str")
+            m.signatures.insert("__eq__", "self,other:object->bool")
+            m.signatures.insert("__ne__", "self,other:object->bool")
+        } else if owner == "type" {
+            m.signatures.insert("__init__", "self,x:object->None")
+            m.signatures.insert("__or__", "self,value:object,/->object")
+        } else if owner == "int" {
+            m.signatures.insert("__init__", "self,x:object=...,base:int=...->None")
+            m.signatures.insert("__add__", "self,i:int->int")
+            m.signatures.insert("__rmul__", "self,x:int->int")
+            m.signatures.insert("__bool__", "self->bool")
+        } else if owner == "float" || owner == "complex" {
+            m.signatures.insert("__add__", "self,x:$owner->$owner")
+            if owner == "float" {
+                m.signatures.insert("__float__", "self->float")
+                m.signatures.insert("hex", "self->str")
+            }
+        } else if owner == "bool" { expected = "int" }
+        else if " bytes bytearray memoryview str ".contains(" $owner ") {
+            let element = if owner == "str" { "str" } else { "int" }
+            expected = "Sequence[$element]"
+            m.signatures.insert("__iter__", "self->Iterator[$element]")
+            m.signatures.insert("__contains__", "self,other:object->bool")
+            m.signatures.insert("__getitem__", "self,item:int->$element")
+            if owner == "str" {
+                m.signatures.insert("__add__", "self,s:str->str")
+                m.signatures.insert("format", if m.brace { "self,*:object,**:object->str" } else { "self,*args:object,**kwargs:object->str" })
+                m.signatures.insert("split", "self,sep:str=...->list[str]")
+            } else {
+                m.signatures.insert("__eq__", "self,other:object->bool")
+                if owner != "bytes" { m.signatures.insert("__init__", "self,x:bytes->None") }
+            }
+        } else if owner == "dict" {
+            expected = "Mapping[@0,@1]"
+            variance = "=="
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+        } else if owner == "range" {
+            expected = "Sequence[int]"
+            m.signatures.insert("__init__", "self,__x:int,__y:int=...,__z:int=...->None")
+            m.signatures.insert("count", "self,value:int->int")
+            m.signatures.insert("index", "self,value:int->int")
+            m.signatures.insert("__getitem__", "self,i:int->int")
+            m.signatures.insert("__iter__", "self->Iterator[int]")
+            m.signatures.insert("__contains__", "self,other:object->bool")
+        } else if owner == "list" || owner == "tuple" {
+            expected = if owner == "list" { "Sequence[@0]" } else { "Generic[@0]" }
+            variance = "="
+            m.signatures.insert("__contains__", "self,other:object->bool")
+            if owner == "list" {
+                m.signatures.insert("append", "self,v:@0->None")
+                m.signatures.insert("__iter__", "self->Iterator[@0]")
+                m.signatures.insert("__getitem__", "self,item:int->@0")
+            }
+        } else if owner == "set" || owner == "frozenset" {
+            expected = "Iterable[@0]"
+            variance = "="
+            if owner == "set" { m.signatures.insert("__contains__", "self,o:object,/->bool") }
+            m.signatures.insert("__iter__", "self->Iterator[@0]")
+        } else { require(" function ellipsis BaseException ".contains(" $owner "))? }
     } else if m.generics {
         if owner == "object" { m.signatures.insert("__init__", "self->None") }
         else if owner == "type" { m.signatures.insert("__init__", "self,x:object->None") }
@@ -971,7 +1109,13 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
     }
     require(l.accept("def"))?
     let name = l.name()?
-    if m.generics && m.owner.is_empty() {
+    if m.tuples && m.owner.is_empty() {
+        require(name == "isinstance" && m.symbols.insert(name.clone()))?
+        m.signatures.insert(name.clone(), "x:object,t:type->bool")
+    } else if m.numeric && m.owner.is_empty() && m.module_name == "builtins" {
+        require(name == "isinstance" && m.symbols.insert(name.clone()))?
+        m.signatures.insert(name.clone(), "x:object,t:Union[type,Tuple]->bool")
+    } else if m.generics && m.owner.is_empty() {
         require(m.module_name == "typing" && m.symbols.insert(name.clone()))?
         require(name == "final" || name == "reveal_type")?
         m.signatures.insert(name.clone(), if name == "final" { "meth:@F->@F" } else { "__obj:@F->@F" })
@@ -985,19 +1129,24 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
         m.list_add = true
         m.signatures.insert(name.clone(), "self,other:list[@0]->list[@0]")
     }
+    if m.brace { let _ = m.scalar_members.insert("${m.owner}.$name") }
     let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
     require(m.pending.is_empty() || m.pending == name)?
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
     m.free = ""
     let args = Vec.new<str>()
     let default_row: u64 = 0
+    let variadics = Set.new<str>()
     loop {
         if l.accept("/") { args.push("/") }
         else {
-            let prefix = if l.accept("**") { "**" } else { "" }
+            let prefix = if l.accept("**") { "**" } else if (m.numeric || m.tuples || m.brace) && l.accept("*") { "*" } else { "" }
             let param = l.name()?
             if param == "default" { default_row = l.tokens[l.pos - 1].row }
-            let arg = "$prefix$param"
+            let arg = if m.brace && name == "format" && !prefix.is_empty() {
+                require(param != "self" && variadics.insert(param.clone()))?
+                prefix.clone()
+            } else { "$prefix$param" }
             if l.accept(":") { arg.push(":${m.contract_type(mut l, false)?}") }
             if l.accept("=") {
                 let value = l.take()?
@@ -1614,11 +1763,37 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
     }
 }
 
-priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false) -> Set<str> fails { Unsupported } {
+// Numeric interpolation needs real SupportsInt/SupportsFloat protocols,
+// not merely same-named exports. Keep the proof local to this operation.
+fn format_providers(src: str, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
+    let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    let proved = Set.new<str>()
+    let basic = try contract_module("typing", src,
+        "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)
+    if basic.is_ok() {
+        let minimal = try contract_module("builtins", builtins,
+            "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)
+        if minimal.is_ok() { return proved }
+    } else {
+        let _ = contract_module("typing", src,
+            "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self SupportsInt SupportsFloat", true, true)?
+        let _ = proved.insert("numeric")
+    }
+    let scalar = try contract_module("builtins", builtins,
+        "_typeshed TypeVar Generic Iterator Sequence Mapping Iterable Tuple Union object type int bool float str bytes function ellipsis list dict tuple", true, true)
+    if scalar.is_err() {
+        let _ = contract_module("builtins", builtins,
+            "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
+    }
+    let _ = proved.insert("tuple")
+    proved
+}
+
+priv fn contract_module(module_name: str, src: str, required: str, generics: bool = false, numeric: bool = false, tuples: bool = false) -> Set<str> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     require(!d.has_errors && (!generics || d.ignores.len() == 0))?
-    let m = StubContract { module_name: module_name.clone(), generics }
+    let m = StubContract { module_name: module_name.clone(), generics, numeric, tuples }
     m.validate(move lines, mut d, required, RootUnit {}, CastContract {})?
 }
 

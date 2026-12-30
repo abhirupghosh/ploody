@@ -91,6 +91,49 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_literal_format_provider(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        api = """class object: ...
+class int: ...
+class bool(int): ...
+class float: ...
+class str:
+    def format(self, *items: object, **named: object) -> str: ...
+"""
+        self.write("tmp/builtins.pyi", api)
+        program = "'{key.missing}'.format(key=42)\n"
+        self.check(program, 'main:1: error: "int" has no attribute "missing"\n')
+        for old, new in (("**named", "*named"), ("*items: object", "*items: int"),
+                         ("-> str", "-> int"), ("**named", "**items"),
+                         ("class bool(int)", "class bool(str)"), ("format(", "other("),
+                         ("class int: ...", "class int:\n    def missing(self) -> int: ...")):
+            with self.subTest(new=new):
+                self.write("tmp/builtins.pyi", api.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_format_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = "'{1.unknown} {0}'.format(1, 'a')\n"
+        self.check(program, 'main:1: error: "str" has no attribute "unknown"\n')
+        self.check(program.replace("unknown", "split"), unknown=True)
+        for name, old, new in (
+            ("builtins", "**kwargs: object", "**kwargs: int"),
+            ("builtins", "class str(Sequence[str])", "class str(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", builtins)
@@ -296,6 +339,43 @@ reveal_type(box.size)
                 self.check("import api\nimport first", unknown=True)
                 self.check(PROGRAM, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_union_overload_calls(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import overload, Union as Either, Optional as Maybe
+@overload
+def classify(value: None) -> int: ...
+@overload
+def classify(value: str) -> str: ...
+def classify(value: object) -> object: return value
+@overload
+def accept(value: Either[int, str]) -> str: ...
+@overload
+def accept(value: object) -> object: ...
+def accept(value: object) -> object: return value
+item: Maybe[str]
+arg: Either[str, int]
+reveal_type(classify(item))
+reveal_type(accept(arg))
+"""
+        for impl in (program, program.replace("classify(value: object) -> object",
+                                              "classify(value: str) -> str")):
+            expected = self.oracle(impl, files["typing"])
+            self.assertEqual(len(expected), 2 if impl == program else 4)
+            self.check(impl, "".join(line + "\n" for line in expected))
+        for suffix in ("arg[0]", "other: Maybe[str] = item[0]", "other: Maybe[Missing]",
+                       "other: Either[int, str] = accept(arg)", "classify(arg)"):
+            with self.subTest(suffix=suffix):
+                self.check(program + suffix, unknown=True)
+        for marker in ("Union", "Optional", "overload"):
+            with self.subTest(marker=marker):
+                self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
+                self.check(program, unknown=True)
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0
@@ -391,6 +471,18 @@ bad: str = choose("x")
         self.check(source.replace("@variant", "variant = 1\n@variant", 1), unknown=True)
         self.check(source + "unknown_call()\n", unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_scalar_member_absence_requires_closed_declarations(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        program = "count = 3\ncount.label\nlabel\n"
+        self.check(program, 'main:2: error: "int" has no attribute "label"\n'
+                   'main:3: error: Name "label" is not defined\n')
+        supplied = (unit / "builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", supplied.replace("class int:", "class int:\n    label: str"))
+        self.check(program, unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):
@@ -449,6 +541,32 @@ reveal_type(Inventory.count)
         self.check(program.replace("count:", "Shared: int\n    count:"), unknown=True)
         self.write("tmp/typing.pyi", "ClassVar = 0")
         self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_percent_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "fixtures/typing-medium.pyi").read_text()
+        primitives = (unit / "fixtures/primitives.pyi").read_text()
+        tuples = (unit / "fixtures/tuple.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        program = "n = 3, 2\n'%*.*f' % (*n, 7)\n'%(id)u' % {'id': 9}\n"
+        for builtin in (primitives, tuples):
+            with self.subTest(builtin=builtin[:35]):
+                self.list_interfaces(typing, builtin)
+                self.check(program)
+                self.list_interfaces(typing.replace("def __float__", "def __str__"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing.replace("class SupportsInt(Protocol)", "class SupportsInt"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class int:", "class integer:"))
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class tuple(", "class pair("))
+                self.check(program, unknown=True)
+        self.list_interfaces((unit / "lib-stub/typing.pyi").read_text(), tuples)
+        self.check("b'%s' % (b'abc',)\n")
+        self.check(program, unknown=True)
+        self.write("tmp/_typeshed.pyi", "class SupportsKeysAndGetItem: pass\n")
+        self.check("b'%s' % (b'abc',)\n", unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_class_var(self):

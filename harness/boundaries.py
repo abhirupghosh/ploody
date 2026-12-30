@@ -14,8 +14,9 @@ API = {
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
+    "config": "inline_config",
     "lexer": (
-        "Line LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line Line.percent_statement Line.scalar_tuple_assignment LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted chained_string_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
@@ -30,7 +31,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
+    "interfaces": "RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces format_providers deprecated_contract validate_interface validate_format_interface validate_mapping_interface validate_ordered_dict",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",
@@ -39,22 +40,24 @@ API = {
     "tests": "",
 }
 
-SHARED = {"lexer", "model", "support", "diagnostics"}
+COMMON = {"lexer", "model", "support", "diagnostics"}
+SHARED = COMMON | {"config"}
 ALLOWED = {
     "support": set(),
     "diagnostics": set(),
-    "lexer": {"support", "diagnostics"},
+    "config": {"support", "diagnostics"},
+    "lexer": {"support", "diagnostics", "config"},
     "model": {"diagnostics"},
     "graph": {"support", "lexer", "diagnostics"},
     "stdlib": set(),
     "bindings": {"lexer", "model", "support"},
     "interfaces": {"support", "lexer", "diagnostics"},
-    "declarations": SHARED,
-    "expressions": SHARED,
-    "statements": SHARED | {"expressions"},
-    "project": SHARED | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
+    "declarations": COMMON,
+    "expressions": COMMON,
+    "statements": COMMON | {"expressions"},
+    "project": COMMON | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
-    "tests": SHARED | {"declarations", "statements"},
+    "tests": COMMON | {"declarations", "statements"},
 }
 
 

@@ -1968,7 +1968,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
             let param = sig.argument_type(index, keyword, index - position)
             if concrete_set(param) || param.starts_with("typing:AbstractSet[") { expected = param.clone() }
             else if whole_call(l) {
-                if param.contains("Literal[") { expected = param.clone() }
+                if param.contains("Literal[") || (atom == "dict" && c.module.typed_dicts.contains(param)) { expected = param.clone() }
                 else if type_variable(param) && sig.result == param { expected = context.clone() }
             }
         }
@@ -2011,7 +2011,14 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
     require(depth < 64)?
     let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
     let mapping = l.accept("{")
-    require(mapping || call)?
+    // A builtin dict call supplies the same keyword fields either directly
+    // in context or as the sole positional argument of the shape.
+    let builtin = !mapping && l.peek() == "dict" && whole_call(l)
+    if builtin {
+        check_builtin(c, "dict")?
+        require(l.accept("dict") && l.accept("("))?
+    }
+    require(mapping || builtin || call)?
     let close = if mapping { "}" } else { ")" }
     let seen = Set.new<str>()
     let extra = Vec.new<str>()
@@ -2019,25 +2026,46 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
     // Missing required keys stop contextual checking in mypy. Still parse
     // every value so an unsupported expression invalidates the whole run.
     let before = c.diagnostics.clone()
+    let invalid_key = l.tokens.len()
     while !l.accept(close) {
-        let key = if mapping { literal_key(mut l)? } else { l.name()? }
-        require(seen.insert(key.clone()) && l.accept(if mapping { ":" } else { "=" }))?
+        let key = ""
         let expected = ""
-        for item in shape.items {
-            if item.name == key { expected = item.typ.clone() }
+        if mapping && !quoted(l.peek()) {
+            let start = l.pos
+            let name = l.name()?
+            let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { fail Unsupported {} }
+            require(binding.final_name.is_empty() && binding.declared == "str")?
+            let tok = l.tokens[start].clone()
+            require(c.variable(name, name, c.module.resolve_name(name), tok.row, tok.col, false)? == "str")?
+            if invalid_key == l.tokens.len() { invalid_key = start }
+        } else {
+            key = if mapping { literal_key(mut l)? } else { l.name()? }
+            require(seen.insert(key.clone()))?
+            for item in shape.items {
+                if item.name == key { expected = item.typ.clone() }
+            }
+            if expected.is_empty() { extra.push(key.clone()) }
         }
-        if expected.is_empty() { extra.push(key.clone()) }
+        require(l.accept(if mapping { ":" } else { "=" }))?
         let value = expression(mut l, mut c, depth + 1, expected)?
         require(!value.void_call)?
         args.push(Argument { keyword: key, value })
         if l.accept(close) { break }
         require(l.accept(","))?
     }
-    if mapping && call {
+    if (mapping || builtin) && call {
         let _ = l.accept(",")
         require(l.accept(")"))?
     }
     let end_row = l.tokens[l.pos - 1].row
+    // Key validation precedes shape and value checking, including for a
+    // positional literal passed to the constructor.
+    if invalid_key < l.tokens.len() {
+        let tok = l.tokens[invalid_key].clone()
+        c.diagnostics = move before
+        c.diagnostics.error(tok.row, tok.col, "Expected TypedDict key to be string literal", "misc")
+        return Value { typ: "<error>", row, col, end_row }
+    }
     let missing = Vec.new<str>()
     for item in shape.items {
         if item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
@@ -2418,7 +2446,7 @@ priv fn liftable_slot(m: Module, typ: str) -> bool {
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
-        if l.peek() == "dict" && whole_call(l) && l.tokens[l.pos + 1].value == "(" {
+        if !c.module.typed_dicts.contains(expected) && l.peek() == "dict" && whole_call(l) && l.tokens[l.pos + 1].value == "(" {
             return dict_constructor(mut l, mut c, depth, expected)?
         }
         if expected.starts_with("type[") || (expected.contains(":") && c.module.class_argument(expected) && !c.module.protocols.contains(expected)) {
@@ -2463,7 +2491,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
                 }
             }
         }
-        if l.peek() == "{" && c.module.typed_dicts.contains(expected) {
+        if (l.peek() == "{" || (l.peek() == "dict" && whole_call(l))) && c.module.typed_dicts.contains(expected) {
             let col = l.column()?
             let row = l.tokens[l.pos].row
             return typed_literal(mut l, mut c, depth, expected, row, col, false)?

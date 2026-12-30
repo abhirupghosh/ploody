@@ -82,6 +82,24 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     }
 }
 
+test "TypedDict keyword dictionaries share nested literal contexts" {
+    let src = "from typing import TypedDict\nclass Entry(TypedDict):\n    sku: int\nclass Batch(TypedDict):\n    item: Entry\n"
+    src.push("def submit(order: Batch) -> None: pass\nsubmit(dict(item={'sku': 1}))\n")
+    src.push("submit({'item': dict(sku='a')})\nb = Batch(dict(item=Entry(sku=1)))\n")
+    src.push("batch: Batch = dict(item=dict(sku=2))\nbad: Entry = dict(other=1)\n")
+    src.push("field = 'sku'\noops = Entry({field: 1, 'extra': 0})\nreveal_type(oops)\n")
+    let expected = "m.py:8:26: error: Incompatible types (expression has type \"str\", TypedDict item \"sku\" has type \"int\")  [typeddict-item]\n"
+    expected.push("m.py:11:14: error: Missing key \"sku\" for TypedDict \"Entry\"  [typeddict-item]\n")
+    expected.push("m.py:11:14: error: Extra key \"other\" for TypedDict \"Entry\"  [typeddict-unknown-key]\n")
+    expected.push("m.py:13:15: error: Expected TypedDict key to be string literal  [misc]\n")
+    expected.push("m.py:14:13: note: Revealed type is \"Any\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["dict(*args)", "dict(**fields)", "dict(sku=1, sku=2)", "dict(other=lambda: 1)", "Entry({field: unknown()})"] {
+        let result = try render_source("${src}more: Entry = $tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"

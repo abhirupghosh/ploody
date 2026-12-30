@@ -1608,6 +1608,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
         m.supplied_mapping = p.validate_mapping(m.typing_names)?
     }
+    if m.supplied_mapping && !m.typed_dicts.is_empty() { m.uses_dict_call = false }
     if m.uses_dict_call {
         require(!m.supplied_mapping && p.shared.is_empty())?
         if p.cli || (p.interface_path("typing")?.is_empty() && p.interface_path("builtins")?.is_empty()) {

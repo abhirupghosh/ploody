@@ -1066,6 +1066,120 @@ priv fn exception_class(c: Context, name: str) fails { Unsupported } {
     require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
 }
 
+priv fn handler_class(c: Context, name: str, row: u64) fails { Unsupported } {
+    require(!c.module.aliases.contains(name) && !c.vars.contains("${c.scope}:$name"))?
+    if name == "object" || name == "BaseException" { return }
+    let declared = c.module.class_rows.get(name) ?? { fail Unsupported {} }
+    require(!c.scope.is_empty() || declared < row)?
+    let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || base == "BaseException" || c.module.class_rows.contains(base))?
+    }
+}
+
+priv fn handler_local(c: Context, mut locals: Set<str>, name: str) fails { Unsupported } {
+    require(!builtin_name(name) && !c.module.bases.contains(name) && !c.module.aliases.contains(name) &&
+        (!c.scope.is_empty() || !c.module.functions.contains(name)) && !c.vars.contains("${c.scope}:$name") &&
+        locals.insert("${c.scope}:$name"))?
+}
+
+// Remove subclasses covered by another arm, retaining source order for
+// unrelated classes. Nested tuples and arbitrary class expressions refuse.
+priv fn caught_type(mut c: Context, mut header: Line) -> str fails { Unsupported } {
+    let start = header.pos
+    let grouped = header.accept("(")
+    let tuple = false
+    let arms = Vec.new<str>()
+    let valid = true
+    loop {
+        let name = header.name()?
+        handler_class(c, name, header.row)?
+        if !c.module.subtype(name, "BaseException") { valid = false }
+        if !arms.contains(name) { arms.push(name.clone()) }
+        if !grouped || !header.accept(",") { break }
+        tuple = true
+        if header.peek() == ")" { break }
+    }
+    if grouped { require(header.accept(")"))? }
+    if !valid {
+        // Parentheses belong to the expression only when a comma forms a tuple.
+        let index = if grouped && !tuple { start + 1 } else { start }
+        let token = header.tokens[index].clone()
+        c.diagnostics.error(token.row, token.col, "Exception type must be derived from BaseException (or be a tuple of exception classes)", "misc")
+        return ""
+    }
+    let result = Vec.new<str>()
+    for arm in arms {
+        let covered = for other in arms {
+            if other != arm && c.module.subtype(arm, other) { break true }
+        } else { false }
+        if !covered { result.push(arm.clone()) }
+    }
+    std.text.join(result, " | ")
+}
+
+priv fn check_handlers(mut c: Context, suite: Vec<Line>, mut locals: Set<str>) fails { Unsupported } {
+    let i: u64 = 0
+    while i < suite.len() {
+        let header = suite[i].clone()
+        i = i + 1
+        require(header.annotation.is_empty() && header.accept("except"))?
+        require(header.indent == suite[0].indent && header.tokens[header.tokens.len() - 1].row == header.row)?
+        let caught = caught_type(mut c, mut header)?
+        let target = if header.accept("as") { header.name()? } else { "" }
+        if !target.is_empty() { handler_local(c, mut locals, target)? }
+        require(header.accept(":"))?
+        if header.accept("pass") {
+            require(header.peek().is_empty())?
+            continue
+        }
+        require(header.peek().is_empty() && i < suite.len() && suite[i].indent > header.indent)?
+        let indent = suite[i].indent
+        let declarations = Map.new<str, str>()
+        let written = false
+        while i < suite.len() && suite[i].indent > header.indent {
+            let l = suite[i].clone()
+            i = i + 1
+            require(l.indent == indent && l.tokens[l.tokens.len() - 1].row == l.row)?
+            if l.accept("pass") { require(l.annotation.is_empty() && l.peek().is_empty())?; continue }
+            require(!caught.is_empty())?
+            let name = l.name()?
+            if !l.annotation.is_empty() {
+                // After a write, the current type can be narrower than the catch.
+                require(!written && !target.is_empty() && l.accept("=") && l.accept(target) && l.peek().is_empty())?
+                handler_local(c, mut locals, name)?
+                let expected = l.annotation.clone()
+                handler_class(c, expected, l.row)?
+                if !c.module.subtype(caught, expected) {
+                    c.diagnostics.error(l.row, l.tokens[2].col, "Incompatible types in assignment (expression has type \"$caught\", variable has type \"$expected\")", "assignment")
+                }
+                continue
+            }
+            if l.accept(":") {
+                handler_local(c, mut locals, name)?
+                let typ = l.name()?
+                handler_class(c, typ, l.row)?
+                require(l.peek().is_empty())?
+                declarations.insert(name.clone(), typ.clone())
+                continue
+            }
+            require(name == target && !caught.contains(" | ") && l.accept("="))?
+            written = true
+            let col = l.column()?
+            let rhs = l.name()?
+            let actual = if l.accept("(") {
+                handler_class(c, rhs, l.row)?
+                require(l.accept(")"))?
+                rhs.clone()
+            } else { declarations.get(rhs) ?? { fail Unsupported {} } }
+            require(l.peek().is_empty())?
+            if !c.module.subtype(actual, caught) {
+                c.diagnostics.error(l.row, col, "Incompatible types in assignment (expression has type \"$actual\", variable has type \"$caught\")", "assignment")
+            }
+        }
+    }
+}
+
 struct TryFlow {
     protected: bool = false, handler: bool = false, normal_exit: bool = false,
     fresh: Vec<str> = [], normal: Map<str, Binding>
@@ -1808,14 +1922,19 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require((plain && !sig.abstract_method) ||
+                    require(plain ||
                         m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
         if !missing.is_empty() {
-            require(!m.final_classes.contains(owner))?
             missing.sort()
+            if m.final_classes.contains(owner) {
+                require(!m.stub && !owner.contains(":"))?
+                let row = m.class_rows.get(owner) ?? { fail Unsupported {} }
+                let attrs = std.text.join(missing, "\", \"")
+                d.error(row, 1, "Final class ${d.module_name}.$owner has abstract attributes \"$attrs\"", "misc")
+            }
             m.obligations.insert(owner.clone(), move missing)
         }
     }
@@ -2400,7 +2519,7 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
                     " int str float bytes complex object ".contains(" $base ")))?
             } else if m.text_subclasses.contains(owner) {
                 require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
-            } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
+            } else { require(base == "object" || (m.bound_handlers && base == "BaseException") || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
@@ -2964,9 +3083,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Only the fixture runner allows empty source bodies.
-                if diagnostics.cli && !m.subtype("None", sig.result) {
+                // Abstract declarations need no implementation even outside fixtures.
+                if diagnostics.cli && !sig.abstract_method && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
+                    if !diagnostics.ignored(sig.row, "empty-body") && m.bases.lookup(class_owner) is .Some(order) && order.contains("abc:ABC") {
+                        diagnostics.add(Diagnostic { row: sig.row, col: sig.col, msg: "If the method is meant to be abstract, use @abc.abstractmethod" })
+                    }
                 }
             } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
                 let _ = required.insert(scope.clone())
@@ -3327,6 +3449,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
     let reported = Set.new<str>()
+    let handler_names = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
@@ -3563,6 +3686,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             assignment(mut l, mut c, false, false)?
             require(l.peek().is_empty())?
+            continue
+        }
+        if !stmt.handlers.is_empty() {
+            require(!unchecked.contains(c.scope))?
+            try { check_handlers(mut c, stmt.handlers, mut handler_names)? } catch {
+                e => fail l.problem(e, "unsupported exception binding")
+            }
             continue
         }
         if !stmt.guard && l.peek() == "try" {

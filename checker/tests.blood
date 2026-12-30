@@ -943,6 +943,18 @@ test "generic solutions belong to calls, not declarations" {
     }
 }
 
+test "list comprehension checks the iterable outside the target scope" {
+    let src = "xs: list[int] = [1]\nys: list[str] = [xs for xs in xs]\nreveal_type(xs)\n"
+    let msg = "m.py:2:18: error: List comprehension has incompatible type List[int]; expected List[str]  [misc]\n"
+    msg.push("m.py:3:13: note: Revealed type is \"list[int]\"\n")
+    assert render_source(src, "m.py", true, false)? == msg
+    assert render_source("xs: list[int]\nys: list[object] = [item for item in xs]\n", "m.py", true, false)?.is_empty()
+    for expr in ["[i for i in xs if i]", "[i for i in xs for j in xs]", "[i async for i in xs]", "[i for i, i in xs]"] {
+        let refused = try render_source("${src}result = $expr\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
@@ -1822,6 +1834,14 @@ test "protocol requirements distinguish missing members from scalar method confl
     }
 }
 
+test "source classes inherit, discharge and renew abstract obligations" {
+    let src = "from abc import ABC, abstractmethod as required\nclass Reader(ABC):\n    @required\n    def read(self, key: int) -> object: ...\nclass Pending(Reader): pass\nclass Ready(Pending):\n    def read(self, key: object) -> int: return 1\nclass Retry(Ready):\n    @required\n    def read(self, key: object) -> int: ...\n"
+    let calls = render_source("${src}Pending()\nReady()\nRetry()\n", "m.py", true, false)?
+    assert calls == "m.py:11:1: error: Cannot instantiate abstract class \"Pending\" with abstract attribute \"read\"  [abstract]\nm.py:13:1: error: Cannot instantiate abstract class \"Retry\" with abstract attribute \"read\"  [abstract]\n"
+    let bad = try render_source("${src}class Bad(Reader):\n    def read(self, key: str) -> int: return 1\nBad()\n", "m.py", true, false)
+    assert bad.is_err()
+}
+
 test "abstract obligations follow the nearest method declaration" {
     let m = new_module()
     m.stub = true
@@ -1843,6 +1863,17 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
+}
+
+test "fresh handler targets have nominal types and do not escape" {
+    let src = "class Fault(BaseException): pass\ntry: pass\nexcept Fault as caught:\n    caught = BaseException()\n"
+    let d = check_source(src, "main.py", true, false)?
+    assert d.render() == "main.py:4:14: error: Incompatible types in assignment (expression has type \"BaseException\", variable has type \"Fault\")  [assignment]\n"
+    for tail in ["caught = Fault()\n", "    caught = unknown()\n", "except Fault as caught: pass\n",
+        "finally: pass\n", "except (Fault, (Fault,)) as other: pass\n"] {
+        let refused = try check_source("$src$tail", "main.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "stub domains distinguish keyword coverage from positional overlap" {

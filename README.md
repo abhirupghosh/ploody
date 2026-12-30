@@ -377,10 +377,14 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 `isinstance(value, Mapping)` test can precede a boolean `elif` including
 `and not all(predicate(x) for x in source)`.
 
+Single-clause list comprehensions evaluate the iterable before binding the target,
+check nominal result elements against a contextual list type, and restore shadowed names.
+Filters, async clauses, and multiple clauses remain unsupported.
+
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than string, dictionary, mapping and
+set and dictionary comprehensions, literal unpacking, indexing other than string, dictionary, mapping and
 sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.
@@ -940,6 +944,14 @@ normal path's locals; two continuing paths must introduce identical local
 types. Writes to existing locals must preserve their entry types. Other
 joins, shadowed exceptions, tuples, aliases, nested `try`, `try`-`else` and `finally`
 are unsupported.
+
+A separate closed form checks `except E as err` at module level or in a
+checked function. It requires a pass-only protected suite, fresh targets,
+and plain nominal classes rooted at `BaseException` or `object`. Flat
+tuples drop redundant subclasses for typed reads before reassignment.
+Handlers may check zero-argument constructions against a single target
+or read declared locals. Reusing a target, reading it after the handler,
+and unproved constructor or provider contracts refuse the whole file.
 
 Unannotated parameters in checked functions and their dynamic results
 support attribute reads and positional method calls. The receiver supplies
@@ -1716,6 +1728,14 @@ matching compatible fixed tuples, not the reverse. The checker supports
 `len`, literal indices, and, for homogeneous fields, integer indices and
 iteration. It declines slices, variadic bases and constructor arguments.
 The isolated `_IsoCalendarDate` test copies only the import and class.
+
+Source classes can mark typed instance methods with `@abc.abstractmethod`
+(also direct imports and aliases), with or without `abc.ABC`. Subclasses
+inherit missing methods, can implement them with compatible signatures,
+and can make a method abstract again. Calls to incomplete classes report
+`[abstract]`; a `@final` class with outstanding methods reports `[misc]`.
+Explicit metaclasses, abstract constructors and stacked decorators remain
+unsupported. A local replacement for the intrinsic CLI provider is refused.
 
 Stubs can declare typed instance methods with an inline ellipsis body,
 optionally marked `@abc.abstractmethod` (also direct imports and aliases). A class call reports

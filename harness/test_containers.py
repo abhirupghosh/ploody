@@ -426,6 +426,25 @@ reveal_type(settings.retries)
             with self.subTest(rhs=rhs):
                 self.check(f"class Packet:\n    size: int = 'bad'\n    limit: int = {rhs}\n", None)
 
+    def test_partial_field_slots(self):
+        for initial, write in (("[]", ".append(1)"), ("{}", "[1] = 'ok'"), ("[]", " = [1]")):
+            for layout in ("()", "('other',)", "('items',)", "('__dict__',)", None):
+                with self.subTest(initial=initial, write=write, layout=layout):
+                    src = "class Box:\n"
+                    if layout:
+                        src += f"    __slots__ = {layout}\n"
+                    src += f"""    def __init__(self) -> None:
+        self.items = {initial}
+        self.items{write}
+"""
+                    expected = ""
+                    if layout in ("()", "('other',)"):
+                        rows = (4, 5) if write.startswith(" =") else (4,)
+                        for row in rows:
+                            expected += (f'main.py:{row}:9: error: Trying to assign name "items" '
+                                         'that is not in "__slots__" of type "main.Box"  [misc]\n')
+                    self.check(src, expected)
+
     def test_partial_field_scopes(self):
         self.check('''class Bucket:
     shared = []

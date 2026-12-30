@@ -2803,6 +2803,7 @@ priv fn check_container_field(mut l: Line, mut c: Context, key: str, origin: boo
     let parts = key.split("@")
     let bases = c.module.bases.get(parts[0]) ?? { fail Unsupported {} }
     require(bases.len() == 2 && bases[1] == "object" && c.module.parameters(parts[0]).is_empty())?
+    if !c.scope.is_empty() && l.peek() == "=" { check_slot(mut c, l, parts[0], parts[1]) }
     if origin {
         let mapping = l.tokens[l.pos + 1].value == "{"
         c.partials.insert(key.clone(), PartialContainer { field: true, name: parts[1].clone(), row: l.row, col: l.tokens[0].col, mapping })

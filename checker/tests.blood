@@ -1176,6 +1176,22 @@ test "generator completion is distinct from the yielded item and call result" {
     assert unsupported.is_err()
 }
 
+test "generator contracts apply to the whole body without replacing call results" {
+    let src = "def f(flag: bool) -> object:\n    if flag:\n        return 1\n    yield 2\n    return 3\nreveal_type(f(True))\n"
+    let want = "m.py:3:9: error: No return value expected  [return-value]\n"
+    want.push("m.py:5:5: error: No return value expected  [return-value]\n")
+    want.push("m.py:6:13: note: Revealed type is \"object\"\n")
+    assert render_source(src, "m.py", true, false)? == want
+    let dynamic = "from typing import Any\ndef f(x: Any) -> Any:\n    yield\n    yield from x\n    return 1\n"
+    assert render_source(dynamic, "m.py", true, false)? == ""
+    let invalid = "def g() -> int:\n    yield 1\n    yield unknown\n"
+    let errors = "m.py:1: error: The return type of a generator function should be \"Generator\" or one of its supertypes  [misc]\n"
+    errors.push("m.py:3:11: error: Name \"unknown\" is not defined  [name-defined]\n")
+    assert render_source(invalid, "m.py", true, false)? == errors
+    let unsupported = try render_source("${invalid}    x = yield 1\n", "m.py", true, false)
+    assert unsupported.is_err()
+}
+
 test "list guards and flag writes join before the next iteration" {
     let src = "from typing import Generator\ndef parts(xs: list[str], prefix: str) -> Generator[str, None, None]:\n    seen = False\n    if xs:\n        seen = True\n    for x in xs:\n        if seen:\n            yield prefix if prefix else x\n        else:\n            seen = True\n        reveal_type(seen)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:11:21: note: Revealed type is \"bool\"\n"
@@ -2245,6 +2261,18 @@ test "implicit override slots use Any and the receiver does not make a method ty
     for bad in [typed.replace("callback()", "callback(unknown)"), typed.replace(", item", ", item = 0"),
                 typed.replace(", item", ", *, item"), typed.replace("run(this, callback", "other(this, callback")] {
         let refused = try render_source(bad, "m.py", false, false)
+        assert refused.is_err()
+    }
+}
+
+test "unchecked return forms preserve method scope and refusal boundaries" {
+    let prefix = "def stop(): return\nclass Worker:\n    def run(this, item): "
+    for body in ["return", "return None", "return -1", "return 'done'"] {
+        assert render_source("$prefix$body\n", "m.py", true, false)?.is_empty()
+    }
+    for body in ["return unknown", "return unknown()", "return item", "return 1 + unknown",
+                "return\nWorker().run(1)"] {
+        let refused = try render_source("$prefix$body\n", "m.py", true, false)
         assert refused.is_err()
     }
 }

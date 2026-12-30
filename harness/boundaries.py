@@ -14,6 +14,7 @@ API = {
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
         "Diagnostics.private_access Diagnostics.range_error Diagnostics.render"
     ),
+    "config": "inline_config",
     "lexer": (
         "Line LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted chained_string_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
@@ -39,22 +40,24 @@ API = {
     "tests": "",
 }
 
-SHARED = {"lexer", "model", "support", "diagnostics"}
+COMMON = {"lexer", "model", "support", "diagnostics"}
+SHARED = COMMON | {"config"}
 ALLOWED = {
     "support": set(),
     "diagnostics": set(),
-    "lexer": {"support", "diagnostics"},
+    "config": {"support", "diagnostics"},
+    "lexer": {"support", "diagnostics", "config"},
     "model": {"diagnostics"},
     "graph": {"support", "lexer", "diagnostics"},
     "stdlib": set(),
     "bindings": {"lexer", "model", "support"},
     "interfaces": {"support", "lexer", "diagnostics"},
-    "declarations": SHARED,
-    "expressions": SHARED,
-    "statements": SHARED | {"expressions"},
-    "project": SHARED | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
+    "declarations": COMMON,
+    "expressions": COMMON,
+    "statements": COMMON | {"expressions"},
+    "project": COMMON | {"graph", "interfaces", "stdlib", "bindings", "declarations", "statements"},
     "main": {"project", "support"},
-    "tests": SHARED | {"declarations", "statements"},
+    "tests": COMMON | {"declarations", "statements"},
 }
 
 

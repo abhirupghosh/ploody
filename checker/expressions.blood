@@ -1867,8 +1867,8 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
     }
     let name = c.diagnostics.display(typ)
     let code = if statement && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
+    c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
     if !c.diagnostics.ignored(row, code) {
-        c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
         let hint = spelling_hint(options, key)?
         if !hint.is_empty() { c.diagnostics.add(Diagnostic { row, col, msg: "Did you mean $hint?" }) }
     }

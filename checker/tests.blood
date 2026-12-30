@@ -610,6 +610,43 @@ test "dynamic and nominal Any are distinct" {
     assert render_source(src, "main.py", false, false)?.contains("__main__.Any")
 }
 
+test "inline options normalize keys, respect quotes and order diagnostics" {
+    let src = "# mypy: NEW-flag, othEr=\"left,right\", python-version=3.12\n# mypy: broken=\"unclosed\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: python_version not supported in inline configuration  [misc]\nm.py:1:1: error: Unrecognized option: new_flag = True  [misc]\nm.py:1:1: error: Unrecognized option: other = left,right  [misc]\nm.py:2:1: error: Unterminated quote in configuration comment  [misc]\n"
+}
+
+test "inline strict reports a configuration error without enabling strict mode" {
+    assert render_source("# mypy: strict\n", "main.py", false, false)? == "main:1: error: Setting \"strict\" not supported in inline configuration: specify it in a configuration file instead, or set individual inline flags (see \"mypy -h\" for the list of flags enabled in strict mode)\n"
+    assert render_source("# mypy: strict=false\nx = 1\n", "main.py", true, false)? == ""
+}
+
+test "inline error code sets combine across rows and apply file wide" {
+    let off = "# mypy: disable-error-code=name-defined\n"
+    let on = "# mypy: enable_error_code=name-defined\n"
+    let src = "reveal_type(absent)\n"
+    let expected = render_source(src, "m.py", true, false)?
+    assert expected.contains("name-defined")
+    assert render_source("$src$off$on", "m.py", true, false)? == expected
+    assert render_source("$src$on$off", "m.py", true, false)? == expected
+    assert !render_source("$src$off", "m.py", true, false)?.contains("name-defined")
+}
+
+test "unused ignore checking distinguishes used and unused assignment suppressions" {
+    let src = "# mypy: warn-unused-ignores, unfamiliar\nx: int = 'bad' # type: ignore\ny = 2 # type: ignore\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Unrecognized option: unfamiliar = True  [misc]\nm.py:3: error: Unused \"type: ignore\" comment  [unused-ignore]\n"
+}
+
+test "unmodeled configuration never releases earlier errors" {
+    for tail in ["int(1)", "x = 1 # type: ignore[misc]", "if True:\n    y = 1 # type: ignore"] {
+        let attempt = try render_source("# mypy: warn-unused-ignores, unknown\n$tail\n", "m.py", true, false)
+        assert attempt.is_err()
+    }
+    for option in ["strict-equality", "no-warn-return-any", "allow-any-generics", "always-true=FLAG", "disable-error-code=bogus", "ignore-errors"] {
+        let attempt = try render_source("# mypy: unfamiliar\n# mypy: $option\nx = 3\n", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 priv fn render_source(src: str, path: str, cli: bool, warn: bool) -> str fails { Unsupported } {
     let diagnostics = check_source(src, path, cli, warn)?
     diagnostics.render()

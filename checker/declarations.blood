@@ -703,7 +703,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let group = ""
     let decorator_row: u64 = 0
     let variant_body = false
-    let lines = logical_lines(src, mut d)?
+    let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
     if warn_unreachable {
         // Reject implicit branches and unsupported suites before any
         // declaration shortcuts (including import fallback) can consume them.

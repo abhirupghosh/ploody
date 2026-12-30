@@ -42,7 +42,10 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     require(!e.has_descriptors)?
-    if e.supplied_generic { let _ = m.typing_names.insert("TypeVar") }
+    if e.supplied_generic {
+        let _ = m.typing_names.insert("TypeVar")
+        if e.typing_names.contains("overload") { let _ = m.typing_names.insert("overload") }
+    }
     for k in e.protocols.keys_view() {
         m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
     }
@@ -73,7 +76,9 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
         m.tuple_bases.insert(k.clone(), e.tuple_bases.get(k) ?? { fail Unsupported {} })
     }
     for k in e.bases.keys_view() {
-        m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
+        let order = e.bases.get(k) ?? { fail Unsupported {} }
+        if order.len() > 1 { require(order[1] != "str" && order[1] != "bytes")? }
+        m.bases.insert(k.clone(), move order)
     }
     for k in e.functions.keys_view() {
         m.functions.insert(k.clone(), e.functions.get(k) ?? { fail Unsupported {} })
@@ -125,10 +130,16 @@ fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = fals
         m.module_fallbacks.insert(alias.clone(), e.fallback.clone())
     } else { require(!m.module_fallbacks.contains(alias))? }
     m.bind_name(alias, "@module")?
+    require((m.module_ids.get(alias) ?? e.id.clone()) == e.id)?
+    m.module_ids.insert(alias.clone(), e.id.clone())
     for name in e.names.keys_view() {
         // A cyclic namespace must not recursively expand a.b.a.b...
         if direct && name.contains(".") { continue }
         let qualified = dotted(alias, name)
+        if e.module_ids.lookup(name) is .Some(identity) {
+            require((m.module_ids.get(qualified) ?? identity.clone()) == identity)?
+            m.module_ids.insert(qualified.clone(), identity.clone())
+        }
         if e.hidden.contains(name.split(".")[0]) {
             m.private_members.insert(qualified.clone(), e.id.clone())
         }
@@ -222,6 +233,9 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
         let key = m.aliases.get(alias) ?? { fail Unsupported {} }
         if key.starts_with("@abc") || key == "abc:ABC" { continue }
         if key.starts_with("type[") || key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
+        if m.module_ids.lookup(alias) is .Some(identity) {
+            e.module_ids.insert(alias.clone(), identity.clone())
+        }
         e.names.insert(alias.clone(), key.clone())
     }
 }
@@ -336,6 +350,7 @@ struct Exports {
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>,
     explicit: bool, public_names: Set<str>,
+    module_ids: Map<str, str> = Map.new<str, str>(),
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, Vec<str>>,
     attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, Binding>
 }

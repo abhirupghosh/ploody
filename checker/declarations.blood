@@ -2345,6 +2345,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone(), inferred })
                 }
                 require(l.peek().is_empty())?
+                require(!m.class_binding_rows.contains("${context.owner}@$typ"))?
                 m.field_sites.insert(key.clone(), FieldSite { row, col: l.tokens[0].col, value_col, inferred })
                 m.class_binding_rows.insert(key.clone(), row)
                 m.attributes.insert(key, typ)

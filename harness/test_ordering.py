@@ -53,6 +53,9 @@ class Ordering(unittest.TestCase):
                    None, reference='main.py:6:21: note: Revealed type is "bool"\n')
         self.check("class Slot:\n    def __get__(self, obj: object, owner: object) -> int: return 1\n"
                    "class A:\n    x = Slot()\nclass B(A):\n    x = 2\n", None)
+        self.check("class D: pass\nclass A:\n    def f(self, D: int) -> None:\n        self.x: D = 1\n", None)
+        self.check("class A:\n    mro = 1\nreveal_type(A.mro)\n", None,
+                   reference='main.py:3:13: note: Revealed type is "def () -> list[type]"\n')
 
     def test_final_field_initializers(self):
         header = """from typing import Final

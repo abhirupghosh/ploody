@@ -1651,6 +1651,12 @@ reveal_type(Token("ok"))
         self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
         self.check(clean, unknown=True)
 
+    def test_missing_field_needs_closed_object(self):
+        program = "class Record: pass\nrecord = Record()\nrecord.missing\n"
+        self.check(program, 'main:3: error: "Record" has no attribute "missing"\n')
+        self.write("tmp/builtins.pyi", "class object:\n    missing: int\n")
+        self.check(program, unknown=True)
+
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         program = """from typing import ClassVar as Shared

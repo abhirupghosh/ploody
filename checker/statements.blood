@@ -274,14 +274,11 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
-    } else if generic && c.module.supplied_generic {
-        // A strict subtype would narrow later reads of this particular instance.
-        require(v.typ == expected)?
     } else if access.via_class {
         // Narrow the written class expression, not the inherited declaration.
         require(concrete_member_type(c.module, v.typ))?
         c.class_refinements.insert("$receiver@$member", v.typ.clone())
-    } else if !descriptor && !access.temporary {
+    } else if !descriptor && (!access.temporary || (generic && c.module.supplied_generic)) {
         // No receiver-specific narrowing survives this assignment.
         require(v.typ == expected)?
     }
@@ -3734,7 +3731,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
-            if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
+            if !c.scope.is_empty() && l.tokens[3].value == ":" {
+                // A parameter or local can mask a class or typing form.
+                for i in 4..l.pos {
+                    let local = "${c.scope}:${l.tokens[i].value}"
+                    require(!c.vars.contains(local) && !c.assignments.contains(local))?
+                }
+                for arm in expected.split(" | ") {
+                    require(!c.vars.contains("${c.scope}:$arm") && !c.assignments.contains("${c.scope}:$arm"))?
+                }
+                validate_annotation(c, expected)?
+            }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
             if stmt.inferred && c.scope.is_empty() {

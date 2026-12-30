@@ -512,6 +512,10 @@ test "collections factories use ordered dynamic parameters without importing typ
     }
     let src = "import collections\nPair = collections.namedtuple('Pair', 'left right')\np = Pair(1, 's')\n"
     assert render_source("${src}reveal_type(p.left)\n", "main.py", false, false)? == "main:4: note: Revealed type is \"Any\"\n"
+    let inferred = "x = p\nx = p.left\nreveal_type(x)\nx.unknown\nq: int = x\n"
+    assert render_source("$src$inferred", "main.py", false, false)? == "main:6: note: Revealed type is \"Any\"\n"
+    let explicit = "x: Pair = p\nx = p.left\nx.unknown\n"
+    assert render_source("$src$explicit", "main.py", false, false)? == "main:6: error: \"Pair\" has no attribute \"unknown\"\n"
     for tail in ["collections = p", "p.left = 0", "Pair(label=p.left)", "class Sub(Pair): pass"] {
         let result = try check_source("${src}Pair()\n$tail\n", "main.py", false, false)
         assert result.is_err()

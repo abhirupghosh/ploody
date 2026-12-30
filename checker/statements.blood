@@ -2873,18 +2873,19 @@ priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     name
 }
 
-priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64) {
+priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64, annotated: bool = false) {
     let key = ":$name"
     if c.vars.lookup(key) is .Some(prior) {
-        // Implicit Any accepts every write, but reads follow the latest assignment.
-        if prior.declared == "Any" {
-            c.vars.insert(key, Binding { declared: "Any", current: typ.clone() })
-        } else if !c.module.subtype(typ, prior.declared) {
+        if !c.module.subtype(typ, prior.declared) {
             let msg = "Incompatible types in assignment (expression has type \"$typ\", variable has type \"${prior.declared}\")"
             c.diagnostics.range_error(row, col, row, msg, "assignment", true)
+        } else if !annotated {
+            // Any replaces an inferred read type but resets an annotated one.
+            let current = if typ == "Any" && prior.annotated { prior.declared.clone() } else { typ.clone() }
+            c.vars.insert(key, Binding { declared: prior.declared.clone(), current, annotated: prior.annotated })
         }
     } else {
-        c.vars.insert(key, Binding { declared: typ.clone(), current: typ.clone() })
+        c.vars.insert(key, Binding { declared: typ.clone(), current: typ.clone(), annotated })
     }
 }
 
@@ -2905,7 +2906,7 @@ priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
             require(targets.len() == 1 && !c.vars.contains(":${targets[0]}"))?
             require(c.module.class_order.contains(annotation) || " int str bool ".contains(" $annotation "))?
             if l.peek().is_empty() {
-                record_bind(mut c, targets[0], annotation, l.row, target_col)
+                record_bind(mut c, targets[0], annotation, l.row, target_col, true)
                 return
             }
         }
@@ -2916,8 +2917,8 @@ priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
     let typ = value.typ.clone()
     require(targets.is_empty() || (!typ.is_empty() && !typ.starts_with("tuple[") && !typ.starts_with("dict[")))?
     if targets.len() == 1 {
-        if !annotation.is_empty() { record_bind(mut c, targets[0], annotation, l.row, target_col) }
-        record_bind(mut c, targets[0], typ, l.row, col)
+        if !annotation.is_empty() { record_bind(mut c, targets[0], annotation, l.row, target_col, true) }
+        record_bind(mut c, targets[0], typ, l.row, col, !annotation.is_empty())
     } else if targets.len() > 1 {
         let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
         let width = sig.params.len() - 1

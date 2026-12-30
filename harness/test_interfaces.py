@@ -1834,6 +1834,10 @@ reveal_type(Inventory.count)
             header + "e: Entry\nreveal_type(Entry)\nreveal_type(e)\nreveal_type(e[-1])\n",
             header + "e: Entry\nreveal_type(e._asdict())\n",
             header + "e: Entry\nx = e.key\nx = e\nreveal_type(x)\nx, y = e\nreveal_type(x)\n",
+            header + "e: Entry\nx = e\nx = e.key\nreveal_type(x)\nx.unknown\nq: int = x\n",
+            header + "e: Entry\nx: Entry = e\nx = e.key\nreveal_type(x)\nx.unknown\nq: int = x\n",
+            header + "e: Entry\nx = e\nx, y = e\nreveal_type(x[0])\nx = e._source\nreveal_type(x)\nx = e\nx.unknown\n",
+            header + "e: Entry\nb: bool\nx: int = b\nreveal_type(x)\nx = b\nreveal_type(x)\nx = e.key\nreveal_type(x)\n",
             header + "e: Entry\nreveal_type(e._replace(key=0))\nreveal_type(e._fields)\n",
             "import collections\nRow = collections.namedtuple('Row', ('id',))\nRow.missing\n",
         ):

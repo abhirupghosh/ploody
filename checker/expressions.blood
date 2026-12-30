@@ -2910,6 +2910,7 @@ priv fn record_reveal(c: Context, typ: str, constructor: bool, row: u64, col: u6
 
 priv fn record_member(mut l: Line, mut c: Context, typ: str, class_read: bool, col: u64) -> str fails { Unsupported } {
     let member = l.name()?
+    if typ == "Any" { return "Any" }
     let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
     if member == "_fields" { return fixed_shape(record_shape(sig, true))? }
     if member == "_source" { return "str" }
@@ -2959,15 +2960,17 @@ priv fn record_expression(mut l: Line, mut c: Context) -> Value fails { Unsuppor
     }
     if l.accept("[") {
         require(!class_read)?
-        let fields = if typ.starts_with("tuple[") { tuple_fields(typ) } else {
-            let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
-            record_shape(sig, false)
-        }
         let literal = l.literal_value()?
         let _ = decimal_number(if literal.starts_with("-") { literal[1..literal.len()].clone() } else { literal.clone() })?
         require(l.accept("]"))?
-        typ = literal_tuple_field(fields, literal)
-        if typ.is_empty() { c.diagnostics.error(l.row, col, "Tuple index out of range", "misc") }
+        if typ != "Any" {
+            let fields = if typ.starts_with("tuple[") { tuple_fields(typ) } else {
+                let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+                record_shape(sig, false)
+            }
+            typ = literal_tuple_field(fields, literal)
+            if typ.is_empty() { c.diagnostics.error(l.row, col, "Tuple index out of range", "misc") }
+        }
     }
     if reveal {
         require(l.accept(")"))?

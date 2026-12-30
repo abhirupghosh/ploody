@@ -10,6 +10,19 @@ from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
 SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+PROVIDER_BINDINGS = (
+    ("Alias = int\nclass Bad(Alias, int): ...", 'Duplicate base class "int"'),
+    ("class Base: ...\nAlias = Base\nclass Bad(Base, Alias): ...", 'Duplicate base class "Base"'),
+    ("__debug__: int", 'Name "__debug__" already defined'),
+    ("__debug__ = int", "Incompatible types in assignment"),
+    ("from typing import Any as __debug__", 'Incompatible import of "__debug__"'),
+    ("import typing as __debug__", "INTERNAL ERROR"),
+    ("def f(*__debug__): ...", "INTERNAL ERROR"),
+    ("def f(__debug__): ...", ""),
+    ("def f(**__debug__): ...", ""),
+    ("class C:\n    def m(self, __debug__): ...", ""),
+    ("class Base: ...\nclass Other: ...\nAlias = Base\nclass Good(Alias, Other): ...", ""),
+)
 DESCRIPTOR_WRITE = """class Slot:
     def __get__(self, obj: object, owner: object) -> str: return 'ok'
     def __set__(self, obj: object, value: int) -> None: pass
@@ -236,6 +249,59 @@ if sys.version_info >= (9, 0):
         self.assertEqual(run.returncode, 2)
         self.assertIn('shadows library module "builtins"', run.stderr)
 
+    def test_builtin_bindings_are_atomic(self):
+        for root in ("stubs", "tmp"):
+            for suffix, error in PROVIDER_BINDINGS:
+                with self.subTest(root=root, suffix=suffix):
+                    self.write(root + "/builtins.pyi", BUILTINS + suffix + "\n")
+                    self.check(SCALAR_CALL, unknown=bool(error))
+                    if error:
+                        self.check("reveal_type(1)\nx: int = 'bad'\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_builtin_binding_visibility(self):
+        import contextlib
+        import io
+        import shutil
+        from importlib.metadata import version
+        from unittest.mock import patch
+        from mypy.build import BuildSource, build
+        from mypy.options import Options
+
+        self.assertEqual(version("mypy"), "1.20.2")
+        relative = "test-data/unit/lib-stub"
+        shutil.copytree(Path(SOURCE, relative), self.cwd / relative)
+        provider = self.cwd / relative / "builtins.pyi"
+        original = provider.read_text()
+        # Fixture dependencies silence non-blocking errors. Check identical
+        # bytes as a source too, without changing the search path.
+        with patch.dict(os.environ, MYPY_TEST_PREFIX=str(self.cwd)):
+            for suffix, error in PROVIDER_BINDINGS:
+                provider.write_text(original + "\n" + suffix + "\n")
+                for explicit in (False, True):
+                    with self.subTest(suffix=suffix, explicit=explicit):
+                        opts = Options()
+                        opts.incremental = False
+                        opts.cache_dir = os.devnull
+                        opts.use_builtins_fixtures = True
+                        opts.python_version = (3, 9)
+                        sources = [BuildSource("main", "__main__", SCALAR_CALL)]
+                        if explicit:
+                            sources.append(BuildSource(str(provider), "builtins", None))
+                        if error == "INTERNAL ERROR":
+                            with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(SystemExit) as exc:
+                                build(sources=sources, options=opts)
+                            self.assertEqual(exc.exception.code, 2)
+                            self.assertIn(error, log.getvalue())
+                            continue
+                        result = build(sources=sources, options=opts)
+                        self.assertEqual(Path(result.graph["builtins"].path), provider)
+                        if explicit and error:
+                            self.assertEqual(len(result.errors), 1)
+                            self.assertIn(error, result.errors[0])
+                        else:
+                            self.assertEqual(result.errors, [])
+
     def test_literal_format_provider(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         api = """class object: ...
@@ -254,6 +320,27 @@ class str:
                          ("class int: ...", "class int:\n    def missing(self) -> int: ...")):
             with self.subTest(new=new):
                 self.write("tmp/builtins.pyi", api.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_tuple_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        program = """from typing import Tuple
+bad: int = 's'
+def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
+    return (parts + parts)[3:1:-1]
+"""
+        self.write("tmp/builtins.pyi", stub)
+        self.check(program, 'main:2: error: Incompatible types in assignment (expression has type "str", variable has type "int")\n')
+        for old, new in (("__add__", "__radd__"), ("__rmul__", "scale"),
+                         ("x: slice", "x: int"), ("n: int", "n: str"),
+                         ("covariant=True", "contravariant=True")):
+            with self.subTest(old=old):
+                self.assertIn(old, stub)
+                self.write("tmp/builtins.pyi", stub.replace(old, new))
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
@@ -757,7 +844,7 @@ reveal_type(Row())
 """, """main:4: note: Revealed type is "TypedDict('__main__.Row', {'n'?: builtins.int})"
 """)
 
-    def oracle(self, program, changed):
+    def oracle(self, program, changed, *, allow_empty_bodies=False):
         if sys.path[0] != SOURCE:
             sys.path.insert(0, SOURCE)
             self.addCleanup(sys.path.pop, 0)
@@ -766,6 +853,7 @@ reveal_type(Row())
 
         self.write("tmp/typing.pyi", changed)
         opts = Options()
+        opts.allow_empty_bodies = allow_empty_bodies
         opts.incremental = False
         opts.cache_dir = os.devnull
         opts.use_builtins_fixtures = True
@@ -988,6 +1076,23 @@ def identity(x: T) -> T: ...
 C = TV("C", int, str)
 def promote(x: C) -> C: ...
 """)
+        constrained = """from typing import TypeVar
+Value = TypeVar("Value", str, bytes)
+class Record(bytes): pass
+def select(x: Value) -> Value: pass
+def narrow(x: Record) -> None: pass
+reveal_type(select(Record()))
+narrow(select(Record()))
+"""
+        expected = self.oracle(constrained, stub, allow_empty_bodies=True)
+        self.assertTrue(expected)
+        self.check(constrained, "".join(line + "\n" for line in expected))
+        for parent in ("class bytes(str): pass", "class bytes:\n    def __init__(self, n: int) -> None: pass"):
+            changed = files["builtins"].replace("class bytes: pass", parent)
+            self.assertNotEqual(changed, files["builtins"])
+            self.write("tmp/builtins.pyi", changed)
+            self.check(constrained, unknown=True)
+        self.write("tmp/builtins.pyi", files["builtins"])
         prefix = """from typing import TypeVar as TV
 T = TV('T')
 U = TV('U')
@@ -1143,6 +1248,40 @@ def send(x: Contra) -> Contra: return x
         for dest, name in files.items():
             self.write(dest, (unit / name).read_text())
         stub = (self.cwd / "tmp/typing.pyi").read_text()
+        construction = """from typing import TypedDict
+class Part(TypedDict):
+    count: int
+class Parcel(TypedDict, total=False):
+    part: Part
+def send(parcel: Parcel) -> None: pass
+"""
+        for body in (
+            "p: Parcel = dict()\np = dict(part={'count': 3})\nsend(dict(part=Part(count=2)))",
+            "p = Parcel(dict(part=dict(count='bad')))\nreveal_type(p)",
+            "send(parcel=dict(part={'count': 'bad'}))\np: Part = dict(extra=0)",
+            "label = 'count'\np = Part({'other': 2, label: 1})\nreveal_type(p)",
+            "def read(label: str) -> Part:\n    return {label: 1}",
+        ):
+            with self.subTest(body=body):
+                program = construction + body + "\n"
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+        for shadow, diagnostic in (
+            ("def dict() -> int: return 1\np: Parcel = dict()", "Incompatible types in assignment"),
+            ("def send_local(dict: int) -> Parcel: return dict()", "not callable"),
+        ):
+            with self.subTest(shadow=shadow):
+                program = construction + shadow + "\n"
+                self.assertIn(diagnostic, "\n".join(self.oracle(program, stub)))
+                self.check(program, unknown=True)
+        for tail in (
+            "p: Parcel = dict(**{})", "p = Parcel(dict(*()))",
+            "p: Parcel = dict({'part': {'count': 1}})",
+            "p: Parcel = dict(part=dict(count=1)).copy()",
+            "p = Part({missing: 1})", "p = Part({**{}})",
+        ):
+            with self.subTest(tail=tail):
+                self.check(construction + "prior: Part = dict()\n" + tail + "\n", unknown=True)
         self.write("tmp/rows.py", "from typing import TypedDict\nclass Payload(TypedDict):\n    id: int\n")
         self.write("tmp/events.py", """from typing import TypedDict
 Event = TypedDict("Event", {"event-id": int, "label": str}, total=False)
@@ -1184,6 +1323,12 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            prefix + """u.update(u)
+u.update({"uid": "bad"})
+u.unavailable(1)
+reveal_type(u.pop("uid"))
+del u["nick"]
+""",
             prefix + errors + 'Other = Record("Wrong", {})',
             prefix + """from typing import Literal
 reveal_type(u.get("uid"))
@@ -1398,7 +1543,7 @@ reveal_type(r.get(key))
                 self.check(prefix, unknown=True)
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
-        for tail in ('u.get("uid", {})', 'u.pop("uid")', 'u.update(u)', 'len(u)',
+        for tail in ('u.get("uid", {})', 'u.pop("uid", 1)', 'u.update(**u)', 'len(u)',
                      'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})\nreveal_type(Other)',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
@@ -1417,7 +1562,7 @@ bad: int = r.get("id")
             'key: str = ""\nr.get(key)', 'r.get(0)', 'r.get()', 'r.get("id", 1, 2)',
             'r.get(key="id")', 'r.get("id", default=0)', 'r.get(*args)', 'r.get(**kwargs)',
             'r.get("id", unknown())', 'r.get("missing", {})', 'r.get("id", [])',
-            'method = r.get', 'r.pop("id")', 'r.get("id").get("id")',
+            'method = r.get', 'r.pop("id", None)', 'r.get("id").get("id")',
         ):
             with self.subTest(tail=tail):
                 self.check(prefix + tail, unknown=True)

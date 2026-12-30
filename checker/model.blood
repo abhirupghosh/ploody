@@ -75,6 +75,7 @@ fn type_variable(t: str) -> bool { t.starts_with("%") }
 struct Variant { operand_self: bool = false, returns_self: bool = false, params: Vec<Param>, result: str, row: u64, col: u64, decorator_row: u64 }
 struct Signature {
     conditional: bool = false,
+    implicit_method: bool = false,
     identity_decorator: str = "",
     forwards_parameters: bool = false,
     class_object_self: bool = false,
@@ -105,6 +106,7 @@ struct Module {
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     invalid_factories: Vec<u64> = [],
     constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    text_subclasses: Set<str> = Set.new<str>(),
     bound_references: Map<str, u64> = Map.new<str, u64>(),
     pending_bounds: Map<str, str> = Map.new<str, str>(),
     upper_bounds: Map<str, str> = Map.new<str, str>(),
@@ -975,6 +977,7 @@ struct Context {
     uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,
+    needs_tuple_ops: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

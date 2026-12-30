@@ -97,6 +97,7 @@ struct Signature {
     text_variable: str = "", variables: Vec<str> = [], result_row: u64 = 0, result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
+    final_row: u64 = 0, final_col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, static_method: bool = false, returns_self: bool = false
 }
 struct DictItem { name: str, typ: str, required: bool, readonly: bool = false, inherited: bool = false }

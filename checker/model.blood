@@ -229,6 +229,8 @@ fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
 
 fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
 
+fn generator_result(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[2].clone() }
+
 fn sequence_union(t: str) -> bool {
     t == "tuple[Any, ...] | list[Any]" || t == "list[Any] | tuple[Any, ...]"
 }
@@ -679,7 +681,8 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         return true
     }
     if generator_type(expected) {
-        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
+        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload) &&
+            m.subtype(generator_result(actual), generator_result(expected), overload)
     }
     if special_map(expected) || expected.starts_with("Mapping[") || expected.starts_with("dict[") {
         let view = m.mapping_view(actual)

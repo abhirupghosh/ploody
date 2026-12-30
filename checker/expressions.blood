@@ -2000,7 +2000,7 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     let clause = generator_clause(l)
     if clause.index < l.tokens.len() {
         let param = parameter_type(c.module, target, position, keyword)?
-        require(generator_type(param) && (clause.wrapped || (position == 0 && keyword.is_empty())))?
+        require(generator_type(param) && generator_result(param) == "None" && (clause.wrapped || (position == 0 && keyword.is_empty())))?
         return generator_argument(mut l, mut c, depth, clause, generator_item(param))?
     }
     if !dynamic_member && (c.module.functions.contains(target) || c.module.bases.contains(target)) {

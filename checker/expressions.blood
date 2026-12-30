@@ -4887,6 +4887,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         // The lexer keeps identifiers separate. Only an adjacent suffix is imaginary.
         if l.peek() == "j" || l.peek() == "J" {
             require(!c.module.supplied_tuple)?
+            require(!c.module.replacing_decorators || c.module.bases.contains("complex"))?
             require(l.tokens[l.pos].row == row && l.tokens[l.pos].col == col + atom.len())?
             l.pos = l.pos + 1
             typ = "complex"

@@ -139,6 +139,7 @@ struct Module {
     supplied_mapping: bool = false, supplied_generic: bool = false, supplied_views: bool = false, supplied_tuple: bool = false,
     numeric_formats: bool = true, tuple_literals: bool = true,
     dict_writes_only: bool = false,
+    replacing_decorators: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false, uses_instance_guard: bool = false,

@@ -5748,12 +5748,24 @@ def f(x: Plain) -> None:
 main.py:4:14: error: Unsupported operand type for unary + ("Plain")  [operator]
 """)
 
+    def test_source_unary_signs(self):
+        for method, sign, missing in (("__pos__", "+", "-"), ("__neg__", "-", "+")):
+            with self.subTest(method=method):
+                self.check(f"""class X:
+    def {method}(self) -> int: return 1
+ok: int = {sign}X()
+bad: str = {sign}X()
+other = {missing}X()
+""", f"""main.py:4:12: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:5:9: error: Unsupported operand type for unary {missing} ("X")  [operator]
+""")
+
     def test_unary_numeric_rejection(self):
         prefix = 'bad: int = "x"\nreveal_type(1)\n'
         for suffix in ("abs()", "abs(1, 2)", "abs(x=1)", "abs('x')",
                        "def f(abs: int) -> int: return abs(1)",
                        "def g() -> int:\n    v = abs(1)\n    abs = 1\n    return v",
-                       "class X:\n    def __pos__(self) -> int: return 1"):
+                       "class X:\n    def __pos__(self, x: int) -> int: return x"):
             with self.subTest(suffix=suffix):
                 self.check(prefix + suffix, unsupported=True)
         for method in ("__abs__(self)", "__neg__(self, n: int) -> int",

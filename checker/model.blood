@@ -96,6 +96,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     record_imports: Set<str> = Set.new<str>(),

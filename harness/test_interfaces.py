@@ -1873,6 +1873,8 @@ class Ticket(NamedTuple):
 """
         for body in (
             "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            "t: Ticket\nx: int = t.valid\nreveal_type(x)\nx = t[2]\ny: bool = x\nx = t\nreveal_type(x)\nx = t.code\nreveal_type(x)\n",
+            "t: Ticket\nx = t.code\nx = t.valid\nreveal_type(x)\nx = t.code\nreveal_type(x)\n",
             "Ticket('bad')\nTicket(1, 'ok', code=3)\nTicket(valid=True, bogus=1)\n",
             "t: Ticket\na: str\nb: int\na, b, c = t\na, b = t\nt.unknown\n",
             "class Unit(NamedTuple):\n    n: int\nx, y = Unit(1)\n",

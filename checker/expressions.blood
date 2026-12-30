@@ -4496,6 +4496,12 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
             require(l.accept("("))?
             if method == "get" {
                 value = dict_get(mut l, mut c, value.typ, depth, value.row, value.col)?
+            } else if method == "keys" || method == "values" {
+                // The supplied _TypedDict inherits Mapping[str, object].
+                // Intrinsic typeshed instead exposes concrete view types.
+                require(c.module.supplied_mapping && l.accept(")"))?
+                let item = if method == "keys" { "str" } else { "object" }
+                value = Value { typ: "typing:Iterable[$item]", row: value.row, col: value.col, end_row: l.tokens[l.pos - 1].row }
             } else if method == "pop" {
                 let typ = dict_index(mut l, mut c, value.typ, depth, "pop")?
                 require(typ != "<error>" || (start == 0 && l.peek().is_empty()))?
@@ -4507,7 +4513,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
                 if method == "update" {
                     update_shape(mut l, mut c, value.typ, depth)?
                 } else {
-                    require(!method.starts_with("_") && !" copy setdefault keys items values ".contains(" $method "))?
+                    require(!method.starts_with("_") && !" copy setdefault items ".contains(" $method "))?
                     let _ = call_arguments(mut l, mut c, depth, "")?
                     let name = c.diagnostics.display(value.typ)
                     c.diagnostics.error(value.row, value.col, "\"$name\" has no attribute \"$method\"", "attr-defined")

@@ -255,10 +255,18 @@ priv fn declare_newtype(mut l: Line, mut m: Module) fails { Unsupported } {
     })
 }
 
-priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics, row: u64, col: u64, stub: bool) fails { Unsupported } {
+priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics, row: u64, col: u64, stub: bool, factory: bool = false) fails { Unsupported } {
     for field in mut shape.items {
         if field.name != item.name { continue }
-        require(!stub && field.inherited && !field.readonly && !item.readonly)?
+        require(!stub && !field.readonly && !item.readonly)?
+        if !field.inherited {
+            // Class analysis skips a repeated declaration; a factory builds
+            // its mapping from all pairs, retaining the last value in place.
+            require(!shape.has_parents && dict_scalar(field.typ) && dict_scalar(item.typ))?
+            d.range_error(row, col, row, "Duplicate TypedDict key \"${item.name}\"", "misc", true)
+            if factory { field.typ = item.typ.clone() }
+            return
+        }
         let action = if item.inherited { "merging" } else { "extending" }
         d.range_error(row, col, row, "Overwriting TypedDict field \"${item.name}\" while $action", "misc", true)
         field.typ = item.typ.clone()
@@ -292,7 +300,7 @@ priv fn dict_bases(mut l: Line, mut m: Module, mut d: Diagnostics, first: str) -
         let next = l.name()?
         base = l.qualified(next)?
     }
-    let shape = DictShape { total: dict_total(mut l)? }
+    let shape = DictShape { total: dict_total(mut l)?, has_parents: !parents.is_empty() }
     // Mypy keeps insertion order from the right but types from the left.
     parents.reverse()
     for parent in parents {
@@ -433,10 +441,12 @@ priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides:
         return false
     }
     let keys = Set.new<str>()
+    let duplicate = false
     while !l.accept("}") {
         require(!l.peek().is_empty())?
         let token = l.tokens[l.pos]
         let key = token.decoded
+        let repeated = false
         if quoted(l.peek()) {
             require(!key.contains("\"") && string_repr(key) == "'$key'")?
             let _ = l.take()?
@@ -445,7 +455,8 @@ priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides:
                 require(l.accept("}"))?
                 return false
             }
-            require(keys.insert(key.clone()))?
+            repeated = !keys.insert(key.clone())
+            if repeated { duplicate = true }
         } else {
             dict_atom(mut l, m)?
             require(errors.is_empty() || errors[0].code == "misc")?
@@ -467,7 +478,10 @@ priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides:
             let field = try dict_item(mut l, m, key, shape.total, mut d)
             if field is .Ok(item) {
                 if item.explicit { let _ = overrides.insert(key.clone()) }
-                shape.items.push(item.field.clone())
+                if repeated {
+                    require(!overrides.contains(key))?
+                    merge_dict_item(mut shape, item.field, mut d, token.row, token.col, m.stub, true)?
+                } else { shape.items.push(item.field.clone()) }
             } else {
                 require(!m.stub && errors.is_empty())?
                 l.pos = start
@@ -477,7 +491,31 @@ priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides:
         if l.accept("}") { break }
         require(l.accept(","))?
     }
+    require(!duplicate || errors.is_empty())?
     true
+}
+
+priv fn inline_dict_base(mut l: Line, mut m: Module, mut d: Diagnostics, base: str) -> DictShape fails { Unsupported } {
+    require(!m.stub && !m.extension_factories.contains(base) && l.accept("(") && quoted(l.peek()))?
+    m.uses_typing_dict = true
+    let label = l.tokens[l.pos].decoded
+    let _ = l.take()?
+    require(identifier(label) && l.accept(","))?
+    let shape = DictShape {}
+    let overrides = Set.new<str>()
+    let errors = Vec.new<Diagnostic>()
+    let mapping = dict_fields(mut l, m, mut shape, mut overrides, mut d, mut errors)?
+    require(mapping && errors.is_empty())?
+    let total = dict_total(mut l)?
+    require(l.accept(")"))?
+    for item in mut shape.items {
+        require(dict_scalar(item.typ) && m.known(item.typ))?
+        if !overrides.contains(item.name) { item.required = total }
+        item.inherited = true
+    }
+    shape.has_parents = true
+    shape.total = dict_total(mut l)?
+    shape
 }
 
 priv fn functional_dict(mut l: Line, mut m: Module, mut d: Diagnostics) fails { Unsupported } {
@@ -2077,7 +2115,9 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         } else if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
                             require(!sealed && !type_only && !disjoint)?
                             let _ = m.typing_names.insert("TypedDict")
-                            let shape = dict_bases(mut l, mut m, mut d, base)?
+                            let shape = if l.peek() == "(" && typing_form(m, base) == "@typing.TypedDict" {
+                                inline_dict_base(mut l, mut m, mut d, base)?
+                            } else { dict_bases(mut l, mut m, mut d, base)? }
                             require(l.peek() == ")")?
                             m.typed_dicts.insert(name.clone(), move shape)
                             base = "object"

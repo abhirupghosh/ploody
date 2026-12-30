@@ -306,6 +306,22 @@ priv fn local_chain(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(!c.module.stub && c.scope.is_empty() && l.indent == 0 && l.annotation.is_empty())?
+    let closer = if l.accept("[") { "]" } else if l.accept("(") { ")" } else { "" }
+    loop {
+        let name = l.name()?
+        let key = ":$name"
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        require(c.assignments.contains(key) && !c.module.aliases.contains(name) && binding.final_name.is_empty())?
+        require(!binding.optional && !binding.discard && equality_scalar(binding.current))?
+        binding.current = "<deleted>"
+        c.vars.insert(key, move binding)
+        if !l.accept(",") || l.peek() == closer { break }
+    }
+    if !closer.is_empty() { require(l.accept(closer))? }
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
     if chain_target(l, 0) && chain_target(l, 2) {
         require(!conditional && !stable_writes)?
@@ -320,6 +336,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         return
     }
     if parens { require(l.accept(")"))? }
+    if name.contains(".") && c.scope.is_empty() && (c.module.aliases.get(first) ?? "") == "*" {
+        require(!parens && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
+        require(l.annotation.is_empty() && l.accept("="))?
+        let rhs = expression(mut l, mut c, 0)?
+        require(!rhs.void_call)?
+        return
+    }
     if name.contains(".") && c.vars.contains("${c.scope}:$first") {
         let parts = name.split(".")
         require(!parens && parts.len() == 2)?
@@ -343,7 +366,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(rhs == "True" || rhs == "False" || rhs == "None" || digit(rhs.byte(0)))?
     }
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
-    require(binding.current != "<unbound>")?
+    require(binding.current != "<unbound>" && binding.current != "<deleted>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&
         !builtin_name(name) && name != "_" {
@@ -2408,6 +2431,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { for_header(mut l, mut c, stmt, mut iterations)? } catch {
                 e => fail l.problem(e, "unsupported iteration")
             }
+        } else if l.accept("del") {
+            require(!stmt.conditional && !attempt.handler && !attempt.protected && iterations.is_empty())?
+            delete_names(mut l, mut c)?
         } else if l.accept("assert") {
             if warn_unreachable {
                 require(l.accept("False") && l.annotation.is_empty())?
@@ -2512,6 +2538,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     e => fail l.problem(e, "unsupported augmented addition")
                 }
             }
+        } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
+            (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
+            (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {
+            require(l.annotation.is_empty() && l.peek() != "reveal_type" && l.peek() != "reveal_locals")?
+            let _ = expression(mut l, mut c, 0, "", true)?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {

@@ -881,7 +881,7 @@ struct Binding {
 struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
-    needs_intrinsic_builtins: bool = false,
+    needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     terminating_call: bool = false,
     partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),

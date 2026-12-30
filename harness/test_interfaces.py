@@ -391,6 +391,18 @@ bad: str = choose("x")
         self.check(source.replace("@variant", "variant = 1\n@variant", 1), unknown=True)
         self.check(source + "unknown_call()\n", unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_scalar_member_absence_requires_closed_declarations(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        program = "count = 3\ncount.label\nlabel\n"
+        self.check(program, 'main:2: error: "int" has no attribute "label"\n'
+                   'main:3: error: Name "label" is not defined\n')
+        supplied = (unit / "builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", supplied.replace("class int:", "class int:\n    label: str"))
+        self.check(program, unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):

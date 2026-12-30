@@ -2703,6 +2703,34 @@ f("bad")
         files["main.py"] = "from facade import internal\nvalue: int = internal"
         self.project(files)
 
+    def test_missing_star_and_alias_keep_checking(self):
+        source = """from absent_library import *
+lost
+import absent_other as ref
+absent_other.run()
+ref.label = ref.data
+ref.label
+1()
+"""
+        self.project({"main.py": source}, """main.py:1:1: error: Cannot find implementation or library stub for module named "absent_library"  [import-not-found]
+main.py:1:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports
+main.py:2:1: error: Name "lost" is not defined  [name-defined]
+main.py:3:1: error: Cannot find implementation or library stub for module named "absent_other"  [import-not-found]
+main.py:4:1: error: Name "absent_other" is not defined  [name-defined]
+main.py:7:1: error: "int" not callable  [operator]
+""", oracle=True)
+        self.project({"main.py": "import unavailable as ref  # type: ignore\nref.key = ref.data\nref.key\n"},
+                     oracle=True)
+        for tail in ("ref.key = int(1)", "ref.key = ref.data extra", "from os import *"):
+            self.project({"main.py": source + tail}, unsupported=True)
+        self.project({"main.py": source, "absent_library.py": "lost = 1"}, unsupported=True)
+
+    def test_dotted_import_is_not_an_undefined_receiver(self):
+        files = {"pkg/__init__.pyi": "from typing import Any\ndef __getattr__(key: str) -> Any: ...",
+                 "main.py": "import pkg.child\npkg.child.run()"}
+        self.project(files, unsupported=True)
+        self.project({**files, "main.py": "import pkg.child\npkg"}, unsupported=True)
+
     def test_missing_import_note_belongs_to_first_importer(self):
         error = 'error: Cannot find implementation or library stub for module named "unknown_lib"  [import-not-found]\n'
         self.project(

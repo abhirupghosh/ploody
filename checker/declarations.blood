@@ -830,7 +830,8 @@ priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Uns
 }
 
 // Before MRO resolution only a local single-base chain proves ownership.
-priv fn final_target(m: Module, owner: str, member: str) -> str {
+priv fn final_write_target(m: Module, l: Line, owner: str, member: str) -> str {
+    if m.final_fields.is_empty() || l.peek() != "=" || !l.annotation.is_empty() || m.stub { return "" }
     let current = owner.clone()
     for _ in 0..m.class_order.len() {
         let key = "$current@$member"
@@ -1516,8 +1517,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                if l.annotation.is_empty() && !m.stub && l.peek() == "=" && !m.final_fields.is_empty() {
-                    let field_key = final_target(m, context.owner, member)
+                let field_key = final_write_target(m, l, context.owner, member)
+                if !field_key.is_empty() {
                     // A class binding takes precedence over a method declaration,
                     // even when the method appeared first in the source.
                     require(m.class_binding_rows.contains(field_key))?
@@ -1594,14 +1595,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     continue
                 }
                 let reassign_final = false
-                if l.peek() == "=" && !m.final_fields.is_empty() {
-                    let field_key = final_target(m, context.owner, member)
-                    if !field_key.is_empty() {
-                        // Only the declaring constructor consumes a deferred initializer.
-                        reassign_final = field_key != key || !delayed.contains(key)
-                        if !reassign_final { let _ = delayed.remove(key) }
-                        key = field_key.clone()
-                    }
+                let field_key = final_write_target(m, l, context.owner, member)
+                if !field_key.is_empty() {
+                    // Only the declaring constructor consumes a deferred initializer.
+                    reassign_final = field_key != key || !delayed.contains(key)
+                    if !reassign_final { let _ = delayed.remove(key) }
+                    key = field_key.clone()
                 }
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
@@ -1675,4 +1674,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         require((m.aliases.remove(alias) ?? "") == "@typing.TypedDict")?
     }
     body
+}
+
+test "a prior final field does not claim unrelated class assignments" {
+    let m = new_module()
+    let d = new_diagnostics("main.py", "main", true)
+    let src = "from typing import Final\nclass A:\n    def __init__(self) -> None:\n        self.code: Final[int] = 1\n"
+    let _ = declarations("${src}class Child(A): pass\nclass Other: pass\n", mut m, mut d)?
+    let lines = logical_lines("code = Factory()\n", mut d)?
+    let line = lines[0].clone()
+    let member = line.name()?
+    assert final_write_target(m, line, "Child", member) == "A@code"
+    assert final_write_target(m, line, "Other", member).is_empty()
+    assert line.peek() == "="
 }

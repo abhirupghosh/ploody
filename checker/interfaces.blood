@@ -219,6 +219,11 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
     if needs_contract.generic {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
+        if needs_contract.iteration_only {
+            // First prove Generator's variance and iterator base above, then
+            // link the iteration provider's imports and scalar hierarchy.
+            return validate_interface(src, names, builtins, protocols, InterfaceNeeds { generic: false, iteration_only: true })?
+        }
         if !abc.is_empty() {
             let _ = contract_module("abc", abc, "Type Any TypeVar ABCMeta ABC abstractmethod")?
             // ABCMeta.register binds its type variable to Type[Any].
@@ -278,14 +283,26 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         if minimal is .Ok(classes) { return classes }
         // Both richer contracts prove the same scalar hierarchy. Their
         // additional typing imports must come from this provider.
-        require(names.contains("overload"))?
+        if !names.contains("overload") {
+            require(names.contains("TypeVar") && (names.contains("Generic") || names.contains("Union")))?
+            for name in names.items_view() {
+                require(" Generic TypeVar Literal Union ".contains(" $name "))?
+            }
+        }
         for name in ["Tuple", "overload", "Optional"] { require(exports.contains(name))? }
         let tuples = try sequence_builtins(builtins)
         if tuples is .Ok(classes) {
             require(exports.contains("Type") && exports.contains("Self"))?
+            let markers = typing_markers(src)?
+            for name in ["TypeVar", "Generic", "Optional", "overload", "Tuple", "Type", "Self"] {
+                require(markers.contains(name))?
+            }
+            for name in ["Literal", "Union"] {
+                require(!names.contains(name) || markers.contains(name))?
+            }
             return classes
         }
-        require(exports.contains("Union"))?
+        require(names.contains("overload") && exports.contains("Union"))?
         let classes = contract_module("builtins", builtins,
             "_typeshed SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
         if classes.contains("Self") { require(exports.contains("Self"))? }

@@ -481,9 +481,20 @@ leaving the opposite arm's refinement intact. Each value or delegated iterable i
 is checked against T (a scalar builtin, `object` or `None`). Delegation
 uses the same item types as single-target loops and checks call arguments
 even for recursive producers. Loops over imported producers also bind T.
-Falling through or returning without a value is valid. Other send or
-return types, consuming a yield expression, generator
-methods and async generators are unsupported.
+Falling through or returning without a value is valid for a `None`
+completion. For a supported scalar third argument, the producer must
+return a compatible value.
+
+In a top-level function annotated `Any` or `object`, a standalone yield
+makes the whole body a generator. Both accept arbitrary yielded items,
+including a bare yield and delegation to `Any`. Only `Any` permits an
+arbitrary completion value; `object` requires a `None` completion. An
+incompatible scalar or callable annotation produces one signature error
+without skipping checks inside the body. Calls retain the declared type.
+Supplied interfaces must prove the generator and builtin contracts;
+delegation in these new fixture cases requires a dynamic operand.
+Consuming a yield expression, non-`None` send types and async generators
+remain unsupported.
 
 Loops can contain `if`/`elif` chains with an optional `else`. Each guard
 can use a compound condition, scalar comparison or test the same local with `isinstance`.
@@ -721,6 +732,10 @@ use literals or those calls. Local `int`, `str`, `bool` and `float` annotations
 produce an unchecked-annotation note; `reveal_type` on a dynamic local reports
 `Any` and explains why. Unresolved calls, repeated bindings and unsupported
 expressions refuse the whole check, including any earlier notes.
+Bare returns are also supported. Plain unannotated instance methods on local
+root classes can use bare or literal returns by default, as can unchecked
+overrides with proven signatures. This does not enable implicit method calls,
+name lookups in return expressions, or standalone methods in checked mode.
 Constructors without return annotations need an annotated parameter beyond self
 for nontrivial bodies. Their implicit return type is None.
 
@@ -1849,6 +1864,13 @@ and `math.trunc` use the corresponding inherited receiver-only method.
 Only floor and ceil fall back to `__float__` or `__index__`. A supplied
 math module takes precedence. Unsupported precision unions, overlapping
 method shapes and failed trunc inference decline the whole check.
+
+Source classes can define plain `__pos__` and `__neg__` instance methods
+with only an implicit receiver and a concrete scalar or named class result.
+Signs use the inherited signature when present. Missing signs report an
+operator error; assignments check the declared result. Decorated methods,
+generic owners, protocols, `Self`, dynamic and void results, and source
+`__abs__` remain unsupported.
 
 Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
 an implicit receiver and an annotated, non-dynamic, non-None result.

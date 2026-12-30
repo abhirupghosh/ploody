@@ -22,7 +22,7 @@ API = {
     "model": (
         "typing_key scalar_field Module.unshadowed_typing_name Param.local_type Signature.variadic scalar_tuple "
         "ClassSpec Module.pack_class Module.pack_items pack_instance Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_object_arm class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head mapping_proxy membership_item scalar_iterable_item stream_item generator_item generator_result generator_type "
-        "new_module binary_operator conversion_result iteration_method iterator_item view_item Module.scalar_sequence_item copy_method numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
+        "new_module binary_operator conversion_result iteration_method iterator_item view_item Module.scalar_sequence_item copy_method numeric_method sign_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
         "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.descriptor_hook Module.resolve_name Module.protocol_member Module.subtype"
     ),
     "graph": "Import imports InterfaceIndex index_interface resolve_interfaces",

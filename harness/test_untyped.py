@@ -100,6 +100,25 @@ class Derived(Base):
         self.project(typed.replace("action()", "int(1)"), (), None, reference=notes)
         self.project(typed.replace(", data)", ", data = 0)"), (), None, reference="")
 
+    def test_implicit_returns(self):
+        source = "def stop(): return\nclass Job:\n    def run(this, value): return\n"
+        self.project(source, (), "")
+        self.project(source, CHECK, None, reference="")
+        self.project("def stop(): return\n", CHECK, "")
+        base = "class Base:\n    def work(self, x): return\nclass A(Base):\n"
+        typed = "    def work(self, x: int) -> str: return 1\n"
+        error = 'main.py:5:43: error: Incompatible return value type (got "int", expected "str")  [return-value]\n'
+        for flags in ((), CHECK):
+            self.project(base + typed, flags, error)
+        self.project(base + "    def work(this, y, z): return 'ok'\n", (), "")
+
+    def test_implicit_return_refusals_are_atomic(self):
+        start = "take('bad')\nclass Job:\n    def run(self):\n        "
+        for body in ("return missing", "return missing()", "return f'{missing}'",
+                     "return 1 + missing", "return\n        missing()", "return\nJob().run()"):
+            with self.subTest(body=body):
+                self.project(start + body + "\n", (), None)
+
     def test_implicit_override_call_inside_overload(self):
         source = """from typing import overload
 @overload

@@ -1375,6 +1375,16 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         m.supplied_mapping = true
     } else if m.uses_abc { p.require_intrinsic("abc")? }
+    if !m.layouts.is_empty() {
+        require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
+        if p.cli || p.interface_path("builtins")?.is_empty() {
+            p.require_intrinsic("typing")?
+            p.require_intrinsic("builtins")?
+        } else {
+            validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
+                p.interface_dependency("_typeshed")?)?
+        }
+    }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
         p.require_intrinsic("collections")?

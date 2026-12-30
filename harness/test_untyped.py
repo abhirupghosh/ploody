@@ -76,6 +76,39 @@ class Derived(Base):
         self.project(typed.replace("action()", "int(1)"), (), None, reference=notes)
         self.project(typed.replace(", data)", ", data = 0)"), (), None, reference="")
 
+    def test_implicit_override_call_inside_overload(self):
+        source = """from typing import overload
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+def f(x: object) -> object: return x
+class A:
+    def run(self, x: int) -> None: pass
+class B(A):
+    def run(self, x, y): pass
+b = B()
+reveal_type(f(b.run(1)))
+"""
+        call = (
+            'main.py:13:13: note: Revealed type is "int"\n'
+            'main.py:13:15: error: Missing positional argument "y" in call to "run"{owner}  [call-arg]\n'
+        )
+        for flags in ((), CHECK):
+            for param, typ in (("x", "Any"), ("x: int", "int")):
+                override = (
+                    'main.py:11:5: error: Signature of "run" incompatible with supertype "A"  [override]\n'
+                    'main.py:11:5: note:      Superclass:\n'
+                    'main.py:11:5: note:          def run(self, x: int) -> None\n'
+                    'main.py:11:5: note:      Subclass:\n'
+                    f'main.py:11:5: note:          def run(self, x: {typ}, y: Any) -> Any\n'
+                )
+                with self.subTest(flags=flags, param=param):
+                    ref = override + call if flags or typ == "int" else call
+                    owner = ' of "B"' if typ == "int" else ""
+                    self.project(source.replace("x, y", f"{param}, y"), flags, None,
+                                 reference=ref.format(owner=owner))
+
     def test_implicit_superclass_signature(self):
         self.project(
             "class Store:\n    def put(self, key, data): pass\n"

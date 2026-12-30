@@ -1199,6 +1199,16 @@ test "implicit override slots use Any and the receiver does not make a method ty
     }
 }
 
+test "implicit overrides cannot feed call checking or overload selection" {
+    let src = "class Base:\n    def run(self, n: int) -> None: pass\nclass Job(Base):\n"
+    src.push("    def run(self, n: int, extra): pass\njob = Job()\n")
+    assert render_source(src, "m.py", true, false)?.contains("Signature of")
+    for call in ["job.run(1)", "job.run(1, 2)", "reveal_type(job.run(1))"] {
+        let refused = try render_source("$src$call", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "implicit base parameters and result appear in superclass notes" {
     let src = "class Parent:\n    def save(self, key, data): pass\nclass Child(Parent):\n    def save(self, key: str) -> None: pass\n"
     let want = "main:4: error: Signature of \"save\" incompatible with supertype \"Parent\"\n"

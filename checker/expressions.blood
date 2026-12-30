@@ -791,6 +791,9 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
         ], result: "str" }
     } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
+    // Implicit methods are validated for overrides only. An invalid call
+    // can change both the diagnostic target and enclosing overload selection.
+    require(!sig.implicit_method)?
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
     if specialized {

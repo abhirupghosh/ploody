@@ -998,7 +998,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
 
 struct Binding {
     declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false,
-    class_receiver: bool = false, projected: str = "", parameter: bool = false
+    class_receiver: bool = false, projected: str = "", named_constructor: bool = false, parameter: bool = false
 }
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 

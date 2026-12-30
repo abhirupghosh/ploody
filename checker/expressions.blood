@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    projected: str = "", bound_receiver: str = "",
+    projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
@@ -2484,7 +2484,7 @@ fn callback_assignment(mut l: Line, mut c: Context, expected: str) -> Value fail
     let token = l.tokens[start].clone()
     let projected = typ[5..typ.len() - 1].clone()
     require((c.module.class_rows.get(projected) ?? { fail Unsupported {} }) < token.row)?
-    Value { typ, projected, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
+    Value { typ, projected, named_constructor: true, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
 }
 
 // Type[T] promises only the result in mypy's ordinary subtype relation.
@@ -4314,6 +4314,13 @@ priv fn Context.stored_target(c: Context, name: str) -> str {
     binding.projected.clone()
 }
 
+// Inference into a fresh alias erases the constructor's diagnostic name,
+// while narrowing a declared callable preserves it.
+priv fn Context.named_constructor(c: Context, name: str) -> bool {
+    let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return false }
+    binding.named_constructor
+}
+
 // A bound limits inference; it does not erase a constructor or the
 // parameter names of a concrete function passed through a generic call.
 priv fn projected_target(m: Module, target: str, args: Vec<Argument>, typ: str) -> str fails { Unsupported } {
@@ -5022,7 +5029,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             if !stored.is_empty() {
                 callback_call = true
-                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", true)?
+                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", !c.named_constructor(name))?
             } else if target.starts_with("Callable[") {
                 callback_call = true
                 typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
@@ -5070,7 +5077,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {
                 projected = c.stored_target(name)
                 if typ == "#forwarded" { require(!projected.is_empty() && projection_context(l, start, revealing))? }
-                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name, projected }
+                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, named_constructor: c.named_constructor(name), name, projected }
             }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }

@@ -478,6 +478,41 @@ exact: Type[Child] = factory
             with self.subTest(tail=tail):
                 self.check(prefix + "bad: int = 'x'\n" + tail + "\n", None)
 
+    def test_reassigned_constructor_calls(self):
+        for params in ("...", "[bool]"):
+            for cls in ("B", "Child"):
+                with self.subTest(params=params, cls=cls):
+                    self.check(f"""from typing import Callable
+class A: pass
+class B(A):
+    def __init__(self, x: int) -> None: pass
+class Child(B): pass
+make: Callable[{params}, A]
+make = {cls}
+make()
+make(1, 2)
+make(z=1)
+make("bad")
+ok: {cls} = make(x=1)
+other: Callable[{params}, A]
+other = make
+other("bad")
+alias = make
+alias()
+alias(1, 2)
+alias(z=1)
+alias("bad")
+""", f'''main.py:8:1: error: Missing positional argument "x" in call to "{cls}"  [call-arg]
+main.py:9:1: error: Too many arguments for "{cls}"  [call-arg]
+main.py:10:1: error: Unexpected keyword argument "z" for "{cls}"  [call-arg]
+main.py:11:6: error: Argument 1 to "{cls}" has incompatible type "str"; expected "int"  [arg-type]
+main.py:15:7: error: Argument 1 to "{cls}" has incompatible type "str"; expected "int"  [arg-type]
+main.py:17:1: error: Too few arguments  [call-arg]
+main.py:18:1: error: Too many arguments  [call-arg]
+main.py:19:1: error: Unexpected keyword argument "z"  [call-arg]
+main.py:20:7: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+''')
+
     def test_class_defaults_fail_atomically(self):
         prefix = """from __future__ import annotations
 class A: pass

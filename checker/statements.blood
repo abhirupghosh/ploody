@@ -900,6 +900,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             if v.typ.starts_with("type[") && binding.declared.starts_with("Callable[") {
                 require(!conditional && !stable_writes && !binding.optional)?
                 binding.projected = v.projected.clone()
+                binding.named_constructor = v.named_constructor
             } else { require(!v.typ.starts_with("type[") || v.name.is_empty())? }
             if conditional {
                 require(!binding.optional)?

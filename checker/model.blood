@@ -288,6 +288,11 @@ fn tuple_fields(t: str, offset: u64 = 6) -> Vec<str> {
     fields
 }
 
+priv fn slot_type(field: str) -> str {
+    if field.ends_with("|None") { return field.replace("|None", " | None") }
+    field.clone()
+}
+
 // Preserve nested commas and trailing defaults when lifting a concrete
 // function to a positional callback. Parameter names are not part of Callable.
 fn callback(t: str) -> Signature {
@@ -298,10 +303,10 @@ fn callback(t: str) -> Signature {
         for field in tuple_fields(args, 1) {
             let optional = field.ends_with("=")
             let typ = if optional { field[0..field.len() - 1].clone() } else { field.clone() }
-            params.push(Param { name: "", typ, has_default: optional, positional_only: true })
+            params.push(Param { name: "", typ: slot_type(typ), has_default: optional, positional_only: true })
         }
     }
-    Signature { params, result: fields[1].clone(), ellipsis: args == "..." }
+    Signature { params, result: slot_type(fields[1]), ellipsis: args == "..." }
 }
 
 fn Signature.variadic(sig: Signature) -> bool {
@@ -310,13 +315,13 @@ fn Signature.variadic(sig: Signature) -> bool {
 }
 
 fn Signature.callback_type(sig: Signature) -> str {
-    if sig.ellipsis { return "Callable[..., ${sig.result}]" }
+    if sig.ellipsis { return "Callable[..., ${sig.result}]".replace(" | None", "|None") }
     let fields = Vec.new<str>()
     for p in sig.params {
         fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
     }
     let args = std.text.join(fields, ", ")
-    "Callable[[$args], ${sig.result}]"
+    "Callable[[$args], ${sig.result}]".replace(" | None", "|None")
 }
 
 fn Module.is_dynamic(m: Module, t: str) -> bool {
@@ -685,6 +690,20 @@ priv fn Module.text_alias(m: Module, name: str) -> bool {
         (parts[1] == "LiteralString" && m.special.contains("@typing.LiteralString")))
 }
 
+priv fn Module.resolve_slot(m: Module, typ: str) -> str {
+    if typ.ends_with(" | None") {
+        let arms = typ.split(" | ")
+        if arms.len() != 2 { return "" }
+        let name = arms[0].clone()
+        if m.private_members.contains(name) { return "" }
+        let cls = m.resolve_name(name)
+        if !m.class_argument(cls) || m.protocols.contains(cls) || m.excluded.contains(cls) { return "" }
+        return "$cls | None"
+    }
+    if m.private_members.contains(typ) { return "" }
+    m.resolve_name(typ)
+}
+
 fn Module.resolve_name(m: Module, name: str) -> str {
     if name.starts_with("!") && !name.contains(" | ") {
         let root = class_head(name)
@@ -746,12 +765,10 @@ fn Module.resolve_name(m: Module, name: str) -> str {
     if name.starts_with("Callable[") {
         let sig = callback(name)
         for p in mut sig.params {
-            if m.private_members.contains(p.typ) { return "" }
-            p.typ = m.resolve_name(p.typ)
+            p.typ = m.resolve_slot(p.typ)
             if p.typ.is_empty() { return "" }
         }
-        if m.private_members.contains(sig.result) { return "" }
-        sig.result = m.resolve_name(sig.result)
+        sig.result = m.resolve_slot(sig.result)
         if sig.result.is_empty() { return "" }
         return sig.callback_type()
     }
@@ -885,6 +902,7 @@ struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 struct Context {
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
+    class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     terminating_call: bool = false,
     partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),

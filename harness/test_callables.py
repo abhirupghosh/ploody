@@ -236,6 +236,53 @@ keep(label)
         self.check(source.replace("keep(label)", "g = keep(label)\nh: int = g"), None)
         self.check(source.replace("keep(label)", "g = keep(label)\nh = keep(g)\ns: str = h(1)"))
 
+    def test_nullable_slots(self):
+        self.check("""from typing import Callable, Optional
+class Animal: pass
+class Dog(Animal): pass
+def feed(f: Callable[[Dog], Optional[Animal]]) -> None: pass
+def visit(f: Callable[[Optional[int]], int]) -> None: pass
+def good(x: Animal) -> Dog: return Dog()
+def empty(x: Dog) -> None: pass
+def wrong(x: Dog) -> str: return ""
+def strict(x: int) -> int: return x
+feed(good)
+feed(empty)
+feed(wrong)
+visit(strict)
+def use(cb: Callable[[Optional[int]], Optional[str]]) -> None:
+    reveal_type(cb)
+    reveal_type(cb(None))
+    cb("x")
+""", """main.py:12:6: error: Argument 1 to "feed" has incompatible type "Callable[[Dog], str]"; expected "Callable[[Dog], Animal | None]"  [arg-type]
+main.py:13:7: error: Argument 1 to "visit" has incompatible type "Callable[[int], int]"; expected "Callable[[int | None], int]"  [arg-type]
+main.py:15:17: note: Revealed type is "def (int | None) -> str | None"
+main.py:16:17: note: Revealed type is "str | None"
+main.py:17:8: error: Argument 1 has incompatible type "str"; expected "int | None"  [arg-type]
+""")
+        self.check("""from typing import Callable, Optional
+def transform(x: Optional[int]) -> Optional[str]: return None
+def accept(cb: Callable[[int], str | None]) -> None: pass
+def reject(cb: Callable[[int], str]) -> None: pass
+accept(transform)
+reject(transform)
+""", 'main.py:6:8: error: Argument 1 to "reject" has incompatible type '
+            '"Callable[[int | None], str | None]"; expected "Callable[[int], str]"  [arg-type]\n')
+        self.check("""from typing import Callable, Optional, Any
+class Item: pass
+read: Callable[[], Optional[Item]]
+unknown: Callable[[], Any]
+empty: Callable[[], None]
+read = unknown
+reveal_type(read)
+read = empty
+reveal_type(read)
+""", """main.py:7:13: note: Revealed type is "def () -> Any"
+main.py:9:13: note: Revealed type is "def ()"
+""")
+        for slot in ("Missing | None", "int | str | None", "list[int] | None"):
+            self.check(f"from typing import Callable\nreveal_type(1)\nf: Callable[[], {slot}]\n", None)
+
     def test_variance_and_defaults(self):
         self.check("""import typing
 class A: pass

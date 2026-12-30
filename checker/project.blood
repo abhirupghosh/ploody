@@ -1292,7 +1292,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     }
     if !p.shared.is_empty() {
-        if !m.typed_dicts.is_empty() && m.typing_names.contains("TypedDict") {
+        if (m.uses_typing_dict || !m.typed_dicts.is_empty()) && m.typing_names.contains("TypedDict") {
             require(p.shared.contains("@typed-dict-base") || (!m.uses_typing_dict && p.extension_fallback && !m.extension_factories.is_empty()))?
         }
         if m.uses_abc {

@@ -380,6 +380,15 @@ test "generator expressions shadow only while checking the item" {
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
 }
 
+test "parallel empty literals have independent partial types" {
+    let src = "xs, ys = [], []\nys.append('a')\nxs.append(1)\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let errors = "m.py:4:1: error: \"list[int]\" not callable  [operator]\nm.py:5:1: error: \"list[str]\" not callable  [operator]\n"
+    assert render_source("${src}xs()\nys()\n", "m.py", true, false)? == errors
+    let late = try render_source("${src}xs()\na, a = [], {}\n", "m.py", true, false)
+    assert late.is_err()
+}
+
 test "partial lists keep independent bindings and report the original declaration" {
     let m = new_module()
     let d = new_diagnostics("m.py", "m", true)

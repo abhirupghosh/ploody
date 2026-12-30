@@ -1810,6 +1810,13 @@ priv fn Module.restrict_scalars(mut m: Module, classes: Set<str>) {
 
 // Provider proofs need not occupy stack space while descending into imports.
 priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statement>, edges: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
+    // Method compatibility also consumes the scalar hierarchy when
+    // neither base imports typing.
+    let supplied_pairs = !m.member_pairs.is_empty() && !p.cli && !p.interface_path("builtins")?.is_empty()
+    if !m.member_pairs.is_empty() {
+        require(p.root_failure.reason.is_empty() && p.shared.is_empty())?
+        if !supplied_pairs { p.require_intrinsic("builtins")? }
+    }
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc || m.uses_tuple || m.uses_list || m.uses_dict_call || !m.typing_names.is_empty() || !m.implicit_generators.is_empty() {
@@ -1943,10 +1950,10 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
         }
     } else if m.supplied_mapping {
         require(!m.uses_list)?
-    } else if !views && !supplied_tuple && (generators || !supplied_abc.is_empty() || !m.typing_names.is_empty() || m.uses_list) {
+    } else if !views && !supplied_tuple && (supplied_pairs || generators || !supplied_abc.is_empty() || !m.typing_names.is_empty() || m.uses_list) {
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = generators || type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+        let generic = supplied_pairs || generators || type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
             m.typing_names.contains("final") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = if generators && !p.cli && !p.interface_path("typing")?.is_empty() {
@@ -1973,6 +1980,20 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
             m.restrict_scalars(classes)
             m.supplied_generic = generic || !supplied_abc.is_empty()
             require(!m.supplied_generic || !m.uses_list)?
+        }
+    }
+    if supplied_pairs {
+        require(m.supplied_generic && edges.is_empty() && p.active.len() == 1)?
+        // A folded numeric default may conceal an unproved unary operator.
+        for key in m.functions.keys_view() {
+            let sig = m.functions.get(key) ?? { fail Unsupported {} }
+            require(sig.variants.is_empty())?
+            for param in sig.params {
+                if param.has_default {
+                    let typ = literal_fallback(param.default_type)
+                    require(typ == "None" || typ == "str" || typ == "bool")?
+                }
+            }
         }
     }
     require(supplied_abc.is_empty() || m.supplied_generic)?

@@ -966,6 +966,34 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.write(f"tmp/{name}.pyi", provider)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_method_pairs(self):
+        root = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (root / f"{name}.pyi").read_text())
+        builtins = (root / "builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", builtins)
+        source = """class Sink:
+    def push(self, value: int) -> None: pass
+class Switch:
+    def push(self, flag: bool) -> None: pass
+class Bus(Sink, Switch): pass
+"""
+        self.check(source)
+        self.check(source + "bus = Bus()\nbus.push(True)\n")
+        self.check(source + "total = 1 + 2\n", unknown=True)
+        for old, new, tail in (
+            ("bool(int)", "bool", ""),
+            ("class object:", "class object:\n    def push(self, value: str) -> None: pass", ""),
+            ("__add__", "__other__", "total = 1 + 2\n"),
+            ("other: int", "other: str", "total = 1 + 2\n"),
+        ):
+            with self.subTest(change=new):
+                self.assertIn(old, builtins)
+                self.write("tmp/builtins.pyi", builtins.replace(old, new))
+                self.check(source + tail, unknown=True)
+                self.check("bad: str = 1\n" + source + tail, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_plain_protocol(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()

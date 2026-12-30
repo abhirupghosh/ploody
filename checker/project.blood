@@ -1359,6 +1359,19 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(!m.supplied_generic || !m.uses_list)?
         }
     }
+    for stmt in body {
+        if !stmt.line.percent_statement() && !stmt.line.scalar_tuple_assignment() { continue }
+        if p.cli {
+            p.require_intrinsic("typing")?
+            p.require_intrinsic("builtins")?
+        } else if !p.interface_path("typing")?.is_empty() || !p.interface_path("builtins")?.is_empty() {
+            let proved = format_providers(p.interface_dependency("typing")?,
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?)?
+            m.numeric_formats = proved.contains("numeric")
+            m.tuple_literals = proved.contains("tuple")
+        }
+        break
+    }
     // A dependency named sys is not the checker's intrinsic module.
     if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let _ = p.active.remove(id)

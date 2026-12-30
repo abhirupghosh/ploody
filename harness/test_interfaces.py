@@ -463,6 +463,32 @@ reveal_type(Inventory.count)
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_percent_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "fixtures/typing-medium.pyi").read_text()
+        primitives = (unit / "fixtures/primitives.pyi").read_text()
+        tuples = (unit / "fixtures/tuple.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        program = "n = 3, 2\n'%*.*f' % (*n, 7)\n'%(id)u' % {'id': 9}\n"
+        for builtin in (primitives, tuples):
+            with self.subTest(builtin=builtin[:35]):
+                self.list_interfaces(typing, builtin)
+                self.check(program)
+                self.list_interfaces(typing.replace("def __float__", "def __str__"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing.replace("class SupportsInt(Protocol)", "class SupportsInt"), builtin)
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class int:", "class integer:"))
+                self.check(program, unknown=True)
+                self.list_interfaces(typing, builtin.replace("class tuple(", "class pair("))
+                self.check(program, unknown=True)
+        self.list_interfaces((unit / "lib-stub/typing.pyi").read_text(), tuples)
+        self.check("b'%s' % (b'abc',)\n")
+        self.check(program, unknown=True)
+        self.write("tmp/_typeshed.pyi", "class SupportsKeysAndGetItem: pass\n")
+        self.check("b'%s' % (b'abc',)\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_class_var(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()

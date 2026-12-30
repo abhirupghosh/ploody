@@ -716,7 +716,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 comment_row = token.row
             }
             let has_default = l.accept("=")
-            let param = Param { name: arg, typ, row: position.row, col: position.col, type_col: token.col, comment_row, keyword_only, has_default, variadic }
+            let type_col = if typ == "*" { 0 } else { token.col }
+            let param = Param { name: arg, typ, row: position.row, col: position.col, type_col, comment_row, keyword_only, has_default, variadic }
             if variadic {
                 require(!has_default && comment_row == 0)?
                 if keyword_only {
@@ -752,6 +753,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         m.attributes.insert("$owner@$name", result.clone())
         let _ = m.properties.insert("$owner@$name")
     }
+    let result_row = if l.annotation.is_empty() { l.tokens[l.pos - 1].row } else { 0 }
     let result_col = l.tokens[l.pos - 1].col
     if !l.annotation.is_empty() {
         require(result == "*" && !method)?
@@ -857,7 +859,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
-        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
+        m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }

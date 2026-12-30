@@ -2858,9 +2858,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     let _ = restricted.insert(scope.clone())
                 }
                 let direction = m.variance.get(key) ?? ""
-                if direction == "covariant" && !m.bases.contains(scope) {
-                    require(!diagnostics.ignored(sig.row, "misc"))?
-                    diagnostics.error(sig.row, p.type_col, "Cannot use a covariant type variable as a parameter", "misc")
+                let name = member[member.len() - 1].clone()
+                let private = name.starts_with("__") && !name.ends_with("__")
+                if direction == "covariant" && !m.bases.contains(scope) && !private &&
+                    name != "__init__" && name != "__new__" && name != "__post_init__" {
+                    // Mypy uses the parameter's line and the annotation's column.
+                    require(p.type_col != 0 && p.comment_row == 0 && !diagnostics.ignored(p.row, "misc"))?
+                    diagnostics.range_error(p.row, p.type_col, p.row, "Cannot use a covariant type variable as a parameter", "misc", true)
                 }
                 if !class_params.contains(p.typ) {
                     require(!scope.contains("@") && !m.bases.contains(scope))?
@@ -2893,15 +2897,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(sig.variables.len() == 1 && (m.stub || sig.result == sig.text_variable))?
         }
         if type_variable(sig.result) {
+            if (m.variance.get(result_key) ?? "") == "contravariant" {
+                require(sig.result_row != 0 && !diagnostics.ignored(sig.result_row, "misc"))?
+                diagnostics.error(sig.result_row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
+            }
             if !class_params.contains(sig.result) && !sig.variables.contains(sig.result) {
                 require(!m.constraints.contains(result_key) && !m.upper_bounds.contains(result_key) && !scope.contains("@") && type_variable(result_key) && !declarations_seen.contains(result_key))?
-                require(sig.variants.is_empty() && !diagnostics.ignored(sig.row, "type-var"))?
-                diagnostics.error(sig.row, sig.result_col, "A function returning TypeVar should receive at least one argument containing the same TypeVar", "type-var")
+                require(sig.result_row != 0 && sig.variants.is_empty() && !diagnostics.ignored(sig.result_row, "type-var"))?
+                diagnostics.error(sig.result_row, sig.result_col, "A function returning TypeVar should receive at least one argument containing the same TypeVar", "type-var")
                 let _ = bound_variables.insert(result_key.clone())
-            }
-            if (m.variance.get(result_key) ?? "") == "contravariant" {
-                require(!diagnostics.ignored(sig.row, "misc"))?
-                diagnostics.error(sig.row, sig.result_col, "Cannot use a contravariant type variable as return type", "misc")
             }
         }
         let binary = member.len() == 2 && !binary_operator(member[1]).is_empty()

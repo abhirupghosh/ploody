@@ -1890,6 +1890,19 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                     require(!m.attributes.contains(first) && !m.attributes.contains(key))?
                     let child = m.functions.get(first) ?? { fail Unsupported {} }
                     let parent = m.functions.get(key) ?? { fail Unsupported {} }
+                    if parent.final_row != 0 {
+                        let defining = first.split("@")[0].clone()
+                        let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
+                        require(ancestors.contains(current) && !current.contains(":"))?
+                        // Synthetic redefinition keys cannot account for every overriding declaration.
+                        require(!child.redefined && !child.abstract_method && !child.class_method && !child.static_method &&
+                            child.function_decorator.is_empty() && !m.overrides.contains(first) && child.variants.is_empty())?
+                        if defining == owner {
+                            let row = if child.final_row != 0 { child.final_row } else { child.row }
+                            let col = if child.final_row != 0 { child.final_col } else { child.col }
+                            d.error(row, col, "Cannot override final attribute \"$name\" (previously declared in base class \"$current\")", "misc")
+                        }
+                    }
                     let receiver = applied(owner, m.parameters(owner))
                     require(m.specialize_signature(receiver, current, mut parent))?
                     if m.descriptor_only {
@@ -1918,7 +1931,7 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                             // pair selected by multiple inheritance is not an override.
                             let defining = first.split("@")[0].clone()
                             require(!m.overrides.contains(first) && !m.overrides.contains(key))?
-                            require(!m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
+                            require(child.final_row == 0 && !m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
                             let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
                             require(ancestors.contains(current))?
                             if defining == owner {
@@ -3776,8 +3789,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
             let order = c.module.bases.get(owner) ?? { fail Unsupported {} }
-            let base = order[1].clone()
-            if c.module.final_classes.contains(base) {
+            for base in order {
+                if base == owner || !c.module.final_classes.contains(base) { continue }
                 require(!c.module.stub)?
                 let name = c.diagnostics.display(base)
                 c.diagnostics.error(l.row, l.tokens[0].col, "Cannot inherit from final class \"$name\"", "misc")

@@ -2251,11 +2251,56 @@ priv fn check_write(mut c: Context, receiver: str, arg: Value, row: u64, col: u6
     "<error>"
 }
 
+// A write binds __set__ when present, otherwise the getter supplies the
+// assignment type. A set-only descriptor reads as the stored instance.
+fn descriptor_type(mut c: Context, receiver: str, stored: str, write: bool, row: u64, col: u64) -> str fails { Unsupported } {
+    require(c.module.class_order.contains(receiver))?
+    let key = if write { c.module.descriptor_hook(stored, "__set__") } else { "" }
+    let setter = !key.is_empty()
+    if !setter { key = c.module.descriptor_hook(stored, "__get__") }
+    if key.is_empty() { return stored.clone() }
+    let hook = key.split("@")[1].clone()
+    if c.module.attributes.contains(key) {
+        c.diagnostics.error(row, col, "${c.diagnostics.module_name}.$stored.$hook is not callable", "misc")
+        return "*"
+    }
+    let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+    require(sig.variables.is_empty() && sig.variants.is_empty())?
+    if sig.result == "*" {
+        if sig.params.len() != 3 {
+            let count = if sig.params.len() < 3 { "many" } else { "few" }
+            c.diagnostics.error(row, col, "Too $count arguments for \"$hook\"", "call-arg")
+        }
+        return "*"
+    }
+    // The RHS is checked as an assignment, not as argument 2.
+    let second = if setter { "*" } else { "type[$receiver]" }
+    let args: Vec<Argument> = [
+        Argument { keyword: "", value: Value { typ: receiver.clone(), row, col, end_row: row } },
+        Argument { keyword: "", value: Value { typ: second, row, col, end_row: row } }
+    ]
+    let result = c.call(key, args, row, col, row, true, stored)?
+    if setter { sig.params[2].typ.clone() } else { result.clone() }
+}
+
+priv fn instance_read(mut c: Context, receiver: str, member: str, row: u64, col: u64, temporary: bool = false) -> str fails { Unsupported } {
+    if !temporary && c.module.descriptor_fields.is_empty() { return attribute_type(c, receiver, member)? }
+    for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
+        if c.module.descriptor_fields.contains("$owner@$member") {
+            let typ = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+            return descriptor_type(mut c, receiver, typ, false, row, col)?
+        }
+    }
+    require(!temporary)?
+    attribute_type(c, receiver, member)?
+}
+
 priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
     for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
+            require(!c.module.descriptor_fields.contains("$owner@$member"))?
             require(!via_class || c.module.class_vars.contains("$owner@$member"))?
             let result = c.module.specialize(receiver, owner, typ)
             require(!result.is_empty())?
@@ -4013,7 +4058,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 c.diagnostics.error(row, col, "\"$receiver\" has no attribute \"${parts[1]}\"", "attr-defined")
                 return Value { typ: "<error>", row, col, end_row: l.tokens[l.pos - 1].row }
             }
-            typ = attribute_type(c, receiver, parts[1])?
+            typ = instance_read(mut c, receiver, parts[1], row, col)?
             if local.parameter && c.vars.lookup("${c.scope}:$name") is .Some(field) {
                 require(field.declared == typ)?
                 typ = field.current.clone()
@@ -4187,7 +4232,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 projected = projected_target(c.module, target, args, typ)?
                 if l.peek() == "." && typ == target && c.module.class_order.contains(typ) && l.accept(".") {
                     let member = l.name()?
-                    require(!member.starts_with("__") && l.accept("("))?
+                    require(!member.starts_with("__"))?
+                    if !l.accept("(") {
+                        let field = instance_read(mut c, typ, member, row, col, true)?
+                        return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].row }
+                    }
                     let method = method_target(c.module, typ, member)?
                     require(!method.is_empty())?
                     return method_call(mut l, mut c, depth, typ, method, row, col)?

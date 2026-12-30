@@ -96,6 +96,7 @@ struct Module {
     import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.
     class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
+    descriptor_fields: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     invalid_factories: Vec<u64> = [],
@@ -321,6 +322,14 @@ fn Signature.callback_type(sig: Signature) -> str {
     }
     let args = std.text.join(fields, ", ")
     "Callable[[$args], ${sig.result}]".replace(" | None", "|None")
+}
+
+fn Module.descriptor_hook(m: Module, stored: str, hook: str) -> str {
+    for owner in m.bases.get(stored) ?? Vec.new<str>() {
+        let key = "$owner@$hook"
+        if m.functions.contains(key) || m.attributes.contains(key) { return key }
+    }
+    ""
 }
 
 fn Module.is_dynamic(m: Module, t: str) -> bool {

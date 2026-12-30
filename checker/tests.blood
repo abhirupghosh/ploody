@@ -1137,3 +1137,42 @@ test "method placeholders are checked for missing returns in CLI mode" {
     let want = "m.py:2:5: error: Missing return statement  [empty-body]\nm.py:4:5: error: Missing return statement  [empty-body]\n"
     assert render_source(src, "m.py", true, false)? == want
 }
+
+test "inherited descriptors bind the actual receiver and keep read and write types distinct" {
+    let src = "class Slot:\n    def __get__(self, obj: object, owner: object) -> str: return 'ready'\n"
+    src.push("    def __set__(self, obj: object, item: int) -> None: pass\n")
+    src.push("class SubSlot(Slot): pass\nclass Store:\n    name = SubSlot()\nclass Shop(Store): pass\ns = Shop()\n")
+    assert render_source("${src}s.name = 123\nword: str = s.name\n", "m.py", true, false)? == ""
+    let bad = render_source("${src}s.name = 123\nreveal_type(s.name)\ns.name = 'bad'\n", "m.py", true, false)?
+    assert bad == "m.py:10:13: note: Revealed type is \"str\"\nm.py:11:10: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    let wrong = src.replace("owner: object", "owner: str")
+    let msg = render_source("${wrong}Shop().name\n", "m.py", true, false)?
+    assert msg == "m.py:9:1: error: Argument 2 to \"__get__\" of \"Slot\" has incompatible type \"type[Shop]\"; expected \"str\"  [arg-type]\n"
+    let readonly = src.replace("__set__", "save")
+    assert render_source("${readonly}s.name = 'text'\n", "m.py", true, false)? == ""
+    let writeonly = src.replace("__get__", "read")
+    assert render_source("${writeonly}s.name = 1\nitem: SubSlot = s.name\n", "m.py", true, false)? == ""
+}
+
+test "descriptor hook failures belong to the access, not the declaration" {
+    let src = "class Slot:\n    def __get__(self, obj): pass\n    def __set__(self, obj, value, extra): pass\nclass Page:\n    title = Slot()\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let use = "Page().title\nPage().title = 2\n"
+    let errors = render_source("$src$use", "m.py", true, false)?
+    assert errors == "m.py:6:1: error: Too many arguments for \"__get__\"  [call-arg]\nm.py:7:1: error: Too few arguments for \"__set__\"  [call-arg]\n"
+    let literal = "class Slot:\n    __get__ = 'no'\n    __set__ = 4\nclass Page:\n    title = Slot()\n"
+    let invalid = render_source("$literal$use", "m.py", true, false)?
+    assert invalid == "m.py:6:1: error: m.Slot.__get__ is not callable  [misc]\nm.py:7:1: error: m.Slot.__set__ is not callable  [misc]\n"
+}
+
+test "unproven descriptor binding and narrowing refuse the whole report" {
+    let src = "class Slot:\n    def __get__(self, obj: object, owner: object) -> object: return 'ok'\nclass Page:\n    title = Slot()\np = Page()\nreveal_type(p.title)\n"
+    for tail in ["p.title = 1\n", "Page.title = 1\n", "reveal_type(Page.title)\n"] {
+        let result = try render_source("$src$tail", "m.py", true, false)
+        assert result.is_err()
+    }
+    for alternative in ["*, owner: object", "owner: object = None"] {
+        let result = try render_source(src.replace("owner: object", alternative), "m.py", true, false)
+        assert result.is_err()
+    }
+}

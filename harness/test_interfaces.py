@@ -297,6 +297,42 @@ class str:
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_overload_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/dict.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        src = """from typing import Dict as Lookup
+labels = [('pear', 4), ('kiwi', 3)]
+counts = dict(labels, plum='many')  # type: Lookup[str, int]
+codes = [(7, 'ref')]
+dict(codes, name='label')
+attrs = dict(total=2, count=4)
+attrs.unavailable
+"""
+        expected = ('main:3: error: Argument "plum" to "dict" has incompatible type "str"; expected "int"\n'
+                    'main:5: error: Keyword argument only valid with "str" key type in call to "dict"\n'
+                    'main:7: error: "dict[str, int]" has no attribute "unavailable"\n')
+        self.check(src, expected)
+        self.assertEqual(self.list_oracle(src), expected)
+        for name, old, new in (
+            ("builtins", "**kwargs: VT", "**kwargs: KT"),
+            ("builtins", "Tuple[KT, VT]", "Tuple[VT, KT]"),
+            ("builtins", "class list(Sequence[T])", "class list(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+        for member in ("keys", "update", "get", "getz"):
+            self.check(src.replace("unavailable", member), unknown=True)
+
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", builtins)
@@ -580,6 +616,33 @@ reveal_type(accept(arg))
             with self.subTest(marker=marker):
                 self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
                 self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_star_import_checks_overload_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/api.pyi", """from typing import overload
+@overload
+def choose(*items: int) -> int: ...
+@overload
+def choose(*items: int) -> str: ...
+""")
+        main = "from api import *\n"
+        for provider, dependency in (("dict", "Union"), ("tuple", "Type")):
+            with self.subTest(provider=provider):
+                src = (unit / f"fixtures/{provider}.pyi").read_text()
+                self.write("tmp/builtins.pyi", src)
+                self.check(main, "tmp/api.pyi:5: error: Overloaded function signature 2 will never be "
+                                 "matched: signature 1's parameter type(s) are the same or broader\n")
+                self.check(main + "1 * 2\n", unknown=True)
+                self.write("tmp/builtins.pyi", src.replace("bool(int)", "bool(str)"))
+                self.check(main, unknown=True)
+                self.write("tmp/builtins.pyi", src)
+                typing = (unit / "lib-stub/typing.pyi").read_text()
+                self.write("tmp/typing.pyi", typing.replace(f"{dependency} = 0", ""))
+                self.check(main, unknown=True)
+                (self.cwd / "tmp/typing.pyi").unlink()
 
     def test_supplied_overloads(self):
         typing = """overload = 0

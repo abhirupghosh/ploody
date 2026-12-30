@@ -618,6 +618,45 @@ reveal_type(Store().xs)
 main.py:6:13: note: Revealed type is "list[int]"
 """)
 
+    def test_dict_pairs_and_keywords(self):
+        self.check("""reveal_type(dict([('shop', 5)], sale=False))
+reveal_type(dict(hi=1, there='a'))
+""", '''main.py:1:13: note: Revealed type is "dict[str, int]"
+main.py:2:13: note: Revealed type is "dict[str, object]"
+''')
+        self.check("""from typing import Dict
+pairs = [('tea', 9), ('coffee', 4)]
+stock = dict(pairs, soda=0, juice=True)
+mixed = dict(pairs, note='low')
+reveal_type(stock)
+reveal_type(mixed)
+prices = dict(pairs, lemon='none')  # type: Dict[str, int]
+flags: dict[str, bool] = dict([('ok', 1), (4, False)], log='yes')
+names: dict[int, str] = dict(one=2, two='x')
+empty = dict([], first='ready')
+reveal_type(empty)
+""", '''main.py:5:13: note: Revealed type is "dict[str, int]"
+main.py:6:13: note: Revealed type is "dict[str, object]"
+main.py:7:28: error: Argument "lemon" to "dict" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:32: error: List item 0 has incompatible type "tuple[str, int]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:43: error: List item 1 has incompatible type "tuple[int, bool]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:60: error: Argument "log" to "dict" has incompatible type "str"; expected "bool"  [arg-type]
+main.py:9:34: error: Dict entry 0 has incompatible type "str": "int"; expected "int": "str"  [dict-item]
+main.py:9:41: error: Dict entry 1 has incompatible type "str": "str"; expected "int": "str"  [dict-item]
+main.py:11:13: note: Revealed type is "dict[str, str]"
+''')
+        self.check("rows = [('a', True)]\nflags: dict[str, int] = dict(rows, more=3)\n")
+        for source in (
+            "rows = [(8, 'id')]\nids = dict(rows, extra='id')",
+            "dict = 2\nlabels = dict(label='a')",
+            "labels = dict([('a', 1)], **{'b': 2})",
+            "labels = dict([('a', 1), ('b', None)])",
+            "labels = dict([('a', 1)], tag=1, tag=2)",
+            "labels = dict([('a', 1)], tag=1)\nclass Late: ...\nunknown = {x for x in labels}",
+        ):
+            with self.subTest(source=source):
+                self.check("bad: str = 2\n" + source + "\n", None)
+
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}
 def f() -> None:

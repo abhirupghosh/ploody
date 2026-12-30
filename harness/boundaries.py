@@ -31,7 +31,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces format_providers deprecated_contract validate_interface validate_mapping_interface validate_ordered_dict",
+    "interfaces": "RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces format_providers deprecated_contract validate_interface validate_format_interface validate_mapping_interface validate_ordered_dict",
     "declarations": "declarations",
     "expressions": "Context.type_error dict_statement expression iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

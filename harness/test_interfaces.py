@@ -112,6 +112,27 @@ class str:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_tuple_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        program = """from typing import Tuple
+bad: int = 's'
+def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
+    return (parts + parts)[3:1:-1]
+"""
+        self.write("tmp/builtins.pyi", stub)
+        self.check(program, 'main:2: error: Incompatible types in assignment (expression has type "str", variable has type "int")\n')
+        for old, new in (("__add__", "__radd__"), ("__rmul__", "scale"),
+                         ("x: slice", "x: int"), ("n: int", "n: str"),
+                         ("covariant=True", "contravariant=True")):
+            with self.subTest(old=old):
+                self.assertIn(old, stub)
+                self.write("tmp/builtins.pyi", stub.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_format_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}

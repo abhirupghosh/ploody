@@ -464,8 +464,29 @@ fn Line.accept(mut l: Line, value: str) -> bool {
     l.pos = l.pos + 1
     true
 }
+
+fn Line.tuple_operand(l: Line, start: u64) -> bool {
+    if start >= l.tokens.len() || l.tokens[start].value != "(" { return false }
+    let comma = false
+    let depth: u64 = 0
+    for i in start..l.tokens.len() {
+        let token = l.tokens[i].value
+        if token == "(" { depth = depth + 1 }
+        if depth == 1 && token == "," { comma = true }
+        if token != ")" { continue }
+        depth = depth - 1
+        if depth == 0 {
+            if (!comma && i != start + 1) || i + 1 >= l.tokens.len() { return false }
+            let next = l.tokens[i + 1].value
+            return next == "+" || next == "*" || next == "["
+        }
+    }
+    false
+}
+
 fn Line.scalar_tuple_assignment(l: Line) -> bool {
     if l.tokens.len() < 4 || !identifier(l.tokens[0].value) || l.tokens[1].value != "=" { return false }
+    if l.tuple_operand(2) { return false }
     let start: u64 = if l.tokens[2].value == "(" { 3 } else { 2 }
     let atom = l.tokens[start].value
     start + 1 < l.tokens.len() && l.tokens[start + 1].value == "," &&
@@ -832,7 +853,7 @@ fn comment_type(mut comment: Line, mut d: Diagnostics) -> str fails { Unsupporte
     typ
 }
 
-priv fn version_number(value: str) -> u64 fails { Unsupported } {
+fn decimal_number(value: str) -> u64 fails { Unsupported } {
     require(!value.is_empty() && value.len() <= 9 && (value.len() == 1 || !value.starts_with("0")))?
     let n: u64 = 0
     for i in 0..value.len() {
@@ -868,9 +889,9 @@ fn target_condition(mut l: Line, target: Target) -> bool fails { Unsupported } {
     require(l.accept("version_info"))?
     let op = l.take()?
     require(l.accept("("))?
-    let major = version_number(l.take()?)?
+    let major = decimal_number(l.take()?)?
     require(l.accept(","))?
-    let minor = version_number(l.take()?)?
+    let minor = decimal_number(l.take()?)?
     let _ = l.accept(",")
     require(l.accept(")"))?
     let target_major: u64 = 3

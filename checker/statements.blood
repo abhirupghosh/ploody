@@ -2608,8 +2608,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 dict_statement(mut l, mut c, name, name)?
             } else {
                 let read = expression(mut l, mut c, 0)?
-                require(read.typ == "str")?
+                require(read.typ == "str" || binding.current.starts_with("tuple["))?
             }
+        } else if l.tuple_operand(0) && l.tokens[l.tokens.len() - 1].value == "]" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if l.percent_statement() {
             try { check_percent(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unsupported percent formatting")

@@ -5088,13 +5088,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
         }
         let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
-        if c.module.functions.lookup(c.scope) is .Some(parent) && !parent.local_key.is_empty() {
-            let key = parent.local_key.clone()
-            let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
-            if atom == sig.local_name {
-                require(target == atom && name == atom && l.peek() == "(" && row > sig.row)?
-                target = key.clone()
-            }
+        if !c.local_calls.is_empty() && c.local_calls.lookup("${c.scope}:$atom") is .Some(key) {
+            require(target == atom && name == atom && l.peek() == "(")?
+            target = key.clone()
         }
         if c.scope.is_empty() && name != atom && target == name && !c.module.aliases.contains(atom) &&
             !c.module.bases.contains(atom) && !c.module.functions.contains(atom) &&

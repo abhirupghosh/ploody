@@ -69,6 +69,40 @@ main.py:3:15: error: Argument 2 to "take" has incompatible type "int"; expected 
                            f'main.py:{row}:18: error: Variable "{name}" is not valid as a type  [valid-type]\n'
                            f'main.py:{row}:18: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#variables-vs-type-aliases\n'))
 
+    def test_nested_deferred_calls(self):
+        self.check("""def outer() -> None:
+    def one() -> int:
+        reveal_type(two())
+        return int()
+    def two() -> str:
+        reveal_type(one())
+        return str()
+    one()
+""", '''main.py:3:21: note: Revealed type is "str"
+main.py:6:21: note: Revealed type is "int"
+''')
+        self.check("""def outer() -> None:
+    def recur(x: int) -> None:
+        recur("s")
+    recur(1)
+""", 'main.py:3:15: error: Argument 1 to "recur" has incompatible type "str"; expected "int"  [arg-type]\n')
+
+    def test_nested_deferred_binding_boundaries(self):
+        head = "def outer(x: int) -> None:\n"
+        sibling = "    def b(y: int) -> None:\n        a()\n"
+        for body in [
+            "    def a(b: int) -> None:\n        b(1)\n",
+            "    def a() -> None:\n        b(x)\n",
+            "    def a() -> None:\n        b(1)\n    a()\n",
+            "    def a() -> None:\n        b(1)\n    return\n",
+            "    def a() -> str: return f'{x}'\n",
+        ]:
+            self.check(head + body + sibling, None)
+        for tail in ["b = 1", "if x:\n            b = 1", "import sys as b",
+                     "b('s', 2)", "b(y=1)", "alias = b", "return b", "f'{b}'"]:
+            self.check(head + "    def a() -> None:\n        b('s')\n        " + tail + "\n" + sibling, None)
+        self.check(head + "    def a(a: int) -> None:\n        a()\n", None)
+
     def test_nested_binding_boundaries(self):
         head = "def outer(x: int) -> None:\n"
         decl = "    def g(y: int) -> None: pass\n"

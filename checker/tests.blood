@@ -1141,6 +1141,17 @@ test "percent formatting preserves bytes and labels mapping values" {
     assert unsupported.is_err()
 }
 
+test "fixed tuple operators preserve order and check selected fields" {
+    let src = "a = (1, 'a')\nb = 2 * a + (True,)\nx: tuple[bool, int, int] = b[::-2]\ny: str = b[-2]\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let bad = render_source("${src}z: str = b[2]\nb[-6]\n", "m.py", true, false)?
+    assert bad == "m.py:5:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\nm.py:6:1: error: Tuple index out of range  [misc]\n"
+    for tail in ["a * n", "a[n:]", "a[::n]", "a * 999999999", "a + n"] {
+        let attempt = try render_source("${src}n = 2\nwrong: str = 2\nv = $tail\n", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "singleton tuple inference retains the tuple on reassignment" {
     let bad = render_source("x = (1,)\nx = 2\n", "m.py", true, false)?
     assert bad == "m.py:2:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"tuple[int]\")  [assignment]\n"

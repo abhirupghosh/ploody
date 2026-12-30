@@ -1493,6 +1493,30 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_final_provider_does_not_prove_unrelated_operations(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("builtins", "typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        program = """from typing import final
+class Parent:
+    @final
+    def run(self) -> None: ...
+class Child(Parent):
+    def run(self) -> None: ...
+"""
+        self.check(program, 'main:6: error: Cannot override final attribute "run" '
+                            '(previously declared in base class "Parent")\n')
+        for suffix in ("x = abs(1)", "x = 2 * 3", "x = 1 + 2",
+                       "def g(x: int = -1) -> None: pass", "def g(x: float = +1.0) -> None: pass"):
+            with self.subTest(suffix=suffix):
+                self.check(program + suffix, unknown=True)
+        self.write("tmp/other.py", "def value() -> int: return abs(1)\n")
+        self.check("from other import value\n" + program, unknown=True)
+        typing = (lib / "typing.pyi").read_text()
+        self.write("stubs/typing.pyi", typing.replace("def final(meth: T) -> T", "def final(meth: T) -> int"))
+        self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_abstract_providers(self):
         lib = Path(SOURCE, "test-data/unit/lib-stub")
         for name in ("abc", "builtins", "typing", "_typeshed"):

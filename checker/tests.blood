@@ -2221,6 +2221,65 @@ test "scalar augmented addition checks both operands and preserves the target" {
     assert attempt.is_err()
 }
 
+test "final method checks follow declarations and use the overriding decorator" {
+    let src = "from typing import final\nclass Base:\n    @final\n    def send(self) -> None: ...\n"
+    src.push("class Mid(Base): pass\nclass Child(Mid):\n    def send(self) -> None: ...\nclass Leaf(Child): pass\n")
+    let msg = "error: Cannot override final attribute \"send\" (previously declared in base class \"Base\")  [misc]\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:7:5: $msg"
+    let decorated = src.replace("Child(Mid):", "Child(Mid):\n    @final")
+    assert render_source(decorated, "m.py", true, false)? == "m.py:7:6: $msg"
+    assert render_source(decorated.replace("Base:\n    @final", "Base:"), "m.py", true, false)?.is_empty()
+    for bad in [src.replace("@final", "@final\n    @staticmethod"), src.replace("@final", "@property\n    @final"),
+        src.replace("class Leaf(Child): pass", "    def send(self) -> None: pass"),
+        src.replace("send", "__init__"), src.replace("@final", "final = 0\n    @final")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "final methods still check unchecked overrides and non-methods point to the marker" {
+    let src = "from typing import final\n@final\ndef helper() -> None: pass\nclass A:\n    @final\n    def run(self): pass\nclass B(A):\n    def run(self): pass\n"
+    let want = "m.py:2:2: error: @final cannot be used with non-method functions  [misc]\n"
+    want.push("m.py:8:5: error: Cannot override final attribute \"run\" (previously declared in base class \"A\")  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "final imports do not mask ordinary redefinitions" {
+    let pre = "from typing import final\n"
+    let funcs = "def foo() -> None: pass\ndef foo() -> None: pass\n"
+    assert render_source("$pre$funcs", "m.py", true, false)? ==
+        "m.py:3:1: error: Name \"foo\" already defined on line 2  [no-redef]\n"
+    assert render_source("$pre$funcs".replace("foo", "_"), "m.py", true, false)?.is_empty()
+    assert render_source("${pre}@final\nclass X: pass\n$funcs", "m.py", true, false)? ==
+        "m.py:5:1: error: Name \"foo\" already defined on line 4  [no-redef]\n"
+    let methods = "    def f(self) -> None: pass\n    def f(self) -> None: pass\n"
+    assert render_source("${pre}class A:\n$methods", "m.py", true, false)? ==
+        "m.py:4:5: error: Name \"f\" already defined on line 3  [no-redef]\n"
+    let base = "${pre}class A:\n    @final\n    def run(self) -> None: pass\n"
+    assert render_source("${base}class B(A):\n$methods", "m.py", true, false)? ==
+        "m.py:7:5: error: Name \"f\" already defined on line 6  [no-redef]\n"
+    for bad in ["${base}    def run(self) -> None: pass", "${base}class B(A):\n$methods".replace("def f", "def run")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "repeated definitions cannot obscure invalid final decorators" {
+    let src = "from typing import final\n@final\ndef helper() -> None: pass\n"
+    for bad in ["${src}def helper() -> None: pass", src.replace("@final", "def helper() -> None: pass\n@final")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "every final ancestor is reported in MRO order" {
+    let src = "from typing import final\n@final\nclass A: pass\n@final\nclass B(A): pass\nclass C(B): pass\n"
+    let want = "m.py:5:1: error: Cannot inherit from final class \"A\"  [misc]\n"
+    want.push("m.py:6:1: error: Cannot inherit from final class \"B\"  [misc]\n")
+    want.push("m.py:6:1: error: Cannot inherit from final class \"A\"  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "decorated overrides compare bound slots and keep source columns" {
     for parent in ["classmethod", "staticmethod"] {
         for child in ["classmethod", "staticmethod"] {

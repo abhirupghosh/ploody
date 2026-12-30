@@ -1265,6 +1265,7 @@ priv fn exception_provider(lines: Vec<Line>, ids: Map<str, str>) fails { Unsuppo
 
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
     if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
+    require(!p.bound_handlers || (p.shared.is_empty() && !p.method_provider))?
     if !p.shared.is_empty() { return }
     if p.method_provider {
         require(p.reports.len() == 1)?

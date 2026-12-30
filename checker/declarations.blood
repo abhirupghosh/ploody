@@ -1449,10 +1449,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         for line in lines {
             if line.peek() == "class" {
                 require(line.tokens[line.tokens.len() - 1].value == "pass")?
+                for token in line.tokens { require(token.value != "," && token.value != "[")? }
             } else if line.peek() == "import" {
                 require(line.tokens.len() == 2 && line.tokens[1].value == "typing")?
             } else {
                 require(line.peek() == "def" || line.peek() == "pass" || line.peek() == "try")?
+                if line.peek() == "def" {
+                    for token in line.tokens { require(token.value != "=")? }
+                }
             }
         }
     }

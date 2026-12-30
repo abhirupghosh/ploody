@@ -2214,6 +2214,12 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
+        if name != atom && target == name && c.module.module_fallbacks.lookup(atom) is .Some(result) {
+            let parts = name.split(".")
+            require(parts.len() == 2 && !parts[1].starts_with("__") && !c.module.aliases.contains(name) &&
+                !c.vars.contains(":$atom") && !c.assignments.contains(":$atom"))?
+            return result.clone()
+        }
         if c.diagnostics.cli && name == "__file__" && target == name {
             check_builtin(c, name)?
             require(!c.module.excluded.contains(name))?

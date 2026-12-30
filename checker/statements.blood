@@ -208,8 +208,16 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
     } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
+    check_member_write(mut l, mut c, expected, false)?
+}
+
+priv fn check_member_write(mut l: Line, mut c: Context, expected: str, fallback: bool) fails { Unsupported } {
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
+    // A subtype write can narrow this member on later reads.
+    if fallback && expected != "*" {
+        require(" int str bytes bool float ".contains(" ${v.typ} ") && (v.typ == expected || !c.module.subtype(v.typ, expected)))?
+    }
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
@@ -336,6 +344,17 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         return
     }
     if parens { require(l.accept(")"))? }
+    if name.contains(".") && c.scope.is_empty() && c.module.module_fallbacks.lookup(first) is .Some(result) {
+        let parts = name.split(".")
+        if !c.module.aliases.contains("$first.${parts[1]}") {
+            require(!parens && !conditional && !stable_writes && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
+            require(!parts[1].starts_with("__") && (parts.len() == 2 || result == "*"))?
+            require(l.annotation.is_empty() && l.accept("="))?
+            let expected = result.clone()
+            check_member_write(mut l, mut c, expected, true)?
+            return
+        }
+    }
     if name.contains(".") && c.scope.is_empty() && (c.module.aliases.get(first) ?? "") == "*" {
         require(!parens && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
         require(l.annotation.is_empty() && l.accept("="))?

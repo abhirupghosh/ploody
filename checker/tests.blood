@@ -138,6 +138,22 @@ test "nullable callback slots preserve argument and return variance" {
     assert unknown.is_err()
 }
 
+test "scalar overrides specialize the declaring field without changing constructor slots" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Cell(Generic[T]):\n    value: T\n"
+    src.push("    def __init__(self, value: T) -> None:\n        self.value = value\n")
+    src.push("class Count(Cell[int]): pass\nclass Flag(Count):\n    value = True\n")
+    assert render_source("${src}item = Flag(2)\n", "m.py", true, false)? == ""
+    let bad = src.replace("True", "'x'")
+    let expected = "m.py:9:13: error: Incompatible types in assignment (expression has type \"str\", base class \"Cell\" defined the type as \"int\")  [assignment]\n"
+    expected.push("m.py:10:13: error: Argument 1 to \"Flag\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:11:13: note: Revealed type is \"str\"\n")
+    assert render_source("${bad}item = Flag('abc')\nreveal_type(item.value)\n", "m.py", true, false)? == expected
+    for other in [bad.replace("Cell[int]", "Cell[int, str]"), bad.replace("value = 'x'", "other = 'x'"), "${bad}unknown()\n"] {
+        let refused = try check_source(other, "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")
@@ -1067,22 +1083,6 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
-}
-
-test "scalar overrides specialize the declaring field without changing constructor slots" {
-    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Cell(Generic[T]):\n    value: T\n"
-    src.push("    def __init__(self, value: T) -> None:\n        self.value = value\n")
-    src.push("class Count(Cell[int]): pass\nclass Flag(Count):\n    value = True\n")
-    assert render_source("${src}item = Flag(2)\n", "m.py", true, false)? == ""
-    let bad = src.replace("True", "'x'")
-    let expected = "m.py:9:13: error: Incompatible types in assignment (expression has type \"str\", base class \"Cell\" defined the type as \"int\")  [assignment]\n"
-    expected.push("m.py:10:13: error: Argument 1 to \"Flag\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
-    expected.push("m.py:11:13: note: Revealed type is \"str\"\n")
-    assert render_source("${bad}item = Flag('abc')\nreveal_type(item.value)\n", "m.py", true, false)? == expected
-    for other in [bad.replace("Cell[int]", "Cell[int, str]"), bad.replace("value = 'x'", "other = 'x'"), "${bad}unknown()\n"] {
-        let refused = try check_source(other, "m.py", true, false)
-        assert refused.is_err()
-    }
 }
 
 test "supplied overloads split optional arguments without admitting subscriptions" {

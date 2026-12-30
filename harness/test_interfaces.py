@@ -563,53 +563,6 @@ reveal_type(accept(arg))
                 self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
                 self.check(program, unknown=True)
 
-    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
-    def test_specialized_field_defaults(self):
-        unit = Path(SOURCE, "test-data/unit/lib-stub")
-        files = {name: (unit / f"{name}.pyi").read_text()
-                 for name in ("typing", "builtins", "_typeshed")}
-        for name, stub in files.items():
-            self.write(f"tmp/{name}.pyi", stub)
-        program = """from typing import Generic as G, TypeVar
-K = TypeVar("K")
-V = TypeVar("V")
-class Record(G[K, V]):
-    data: V
-    def __init__(self, key: K, value: V) -> None:
-        self.data = value
-class Flip(Record[V, K], G[K, V]): pass
-class Entry(Flip[int, str]):
-    data = "bad"
-item = Entry(0, "x")
-reveal_type(item.data)
-class Flag(Record[int, int]):
-    data = True
-flag = Flag(2, 1)
-reveal_type(flag.data)
-"""
-        clean = program.replace('"bad"', '3').replace('Entry(0, "x")', 'Entry("x", 0)')
-        for src, errors in ((program, 3), (clean, 0), (clean.replace("Flag(2, 1)", "Flag(2)"), 1)):
-            expected = self.oracle(src, files["typing"])
-            self.assertEqual(sum(": error:" in line for line in expected), errors)
-            self.check(src, "".join(line + "\n" for line in expected))
-        for src in (program + "item[0]\n", program + "unknown()\n",
-                    program.replace("G[K, V]", "G[K, K]"),
-                    program.replace("Flip[int, str]", "Flip[int]"),
-                    program.replace("data = True", "data = None"),
-                    program.replace("data: V", "data: int")):
-            with self.subTest(src=src):
-                self.check(src, unknown=True)
-        for name, old, new in (("typing", "Generic = 0", "Generic = 1"),
-                               ("typing", "Generic = 0", "Generic = TypeVar('Generic')"),
-                               ("typing", "TypeVar = 0", ""),
-                               ("builtins", "bool(int)", "bool(str)"),
-                               ("_typeshed", "def keys", "def other")):
-            with self.subTest(name=name, old=old, new=new):
-                self.assertIn(old, files[name])
-                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
-                self.check(program, unknown=True)
-                self.write(f"tmp/{name}.pyi", files[name])
-
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0
@@ -758,6 +711,53 @@ reveal_type(Row())
         opts.python_version = (3, 9)
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_specialized_field_defaults(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import Generic as G, TypeVar
+K = TypeVar("K")
+V = TypeVar("V")
+class Record(G[K, V]):
+    data: V
+    def __init__(self, key: K, value: V) -> None:
+        self.data = value
+class Flip(Record[V, K], G[K, V]): pass
+class Entry(Flip[int, str]):
+    data = "bad"
+item = Entry(0, "x")
+reveal_type(item.data)
+class Flag(Record[int, int]):
+    data = True
+flag = Flag(2, 1)
+reveal_type(flag.data)
+"""
+        clean = program.replace('"bad"', '3').replace('Entry(0, "x")', 'Entry("x", 0)')
+        for src, errors in ((program, 3), (clean, 0), (clean.replace("Flag(2, 1)", "Flag(2)"), 1)):
+            expected = self.oracle(src, files["typing"])
+            self.assertEqual(sum(": error:" in line for line in expected), errors)
+            self.check(src, "".join(line + "\n" for line in expected))
+        for src in (program + "item[0]\n", program + "unknown()\n",
+                    program.replace("G[K, V]", "G[K, K]"),
+                    program.replace("Flip[int, str]", "Flip[int]"),
+                    program.replace("data = True", "data = None"),
+                    program.replace("data: V", "data: int")):
+            with self.subTest(src=src):
+                self.check(src, unknown=True)
+        for name, old, new in (("typing", "Generic = 0", "Generic = 1"),
+                               ("typing", "Generic = 0", "Generic = TypeVar('Generic')"),
+                               ("typing", "TypeVar = 0", ""),
+                               ("builtins", "bool(int)", "bool(str)"),
+                               ("_typeshed", "def keys", "def other")):
+            with self.subTest(name=name, old=old, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
 
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()

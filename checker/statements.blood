@@ -1305,12 +1305,23 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
     }
 }
 
-priv fn plain_method(m: Module, sig: Signature, implicit: bool = false) fails { Unsupported } {
+priv fn override_slot(m: Module, typ: str, params: Vec<str>, implicit: bool) -> bool {
+    concrete_member_type(m, typ) || (implicit && typ == "*") || params.contains(typ)
+}
+
+priv fn plain_method(m: Module, sig: Signature, implicit: bool = false, owner: str = "", declaring: str = "") fails { Unsupported } {
     require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
-    require(sig.variables.is_empty() && sig.variants.is_empty() && (concrete_member_type(m, sig.result) || (implicit && sig.result == "*")))?
-    for p in sig.params {
+    let params = m.parameters(owner)
+    require(sig.variants.is_empty() && override_slot(m, sig.result, params, implicit))?
+    // Slots have been projected into owner, but variables and the inferred
+    // receiver still belong to the original declaration.
+    let bound = m.parameters(declaring)
+    for variable in sig.variables { require(bound.contains(variable))? }
+    for i in 0..sig.params.len() {
+        let p = sig.params[i].clone()
         require(!p.variadic && !p.positional_only && !p.has_default && p.comment_row == 0)?
-        require(concrete_member_type(m, p.typ) || (implicit && p.typ == "*"))?
+        if i == 0 && !bound.is_empty() { require(p.typ == applied(declaring, bound))? }
+        else { require(override_slot(m, p.typ, params, implicit))? }
         require(!implicit || !p.keyword_only)?
     }
 }
@@ -1335,6 +1346,13 @@ priv fn diagnose_override(m: Module, mut d: Diagnostics, name: str, base: str, c
     if d.ignored(row, "override") { return }
     let target = "supertype \"$base\""
     let shape = child.params.len() == parent.params.len()
+    // Moving a required positional slot behind * removes a valid call.
+    // Different minimum positional counts use whole-signature notes.
+    if shape {
+        for i in 1..child.params.len() {
+            if child.params[i].keyword_only && !parent.params[i].keyword_only { shape = false; break }
+        }
+    }
     let detailed = false
     if shape {
         for i in 1..child.params.len() {
@@ -1705,11 +1723,11 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                             require(!m.overrides.contains(first) && !m.overrides.contains(key))?
                             require(!m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
                             let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
-                            require(ancestors.contains(current) && !m.classes.contains(current) && !m.classes.contains(defining))?
+                            require(ancestors.contains(current))?
                             if defining == owner {
                                 if !child.implicit_method && !parent.implicit_method {
-                                    plain_method(m, child)?
-                                    plain_method(m, parent)?
+                                    plain_method(m, child, false, owner, owner)?
+                                    plain_method(m, parent, false, owner, current)?
                                 }
                                 diagnose_override(m, mut d, name, current, child, parent)?
                             }
@@ -2147,7 +2165,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let spec = m.classes.get(owner) ?? ClassSpec {}
         require(parent.len() == spec.arguments.len())?
         if !m.classes.contains(owner) { continue }
-        require(!parent.is_empty() || base == "object")?
+        require(!parent.is_empty() || base == "object" || (order.len() == 3 && m.class_order.contains(base)))?
         require(!" tuple list dict Mapping Callable Literal Generator IO ".contains(" $owner "))?
         let explicit = !spec.params.is_empty()
         let params = Vec.new<str>()

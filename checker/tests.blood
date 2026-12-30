@@ -1672,6 +1672,46 @@ test "overrides check every declaring ancestor and preserve method body diagnost
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "projected overrides check both variance directions and required argument kinds" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]):\n"
+    src.push("    def read(self, value: T) -> T: return value\nclass Child(Base[int]):\n")
+    let good = "    def read(self, value: object) -> int: return 1\n"
+    assert render_source("$src$good", "m.py", true, false)?.is_empty()
+    let bad = "    def read(self, value: str) -> object: return 1\n"
+    let want = "m.py:6:5: error: Return type \"object\" of \"read\" incompatible with return type \"int\" in supertype \"Base\"  [override]\n"
+    want.push("m.py:6:20: error: Argument 1 of \"read\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"int\"  [override]\n")
+    want.push("m.py:6:20: note: This violates the Liskov substitution principle\n")
+    want.push("m.py:6:20: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source("$src$bad", "m.py", true, false)? == want
+    let keyword = good.replace("value: object", "*, value: int")
+    let notes = "main:6: error: Signature of \"read\" incompatible with supertype \"Base\"\n"
+    notes.push("main:6: note:      Superclass:\nmain:6: note:          def read(self, value: int) -> int\n")
+    notes.push("main:6: note:      Subclass:\nmain:6: note:          def read(self, *, value: int) -> int\n")
+    assert render_source("$src$keyword", "m.py", false, false)? == notes
+    for other in [bad.replace("value: str", "value"), bad.replace("value: str", "value: str = 'x'"), "${bad}int(1)\n"] {
+        let refused = try render_source("$src$other", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "class variables stay distinct through intermediate and plain bases" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nS = TypeVar('S')\n"
+    let parent = "class Base(Generic[T]):\n    def put(self, x: T) -> None: pass\n"
+    let child = "class Mid(Base[S]): pass\nclass Child(Mid[S], Generic[T, S]):\n    def put(self, x: T) -> None: pass\n"
+    let want = "main:8: error: Argument 1 of \"put\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"S\"\n"
+    want.push("main:8: note: This violates the Liskov substitution principle\n")
+    want.push("main:8: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source("$src$parent$child", "m.py", false, false)? == want
+    let ok = child.replace("x: T", "x: S")
+    assert render_source("$src$parent$ok", "m.py", true, false)?.is_empty()
+    let plain = "class Base:\n    def put(self, x: int) -> None: pass\nclass Child(Base, Generic[T]):\n    def put(self, x: T) -> None: pass\n"
+    assert render_source("$src$plain", "m.py", false, false)? == want.replace("main:8:", "main:7:").replace("\"S\"", "\"int\"")
+    for other in [plain.replace("Generic[T]", "Generic[T, T]"), plain.replace("x: T", "x")] {
+        let refused = try render_source("$src$other", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "implicit override slots use Any and the receiver does not make a method typed" {
     let base = "class Handler:\n    def run(this, value: int) -> None: pass\nclass Action(Handler):\n"
     let child = "    def run(this, callback, item)"

@@ -138,6 +138,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return std.text.join(names, " | ")
     }
+    if t.starts_with("tuple[") && !repeated_tuple(t) && !t.contains(" | ") && !t.contains("Mapping[") {
+        if t == "tuple[()]" { return t }
+        let fields = tuple_fields(t)
+        for field in mut fields {
+            if field != "Any" { field = c.revealed(Value { typ: field.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)? }
+        }
+        return applied("tuple", fields)
+    }
     if t.contains(":") { return t.replace(":", ".") }
     if t == "@typing.TextIO" || t == "@typing.BinaryIO" { return t[1..t.len()].clone() }
     if t == "IO[str]" || t == "IO[bytes]" {
@@ -554,6 +562,10 @@ priv fn variant_note(d: Diagnostics, v: Variant, name: str, offset: u64) -> str 
 }
 
 priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, operator: bool, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    // Domain checks do not prove call binding or failure rendering.
+    for v in variants {
+        for p in v.params { require(!p.variadic && !c.module.is_dynamic(p.typ))? }
+    }
     let dynamic = false
     let union_index = args.len()
     for i in 0..args.len() {
@@ -1071,6 +1083,27 @@ priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> 
     v
 }
 
+priv fn Module.pair_lists(m: Module) -> bool {
+    // A supplied list-only interface does not establish tuple semantics.
+    m.uses_dict_call || (m.uses_list && !m.supplied_builtins && !m.supplied_mapping)
+}
+
+priv fn pair_fields(t: str) -> Vec<str> fails { Unsupported } {
+    require(t.starts_with("tuple[") && !repeated_tuple(t))?
+    let fields = tuple_fields(t)
+    require(fields.len() == 2)?
+    for field in fields { require(" int bool str object ".contains(" $field "))? }
+    fields
+}
+
+priv fn pair_item(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let typ = list_element(mut l, mut c, "tuple[object, object]", depth + 1)?
+    let _ = pair_fields(typ)?
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+}
+
 priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
@@ -1117,9 +1150,15 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
             }
         } else {
             let item = if value.starts_with("type[") { mapping_key(mut l, mut c, depth + 1, value, ",")? }
-                else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })? }
-            if infer { value = literal_join(c.module, value, item.typ)? }
-            else if value != "Any" && !c.module.subtype(item.typ, value) {
+                else if tuple_literal(l) && (infer || value.starts_with("tuple[")) && c.module.pair_lists() {
+                    pair_item(mut l, mut c, depth)?
+                } else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })? }
+            if infer {
+                if item.typ.starts_with("tuple[") || value.starts_with("tuple[") {
+                    require(value.is_empty() || value == item.typ)?
+                }
+                value = literal_join(c.module, value, item.typ)?
+            } else if value != "Any" && !c.module.subtype(item.typ, value) {
                 let got = c.diagnostics.contrast(item.typ, value)
                 let want = c.diagnostics.contrast(value, item.typ)
                 let msg = "List item $index has incompatible type \"$got\"; expected \"$want\""
@@ -1133,6 +1172,80 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     require(!value.is_empty())?
     let typ = if mapping { "dict[$key, $value]" } else { "list[$value]" }
     Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
+}
+
+priv fn dict_constructor(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    require(depth < 64 && c.module.uses_dict_call && !c.module.excluded.contains("dict"))?
+    check_builtin(c, "dict")?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    require(l.accept("dict") && l.accept("("))?
+    let key = ""
+    let value = ""
+    let infer = expected.is_empty()
+    if !infer {
+        require(container_type(expected) && expected.starts_with("dict["))?
+        let args = container_args(expected)
+        key = args[0].clone()
+        value = args[1].clone()
+        require(" int bool str object ".contains(" $key ") && " int bool str object Any ".contains(" $value "))?
+    }
+    let positional = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value != "=" && l.peek() != ")"
+    if positional {
+        let source = ""
+        if l.peek() == "[" {
+            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "]" {
+                l.pos = l.pos + 2
+            } else {
+                let context = if infer { "" } else { "list[tuple[$key, $value]]" }
+                source = container_literal(mut l, mut c, depth + 1, context)?.typ
+            }
+        } else {
+            let arg = l.name()?
+            source = c.variable(arg, arg, c.module.resolve_name(arg), l.tokens[l.pos - 1].row, l.tokens[l.pos - 1].col, false)?
+        }
+        if !source.is_empty() {
+            require(source.starts_with("list[tuple[") && !source.contains(" | "))?
+            let fields = pair_fields(container_args(source)[0])?
+            if infer {
+                key = fields[0].clone()
+                value = fields[1].clone()
+            } else { require(c.module.subtype(fields[0], key) && c.module.subtype(fields[1], value))? }
+        }
+        require(l.peek() == ")" || l.accept(","))?
+    }
+    let names = Set.new<str>()
+    while !l.accept(")") {
+        let name = l.name()?
+        // The supplied overload has a positional-or-keyword parameter.
+        require(!positional || !c.module.supplied_builtins || name != "arg")?
+        require(names.insert(name.clone()) && l.accept("="))?
+        let item = literal_item(mut l, mut c, depth + 1, "")?
+        require(" int bool str object ".contains(" ${item.typ} "))?
+        if infer {
+            if key.is_empty() { key = "str" }
+            value = literal_join(c.module, value, item.typ)?
+        } else if !positional {
+            if !c.module.subtype("str", key) || !c.module.subtype(item.typ, value) {
+                let index = names.len() - 1
+                let msg = "Dict entry $index has incompatible type \"str\": \"${item.typ}\"; expected \"$key\": \"$value\""
+                c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "dict-item")
+            }
+        } else if !c.module.subtype(item.typ, value) {
+            let msg = "Argument \"$name\" to \"dict\" has incompatible type \"${item.typ}\"; expected \"$value\""
+            c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "arg-type")
+        }
+        require(l.peek() == ")" || l.accept(","))?
+    }
+    require(!key.is_empty() && !value.is_empty() && (positional || !names.is_empty()))?
+    let end_row = l.tokens[l.pos - 1].row
+    if positional && !names.is_empty() && key != "str" {
+        // Typeshed has a separate str-key overload. Only the proved generic
+        // overload diagnoses an inferred non-string key on the call itself.
+        require(c.module.supplied_builtins && infer && key != "object")?
+        c.diagnostics.range_error(row, col, end_row, "Keyword argument only valid with \"str\" key type in call to \"dict\"", "misc")
+    }
+    Value { typ: "dict[$key, $value]", row, col, end_row }
 }
 
 priv fn timeit_signature() -> Signature {
@@ -1212,6 +1325,83 @@ priv fn class_object_target(m: Module, typ: str) -> str fails { Unsupported } {
     target
 }
 
+priv fn fixed_shape(fields: Vec<str>) -> str fails { Unsupported } {
+    require(fields.len() <= 256)?
+    if fields.is_empty() { return "tuple[()]" }
+    let result = applied("tuple", fields)
+    require(result.len() <= 65536)?
+    result
+}
+
+priv fn tuple_items(typ: str) -> Vec<str> fails { Unsupported } {
+    require(typ.starts_with("tuple[") && !typ.contains(" | ") && !repeated_tuple(typ))?
+    tuple_fields(typ)
+}
+
+priv fn repeat_tuple(value: Value, count: Value) -> str fails { Unsupported } {
+    require(count.typ == "int" && !count.literal.is_empty() && !value.typ.contains(" | "))?
+    if repeated_tuple(value.typ) { return value.typ.clone() }
+    let items = tuple_items(value.typ)?
+    if items.is_empty() || count.literal.starts_with("-") { return "tuple[()]" }
+    let times = decimal_number(count.literal)?
+    require(times * items.len() <= 256 && times * value.typ.len() <= 65536)?
+    let result = Vec.new<str>()
+    for _ in 0..times {
+        for item in items { result.push(item.clone()) }
+    }
+    fixed_shape(result)?
+}
+
+// Normalize against the traversal direction, so both strides use unsigned offsets.
+priv fn slice_offset(bound: str, size: u64, reverse: bool, omitted: u64) -> u64 fails { Unsupported } {
+    if bound.is_empty() { return omitted }
+    let negative = bound.starts_with("-")
+    let magnitude = decimal_number(if negative { bound[1..bound.len()].clone() } else { bound.clone() })?
+    if reverse {
+        if negative {
+            require(magnitude > 0)?
+            return magnitude - 1
+        }
+        return if magnitude >= size { 0 } else { size - magnitude - 1 }
+    }
+    if !negative { return magnitude }
+    if magnitude >= size { return 0 }
+    size - magnitude
+}
+
+priv fn slice_bound(mut l: Line, mut c: Context, depth: u64) -> str fails { Unsupported } {
+    if l.peek() == ":" || l.peek() == "]" { return "" }
+    let bound = expression(mut l, mut c, depth + 1)?
+    require(bound.typ == "int" && !bound.literal.is_empty())?
+    bound.literal.clone()
+}
+
+priv fn tuple_slice(mut l: Line, mut c: Context, depth: u64, typ: str) -> str fails { Unsupported } {
+    let items = tuple_items(typ)?
+    let start = l.tokens[l.pos].clone()
+    let lower = slice_bound(mut l, mut c, depth)?
+    require(l.accept(":"))?
+    let upper = slice_bound(mut l, mut c, depth)?
+    let step = if l.accept(":") { slice_bound(mut l, mut c, depth)? } else { "" }
+    require(l.accept("]"))?
+    if step == "0" {
+        c.diagnostics.range_error(start.row, start.col, l.tokens[l.pos - 1].row, "Ambiguous slice of a variadic tuple", "misc")
+        return "<error>"
+    }
+    let reverse = step.starts_with("-")
+    let stride = if step.is_empty() { 1 } else if reverse { decimal_number(step[1..step.len()].clone())? } else { decimal_number(step)? }
+    require(stride > 0)?
+    let i = slice_offset(lower, items.len(), reverse, 0)?
+    let stop = slice_offset(upper, items.len(), reverse, items.len())?
+    let result = Vec.new<str>()
+    while i < stop && i < items.len() {
+        let index = if reverse { items.len() - i - 1 } else { i }
+        result.push(items[index].clone())
+        i = i + stride
+    }
+    fixed_shape(result)?
+}
+
 priv fn literal_tuple_field(fields: Vec<str>, literal: str) -> str {
     for i in 0..fields.len() {
         let reverse = fields.len() - i
@@ -1223,11 +1413,33 @@ priv fn literal_tuple_field(fields: Vec<str>, literal: str) -> str {
 priv fn tuple_index(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64) -> Value fails { Unsupported } {
     let shape = tuple_shape(c.module, typ)
     require(!shape.is_empty())?
-    let fields = tuple_fields(shape)
+    if typ == shape && !repeated_tuple(shape) { c.needs_tuple_ops = true }
     let _ = l.take()?
+    require(depth < 64)?
+    if argument_marker(l, l.pos, ":") < l.tokens.len() {
+        let result = tuple_slice(mut l, mut c, depth, typ)?
+        if l.peek() == "[" { return tuple_index(mut l, mut c, depth + 1, result, row, col)? }
+        return Value { typ: result, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     let index = expression(mut l, mut c, depth + 1)?
     require((index.typ == "int" || (repeated_tuple(shape) && index.typ == "bool")) && l.accept("]"))?
     let end_row = l.tokens[l.pos - 1].row
+    let fields = tuple_fields(shape)
+    if index.literal.is_empty() && fields.len() > 1 && typ == shape {
+        require(fields.len() <= 256)?
+        let arms = Vec.new<str>()
+        for field in fields {
+            if !arms.contains(field) { arms.push(field.clone()) }
+        }
+        if arms.len() > 1 {
+            for arm in arms { require(" int bool str bytes None ".contains(" $arm "))? }
+            let result = Vec.new<str>()
+            for arm in arms {
+                if arm != "bool" || !arms.contains("int") { result.push(arm.clone()) }
+            }
+            return Value { typ: std.text.join(result, " | "), row, col, end_row }
+        }
+    }
     if repeated_tuple(shape) || index.literal.is_empty() {
         return Value { typ: uniform_field(fields)?, row, col, end_row }
     }
@@ -2144,6 +2356,9 @@ priv fn liftable_slot(m: Module, typ: str) -> bool {
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     try {
+        if l.peek() == "dict" && whole_call(l) && l.tokens[l.pos + 1].value == "(" {
+            return dict_constructor(mut l, mut c, depth, expected)?
+        }
         if expected.starts_with("type[") || (expected.contains(":") && c.module.class_argument(expected) && !c.module.protocols.contains(expected)) {
             let start = l.pos
             let typ = bare_class(mut l, c, "")?
@@ -2193,7 +2408,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
         }
         if sequence_union(expected) || expected.starts_with("tuple[") {
             if sequence_union(expected) && l.peek() == "[" { return container_literal(mut l, mut c, depth, "list[Any]")? }
-            if tuple_literal(l) {
+            if tuple_literal(l) && !l.tuple_operand(l.pos) {
                 require(depth < 64)?
                 let col = l.column()?
                 let row = l.tokens[l.pos].row
@@ -2205,7 +2420,9 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             return atom_value(mut l, mut c, depth + 1, diagnose, expected)?
         }
         if l.peek() == "[" || l.peek() == "{" {
-            require(special_map(expected) || container_type(expected) || !scalar_iterable_item(expected).is_empty() || (expected.is_empty() && l.peek() == "{"))?
+            let pairs = c.module.pair_lists() && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "("
+            require(special_map(expected) || container_type(expected) || !scalar_iterable_item(expected).is_empty() ||
+                (expected.is_empty() && (l.peek() == "{" || pairs)))?
             return container_literal(mut l, mut c, depth, expected)?
         }
         let value = if expected.contains("Literal[") && whole_call(l) {
@@ -2238,6 +2455,12 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         require(atom == name && target == name)?
         let _ = c.partial_reads.insert(key)
         return if origin.mapping { "dict[Any, Any]" } else { "list[Any]" }
+    }
+    if name != atom && target == name && c.module.module_fallbacks.lookup(atom) is .Some(result) {
+        let parts = name.split(".")
+        require(parts.len() == 2 && !parts[1].starts_with("__") && !c.module.aliases.contains(name) &&
+            !c.vars.contains(":$atom") && !c.assignments.contains(":$atom"))?
+        return result.clone()
     }
     require(!c.assignments.contains(key) || c.vars.contains(key))?
     let binding = c.vars.get(key) ?? c.vars.get(":$name") ?? {
@@ -2587,6 +2810,12 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         let right = primary(mut l, mut c, depth, revealing)?
         let a = left.typ.clone()
         let b = right.typ.clone()
+        if op == "*" && (a.starts_with("tuple[") || b.starts_with("tuple[")) {
+            c.needs_tuple_ops = true
+            let typ = if a.starts_with("tuple[") { repeat_tuple(left, right)? } else { repeat_tuple(right, left)? }
+            left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+            continue
+        }
         if op != "*" || (!orderable(a) && a != "None") || (!orderable(b) && b != "None") {
             let result = binary_result(mut c, left, right, op)?
             left = Value { typ: result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
@@ -2683,6 +2912,11 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
             "<error>"
+        } else if op == "+" && left.typ.starts_with("tuple[") && right.typ.starts_with("tuple[") {
+            c.needs_tuple_ops = true
+            let fields = tuple_items(left.typ)?
+            for field in tuple_items(right.typ)? { fields.push(field.clone()) }
+            fixed_shape(fields)?
         } else if op == "-" && concrete_set(left.typ) {
             set_result(mut c, left, right, op)?
         } else if op == "+" && left.typ == "None" && right.typ == "str" {
@@ -3079,6 +3313,18 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
     let _ = l.take()?
     let right = set_expression(mut l, mut c, depth, revealing)?
+    // Same-type ordering still tries the mirror. Both methods, if present,
+    // have already been checked to return bool.
+    if op != "!=" && left.typ == right.typ && c.module.class_order.contains(left.typ) {
+        require(!left.void_call && !right.void_call)?
+        let less = if op == "<" || op == ">" { "__lt__" } else { "__le__" }
+        let greater = if op == "<" || op == ">" { "__gt__" } else { "__ge__" }
+        let direct = op == "<" || op == "<="
+        let first = binary_target(c.module, left.typ, if direct { less } else { greater })?
+        let second = binary_target(c.module, right.typ, if direct { greater } else { less })?
+        require(accepts_operand(c.module, first, left.typ, right.typ)? || accepts_operand(c.module, second, right.typ, left.typ)?)?
+        return Value { typ: "bool", row: left.row, col: left.col, end_row: right.end_row, predicate: true }
+    }
     require(orderable(left.typ) && orderable(right.typ))?
     let typ = "bool"
     if op != "!=" && (left.typ == "str") != (right.typ == "str") {
@@ -3608,6 +3854,9 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         return Value { typ, literal, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
+    if value.typ.starts_with("tuple[") && l.peek() == "[" {
+        return tuple_index(mut l, mut c, depth, value.typ, l.tokens[start].row, l.tokens[start].col)?
+    }
     while intrinsic_path(c.module, value.typ) && l.accept(".") {
         let member = l.name()?
         let result = "pathlib:Path"
@@ -3968,6 +4217,15 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
     }
     let start = l.pos
+    if tuple_literal(l) {
+        // Inline reveals retain per-field literal information that widening would lose.
+        require(context.is_empty() && !revealing && !c.module.stub)?
+        let typ = list_element(mut l, mut c, "tuple[object, ...]", depth + 1)?
+        require(l.peek() == "*" || l.peek() == "+" || l.peek() == "[" ||
+            (start > 0 && (l.tokens[start - 1].value == "*" || l.tokens[start - 1].value == "+")))?
+        c.needs_tuple_ops = true
+        return Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
+    }
     let atom = l.take()?
     if atom == "(" {
         let inner = if context.is_empty() { parse_value(mut l, mut c, depth + 1, revealing)? }
@@ -4155,6 +4413,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 typ = check_write(mut c, receiver, arg, row, col, end_row)?
                 return Value { typ, row, col, end_row }
             }
+            if c.module.uses_dict_call && c.module.supplied_builtins && receiver.starts_with("dict[") &&
+                !receiver.contains(" | ") && l.peek().is_empty() && depth == 0 && revealing {
+                // Public members of the closed dict and Mapping contracts.
+                let member = parts[1].clone()
+                require(!member.contains("_") && spelling_hint(["get", "update", "keys"], member)?.is_empty())?
+                c.diagnostics.error(row, col, "\"$receiver\" has no attribute \"$member\"", "attr-defined")
+                return Value { typ: "<error>", row, col, end_row: l.tokens[l.pos - 1].row }
+            }
             if c.scope.is_empty() && !c.module.stub && " int bool float bytes str ".contains(" $receiver ") &&
                 !parts[1].starts_with("_") && l.peek().is_empty() && depth == 0 && revealing {
                 c.needs_closed_scalars = true
@@ -4181,10 +4447,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if c.scope.is_empty() && name != atom && target == name && !c.module.aliases.contains(atom) &&
             !c.module.bases.contains(atom) && !c.module.functions.contains(atom) &&
             !c.class_info.contains(":$atom") && !c.partials.contains(":$atom") &&
-            atom != "reveal_type" && atom != "reveal_locals" && l.peek() == "(" {
+            atom != "reveal_type" && atom != "reveal_locals" && (l.peek() == "(" ||
+                (depth == 0 && l.tokens.len() == 3 && l.peek().is_empty())) {
             // An unresolved receiver is a name error, not a second call error.
             let root = c.variable(atom, atom, c.module.resolve_name(atom), row, col, true)?
-            require(root == "<error>" && l.accept("(") && l.accept(")"))?
+            require(root == "<error>" && (l.peek().is_empty() || (l.accept("(") && l.accept(")"))))?
             return Value { typ: root, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         let owner = c.module.private_members.get(name) ?? ""
@@ -4290,8 +4557,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
-                let v = if l.peek() == "{" { expression(mut l, mut c, depth + 1)? }
-                    else { parse_value(mut l, mut c, depth + 1, true)? }
+                let v = if l.peek() == "{" || (l.peek() == "dict" && whole_call(l)) {
+                    expression(mut l, mut c, depth + 1)?
+                } else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
                 if v.typ == "#forwarded" { require(!revealing && !v.projected.is_empty() && l.peek().is_empty())? }
@@ -4342,7 +4610,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     let member = l.name()?
                     require(!member.starts_with("__"))?
                     if !l.accept("(") {
-                        let field = instance_read(mut c, typ, member, row, col, true)?
+                        let shared_only = !c.module.container_fields.contains("$typ@$member")
+                        let field = instance_read(mut c, typ, member, row, col, shared_only)?
                         return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].row }
                     }
                     let method = method_target(c.module, typ, member)?

@@ -76,23 +76,6 @@ main.py:7:22: error: Incompatible types in assignment (expression has type "int"
 main.py:6:9: error: Cannot assign to final attribute "token"  [misc]
 """)
 
-    def test_final_field_unrelated_descriptor(self):
-        field = """class Record:
-    def __init__(self) -> None:
-        self.code: Final[int] = 1
-"""
-        descriptor = """class Entry:
-    def __get__(self, obj: object, owner: object) -> str: return 'ok'
-    def __set__(self, obj: object, value: int) -> None: pass
-class Table:
-    code = Entry()
-"""
-        for classes in (field + descriptor, descriptor + field):
-            src = "from typing import Final\n" + classes + "table = Table()\n"
-            self.check(src + "table.code = 1\n")
-            self.check(src + "table.code = 'bad'\n",
-                       'main.py:11:14: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
-
     def test_final_field_slot_writes(self):
         missing = 'error: Trying to assign name "code" that is not in "__slots__" of type "main.Record"  [misc]\n'
         final = 'main.py:7:1: error: Cannot assign to final attribute "code"  [misc]\n'

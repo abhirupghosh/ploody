@@ -2109,6 +2109,19 @@ test "static descriptors do not leak into ordinary method checking" {
     }
 }
 
+test "super starts after the anchor and refuses uncertain binding atomically" {
+    let src = "class B:\n    def f(self, n: int) -> int: return n\nclass C(B):\n    def g(self, t: type[C]) -> None:\n        "
+    assert render_source("${src}super().f(1)\n", "m.py", true, false)?.is_empty()
+    let bad = "${src}super(C,x=missing).f()\n"
+    let want = "m.py:5:9: error: \"super\" only accepts positional arguments  [misc]\n"
+    want.push("m.py:5:19: error: Name \"missing\" is not defined  [name-defined]\n")
+    assert render_source(bad, "m.py", true, false)? == want
+    for args in ["C,C", "t,self", "C,missing", "C,x=unknown()"] {
+        let refused = try render_source("${bad}        super($args).f()\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "override errors use the argument position and skip inherited duplicates" {
     let src = "class Base:\n    def take(self, x: object) -> None: pass\nclass Mid(Base): pass\n"
     src.push("class Leaf(Mid):\n    def take(\n        self,\n        x: str,\n    ) -> None: pass\nclass More(Leaf): pass\n")

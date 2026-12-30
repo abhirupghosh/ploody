@@ -3926,6 +3926,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !c.module.stub && !c.scope.is_empty() && l.tokens.len() == 3 && l.tokens[1].value == "+" {
             require(l.annotation.is_empty())?
             let _ = expression(mut l, mut c, 0)?
+        } else if l.peek() == "super" {
+            require(l.annotation.is_empty())?
+            let _ = super_access(mut l, mut c, 0, true)?
         } else if protocol_read(l, mut c)? {
             l.pos = l.tokens.len()
         } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||

@@ -2965,7 +2965,7 @@ priv fn Context.captured_callback(c: Context, name: str) -> bool {
     binding.declared.starts_with("Callable[") && binding.current.starts_with("type[")
 }
 
-fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
+priv fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool, once_per_line: bool = false) -> str fails { Unsupported } {
     // Reading a tested flag can expose Literal[True/False] or an unreachable path.
     for flag in c.truth_guards { require(name != flag)? }
     if target == "*" { return "*" }
@@ -2998,7 +2998,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
         // Dotted imports bind their root even when only the full path was indexed.
         for alias in c.module.aliases.keys_view() { require(!alias.starts_with("$atom."))? }
-        c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
+        c.diagnostics.range_error(row, col, row, "Name \"$atom\" is not defined", "name-defined", once_per_line)
         return "<error>"
     }
     require(!binding.class_receiver && binding.current != "<unbound>" && binding.current != "<deleted>")?
@@ -4789,6 +4789,143 @@ priv fn check_braces(mut c: Context, site: Value, template: str, args: Vec<Argum
     for field in fields { check_brace_field(mut c, site, field, bindings.get(field.key) ?? "")? }
 }
 
+struct SuperOperand { typ: str, is_class: bool = false }
+
+// Invalid argument shapes still undergo name resolution, but not type checking.
+priv fn super_operand(mut l: Line, mut c: Context) -> SuperOperand fails { Unsupported } {
+    if l.accept("None") { return SuperOperand { typ: "None" } }
+    if !identifier(l.peek()) {
+        return SuperOperand { typ: literal_fallback(literal_type(l.literal_value()?)) }
+    }
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    let name = l.name()?
+    require(!c.module.aliases.contains(name) && !c.module.excluded.contains(name))?
+    require(name != "reveal_type" && name != "reveal_locals")?
+    if c.module.class_order.contains(name) || name == "object" {
+        require_builtin(c, name)?
+        if name != "object" {
+            let declared = c.module.class_rows.get(name) ?? { fail Unsupported {} }
+            require(!c.scope.is_empty() || declared < row)?
+            require(!c.module.newtypes.contains(name) && !c.module.protocols.contains(name))?
+        }
+        require(!c.vars.contains(":$name"))?
+        return SuperOperand { typ: name, is_class: true }
+    }
+    let typ = c.variable(name, name, name, row, col, true, true)?
+    require(typ == "<error>" || typ == "None" || c.module.bases.contains(typ))?
+    SuperOperand { typ }
+}
+
+struct SuperLookup { owner: str = "", receiver: str = "", error: str = "", code: str = "misc" }
+
+priv fn super_lookup(mut l: Line, mut c: Context) -> SuperLookup fails { Unsupported } {
+    if l.accept(")") {
+        if !c.scope.contains("@") && !c.module.class_order.contains(c.scope) {
+            return SuperLookup { error: "\"super\" used outside class" }
+        }
+        let owner = c.scope.split("@")[0].clone()
+        let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+        require(!sig.class_method && !sig.static_method && !sig.allocator && !sig.params.is_empty() && sig.params[0].typ == owner)?
+        return SuperLookup { owner: owner.clone(), receiver: owner }
+    }
+    let args = Vec.new<SuperOperand>()
+    let error = ""
+    let keywords = Set.new<str>()
+    loop {
+        if l.accept("*") {
+            require(error.is_empty() && l.accept("("))?
+            error = "Varargs not supported with \"super\""
+            loop {
+                let _ = super_operand(mut l, mut c)?
+                if l.accept(")") { break }
+                require(l.accept(","))?
+                if l.accept(")") { break }
+            }
+        } else if l.accept("**") {
+            require(error.is_empty() && l.accept("{") && l.accept("}"))?
+            error = "\"super\" only accepts positional arguments"
+        } else {
+            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+                require((error.is_empty() || !keywords.is_empty()) && keywords.insert(l.name()?) && l.accept("="))?
+                error = "\"super\" only accepts positional arguments"
+            } else { require(error.is_empty())? }
+            args.push(super_operand(mut l, mut c)?)
+        }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+        if l.accept(")") { break }
+    }
+    if !error.is_empty() { return SuperLookup { error } }
+    if args.len() == 1 { return SuperLookup { error: "\"super\" with a single argument not supported" } }
+    if args.len() > 2 { return SuperLookup { error: "Too many arguments for \"super\"" } }
+    require(args.len() == 2)?
+    let owner = args[0].typ.clone()
+    let receiver = args[1].typ.clone()
+    require(owner != "<error>" && receiver != "<error>")?
+    if !args[0].is_class {
+        let got = if owner == "None" { "\"None\"" } else { "a non-type instance" }
+        return SuperLookup { code: "arg-type", error: "Argument 1 for \"super\" must be a type object; got $got" }
+    }
+    if receiver == "None" { return SuperLookup { error: "Unsupported argument 2 for \"super\"" } }
+    let order = c.module.bases.get(receiver) ?? { fail Unsupported {} }
+    require(!c.module.protocols.contains(receiver) && receiver != "object")?
+    if !order.contains(owner) { return SuperLookup { error: "Argument 2 for \"super\" not an instance of argument 1" } }
+    if owner == "object" { return SuperLookup { error: "Target class has no base class" } }
+    require(!args[1].is_class)?
+    SuperLookup { owner, receiver }
+}
+
+// Search the receiver's linearization after the anchor, not the anchor's own bases.
+priv fn super_target(m: Module, lookup: SuperLookup, member: str) -> str fails { Unsupported } {
+    let order = m.bases.get(lookup.receiver) ?? { fail Unsupported {} }
+    let found = false
+    for base in order {
+        if base == "object" { break }
+        require(m.class_order.contains(base) && !m.classes.contains(base) && !m.protocols.contains(base) && !m.newtypes.contains(base))?
+        if found {
+            let key = "$base@$member"
+            require(!m.attributes.contains(key) && !m.properties.contains(key) && !m.descriptor_fields.contains(key))?
+            if m.functions.lookup(key) is .Some(sig) {
+                require(!sig.static_method && !sig.class_method && !sig.abstract_method && !sig.implicit_method &&
+                    !sig.conditional && sig.variants.is_empty() && !sig.params.is_empty() && sig.params[0].typ == base)?
+                return key
+            }
+        }
+        if base == lookup.owner { found = true }
+    }
+    require(found)?
+    ""
+}
+
+fn super_access(mut l: Line, mut c: Context, depth: u64, statement: bool) -> Value fails { Unsupported } {
+    check_builtin(c, "super")?
+    let col = l.column()?
+    let row = l.tokens[l.pos].row
+    require(!c.module.stub && !c.module.excluded.contains("super") && l.accept("super") && l.accept("("))?
+    let lookup = super_lookup(mut l, mut c)?
+    require(l.accept("."))?
+    let member = l.name()?
+    let error = lookup.error.clone()
+    if error.is_empty() {
+        require(!member.starts_with("__"))?
+        let target = super_target(c.module, lookup, member)?
+        if target.is_empty() { error = "\"$member\" undefined in superclass" }
+        else if statement && l.accept("=") {
+            let _ = expression(mut l, mut c, depth + 1)?
+            require(l.peek().is_empty())?
+            error = "Invalid assignment target"
+        } else {
+            require(l.accept("("))?
+            return method_call(mut l, mut c, depth + 1, lookup.receiver, target, row, col)?
+        }
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    if l.accept("(") { require(l.accept(")"))? }
+    c.diagnostics.range_error(row, col, end_row, error, lookup.code)
+    Value { typ: "*", row, col, end_row }
+}
+
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
@@ -4810,6 +4947,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     }
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    if l.peek() == "super" { return super_access(mut l, mut c, depth, false)? }
     // A predicate used as a value checks classinfo but exports no refinements.
     if l.peek() == "isinstance" && l.pos + 4 < l.tokens.len() && l.tokens[l.pos + 4].value == "Mapping" {
         require(!c.module.supplied_mapping && !c.module.supplied_generic)?

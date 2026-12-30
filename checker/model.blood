@@ -132,6 +132,7 @@ struct Module {
     nominal_pairs: Set<str> = Set.new<str>(),
     text_subclasses: Set<str> = Set.new<str>(),
     bound_references: Map<str, u64> = Map.new<str, u64>(),
+    constrained_classes: bool = false,
     pending_bounds: Map<str, str> = Map.new<str, str>(),
     upper_bounds: Map<str, str> = Map.new<str, str>(),
     variance: Map<str, str> = Map.new<str, str>(),
@@ -908,6 +909,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
         if args.len() != m.parameters(head).len() { return "" }
         for arg in mut args {
             if m.private_members.contains(arg) { return "" }
+            if m.constrained_classes && arg == "Any" && m.dynamic { continue }
             arg = m.resolve_name(arg)
             if !m.class_argument(arg) { return "" }
         }

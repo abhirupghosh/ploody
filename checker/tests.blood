@@ -2040,6 +2040,42 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "constrained application checks each position and refuses unresolved values" {
+    let src = "from typing import Generic, TypeVar, Any\nclass A: pass\nclass B: pass\n"
+    src.push("K = TypeVar('K', A, B)\nV = TypeVar('V', int, str)\nclass Pair(Generic[K, V]): pass\n")
+    src.push("ok: Pair[A, int]\nother: Pair[B, Any]\nwrong: Pair[int, bool]\n")
+    for tail in ["", "missing: Pair[A, Missing]\n", "ok = other\n", "nested: Pair[A, Pair[B, str]]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m", "m", false)
+        let body = declarations("$src$tail", mut m, mut d)?
+        m.supplied_generic = true
+        if tail.is_empty() {
+            let c = check_body(m, body, d, false)?
+            let want = "m:9: error: Value of type variable \"K\" of \"Pair\" cannot be \"int\"\n"
+            want.push("m:9: error: Value of type variable \"V\" of \"Pair\" cannot be \"bool\"\n")
+            assert c.diagnostics.render() == want
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
+test "constructors promote constrained subtypes but bases and annotations do not" {
+    let src = "from typing import Generic, TypeVar\nV = TypeVar('V', int, str)\n"
+    src.push("class Box(Generic[V]):\n    def __init__(self, value: V) -> None: pass\n")
+    src.push("class Bad(Box[bool]): pass\nx: Box[bool]\nBox[bool](1)\nBox(True)\nBox(object())\n")
+    let m = new_module()
+    let d = new_diagnostics("m", "m", false)
+    let body = declarations(src, mut m, mut d)?
+    m.supplied_generic = true
+    let c = check_body(m, body, d, false)?
+    let want = "m:5: error: Value of type variable \"V\" of \"Box\" cannot be \"bool\"\n"
+    want.push("m:6: error: Value of type variable \"V\" of \"Box\" cannot be \"bool\"\n")
+    want.push("m:9: error: Value of type variable \"V\" of \"Box\" cannot be \"object\"\n")
+    assert c.diagnostics.render() == want
+}
+
 test "supplied nominal bounds check applications independently of the initializer" {
     let src = "from typing import TypeVar, Generic\nclass Root: pass\nclass Leaf(Root): pass\n"
     src.push("V = TypeVar('V', bound=Root)\nU = TypeVar('U')\nclass Box(Generic[V]): pass\n")

@@ -1180,6 +1180,33 @@ reveal_type(Row())
             self.write("tmp/builtins.pyi", builtins.replace("class staticmethod: pass", change))
             self.check(bad, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_generator_producer(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        for name in ("builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        header = "from typing import Generator\ndef produce(x: int) -> Generator[int, None, str]:\n"
+        clean = header + "    yield x\n    return 'done'\n"
+        bad = header + "    yield 'wrong'\n    return x\n"
+        for program in (clean, bad, header + "    yield x\n", header + "    yield x\n    return\n",
+                        header.replace("int, None, str", "None, None, None") + "    yield\n    return x\n"):
+            with self.subTest(program=program):
+                expected = self.oracle(program, typing)
+                self.assertEqual(bool(expected), program != clean)
+                self.check(program, "".join(line + "\n" for line in expected))
+        self.check(bad.replace("return x", "yield from produce(x)"), unknown=True)
+        self.check(bad.replace("yield 'wrong'", "x = yield 1"), unknown=True)
+        for old, new in (("contravariant=True", "covariant=True"),
+                         ("Generator(Iterator[T_co]", "Generator(Iterator[R_co]"),
+                         ("-> Generator[T_co, S_contra, R_co]", "-> Generator[R_co, S_contra, T_co]")):
+            self.assertIn(old, typing)
+            self.write("tmp/typing.pyi", typing.replace(old, new))
+            self.check(bad, unknown=True)
+        self.write("tmp/typing.pyi", typing)
+        self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
+        self.check(clean, unknown=True)
+
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         program = """from typing import ClassVar as Shared

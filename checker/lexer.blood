@@ -611,6 +611,13 @@ fn string_repr(content: str) -> str {
     result
 }
 
+// Evaluated literals need a provider proof even when folding +1 or -0.
+// Literal[...] and syntax-only consumers use literal_value directly.
+fn Line.evaluated_literal(mut l: Line, mut needs_int_sign: bool) -> str fails { Unsupported } {
+    if l.peek() == "-" || l.peek() == "+" { needs_int_sign = true }
+    l.literal_value()?
+}
+
 fn Line.literal_value(mut l: Line) -> str fails { Unsupported } {
     let negative = l.accept("-")
     let signed = negative || l.accept("+")

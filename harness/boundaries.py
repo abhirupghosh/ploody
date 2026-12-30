@@ -16,7 +16,7 @@ API = {
     ),
     "config": "inline_config",
     "lexer": (
-        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.pack_start Line.unpack_variable Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.pack_start Line.unpack_variable Line.annotation_type Line.column Line.evaluated_literal Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted chained_string_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (

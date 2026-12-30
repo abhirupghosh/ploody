@@ -5,7 +5,7 @@ struct Value {
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
-    callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
+    positive_bool: bool = false, callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
 
 // A builtin whose type we cannot model is not an undefined name.
@@ -4327,6 +4327,10 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
 priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     // A nominal wrapper can inherit scalar hooks absent from the method table.
     require(!c.module.newtypes.contains(operand))?
+    if op == "-" || op == "+" {
+        if operand == "int" || operand == "bool" { c.module.needs_int_sign = true }
+        else if operand == "float" || operand == "complex" { c.module.needs_intrinsic_sign = true }
+    }
     if operand == "int" || operand == "bool" { return "int" }
     if operand == "complex" { return if op == "abs" { "float" } else { "complex" } }
     if operand == "float" { return "float" }
@@ -4407,7 +4411,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
                 literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
             }
         }
-        return Value { typ, literal, row, col, end_row }
+        return Value { typ, literal, row, col, end_row, positive_bool: op == "+" && operand.typ == "bool" }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     if value.typ.starts_with("tuple[") && l.peek() == "[" {

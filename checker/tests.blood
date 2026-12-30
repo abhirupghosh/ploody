@@ -2387,6 +2387,22 @@ test "unproven descriptor binding and narrowing refuse the whole report" {
     }
 }
 
+test "only evaluated numeric signs require builtin hooks" {
+    for src in ["x = -0\n", "def f(x: int = +1) -> None: pass\n", "class C:\n    __get__ = -1\n",
+        "def f() -> int: return +True\n", "def f(x: float = -1.5) -> None: pass\n", "x = +1.5\n",
+        "def f(): return -1\n", "from typing import Literal\nx: Literal[-1, +2]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations(src, mut m, mut d)?
+        let c = check_body(m, body, d, false)?
+        assert c.diagnostics.render() == ""
+        let floating = src.contains("1.5")
+        let skipped = src.starts_with("def f():") || src.starts_with("from typing")
+        assert c.module.needs_int_sign == (!floating && !skipped)
+        assert c.module.needs_intrinsic_sign == floating
+    }
+}
+
 test "source signs bind inherited methods independently" {
     let src = "class Root:\n    def __neg__(self) -> str: return 'ok'\nclass Leaf(Root): pass\n"
     let use = "bad: int = -Leaf()\nmissing = +Leaf()\nreveal_type(-Leaf())\n"

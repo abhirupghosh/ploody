@@ -153,6 +153,52 @@ class Interfaces(unittest.TestCase):
             self.write("stubs/typing.pyi", api.replace(marker + " = 0", marker + " = 1"))
             self.check(src, unknown=True)
 
+    def test_missing_scalar_signs_discard_partial_reports(self):
+        self.write("tmp/builtins.pyi", BUILTINS)
+        for tail in ("x = -0", "reveal_type(+1)", "x = +True", "x = -1.5",
+                     "def f(x: int = -1) -> None: pass",
+                     "def f(x: float = +1.5) -> None: pass",
+                     "def f(x: int) -> None: pass\nf(-1)",
+                     "class C:\n    x: int = +1", "class C:\n    __get__ = -1"):
+            with self.subTest(tail=tail):
+                self.check("bad: int = 's'\n" + tail + "\n", unknown=True)
+        self.check("x = 1\ndef f(x = +1): return -1\n")
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_signed_literals_against_supplied_hooks(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        for program, sign, typ in (
+            ("x = -0\n", "-", "int"),
+            ("def f(x: int = +1) -> None: pass\n", "+", "int"),
+            ("x = -True\n", "-", "bool"),
+            ("def f(x: float = +1.5) -> None: pass\n", "+", "float"),
+        ):
+            with self.subTest(program=program):
+                self.assertEqual(self.list_oracle(program),
+                                 f'main:1: error: Unsupported operand type for unary {sign} ("{typ}")\n')
+                self.check(program, unknown=True)
+        annotation = "from typing import Literal\nx: Literal[-1, +2]\n"
+        self.assertEqual(self.list_oracle(annotation), "")
+        self.check(annotation)
+        self.check(annotation.rstrip() + " = -1\n", unknown=True)
+
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        self.write("tmp/builtins.pyi", stub)
+        program = "x = +1\ny = -True\n"
+        self.assertEqual(self.list_oracle(program), "")
+        self.check(program)
+        self.assertIn("Incompatible types in assignment", self.list_oracle("x = +True\n"))
+        self.check("x = +True\n", unknown=True)
+        self.check("x = -1.5\n", unknown=True)
+        for sign, method in (("-", "__neg__"), ("+", "__pos__")):
+            with self.subTest(method=method):
+                self.write("tmp/builtins.pyi", stub.replace(method, "missing"))
+                program = f"x = {sign}1\n"
+                self.assertIn("Unsupported operand type for unary", self.list_oracle(program))
+                self.check(program, unknown=True)
+
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)
         for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):

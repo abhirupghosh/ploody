@@ -902,6 +902,8 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
         } else if binding.declared.is_empty() {
+            // Mypy can infer bool for +True before checking its int result.
+            require(!v.positive_bool)?
             // An initial None leaves the non-None component unresolved in this scope.
             require(!conditional || (stable_writes && v.typ != "None"))?
             binding.projected = v.projected.clone()
@@ -1353,6 +1355,12 @@ priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) 
     wider
 }
 
+priv fn default_sign(mut m: Module, p: Param) {
+    if !p.signed_default { return }
+    if p.default_type == "float" { m.needs_intrinsic_sign = true }
+    else { m.needs_int_sign = true }
+}
+
 priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupported } {
     let actual = p.default_type.clone()
     if actual.is_empty() { return }
@@ -1388,7 +1396,7 @@ priv fn positional_fit(required: Vec<Param>, available: Vec<Param>) -> bool {
     minimum <= maximum
 }
 
-priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool, binary: bool) fails { Unsupported } {
+priv fn check_variants(mut m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool, binary: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
@@ -1414,6 +1422,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
                 open = true
             }
             if m.is_dynamic(p.typ) { gradual = true }
+            default_sign(mut m, p)
             check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
         }
@@ -2822,11 +2831,11 @@ priv fn bind_callback(m: Module, scope: str, mut sig: Signature, mut d: Diagnost
 }
 
 // Only direct forwarding can prove that neither half has been replaced.
-priv fn callback_statement(mut l: Line, sig: Signature, mut d: Diagnostics) -> bool fails { Unsupported } {
+priv fn callback_statement(mut l: Line, sig: Signature, mut c: Context) -> bool fails { Unsupported } {
     let returning = l.accept("return")
     if l.peek() != sig.params[0].name {
         require(returning)?
-        let value = l.literal_value()?
+        let value = l.evaluated_literal(mut c.module.needs_int_sign)?
         require(l.peek().is_empty() && value != "None" && literal_fallback(literal_type(value)) == sig.result)?
         return true
     }
@@ -2842,7 +2851,7 @@ priv fn callback_statement(mut l: Line, sig: Signature, mut d: Diagnostics) -> b
             require(p.typ != "*")?
             let token = l.tokens[l.pos - 1].clone()
             let actual = p.local_type()
-            d.error(token.row, token.col, "Argument $i has incompatible type \"$star$actual\"; expected \"${sig.callback_spec}.$part\"", "arg-type")
+            c.diagnostics.error(token.row, token.col, "Argument $i has incompatible type \"$star$actual\"; expected \"${sig.callback_spec}.$part\"", "arg-type")
         }
         if i == 1 { require(l.accept(","))? }
     }
@@ -3107,6 +3116,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let _ = unchecked.insert(scope.clone())
             }
         }
+        if !unchecked.contains(scope) {
+            for p in sig.params { default_sign(mut m, p) }
+        }
         // Bind a class object in the leading field for override checks;
         // specialize it again at the actual receiver, not the declaring base.
         if sig.result.starts_with("tuple[!type[") {
@@ -3319,7 +3331,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, method, untyped, binary)? }
+        if !sig.variants.is_empty() { check_variants(mut m, mut sig, mut diagnostics, method, untyped, binary)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Only a validated upper bound can travel without a local signature.
@@ -3578,7 +3590,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if c.module.functions.lookup(c.scope) is .Some(sig) {
             if !sig.callback_spec.is_empty() {
                 require(!stmt.conditional && !stmt.guard && !ended.contains(c.scope) && l.annotation.is_empty())?
-                if callback_statement(mut l, sig, mut c.diagnostics)? {
+                if callback_statement(mut l, sig.clone(), mut c)? {
                     let _ = required.remove(c.scope)
                     let _ = ended.insert(c.scope.clone())
                 }
@@ -4169,7 +4181,7 @@ priv fn append_error(mut c: Context, row: u64, col: u64, end: u64, item: str, ex
 priv fn field_scalar(mut l: Line, mut c: Context) -> str fails { Unsupported } {
     // Bare class expressions cannot use module lookup for a class-local name.
     if c.scope.is_empty() {
-        let literal = l.literal_value()?
+        let literal = l.evaluated_literal(mut c.module.needs_int_sign)?
         require(literal != "None")?
         return literal_fallback(literal_type(literal))
     }

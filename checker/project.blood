@@ -2065,7 +2065,13 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
                 p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
         }
     }
-    if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
+    if c.needs_intrinsic_builtins || c.module.needs_intrinsic_sign { p.require_intrinsic("builtins")? }
+    // Only the sequence contract proves both integer signs and bool's int base.
+    // Tuple operations above have already discharged this same proof.
+    if c.module.needs_int_sign && !c.needs_tuple_ops && !c.module.supplied_tuple {
+        if p.cli { p.require_intrinsic("builtins")? }
+        else if !p.interface_path("builtins")?.is_empty() { p.validate_sequence()? }
+    }
     if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
         let classes = p.validate_typing(Set.new<str>(), false, true, c.needs_string_addition)?
@@ -2168,6 +2174,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
+    require(!c.module.needs_int_sign && !c.module.needs_intrinsic_sign)?
     require(!c.needs_literal_mapping && !c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }

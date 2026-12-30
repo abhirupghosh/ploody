@@ -1953,6 +1953,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
     let _ = p.active.remove(id)
     p.reports[index].imports = move children
+    p.finish_visit(id, path, index, move m, move body, move diagnostics, move deferred)?
+}
+
+// Don't reserve a PendingStub (including a Module) on every import stack frame.
+priv fn Project.finish_visit(mut p: Project, id: str, path: str, index: u64, move m: Module,
+    move body: Vec<Statement>, move diagnostics: Diagnostics, move deferred: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     if !deferred.is_empty() {
         if p.pending.len() >= 64 { fail Unsupported { reason: "stub component limit" } }
         let low = index

@@ -731,8 +731,23 @@ reveal_type(convert(parse))
 @keep
 def run(fn: Callable[Pack, None], *a: Pack.args, **k: Pack.kwargs) -> None: ...
 """
+        calls = prefix + """R = TypeVar("R")
+def run(fn: Callable[Pack, R], *a: Pack.args, **k: Pack.kwargs) -> R:
+    return fn(*a, **k)
+def keep(fn: Callable[Pack, R]) -> Callable[Pack, R]: ...
+def parse(n: int) -> int: ...
+"""
         for provider in ("paramspec", "dict"):
             self.write("tmp/builtins.pyi", (unit / f"fixtures/{provider}.pyi").read_text())
+            for call in ("run(parse, {})", "keep(parse)({})"):
+                for sign in ("", "+", "-"):
+                    with self.subTest(provider=provider, call=call, sign=sign):
+                        src = calls + call.format(sign + "1") + "\n"
+                        self.check(src, unknown=bool(sign))
+                        missing = sign == "+" or (sign == "-" and provider == "dict")
+                        error = f'main:9: error: Unsupported operand type for unary {sign} ("int")'
+                        self.assertEqual(self.oracle(src, typing, allow_empty_bodies=True),
+                                         [error] if missing else [])
             for src, expected in (
                 (relay, 'main:9: error: Argument "text" to "run" has incompatible type "int"; expected "str"\n'),
                 (changed, 'main:6: note: Revealed type is "def (n: builtins.int, *, text: builtins.str) -> builtins.int"\n'),

@@ -2445,6 +2445,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             flows.push(move flow)
             continue
         } else if stmt.guard {
+            if stmt.definition_guard {
+                let binding = c.vars.get(":${l.peek()}") ?? { fail Unsupported {} }
+                require(c.module.is_dynamic(binding.declared) && c.module.is_dynamic(binding.current))?
+            }
             let _ = expression(mut l, mut c, 0)?
         } else if l.accept("break") || l.accept("continue") {
             require(stmt.branch_exit && !iterations.is_empty())?
@@ -2574,6 +2578,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     e => fail l.problem(e, "unsupported augmented addition")
                 }
             }
+        } else if !stmt.class_call.is_empty() {
+            class_body_call(mut l, mut c, stmt.class_call)?
+        } else if !c.module.stub && !c.scope.is_empty() && l.tokens.len() == 3 && l.tokens[1].value == "+" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
             (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {

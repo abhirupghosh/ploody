@@ -625,7 +625,7 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false) -> str fails { Unsupported } {
+priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unbound: bool = false) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -791,6 +791,10 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
         ], result: "str" }
     } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
+    if sig.conditional {
+        require(!c.scope.is_empty() || key.contains(":") || row > sig.row)?
+        require(!bound_method || sig.result != "*")?
+    }
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
     if specialized {
@@ -799,7 +803,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
-    let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
+    let offset: u64 = if (bound_method && !unbound) || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
         for v in mut sig.variants {
             if v.operand_self { v.params[1].typ = receiver.clone() }
@@ -2628,13 +2632,19 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             "str"
         } else {
             if left.typ == "str" || right.typ == "str" {
-                if op == "+" {
-                    require(right.typ == "str" && left.typ != "float")?
+                let string_sum = op == "+" && left.typ == "str"
+                if string_sum {
+                    // A discarded sum needs only the diagnostic, not a recovery type.
+                    require(start == 0 && l.peek().is_empty() && right.typ == "int")?
+                    c.needs_string_addition = true
+                } else if op == "+" {
+                    require(left.typ != "float")?
                     c.needs_scalar_addition = true
                 }
-                let at = if left.typ == "str" { left } else { right }
+                let at = if left.typ == "str" && !string_sum { left } else { right }
                 let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
                 c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
+                if string_sum { return Value { typ: "<error>", row: left.row, col: left.col, end_row: right.end_row } }
             }
             numeric_result(left.typ, right.typ)
         }
@@ -3217,6 +3227,18 @@ priv fn method_target(m: Module, receiver: str, member: str) -> str fails { Unsu
 fn proven_truth_test(m: Module, v: Value) -> bool fails { Unsupported } {
     if v.method_result && (" bool int float str bytes ".contains(" ${v.typ} ") || container_type(v.typ)) { return true }
     m.bases.contains(v.typ) && !method_target(m, v.typ, "__bool__")?.is_empty()
+}
+
+// Class bodies call the raw function, without binding a receiver.
+fn class_body_call(mut l: Line, mut c: Context, key: str) fails { Unsupported } {
+    let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+    require(sig.conditional && c.module.parameters(key.split("@")[0]).is_empty())?
+    let col = l.column()?
+    let _ = l.name()?
+    require(l.accept("("))?
+    let args = call_arguments(mut l, mut c, 0, "")?
+    require(args.len() == sig.params.len() && l.peek().is_empty())?
+    let _ = c.call(key, args, l.row, col, l.tokens[l.pos - 1].row, true, "", "", false, true)?
 }
 
 priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, target: str, row: u64, col: u64) -> Value fails { Unsupported } {

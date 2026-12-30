@@ -13,6 +13,16 @@ test "functional TypedDict errors use the call, field or type position" {
     assert invalid.is_err()
 }
 
+test "conditional variants keep separate locals but expose the first signature" {
+    let src = "from typing import Any\nflag: Any = None\nif flag:\n    def use(n: int) -> None: pass\n"
+    src.push("else:\n    def use(n: str) -> None: pass  # type: ignore[misc]\nuse(1)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("use('bad')\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:8:5: error: Argument 1 to \"use\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let refused = try render_source("${src}if flag:\n    def extra(*args: int) -> None: pass\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "literal guards isolate dead diagnostics from reachable calls" {
     let src = "def consume(x: int) -> None: pass\nif False:\n    consume(2)\n    pass\nelse:\n    consume(3)\n"
     let m = new_module()

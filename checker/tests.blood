@@ -1,5 +1,18 @@
 namespace checker
 
+test "functional TypedDict errors use the call, field or type position" {
+    let prefix = "from typing import TypedDict as Row\n"
+    let clean = "Good = Row('Good', {'id': int})\n"
+    assert render_source("$prefix$clean", "m.py", true, false)? == ""
+    let src = "${prefix}Bad = Row('Bad', {'a': 32, 'b': 32})\nRaw = Row('Raw', {b'name': str})\nTiny = Row()\n$clean"
+    let expected = "m.py:2:24: error: Invalid type: try using Literal[32] instead?  [valid-type]\n"
+    expected.push("m.py:3:19: error: Invalid TypedDict() field name  [misc]\n")
+    expected.push("m.py:4:8: error: Too few arguments for TypedDict()  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let invalid = try render_source("${src}Bad()\n", "m.py", true, false)
+    assert invalid.is_err()
+}
+
 test "literal guards isolate dead diagnostics from reachable calls" {
     let src = "def consume(x: int) -> None: pass\nif False:\n    consume(2)\n    pass\nelse:\n    consume(3)\n"
     let m = new_module()

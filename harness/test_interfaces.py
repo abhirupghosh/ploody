@@ -1189,6 +1189,12 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            prefix + """u.update(u)
+u.update({"uid": "bad"})
+u.unavailable(1)
+reveal_type(u.pop("uid"))
+del u["nick"]
+""",
             prefix + errors + 'Other = Record("Wrong", {})',
             prefix + """from typing import Literal
 reveal_type(u.get("uid"))
@@ -1403,7 +1409,7 @@ reveal_type(r.get(key))
                 self.check(prefix, unknown=True)
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
-        for tail in ('u.get("uid", {})', 'u.pop("uid")', 'u.update(u)', 'len(u)',
+        for tail in ('u.get("uid", {})', 'u.pop("uid", 1)', 'u.update(**u)', 'len(u)',
                      'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})\nreveal_type(Other)',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
@@ -1422,7 +1428,7 @@ bad: int = r.get("id")
             'key: str = ""\nr.get(key)', 'r.get(0)', 'r.get()', 'r.get("id", 1, 2)',
             'r.get(key="id")', 'r.get("id", default=0)', 'r.get(*args)', 'r.get(**kwargs)',
             'r.get("id", unknown())', 'r.get("missing", {})', 'r.get("id", [])',
-            'method = r.get', 'r.pop("id")', 'r.get("id").get("id")',
+            'method = r.get', 'r.pop("id", None)', 'r.get("id").get("id")',
         ):
             with self.subTest(tail=tail):
                 self.check(prefix + tail, unknown=True)

@@ -100,6 +100,24 @@ test "TypedDict keyword dictionaries share nested literal contexts" {
     }
 }
 
+test "TypedDict updates are partial and pop and del respect required keys" {
+    let src = "from typing import TypedDict, NotRequired\nclass Stock(TypedDict):\n    count: int\n    tag: NotRequired[str]\ns: Stock\n"
+    src.push("s.update({'count': 1})\ns.update(s)\ntag: str = s.pop('tag')\ndel s['tag']\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("s.update({'count': 'no'})\nreveal_type(s.pop('count'))\ndel s['count']\ns.pop('other')\ns.clear()\n")
+    let expected = "m.py:10:20: error: Incompatible types (expression has type \"str\", TypedDict item \"count\" has type \"int\")  [typeddict-item]\n"
+    expected.push("m.py:11:13: note: Revealed type is \"int\"\n")
+    let required = "error: Key \"count\" of TypedDict \"Stock\" cannot be deleted  [misc]\n"
+    expected.push("m.py:11:19: ${required}m.py:12:7: $required")
+    expected.push("m.py:13:7: error: TypedDict \"Stock\" has no key \"other\"  [typeddict-item]\n")
+    expected.push("m.py:14:1: error: \"Stock\" has no attribute \"clear\"  [attr-defined]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["s.keys()", "s.pop('tag', '')", "s.update({'typo': 1})", "s.update({'count': int(1)})", "s.missing(int(1))"] {
+        let result = try check_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"

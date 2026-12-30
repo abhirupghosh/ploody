@@ -2007,7 +2007,7 @@ priv fn literal_key(mut l: Line) -> str fails { Unsupported } {
 }
 
 // Both contextual dict literals and constructors bind against the same shape.
-priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64, call: bool) -> Value fails { Unsupported } {
+priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u64, col: u64, call: bool, update: bool = false) -> Value fails { Unsupported } {
     require(depth < 64)?
     let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
     let mapping = l.accept("{")
@@ -2068,7 +2068,7 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
     }
     let missing = Vec.new<str>()
     for item in shape.items {
-        if item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
+        if !update && item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
     }
     let name = c.diagnostics.display(typ)
     if !missing.is_empty() {
@@ -2076,6 +2076,7 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
         c.diagnostics.range_error(row, col, end_row, "Missing ${key_list(missing)} for TypedDict \"$name\"", "typeddict-item")
     }
     if !extra.is_empty() {
+        require(!update)?
         c.diagnostics.range_error(row, col, end_row, "Extra ${key_list(extra)} for TypedDict \"$name\"", "typeddict-unknown-key")
     }
     if missing.is_empty() {
@@ -2154,22 +2155,47 @@ priv fn dict_get(mut l: Line, mut c: Context, typ: str, depth: u64, row: u64, co
     combined_result(distinct, row, col, end_row)
 }
 
-priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement: bool) -> str fails { Unsupported } {
+priv fn update_shape(mut l: Line, mut c: Context, typ: str, depth: u64) fails { Unsupported } {
+    if l.peek() == "{" {
+        let token = l.tokens[l.pos].clone()
+        let _ = typed_literal(mut l, mut c, depth + 1, typ, token.row, token.col, false, true)?
+    } else {
+        let source = expression(mut l, mut c, depth + 1)?
+        let patch = c.module.typed_dicts.get(source.typ) ?? { fail Unsupported {} }
+        let target = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+        // A patch can omit required keys. Only prove identical shared fields.
+        for field in patch.items {
+            let found = false
+            for item in target.items {
+                if item.name == field.name {
+                    require(item.typ == field.typ)?
+                    found = true
+                }
+            }
+            require(found)?
+        }
+    }
+    let _ = l.accept(",")
+    require(l.accept(")"))?
+}
+
+priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, operation: str) -> str fails { Unsupported } {
+    let removing = operation == "pop" || operation == "del"
     let shape = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
     let col = l.column()?
     let row = l.tokens[l.pos].row
     let key = ""
     if quoted(l.peek()) {
         key = literal_key(mut l)?
-        require(l.accept("]"))?
     } else {
         let index = expression(mut l, mut c, depth + 1)?
-        require(!index.void_call && l.accept("]"))?
+        require(!index.void_call)?
         if index.typ.starts_with("Literal['") {
             require(!index.typ.contains(" | "))?
             key = decode_literals(index.typ[9..index.typ.len() - 2].clone())
             require(identifier(key))?
         } else {
+            require(!removing && l.accept("]"))?
             require(!index.typ.contains("Literal[") && index.typ != "<error>")?
             if !index.name.is_empty() {
                 let binding = c.vars.get("${c.scope}:${index.name}") ?? c.vars.get(":${index.name}") ?? { fail Unsupported {} }
@@ -2188,14 +2214,24 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
             return "<error>"
         }
     }
+    if operation == "pop" {
+        let _ = l.accept(",")
+        require(l.accept(")"))?
+    } else { require(l.accept("]"))? }
     let options = Vec.new<str>()
     for item in shape.items {
-        if item.name == key { return item.typ.clone() }
+        if item.name == key {
+            if item.required && removing {
+                let name = c.diagnostics.display(typ)
+                c.diagnostics.error(row, col, "Key \"$key\" of TypedDict \"$name\" cannot be deleted", "misc")
+            }
+            return item.typ.clone()
+        }
         let total = key.len() + item.name.len()
         if 8 * key.len() > 3 * total && 8 * item.name.len() > 3 * total { options.push(item.name.clone()) }
     }
     let name = c.diagnostics.display(typ)
-    let code = if statement && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
+    let code = if operation == "statement" && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
     c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
     if !c.diagnostics.ignored(row, code) {
         let hint = spelling_hint(options, key)?
@@ -2386,7 +2422,7 @@ priv fn mapping_index(mut l: Line, mut c: Context, receiver: str, depth: u64, st
     args[1].clone()
 }
 
-fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Unsupported } {
+fn dict_statement(mut l: Line, mut c: Context, first: str, name: str, deleting: bool = false) fails { Unsupported } {
     require(l.annotation.is_empty())?
     let typ = if first != name && c.vars.contains("${c.scope}:$first") {
         let parts = name.split(".")
@@ -2397,6 +2433,10 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         field
     } else { c.variable(first, name, c.module.resolve_name(name), l.row, l.tokens[0].col, false)? }
     require(!c.module.private_members.contains(name))?
+    if deleting {
+        let _ = dict_index(mut l, mut c, typ, 0, "del")?
+        return
+    }
     if !c.module.mapping_view(typ).is_empty() || typ.starts_with("dict[") || typ.starts_with("Mapping[") {
         require(typ != "dict[Any, Any]")?
         let item = mapping_index(mut l, mut c, typ, 0, true)?
@@ -2415,10 +2455,10 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str) fails { Un
         return
     }
     let start = l.pos
-    let expected = dict_index(mut l, mut c, typ, 0, true)?
+    let expected = dict_index(mut l, mut c, typ, 0, "statement")?
     while l.accept("[") {
         start = l.pos
-        expected = dict_index(mut l, mut c, expected, 0, true)?
+        expected = dict_index(mut l, mut c, expected, 0, "statement")?
     }
     if l.peek().is_empty() { return }
     require(l.accept("="))?
@@ -4000,12 +4040,33 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
     }
     while c.module.typed_dicts.contains(value.typ) {
         if l.accept(".") {
-            require(l.accept("get") && l.accept("("))?
-            value = dict_get(mut l, mut c, value.typ, depth, value.row, value.col)?
+            let method = l.name()?
+            require(l.accept("("))?
+            if method == "get" {
+                value = dict_get(mut l, mut c, value.typ, depth, value.row, value.col)?
+            } else if method == "pop" {
+                let typ = dict_index(mut l, mut c, value.typ, depth, "pop")?
+                require(typ != "<error>" || (start == 0 && l.peek().is_empty()))?
+                value = Value { typ, row: value.row, col: value.col, end_row: l.tokens[l.pos - 1].row }
+            } else {
+                // Only discarded results: neither update's None nor an error
+                // recovery value can participate in further inference here.
+                require(start == 0)?
+                if method == "update" {
+                    update_shape(mut l, mut c, value.typ, depth)?
+                } else {
+                    require(!method.starts_with("_") && !" copy setdefault keys items values ".contains(" $method "))?
+                    let _ = call_arguments(mut l, mut c, depth, "")?
+                    let name = c.diagnostics.display(value.typ)
+                    c.diagnostics.error(value.row, value.col, "\"$name\" has no attribute \"$method\"", "attr-defined")
+                }
+                require(l.peek().is_empty())?
+                return Value { typ: "None", row: value.row, col: value.col, end_row: l.tokens[l.pos - 1].row, void_call: true }
+            }
             continue
         }
         if !l.accept("[") { break }
-        let typ = dict_index(mut l, mut c, value.typ, depth, false)?
+        let typ = dict_index(mut l, mut c, value.typ, depth, "read")?
         value = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: l.tokens[l.pos - 1].row }
     }
     while value.typ == "str" {

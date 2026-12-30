@@ -130,6 +130,16 @@ def use(cb: C[[A(int, 'x')], int]) -> None:
             ):
                 run(invalid)
             run(source, error)
+            for digits, separated, accepted in (
+                (4300, False, True), (4301, False, False),
+                (4300, True, False), (4301, True, False),
+            ):
+                number = ("_" if separated else "").join("1" * digits)
+                expected = error if accepted else None
+                run(source + f"    cb(x={number})\n", expected)
+                stub.write_text(provider + f"def unused(x: int = {number}) -> int: ...\n")
+                run(source, expected)
+                stub.write_text(provider)
             for operand in ("-1", "+1", "x=-0", "x=+0"):
                 run(source + f"    cb({operand})\n")
             run(source.replace("Arg as A", "DefaultArg as A").replace("cb(x=1)", "cb()"), error)

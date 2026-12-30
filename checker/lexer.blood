@@ -611,11 +611,14 @@ fn string_repr(content: str) -> str {
     result
 }
 
-fn Line.literal_value(mut l: Line) -> str fails { Unsupported } {
+fn Line.literal_value(mut l: Line, bounded_decimal: bool = false) -> str fails { Unsupported } {
     let negative = l.accept("-")
     let signed = negative || l.accept("+")
     let value = l.take()?
     if digit(value.byte(0)) {
+        // CPython's default decimal conversion limit excludes signs. Numeric
+        // separators are separate tokens and not part of this literal grammar.
+        require(!bounded_decimal || value.len() <= 4300)?
         require(!value.contains(".") && (value.len() == 1 || !value.starts_with("0")))?
         if negative && value != "0" { value = "-$value" }
     } else {

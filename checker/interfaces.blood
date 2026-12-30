@@ -1480,7 +1480,7 @@ priv fn slot_stub_function(mut l: Line, method: bool) fails { Unsupported } {
         if l.accept(":") { slot_annotation(mut l)? }
         else { require(receiver)? }
         if l.accept("=") {
-            if !l.accept("...") { let _ = l.literal_value()? }
+            if !l.accept("...") { let _ = l.literal_value(true)? }
             optional = true
         } else { require(!optional || keyword)? }
         if l.accept(")") { break }

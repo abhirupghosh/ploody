@@ -636,7 +636,7 @@ priv fn direct_callback_call(line: Line, parameter: str) fails { Unsupported } {
         }
         // A sign invokes __neg__ or __pos__, not proved by a scalar slot.
         require(l.peek() != "-" && l.peek() != "+")?
-        let _ = l.literal_value()?
+        let _ = l.literal_value(true)?
         if l.accept(")") { break }
         require(l.accept(","))?
     }

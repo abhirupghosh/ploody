@@ -4187,7 +4187,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 projected = projected_target(c.module, target, args, typ)?
                 if l.peek() == "." && typ == target && c.module.class_order.contains(typ) && l.accept(".") {
                     let member = l.name()?
-                    require(!member.starts_with("__") && l.accept("("))?
+                    require(!member.starts_with("__"))?
+                    if !l.accept("(") {
+                        let field = attribute_type(c, typ, member)?
+                        require(field.starts_with("list[") || field.starts_with("dict["))?
+                        return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].end_row }
+                    }
                     let method = method_target(c.module, typ, member)?
                     require(!method.is_empty())?
                     return method_call(mut l, mut c, depth, typ, method, row, col)?

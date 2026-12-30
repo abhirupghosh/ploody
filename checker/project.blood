@@ -1944,6 +1944,7 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = generators || type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+            m.typing_names.contains("final") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = if generators && !p.cli && !p.interface_path("typing")?.is_empty() {
             require(supplied_abc.is_empty() && edges.is_empty() && !m.uses_list)?
@@ -1972,6 +1973,10 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
         }
     }
     require(supplied_abc.is_empty() || m.supplied_generic)?
+    if m.typing_names.contains("final") && !p.interface_path("builtins")?.is_empty() {
+        // The scalar proof is local; imported bodies may still assume intrinsic operators.
+        require(m.supplied_generic && edges.is_empty() && p.active.len() == 1)?
+    }
     if !m.text_subclasses.is_empty() && !m.supplied_generic { p.require_intrinsic("builtins")? }
     for stmt in body {
         if !stmt.line.percent_statement() && !stmt.line.scalar_tuple_assignment() { continue }
@@ -2031,18 +2036,20 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
         }
     }
     let annotations = m.supplied_tuple && annotation_body(m, body, true)
-    if m.replacing_decorators && !p.interface_path("builtins")?.is_empty() {
-        // Replacement exposes the whole module, not just the call operands.
+    if (m.supplied_generic && m.typing_names.contains("final")) || (m.replacing_decorators && !p.interface_path("builtins")?.is_empty()) {
+        // A decorator proof does not authorize operations elsewhere in the module.
         // Defaults have already been folded and may hide unary operators.
-        require(!p.cli && annotation_body(m, body, false))?
         for key in m.functions.keys_view() {
             let sig = m.functions.get(key) ?? { fail Unsupported {} }
             require(sig.variants.is_empty())?
             for param in sig.params { require(!param.has_default)? }
         }
-        let classes = p.validate_typing(m.typing_names, false, true)?
-        for name in ["int", "str", "float", "bool", "bytes", "object"] { require(classes.contains(name))? }
-        m.restrict_scalars(classes)
+        if m.replacing_decorators {
+            require(!p.cli && annotation_body(m, body, false))?
+            let classes = p.validate_typing(m.typing_names, false, true)?
+            for name in ["int", "str", "float", "bool", "bytes", "object"] { require(classes.contains(name))? }
+            m.restrict_scalars(classes)
+        }
     }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")

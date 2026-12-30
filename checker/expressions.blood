@@ -949,6 +949,13 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
         ], result: "str" }
     } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
+    if !sig.replacement.is_empty() {
+        require(!anonymous && !bound_method && !constructor && unpacked_sources == 0 && wrapper.is_empty())?
+        require(!c.scope.is_empty() || row > sig.row)?
+        if c.module.is_dynamic(sig.replacement) { return "*" }
+        require(!named)?
+        sig = callback(sig.replacement)
+    }
     // Implicit methods are validated for overrides only. An invalid call
     // can change both the diagnostic target and enclosing overload selection.
     require(!sig.implicit_method)?
@@ -2924,6 +2931,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             if !c.module.bases.contains(target) &&
                 (l.pos + 1 == l.tokens.len() || l.tokens[l.pos + 1].value == "," || l.tokens[l.pos + 1].value == ")") {
                 if c.module.functions.lookup(target) is .Some(sig) {
+                    require(sig.replacement.is_empty())?
                     require(!c.vars.contains("${c.scope}:$atom") && !c.vars.contains(":$atom"))?
                     require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
                     require(sig.variables.is_empty() && sig.variants.is_empty())?
@@ -2998,6 +3006,7 @@ priv fn Context.captured_callback(c: Context, name: str) -> bool {
 }
 
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
+    if c.module.functions.lookup(target) is .Some(sig) { require(sig.replacement.is_empty())? }
     // Reading a tested flag can expose Literal[True/False] or an unreachable path.
     for flag in c.truth_guards { require(name != flag)? }
     if target == "*" { return "*" }
@@ -4585,6 +4594,7 @@ priv fn apply_callback(mut l: Line, mut c: Context, depth: u64, wrapper: str, si
     require(!c.assignments.contains(":$name") && !c.vars.contains(":$name") && !c.module.aliases.contains(name))?
     require(!c.module.bases.contains(name) && !builtin_name(name) && !c.module.excluded.contains(name))?
     let fn_sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+    require(fn_sig.replacement.is_empty())?
     require(fn_sig.row < row && !fn_sig.conditional && !fn_sig.variadic() && fn_sig.variants.is_empty() && !fn_sig.forwards_parameters && fn_sig.callback_spec.is_empty())?
     let scalar = " int str float bool bytes "
     require(scalar.contains(" ${fn_sig.result} ") || fn_sig.result == "None")?
@@ -4650,6 +4660,7 @@ priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Un
     let origin = c.module.resolve_name(name)
     require(!c.module.bases.contains(origin) && !origin.contains("@"))?
     let sig = c.module.functions.get(origin) ?? { fail Unsupported {} }
+    require(sig.replacement.is_empty())?
     require(sig.callback_spec.is_empty() && sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
     require(sig.result != "*" && !sig.result.contains(" | ") && !sig.result.contains("Literal["))?
     for p in sig.params { require(p.typ != "*" && !p.typ.contains("Literal[") && !p.typ.contains(" | "))? }
@@ -4893,6 +4904,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         // The lexer keeps identifiers separate. Only an adjacent suffix is imaginary.
         if l.peek() == "j" || l.peek() == "J" {
             require(!c.module.supplied_tuple)?
+            require(!c.module.replacing_decorators || c.module.bases.contains("complex"))?
             require(l.tokens[l.pos].row == row && l.tokens[l.pos].col == col + atom.len())?
             l.pos = l.pos + 1
             typ = "complex"
@@ -5273,6 +5285,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 stored = forwarded.clone()
             }
             let callee = if stored.is_empty() { target.clone() } else { stored.clone() }
+            if c.module.functions.lookup(callee) is .Some(sig) && !sig.replacement.is_empty() {
+                require(atom == target && stored.is_empty() && !dynamic_member)?
+                callee = sig.replacement.clone()
+            }
             if name == "bool" && target == name && l.peek() == "isinstance" {
                 require_builtin(c, name)?
                 require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?

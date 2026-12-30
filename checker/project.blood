@@ -1657,6 +1657,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
                     require(edge.member != "*" && !idx.locals.contains(edge.alias) && aliases.insert(edge.alias.clone()))?
                 }
             }
+            // The supplied scalar hierarchy does not prove arithmetic, even
+            // inside a field default or a neighboring constructor call.
+            require(annotation_body(m, body, false))?
             validate_dataclasses(p.interface_dependency("dataclasses")?, DataProviders { typing, builtins, extensions })?
             p.verified_override = true
         }
@@ -1802,6 +1805,15 @@ priv fn Project.finish_visit(mut p: Project, id: str, path: str, index: u64, mov
     p.check_resolved(id, path, index, move m, move body, move diagnostics)?
 }
 
+priv fn Module.restrict_scalars(mut m: Module, classes: Set<str>) {
+    // A supplied interface replaces, rather than augments, native
+    // scalar declarations. Retain user classes from this module.
+    for name in ["int", "bool", "str", "float", "complex", "bytes", "object"] {
+        if !classes.contains(name) { let _ = m.bases.remove(name) }
+    }
+    m.supplied_builtins = true
+}
+
 // Provider proofs need not occupy stack space while descending into imports.
 priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statement>, edges: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     // Report explicit dependency failures first, but never check a body
@@ -1941,6 +1953,7 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = generators || type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+            m.typing_names.contains("final") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = if generators && !p.cli && !p.interface_path("typing")?.is_empty() {
             require(supplied_abc.is_empty() && edges.is_empty() && !m.uses_list)?
@@ -1963,17 +1976,16 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
             }
         } else { p.validate_typing(m.typing_names, m.uses_list, generic)? }
         if !classes.is_empty() {
-            // A supplied interface replaces, rather than augments, native
-            // scalar declarations. Retain user classes from this module.
-            for name in ["int", "bool", "str", "float", "complex", "bytes", "object"] {
-                if !classes.contains(name) { let _ = m.bases.remove(name) }
-            }
-            m.supplied_builtins = true
+            m.restrict_scalars(classes)
             m.supplied_generic = generic || !supplied_abc.is_empty()
             require(!m.supplied_generic || !m.uses_list)?
         }
     }
     require(supplied_abc.is_empty() || m.supplied_generic)?
+    if m.typing_names.contains("final") && !p.interface_path("builtins")?.is_empty() {
+        // The scalar proof is local; imported bodies may still assume intrinsic operators.
+        require(m.supplied_generic && edges.is_empty() && p.active.len() == 1)?
+    }
     if !m.text_subclasses.is_empty() && !m.supplied_generic { p.require_intrinsic("builtins")? }
     for stmt in body {
         if !stmt.line.percent_statement() && !stmt.line.scalar_tuple_assignment() { continue }
@@ -1992,10 +2004,10 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
     if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
 }
 
-// The sequence contract does not provide arbitrary scalar operators or
+// A nominal provider does not prove arbitrary scalar operators or
 // builtin calls. Keep annotation-only bodies to names, literals and calls
 // whose signatures we have, including the nullary int guard.
-priv fn tuple_annotation_body(m: Module, body: Vec<Statement>) -> bool {
+priv fn annotation_body(m: Module, body: Vec<Statement>, tuples: bool) -> bool {
     for stmt in body {
         let l = stmt.line
         if l.peek() == "class" { continue }
@@ -2007,7 +2019,9 @@ priv fn tuple_annotation_body(m: Module, body: Vec<Statement>) -> bool {
                     if i + 1 >= l.tokens.len() || l.tokens[i + 1].value != ")" { return false }
                 } else if name != "reveal_type" && !m.functions.contains(name) { return false }
             }
-            if token == "[" && (i == 0 || (m.aliases.get(l.tokens[i - 1].value) ?? "") != "@typing.Tuple") { return false }
+            if token == "." && !m.data_signatures.is_empty() { continue }
+            if !tuples && token == "return" { continue }
+            if token == "[" && (!tuples || i == 0 || (m.aliases.get(l.tokens[i - 1].value) ?? "") != "@typing.Tuple") { return false }
             if !identifier(token) && !quoted(token) && !digit(token.byte(0)) &&
                 !" ( ) [ ] : , = ... pass if None True False ".contains(" $token ") { return false }
         }
@@ -2031,7 +2045,22 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
             let _ = m.bases.remove("complex")
         }
     }
-    let annotations = m.supplied_tuple && tuple_annotation_body(m, body)
+    let annotations = m.supplied_tuple && annotation_body(m, body, true)
+    if (m.supplied_generic && m.typing_names.contains("final")) || (m.replacing_decorators && !p.interface_path("builtins")?.is_empty()) {
+        // A decorator proof does not authorize operations elsewhere in the module.
+        // Defaults have already been folded and may hide unary operators.
+        for key in m.functions.keys_view() {
+            let sig = m.functions.get(key) ?? { fail Unsupported {} }
+            require(sig.variants.is_empty())?
+            for param in sig.params { require(!param.has_default)? }
+        }
+        if m.replacing_decorators {
+            require(!p.cli && annotation_body(m, body, false))?
+            let classes = p.validate_typing(m.typing_names, false, true)?
+            for name in ["int", "str", "float", "bool", "bytes", "object"] { require(classes.contains(name))? }
+            m.restrict_scalars(classes)
+        }
+    }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

@@ -659,15 +659,16 @@ priv fn conditional_signature(name: str, owner: str, params: Vec<Param>, result:
     "def $name($fields) -> $ret"
 }
 
-priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64, conditional: bool, nested: bool) -> str fails { Unsupported } {
-    let identity_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
+priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, decorator: str, group: str, decorator_row: u64, decorator_col: u64, conditional: bool, nested: bool) -> str fails { Unsupported } {
+    let function_decorator = if decorator.starts_with("#") { decorator[1..decorator.len()].clone() } else { "" }
     let abstract_method = decorator == "@abc.abstractmethod"
     let class_method = decorator == "classmethod" || decorator == "classmethod.deprecated"
     let static_method = decorator == "staticmethod"
     let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
-    if !identity_decorator.is_empty() { require(!name.starts_with("__") && name != "_" && group.is_empty())? }
+    if decorator == "@final" { require((!method || !name.starts_with("__")) && !conditional)? }
+    if !function_decorator.is_empty() { require(!name.starts_with("__") && name != "_" && group.is_empty())? }
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
     let truth = method && m.stub && name == "__bool__"
@@ -692,7 +693,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         // The body needs a scope, but the public member is never a method.
         key = "$owner@#$name"
     }
-    let variant = decorator_row != 0
+    let variant = decorator == "@typing.overload"
     let continuing = key == group
     require(method || !m.bases.contains(key))?
     if variant || continuing {
@@ -833,7 +834,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         }
         if implicit_method {
             // Only ordinary source methods; check_methods validates their shape and inheritance.
-            require(!conditional && !prior_conditional && !m.stub && !name.starts_with("__") && decorator.is_empty() && !variant && !continuing)?
+            require(!conditional && !prior_conditional && !m.stub && !name.starts_with("__") && (decorator.is_empty() || decorator == "@final") && !variant && !continuing)?
         }
         if allocator { require(identifier(result) && result != "None")? }
         if m.stub && !variant { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
@@ -869,10 +870,12 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let previous = m.functions.get(key) ?? { fail Unsupported {} }
         require(previous.declaration_only)?
         variants = previous.variants.clone()
-    } else if m.functions.lookup(key) is .Some(first) {
+    } else if m.functions.contains(key) {
+        let first = m.functions.get(key) ?? { fail Unsupported {} }
+        require(first.final_row == 0)?
         require(decorator.is_empty() && !variant && (!method || !name.starts_with("__")))?
         require(first.row != 0 && first.variants.is_empty() && !first.declaration_only &&
-                first.identity_decorator.is_empty() && !first.abstract_method && !first.class_method)?
+                first.function_decorator.is_empty() && !first.abstract_method && !first.class_method)?
         if conditional {
             let original = conditional_signature(name, owner, first.params, first.result)?
             let replacement = conditional_signature(name, owner, params, result)?
@@ -887,6 +890,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             }
         } else if name != "_" {
             d.error(row, col, "Name \"$name\" already defined on line ${first.row}", "no-redef")
+        }
+        if method {
+            first.redefined = true
+            m.functions.insert(key.clone(), move first)
         }
         // Keep the first callable visible, even inside a later definition.
         // Each later body still needs its own parameters, locals and return type.
@@ -921,7 +928,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             }
         }
         let local_name = if nested { name.clone() } else { "" }
-        m.functions.insert(key.clone(), Signature { local_name, conditional, implicit_method, params, result, result_row, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
+        let final_row = if decorator == "@final" { decorator_row } else { 0 }
+        m.functions.insert(key.clone(), Signature { final_row, final_col: decorator_col, local_name, conditional, implicit_method, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }
@@ -1260,9 +1268,11 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module) 
     body
 }
 
-// Lower a closed, flat dataclass declaration to ordinary annotated attributes
+priv struct DataField { param: Param, init: bool }
+
+// Lower a closed dataclass declaration to ordinary annotated attributes
 // and a constructor. The expression pass still checks defaults and calls.
-priv fn data_field(mut line: Line, has_field: bool, mut params: Vec<Param>) fails { Unsupported } {
+priv fn data_field(mut line: Line, has_field: bool) -> DataField fails { Unsupported } {
     let l = line.clone()
     let col = l.column()?
     let name = l.name()?
@@ -1309,7 +1319,7 @@ priv fn data_field(mut line: Line, has_field: bool, mut params: Vec<Param>) fail
         line.tokens = move tokens
     } else if has_default { let _ = l.literal_value()? }
     require(l.peek().is_empty())?
-    if init { params.push(Param { name, typ, has_default, keyword_only, row: l.row, col }) }
+    DataField { param: Param { name, typ, has_default, keyword_only, row: l.row, col }, init }
 }
 
 priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
@@ -1324,6 +1334,7 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
     }
     require(imp.peek().is_empty() && imports.contains("dataclass"))?
     let result = Vec.new<Line>()
+    let layouts = Map.new<str, Vec<DataField>>()
     let i: u64 = 1
     while i < lines.len() && lines[i].peek() == "@" {
         let deco = lines[i].clone()
@@ -1335,22 +1346,40 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
         require(header.indent == 0 && header.accept("class"))?
         let owner = header.name()?
         require(owner != "reveal_type" && owner != "__debug__")?
+        let fields = Vec.new<DataField>()
+        if header.accept("(") {
+            let base = header.name()?
+            require(header.accept(")") && base != owner)?
+            fields = layouts.get(base) ?? { fail Unsupported {} }
+        }
         require(header.accept(":") && header.peek().is_empty() && !imports.contains(owner) && !m.bases.contains(owner))?
         result.push(lines[i].clone())
         i = i + 1
-        let fields = Vec.new<Param>()
+        // Merge before partitioning keyword-only fields. Overriding an
+        // inherited declaration keeps its original position.
+        let inherited = Map.new<str, u64>()
+        for j in 0..fields.len() { inherited.insert(fields[j].param.name.clone(), j) }
+        let local = Set.new<str>()
         while i < lines.len() && lines[i].indent != 0 {
             let line = lines[i].clone()
-            data_field(mut line, imports.contains("field"), mut fields)?
+            let field = data_field(mut line, imports.contains("field"))?
+            let name = field.param.name.clone()
+            require(local.insert(name.clone()))?
+            if inherited.lookup(name) is .Some(slot) {
+                require(fields[slot].param.typ == field.param.typ && !fields[slot].param.has_default && !field.param.has_default)?
+                fields[slot] = move field
+            } else { fields.push(move field) }
             result.push(move line)
             i = i + 1
         }
         let params: Vec<Param> = [Param { name: "self", typ: owner.clone() }]
         let optional = false
         for kw in [false, true] {
-            for param in fields {
-                if param.keyword_only != kw { continue }
+            for field in fields {
+                let param = field.param
+                if !field.init || param.keyword_only != kw { continue }
                 if !kw && optional && !param.has_default {
+                    require(inherited.is_empty())?
                     d.error(param.row, param.col, "Attributes without a default cannot follow attributes with one", "misc")
                 }
                 optional = optional || param.has_default
@@ -1358,6 +1387,15 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
             }
         }
         require(!m.data_signatures.contains(owner))?
+        // Mypy visits ancestors oldest first, each with keyword-only fields
+        // last. Only newly introduced names get slots on this pass.
+        let layout = fields.slice(0, inherited.len())
+        for kw in [false, true] {
+            for j in inherited.len()..fields.len() {
+                if fields[j].param.keyword_only == kw { layout.push(fields[j].clone()) }
+            }
+        }
+        layouts.insert(owner.clone(), move layout)
         m.data_signatures.insert(owner, Signature { params, result: "None", row: header.row })
     }
     require(!m.data_signatures.is_empty())?
@@ -1468,6 +1506,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_indent: u64 = 0
     let group = ""
     let decorator_row: u64 = 0
+    let decorator_col: u64 = 0
     let placeholder_body = false
     let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
     if d.ignores.is_empty() && !d.has_errors { plain_namespace(lines, mut m) }
@@ -1770,10 +1809,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             let sealed = pending_final
             let type_only = pending_type_only
             let disjoint = pending_disjoint
-            if sealed || type_only || disjoint {
+            if sealed && root && head == "def" && !m.stub {
+                require(!type_only && !disjoint && group.is_empty() && decorator.is_empty() && l.indent == decorator_indent)?
+                d.error(decorator_row, decorator_col, "@final cannot be used with non-method functions", "misc")
+            } else if sealed || type_only || disjoint {
                 require(l.indent == decorator_indent && (head == "class" || head == "@"))?
             }
-            let method_decorator = decorator.clone()
+            let method_decorator = if sealed && head == "def" { "@final" } else { decorator.clone() }
             let variant = decorator == "@typing.overload"
             if !decorator.is_empty() {
                 require(l.indent == decorator_indent && (in_class || ((variant || decorator.starts_with("#")) && root)))?
@@ -1831,21 +1873,32 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     continue
                 }
                 if !m.stub && (root || in_class) && form == first && binding.is_empty() && m.functions.contains(form) {
-                    require(group.is_empty() && !m.bases.contains(form) && !d.ignores.contains(row))?
+                    require(!sealed && group.is_empty() && !m.bases.contains(form) && !d.ignores.contains(row))?
                     require(!in_class || !m.class_binding_rows.contains("${context.owner}@$form"))?
                     let sig = m.functions.get(form) ?? { fail Unsupported {} }
-                    let variable = m.resolve_name(sig.result)
-                    require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
-                    require(!m.pending_bounds.contains(variable) && !m.constraints.contains(variable))?
-                    require(sig.params.len() == 1 && sig.params[0].typ == sig.result && !sig.params[0].keyword_only)?
+                    require(sig.params.len() == 1 && !sig.params[0].keyword_only)?
                     require(!sig.variadic() && !sig.params[0].has_default && sig.variants.is_empty())?
-                    require(sig.identity_decorator.is_empty() && !d.ignores.contains(sig.row))?
+                    require(sig.function_decorator.is_empty() && !d.ignores.contains(sig.row))?
+                    if sig.params[0].typ == "*" {
+                        require(root && !sig.conditional && d.ignores.is_empty())?
+                        m.replacing_decorators = true
+                    } else {
+                        let variable = m.resolve_name(sig.result)
+                        require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
+                        require(!m.pending_bounds.contains(variable) && !m.constraints.contains(variable))?
+                        require(sig.params[0].typ == sig.result)?
+                    }
                     decorator = "#$form"
                     continue
                 }
                 if !m.stub && binding != "@abc.abstractmethod" && binding != "@final" &&
                     !(in_class && (form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty()) {
                     fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
+                }
+                if binding == "@final" {
+                    require(group.is_empty())?
+                    decorator_row = row
+                    decorator_col = l.tokens[1].col
                 }
                 group = ""
                 if root {
@@ -1863,7 +1916,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(in_class)?
                     let key = "${context.owner}@$first"
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
-                    if binding == "@abc.abstractmethod" {
+                    if binding == "@final" {
+                        require(!m.stub && !m.protocols.contains(context.owner) && !m.class_binding_rows.contains(key))?
+                        decorator = binding.clone()
+                    } else if binding == "@abc.abstractmethod" {
                         require(m.stub || (!m.protocols.contains(context.owner) && !d.ignores.contains(row)))?
                         decorator = binding.clone()
                     } else {
@@ -2052,7 +2108,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     let name = l.name()?
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
                     if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
-                    if sealed { let _ = m.final_classes.insert(name.clone()) }
+                    if sealed {
+                        let _ = m.final_classes.insert(name.clone())
+                        decorator_row = 0
+                        decorator_col = 0
+                    }
                     let plain = !m.stub && !sealed && !type_only && !disjoint && l.tokens[l.tokens.len() - 1].value == "pass"
                     let direct = Vec.new<str>()
                     let base = "object"
@@ -2175,7 +2235,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     child.definition_arm = false
                     child.conditional = false
                     child.allows_else = false
-                    child.scope = try { function(mut l, child.owner, mut m, mut d, method_decorator, group, decorator_row, context.definition_arm, nested)? } catch {
+                    child.scope = try { function(mut l, child.owner, mut m, mut d, method_decorator, group, decorator_row, decorator_col, context.definition_arm, nested)? } catch {
                         e => fail l.problem(e, "unsupported function signature")
                     }
                     if nested {
@@ -2185,6 +2245,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         m.functions.insert(context.scope.clone(), move parent)
                     }
                     decorator_row = 0
+                    decorator_col = 0
                     group = if variant { child.scope.clone() } else { "" }
                     let contract = m.protocols.contains(context.owner)
                     if contract {

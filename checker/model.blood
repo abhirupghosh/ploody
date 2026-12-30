@@ -89,13 +89,15 @@ struct Signature {
     local_name: str = "", local_key: str = "",
     conditional: bool = false,
     implicit_method: bool = false,
-    identity_decorator: str = "",
+    function_decorator: str = "",
+    replacement: str = "",
     forwards_parameters: bool = false,
     callback_spec: str = "", paired: bool = false,
     class_object_self: bool = false,
     text_variable: str = "", variables: Vec<str> = [], result_row: u64 = 0, result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
+    final_row: u64 = 0, final_col: u64 = 0, redefined: bool = false,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, static_method: bool = false, returns_self: bool = false
 }
 struct DictItem { name: str, typ: str, required: bool, readonly: bool = false, inherited: bool = false }
@@ -146,6 +148,7 @@ struct Module {
     supplied_mapping: bool = false, supplied_generic: bool = false, supplied_views: bool = false, supplied_tuple: bool = false,
     numeric_formats: bool = true, tuple_literals: bool = true,
     dict_writes_only: bool = false,
+    replacing_decorators: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false, uses_instance_guard: bool = false,

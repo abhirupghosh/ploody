@@ -821,7 +821,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if anonymous { require(!sig.variadic())? }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
-    let check_types = unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = c.module.named_records || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false

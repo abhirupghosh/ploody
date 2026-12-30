@@ -2037,12 +2037,134 @@ priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported
     !assertion
 }
 
+priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
+    let name = l.name()?
+    require(name != "_" && name != "NamedTuple" && name != "reveal_type" && !builtin_name(name) && !c.module.bases.contains(name))?
+    require(!c.assignments.contains(":$name"))?
+    name
+}
+
+priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64) {
+    let key = ":$name"
+    if c.vars.lookup(key) is .Some(prior) {
+        if !c.module.subtype(typ, prior.declared) {
+            let msg = "Incompatible types in assignment (expression has type \"$typ\", variable has type \"${prior.declared}\")"
+            c.diagnostics.range_error(row, col, row, msg, "assignment", true)
+        }
+    } else {
+        c.vars.insert(key, Binding { declared: typ.clone(), current: typ.clone() })
+    }
+}
+
+priv fn record_value(mut l: Line, mut c: Context) -> str fails { Unsupported } {
+    let start = l.clone()
+    let name = l.name()?
+    if c.module.class_order.contains(name) {
+        // Prove the argument grammar before delegating binding and diagnostics
+        // to the ordinary constructor checker.
+        require(l.accept("("))?
+        while !l.accept(")") {
+            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+                let _ = l.name()?
+                require(l.accept("="))?
+            }
+            let _ = l.literal_value()?
+            if l.accept(")") { break }
+            require(l.accept(","))?
+        }
+        let value = expression(mut start, mut c, 0)?
+        require(start.pos == l.pos && value.typ == name)?
+        return name
+    }
+    let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
+    binding.declared.clone()
+}
+
+priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
+    let targets = Vec.new<str>()
+    let annotation = ""
+    let target_col = l.column()?
+    if l.tokens.len() > 1 && " : = , ".contains(" ${l.tokens[1].value} ") {
+        let seen = Set.new<str>()
+        loop {
+            let name = record_target(mut l, c)?
+            require(seen.insert(name.clone()))?
+            targets.push(name)
+            if !l.accept(",") { break }
+        }
+        if l.accept(":") {
+            annotation = l.name()?
+            require(targets.len() == 1 && !c.vars.contains(":${targets[0]}"))?
+            require(c.module.class_order.contains(annotation) || " int str bool ".contains(" $annotation "))?
+            if l.peek().is_empty() {
+                record_bind(mut c, targets[0], annotation, l.row, target_col)
+                return
+            }
+        }
+        require(l.accept("="))?
+    }
+    let col = l.column()?
+    let typ = record_value(mut l, mut c)?
+    if l.accept(".") {
+        let member = l.name()?
+        require(!member.starts_with("_") && member != "count" && member != "index")?
+        let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+        let fields = Vec.new<str>()
+        let field = ""
+        for i in 1..sig.params.len() {
+            let p = sig.params[i].clone()
+            fields.push(p.name.clone())
+            if p.name == member { field = p.typ.clone() }
+        }
+        if field.is_empty() {
+            fields.push("count")
+            fields.push("index")
+            require(targets.is_empty() && spelling_hint(fields, member)?.is_empty())?
+            c.diagnostics.error(l.row, col, "\"$typ\" has no attribute \"$member\"", "attr-defined")
+            return
+        }
+        typ = field
+    }
+    if targets.len() == 1 {
+        if !annotation.is_empty() { record_bind(mut c, targets[0], annotation, l.row, target_col) }
+        record_bind(mut c, targets[0], typ, l.row, col)
+    } else if targets.len() > 1 {
+        let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+        let width = sig.params.len() - 1
+        let count = targets.len()
+        if width != count {
+            let noun = if width == 1 { "value" } else { "values" }
+            let msg = if count < width { "Too many values to unpack ($count expected, $width provided)" }
+                      else { "Need more than $width $noun to unpack ($count expected)" }
+            c.diagnostics.error(l.row, col, msg, "misc")
+            // Fresh targets now have error types; do not infer them from later writes.
+            for name in targets {
+                if !c.vars.contains(":$name") { let _ = c.assignments.insert(":$name") }
+            }
+            return
+        }
+        for i in 0..count {
+            record_bind(mut c, targets[i], sig.params[i + 1].typ, l.row, col)
+        }
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
         require((m.aliases.get(alias) ?? "") == (m.extension_decorators.get(alias) ?? ""))?
     }
     let _ = linearize(mut m)?
+    if m.named_records {
+        for owner in m.class_order { require(!builtin_name(owner) && owner != "reveal_type")? }
+        let c = Context { module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
+        for stmt in body {
+            let l = stmt.line.clone()
+            record_statement(mut l, mut c)?
+            require(l.peek().is_empty())?
+        }
+        return c
+    }
     if m.stub { body = stub_aliases(mut m, body)? }
     let vars = Map.new<str, Binding>()
     for name in m.values.keys_view() {

@@ -1774,9 +1774,10 @@ priv fn sequence_builtins(builtins: str) fails { Unsupported } {
 
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
-fn validate_sequence_interface(typing: str, builtins: str, protocols: str) fails { Unsupported } {
-    let _ = contract_module("typing", typing,
+fn validate_sequence_interface(typing: str, builtins: str, protocols: str, named: bool = false) fails { Unsupported } {
+    let exports = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
+    if named { require(exports.contains("NamedTuple"))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     sequence_builtins(builtins)?
 }

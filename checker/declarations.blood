@@ -922,6 +922,56 @@ priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Uns
     typ
 }
 
+// Keep the generated constructor and the positional field order in one signature.
+// Only closed modules can use this representation: it is not an ordinary class
+// interface and must not escape to general member lookup or inheritance.
+priv fn record_declarations(lines: Vec<Line>, mut m: Module) -> Vec<Statement> fails { Unsupported } {
+    let body = Vec.new<Statement>()
+    m.named_records = true
+    for line in lines {
+        for token in line.tokens { require(token.annotation.is_empty() && token.end_row == line.row)? }
+    }
+    let i: u64 = 1
+    while i < lines.len() {
+        let l = lines[i].clone()
+        require(l.indent == 0 && l.annotation.is_empty())?
+        if !l.accept("class") {
+            require(!m.class_order.is_empty())?
+            body.push(Statement { line: l, scope: "", conditional: false })
+            i = i + 1
+            continue
+        }
+        let owner = l.name()?
+        require(body.is_empty() && owner != "NamedTuple" && !m.bases.contains(owner))?
+        require(l.accept("(") && l.accept("NamedTuple") && l.accept(")") && l.accept(":") && l.peek().is_empty())?
+        i = i + 1
+        require(i < lines.len() && lines[i].indent > 0)?
+        let indent = lines[i].indent
+        let params: Vec<Param> = [Param { name: "self", typ: owner.clone(), positional_only: true }]
+        let seen = Set.new<str>()
+        while i < lines.len() && lines[i].indent > 0 {
+            let field = lines[i].clone()
+            require(field.indent == indent && field.annotation.is_empty())?
+            i = i + 1
+            if field.accept("...") || field.accept("pass") {
+                require(field.peek().is_empty())?
+                continue
+            }
+            let name = field.name()?
+            require(!name.starts_with("_") && !" self index count ".contains(" $name ") && field.accept(":"))?
+            let typ = field.name()?
+            require(" int str bool ".contains(" $typ ") && !seen.contains(typ) && field.peek().is_empty())?
+            require(seen.insert(name.clone()))?
+            params.push(Param { name, typ })
+        }
+        m.class_order.push(owner.clone())
+        m.bases.insert(owner.clone(), ["object"])
+        m.functions.insert(owner.clone(), Signature { params, result: owner.clone(), row: l.row })
+    }
+    require(!m.class_order.is_empty())?
+    body
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -942,6 +992,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
+    if !m.stub && !warn_unreachable && !lines.is_empty() {
+        let first = lines[0].clone()
+        if first.accept("from") && first.accept("typing") && first.accept("import") && first.accept("NamedTuple") && first.peek().is_empty() {
+            require(first.indent == 0 && first.annotation.is_empty() && d.ignores.is_empty() && !d.has_errors)?
+            return record_declarations(lines, mut m)?
+        }
+    }
     if warn_unreachable {
         // Reject implicit branches and unsupported suites before any
         // declaration shortcuts (including import fallback) can consume them.

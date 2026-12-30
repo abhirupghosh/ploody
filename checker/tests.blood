@@ -208,6 +208,21 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert stacked.is_err()
 }
 
+test "NamedTuple constructor and unpacking share ordered fields" {
+    let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:7: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:8: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:8: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(zone=1)", "trip[0]", "class Child(Route): pass", "q: Route = q"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "bare tuple parameters keep the container constraint" {
     let src = "def f(x: tuple) -> None: pass\nf(())\nf((1, 'x'))\n"
     assert render_source(src, "m.py", true, false)? == ""

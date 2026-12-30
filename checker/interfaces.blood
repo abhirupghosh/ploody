@@ -217,9 +217,14 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic TypeVar Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+        if names.contains("ParamSpec") {
+            require(!packs && !needs_contract.string_addition && !names.contains("Protocol"))?
+            require(exports.contains("Callable") && !names.contains("overload"))?
+            return forwarding_builtins(builtins, exports)?
+        }
         if packs {
             require(!needs_contract.string_addition)?
             let d = new_diagnostics("", "", false)
@@ -1805,6 +1810,62 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
             identity == "_typeshed:SupportsKeysAndGetItem" || identity.starts_with("typing:") ||
             m.module_name == "_typeshed" && " types:FrameType types:TracebackType os:PathLike ".contains(" $identity ")
     }
+}
+
+// Forwarding uses the types of the collected arguments, not methods on
+// either collection. Project the headers after provider syntax validation.
+priv fn forwarding_builtins(src: str, exports: Set<str>) -> Set<str> fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let m = StubContract { module_name: "builtins", generics: true }
+    let classes = Set.new<str>()
+    let imports = Set.new<str>()
+    for l in move lines {
+        if l.indent != 0 { continue }
+        if l.accept("from") {
+            require(l.accept("typing") && l.accept("import"))?
+            let grouped = l.accept("(")
+            loop {
+                let name = l.name()?
+                require(exports.contains(name) && imports.insert(name.clone()) && m.symbols.insert(name))?
+                if !l.accept(",") || (grouped && l.peek() == ")") { break }
+            }
+            if grouped { require(l.accept(")"))? }
+        } else if l.peek() == "import" { m.imports(mut l)? }
+        else if l.accept("class") {
+            let name = l.name()?
+            require(m.symbols.insert(name.clone()) && classes.insert(name.clone()))?
+            if name == "tuple" || name == "dict" {
+                m.slots = Map.new<str, str>()
+                require(l.accept("("))?
+                let base = if name == "tuple" { "Sequence" } else { "Mapping" }
+                require(imports.contains(base) && l.peek() == base)?
+                let head = m.contract_type(mut l, true)?
+                if name == "tuple" {
+                    require(head == "Sequence[@0]" && imports.contains("Generic") && l.accept(","))?
+                    require(m.contract_type(mut l, true)? == "Generic[@0]")?
+                } else { require(head == "Mapping[@0,@1]")? }
+                for key in m.slots.keys_view() {
+                    require((m.variance.get(key) ?? "") == (if name == "tuple" { "covariant" } else { "invariant" }))?
+                }
+                require(l.accept(")"))?
+            } else if name == "bool" {
+                require(classes.contains("int") && l.accept("(") && l.accept("int") && l.accept(")"))?
+            } else if !" object type function int str float bytes complex ".contains(" $name ") { continue }
+            require(l.accept(":"))?
+            if !l.peek().is_empty() { empty_suite(mut l)? }
+        } else if l.accept("def") {
+            require(m.symbols.insert(l.name()?))?
+            continue
+        } else {
+            require(imports.contains("TypeVar"))?
+            m.assignment(mut l, RootUnit {})?
+        }
+        require(l.peek().is_empty())?
+    }
+    for name in ["tuple", "dict", "object", "type", "function", "int", "str", "bool", "bytes", "float"] { require(classes.contains(name))? }
+    classes
 }
 
 priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {

@@ -78,6 +78,7 @@ struct Signature {
     implicit_method: bool = false,
     identity_decorator: str = "",
     forwards_parameters: bool = false,
+    callback_spec: str = "", paired: bool = false,
     class_object_self: bool = false,
     text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,

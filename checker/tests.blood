@@ -586,6 +586,46 @@ test "nested calls inherit literal expectations but operands and later calls do 
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "forwarding binds each call" {
+    let src = "from typing import Callable, ParamSpec, TypeVar\n"
+    src.push("Shape = ParamSpec(\"Shape\")\n")
+    src.push("R = TypeVar(\"R\")\n")
+    src.push("def relay(fn: Callable[Shape, R], *a: Shape.args, **kw: Shape.kwargs) -> R:\n")
+    src.push("    return fn(*a, **kw)\n")
+    src.push("def parse(count: int, /, *, text: str = \"\") -> str: return text\n")
+    src.push("def size(item: str) -> int: return 2\n")
+    src.push("reveal_type(relay(parse, 2))\n")
+    src.push("reveal_type(relay(size, \"abc\"))\n")
+    src.push("relay(parse, \"oops\", text=2)\n")
+    src.push("relay(size)\n")
+    let want = "m.py:8:13: note: Revealed type is \"str\"\n"
+    want.push("m.py:9:13: note: Revealed type is \"int\"\n")
+    want.push("m.py:10:14: error: Argument 2 to \"relay\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:10:27: error: Argument \"text\" to \"relay\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    want.push("m.py:11:1: error: Missing positional argument \"item\" in call to \"relay\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["relay(parse, text='no')", "relay(size, *('x',))", "relay(relay, size, 'x')", "relay(size, item='x', extra=1)"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "invalid parameter pairs" {
+    let src = "from typing import Callable, ParamSpec\n"
+    src.push("Shape = ParamSpec(\"Shape\")\n")
+    src.push("def partial(fn: Callable[Shape, int], *pos: Shape.args) -> int: ...\n")
+    src.push("def extra(fn: Callable[Shape, str], *a: Shape.args, x: int, **k: Shape.kwargs) -> None: ...\n")
+    src.push("def broken(fn: Callable[Shape, int], *args: str, **kw: int) -> int:\n")
+    src.push("    fn(*args, **kw)\n")
+    src.push("    return 2\n")
+    let want = "m.py:3: error: ParamSpec must have \"*args\" typed as \"Shape.args\" and \"**kwargs\" typed as \"Shape.kwargs\"  [valid-type]\n"
+    want.push("m.py:3:1: error: Missing return statement  [empty-body]\n")
+    want.push("m.py:4: error: Arguments not allowed after ParamSpec.args  [valid-type]\n")
+    want.push("m.py:6:9: error: Argument 1 has incompatible type \"*tuple[str, ...]\"; expected \"Shape.args\"  [arg-type]\n")
+    want.push("m.py:6:17: error: Argument 2 has incompatible type \"**dict[str, int]\"; expected \"Shape.kwargs\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "forwarded parameter slots are solved independently on every call" {
     let src = "from typing import Callable, ParamSpec, TypeVar\nP = ParamSpec('P')\nT = TypeVar('T')\n"
     src.push("def keep(f: Callable[P, T]) -> Callable[P, T]: return f\n")

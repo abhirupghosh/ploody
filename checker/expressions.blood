@@ -721,7 +721,7 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
-priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false) -> str fails { Unsupported } {
+priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -927,8 +927,9 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
-    require(!sig.forwards_parameters)?
+    require(!sig.forwards_parameters && sig.callback_spec.is_empty())?
     if anonymous { require(!sig.variadic())? }
+    if !wrapper.is_empty() { name = wrapper.clone() }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let check_types = c.module.named_records || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
@@ -4253,6 +4254,47 @@ priv fn projection_context(l: Line, start: u64, revealing: bool) -> bool {
     l.peek().is_empty() && (start == 0 || (start == 2 && l.tokens[1].value == "="))
 }
 
+// Substitute a concrete declaration for P for this call only. Bind the
+// remaining arguments against its real slots, retaining the outer numbering.
+priv fn apply_callback(mut l: Line, mut c: Context, depth: u64, wrapper: str, sig: Signature, row: u64, col: u64) -> Value fails { Unsupported } {
+    require(sig.paired && c.scope.is_empty() && sig.row < row && !builtin_name(wrapper))?
+    let name = l.name()?
+    require(!c.assignments.contains(":$name") && !c.vars.contains(":$name") && !c.module.aliases.contains(name))?
+    require(!c.module.bases.contains(name) && !builtin_name(name) && !c.module.excluded.contains(name))?
+    let fn_sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+    require(fn_sig.row < row && !fn_sig.conditional && !fn_sig.variadic() && fn_sig.variants.is_empty() && !fn_sig.forwards_parameters && fn_sig.callback_spec.is_empty())?
+    let scalar = " int str float bool bytes "
+    require(scalar.contains(" ${fn_sig.result} ") || fn_sig.result == "None")?
+    let result = tuple_fields(sig.params[0].typ, 9)[1].clone()
+    require(type_variable(c.module.resolve_name(result)) || result == fn_sig.result)?
+    for p in fn_sig.params {
+        require(scalar.contains(" ${p.typ} "))?
+    }
+    require(l.peek() == ")" || l.accept(","))?
+    let parsed = parse_call(mut l, mut c, depth, name, false, name, "")?
+    require(parsed.unpacked_sources == 0)?
+    let slots = fn_sig.slots(0, true)
+    let bound = Set.new<u64>()
+    for i in 0..parsed.args.len() {
+        let arg = parsed.args[i].clone()
+        require(scalar.contains(" ${arg.value.typ} "))?
+        let index = slots.index(i, arg.keyword)
+        require(index < fn_sig.params.len() && bound.insert(index))?
+        if arg.keyword.is_empty() {
+            require(!fn_sig.params[index].keyword_only)?
+            parsed.args[i].source_index = arg.source_index + 1
+        } else { require(arg.keyword != sig.params[0].name)? }
+    }
+    for i in 0..fn_sig.params.len() {
+        let p = fn_sig.params[i].clone()
+        require(bound.contains(i) || p.has_default || (!p.keyword_only && !p.positional_only))?
+    }
+    let end_row = l.tokens[l.pos - 1].row
+    let typ = c.call(name, parsed.args, row, col, end_row, true, "", "", false, 0, false, wrapper)?
+    if sig.result == "None" { typ = "None" }
+    Value { typ, row, col, end_row, void_call: sig.result == "None" }
+}
+
 // A ParamSpec projection retains the checked declaration as its call target.
 // Never feed a keyword-only signature to the positional callback encoder.
 priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Unsupported } {
@@ -4285,7 +4327,7 @@ priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Un
     let origin = c.module.resolve_name(name)
     require(!c.module.bases.contains(origin) && !origin.contains("@"))?
     let sig = c.module.functions.get(origin) ?? { fail Unsupported {} }
-    require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
+    require(sig.callback_spec.is_empty() && sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
     require(sig.result != "*" && !sig.result.contains(" | ") && !sig.result.contains("Literal["))?
     for p in sig.params { require(p.typ != "*" && !p.typ.contains("Literal[") && !p.typ.contains(" | "))? }
     origin
@@ -4860,6 +4902,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 let shown = c.revealed(v)?
                 c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
                 return Value { typ: v.typ.clone(), projected: v.projected.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
+            }
+            if c.module.functions.lookup(target) is .Some(sig) && !sig.callback_spec.is_empty() {
+                require(target == name && atom == name && stored.is_empty() && !dynamic_member)?
+                return apply_callback(mut l, mut c, depth, name, sig, row, col)?
             }
             let forwarded = forwarded_target(mut l, c, target)?
             if !forwarded.is_empty() {

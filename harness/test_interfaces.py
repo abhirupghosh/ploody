@@ -441,6 +441,39 @@ attrs.unavailable
                        alt_lib_path=str(self.cwd / "tmp"))
         return "".join(line + "\n" for line in result.errors)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_forwarding_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/paramspec.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        source = """from typing import Callable, ParamSpec
+Pack = ParamSpec("Pack")
+def use(fn: Callable[Pack, int], *a: Pack.args, **k: Pack.kwargs) -> int:
+    return fn(*a, **k)
+def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
+"""
+        expected = ('main:5: error: ParamSpec must have "*args" typed as "Pack.args" '
+                    'and "**kwargs" typed as "Pack.kwargs"\n')
+        self.check(source, expected)
+        self.assertEqual(self.list_oracle(source), expected)
+        for name, old, new in (
+            ("typing", "ParamSpec = 0", "ParamSpec = 1"),
+            ("typing", "Callable = 0", "class Callable: pass"),
+            ("typing", "ParamSpec = 0", "ParamSpec = TypeVar('ParamSpec')"),
+            ("builtins", "tuple(Sequence[T_co]", "tuple(Sequence[T]"),
+            ("builtins", "dict(Mapping[KT, VT])", "dict(Mapping[KT, KT])"),
+            ("builtins", "bool(int)", "bool(str)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(source, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def test_list_contract(self):
         self.list_interfaces()
         variance = ('main:4: note: "list" is invariant -- see '
@@ -1195,6 +1228,13 @@ class Channel(Generic[Unpack[P]]):
                 program = prefix + body
                 self.check(program, self.list_oracle(program))
         error = "bad: str = 1\n"
+        mixed = prefix + error + """from typing import Callable, ParamSpec
+Spec = ParamSpec("Spec")
+def relay(fn: Callable[Spec, int], *a: Spec.args, **kw: Spec.kwargs) -> int:
+    return fn(*a, **kw)
+"""
+        self.assertIn("Incompatible types in assignment", self.list_oracle(mixed))
+        self.check(mixed, unknown=True)
         for tail in ("a: Channel[P]", "a: Channel[Unpack[int]]", "a: Channel[Unpack[P]]",
                      "a: Channel[Unpack[tuple[int, ...]], str]", "a: Channel[Unknown]",
                      "a = Channel(1)\na.send(data=1)", "class B(Channel[int]): pass"):

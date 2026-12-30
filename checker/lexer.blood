@@ -746,7 +746,7 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
             require(depth == 0)?
             let params = l.name()?
             require(l.accept(","))?
-            let result = l.name()?
+            let result = if l.accept("None") { "None" } else { l.name()? }
             require(l.accept("]") && l.peek() != "|")?
             return "#forward[$params, $result]"
         }

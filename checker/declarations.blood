@@ -732,8 +732,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
+        let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
         let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained || m.pack_class(owner))
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?

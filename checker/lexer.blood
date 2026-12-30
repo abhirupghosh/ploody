@@ -309,18 +309,21 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
             i = i + 1
             continue
         }
-        if b == 35 && headers { break }
         if b == 35 {
+            for j in i + 1..s.len() {
+                if s.byte(j) == 0 { fail Unsupported { reason: "null byte", row, col: j + 1 } }
+            }
+            if headers { break }
             let comment = s[i + 1..s.len()].trim()
             if comment.starts_with("type:") {
                 type_comment(comment, row, mut line, mut d) ?? { fail Unsupported { reason: "unsupported type comment", row, col: i + 1 } }
             }
-            if comment.starts_with("mypy:") || comment.contains("coding:") {
+            if comment.starts_with("mypy:") {
                 fail Unsupported { reason: "unsupported directive", row, col: i + 1 }
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 46 && b != 39 && b != 34 && b != 92 {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 43 && b != 46 && b != 39 && b != 34 && b != 92 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {
@@ -395,10 +398,47 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
 @derive(Copy)
 struct LineOptions { headers: bool = false, contract: bool = false, configure: bool = false }
 
+// The pinned loader looks for the last coding[:=] cookie on the first
+// matching comment line. Only accept codecs compatible with our UTF-8 text.
+priv fn source_encoding(src: str) fails { Unsupported } {
+    let row: u64 = 0
+    for raw in src.lines() {
+        row = row + 1
+        if row > 2 { break }
+        let line = raw.trim()
+        if !line.starts_with("#") { break }
+        let end = line.len()
+        while end >= 8 {
+            end = end - 1
+            if line.byte(end) != 58 && line.byte(end) != 61 { continue }
+            if line.byte(end - 6) != 99 || line[end - 6..end] != "coding" { continue }
+            let start = end + 1
+            while start < line.len() && (line.byte(start) == 32 || line.byte(start) == 9) { start = start + 1 }
+            let stop = start
+            while stop < line.len() {
+                let b = line.byte(stop)
+                if !letter(b) && !digit(b) && b != 45 && b != 46 { break }
+                stop = stop + 1
+            }
+            if stop == start { continue }
+            let name = std.text.ascii_lower_str(line[start..stop].clone().replace("_", "-"))
+            if name == "utf-8" || name == "utf8" { return }
+            if name == "ascii" || name == "us-ascii" {
+                for i in 0..src.len() {
+                    if src.byte(i) >= 128 { fail Unsupported { reason: "non-ASCII source byte", row } }
+                }
+                return
+            }
+            fail Unsupported { reason: "unsupported source encoding", row }
+        }
+    }
+}
+
 fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOptions {}) -> Vec<Line> fails { Unsupported } {
     // Bound scanning even for a single giant statement, and stop before
     // retaining a line beyond the declaration budget. Never return a prefix.
     if options.contract { require(src.len() <= 262144)? }
+    source_encoding(src)?
     let lines = Vec.new<Line>()
     let row: u64 = 0
     let l = Line { row: 1, indent: 0, tokens: [] }
@@ -468,6 +508,7 @@ fn Line.scalar_tuple_assignment(l: Line) -> bool {
     if l.tokens.len() < 4 || !identifier(l.tokens[0].value) || l.tokens[1].value != "=" { return false }
     let start: u64 = if l.tokens[2].value == "(" { 3 } else { 2 }
     let atom = l.tokens[start].value
+    if atom == "*" { return start + 2 < l.tokens.len() && l.tokens[start + 2].value == "," }
     start + 1 < l.tokens.len() && l.tokens[start + 1].value == "," &&
         (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False")
 }
@@ -815,6 +856,8 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 }
 
 struct Statement {
+    definition_guard: bool = false, class_call: str = "",
+    container_field: str = "",
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
     targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
     conflicting_bases: Vec<str> = [], local_alias: str = "", elif_arm: bool = false, handler_end: bool = false,

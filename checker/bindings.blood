@@ -41,6 +41,7 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    require(!e.has_descriptors)?
     if e.supplied_generic {
         let _ = m.typing_names.insert("TypeVar")
         if e.typing_names.contains("overload") { let _ = m.typing_names.insert("overload") }
@@ -107,8 +108,25 @@ fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsuppo
     m.values.insert(alias.clone(), move binding)
 }
 
+// Only a direct hook in a non-package stub has a closed namespace here.
+// Imported hooks, overloads and package children need separate resolution.
+priv fn Exports.fallback_type(e: Exports) -> str {
+    if !e.path.ends_with(".pyi") || e.path.ends_with("/__init__.pyi") || e.explicit ||
+        (e.names.get("__getattr__") ?? "") != "${e.id}:__getattr__" { return "" }
+    let sig = e.functions.get("${e.id}:__getattr__") ?? { return "" }
+    if !sig.variants.is_empty() || !sig.variables.is_empty() || !sig.identity_decorator.is_empty() ||
+        sig.params.len() != 1 || sig.params[0].variadic || sig.params[0].keyword_only ||
+        sig.params[0].has_default || (sig.params[0].typ != "str" && sig.params[0].typ != "*") { return "" }
+    if !" * int str bool float bytes object ".contains(" ${sig.result} ") { return "" }
+    sig.result.clone()
+}
+
 fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = false) fails { Unsupported } {
     m.link(e)?
+    if !direct && !m.stub && !alias.contains(".") && !e.fallback.is_empty() {
+        require(!m.aliases.contains(alias))?
+        m.module_fallbacks.insert(alias.clone(), e.fallback.clone())
+    } else { require(!m.module_fallbacks.contains(alias))? }
     m.bind_name(alias, "@module")?
     for name in e.names.keys_view() {
         // A cyclic namespace must not recursively expand a.b.a.b...
@@ -236,6 +254,7 @@ fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports 
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = c.module.empty_exports(id, path)
+    e.has_descriptors = !c.module.descriptor_fields.is_empty()
     e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
@@ -301,10 +320,13 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
             e.values.insert(name.clone(), Binding { declared: typ.clone(), current: typ, final_name: binding.final_name.clone(), projected })
         }
     }
+    e.fallback = e.fallback_type()
     e
 }
 
 struct Exports {
+    has_descriptors: bool = false,
+    fallback: str = "",
     supplied_generic: bool = false, typing_facade: bool = false,
     typing_names: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),

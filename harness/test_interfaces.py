@@ -9,6 +9,37 @@ import unittest
 from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
+SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+DESCRIPTOR_WRITE = """class Slot:
+    def __get__(self, obj: object, owner: object) -> str: return 'ok'
+    def __set__(self, obj: object, value: int) -> None: pass
+class Store:
+    x = Slot()
+s = Store()
+s.x = 1
+"""
+BLOCKING_ENCODINGS = (
+    "# coding=doesnotexist", "# coding=ascii\n# café",
+    "# coding=unicode_escape\n# \\xZZ", "# coding=unknown_encoding",
+    "#!/usr/bin/python\n# -*- coding: unknown -*-",
+    "# comment\n# coding:\tASCII\n# café",
+)
+BLOCKING_COMMENTS = (
+    "def bad(x: int) -> int: ... # type: (int) -> int",
+    "def bad(x): ... # type: (",
+    "def bad(x): # type: (int) -> int\n    # type: (int) -> int\n    pass",
+    "def bad(x):\n    pass # type: int",
+    "def bad(x): ... # type: int",
+    "class X: ... # type: int",
+    "pass # type: x",
+    "def bad(x): ... # \x00",
+    "def bad(x): ... # type: ignoreNOT",
+    "class A:\n    pass\n    def bad(x): ... # type: (",
+    "def bad(*args, **kwargs): ... # type: nonsense",
+    "def bad(x):\n    ... # type: ignorefoo",
+    "def bad(x): ... # type: (int) -> int",
+    "def bad(x: int): ... # type: () -> int",
+)
 PROGRAM = "from typing import Literal\nx: Literal[1] = 2\n"
 ERROR = ('main:2: error: Incompatible types in assignment (expression has type '
          '"Literal[2]", variable has type "Literal[1]")\n')
@@ -90,6 +121,120 @@ class Interfaces(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr, run.stdout),
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
+
+    def test_implicit_builtin_provider(self):
+        self.check(SCALAR_CALL)
+        for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):
+            self.write(path, BUILTINS)
+            self.check(SCALAR_CALL)
+            for broken in ("broken =", "class Broken:", "def bad(x: ) -> int: ...",
+                           "class Broken:\n    attr: str =", "class Broken(]: ..."):
+                with self.subTest(path=path, broken=broken):
+                    self.write(path, BUILTINS + broken + "\n")
+                    self.check(SCALAR_CALL, unknown=True)
+                    self.check("x: int = 'bad'\n", unknown=True)
+        self.write("stubs/builtins.pyi", BUILTINS)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, unknown=True)
+        self.check(DESCRIPTOR_WRITE, unknown=True)
+        self.check(SCALAR_CALL, cli=True)  # Neither directory is on the CLI search path.
+        for flag in ("--source-root", "--dependency-root"):
+            run = subprocess.run([ROOT.parent / "check", "--cli", flag, "tmp", "main.py"],
+                                 cwd=self.cwd, text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stderr, run.stdout), (3, "UNSUPPORTED\n", ""))
+        self.write("builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, cli=True, unknown=True)
+
+    def test_implicit_builtin_encoding(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"))
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            for header in ("# coding: UTF-8\n# café", "#!/usr/bin/python\n# -*- coding=utf_8 -*-",
+                           "# coding=ascii", "# comment\n# coding:\tUS-ASCII",
+                           "# first\n# second\n# coding=unknown"):
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program)
+            for header in BLOCKING_ENCODINGS:
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program, unknown=True)
+
+    def test_implicit_builtin_comments(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), DESCRIPTOR_WRITE,
+                    "x: int = 'bad'\n")
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            self.write(path, BUILTINS + "class Valid: ... # type: ignore[misc]\n")
+            self.check(SCALAR_CALL)
+            for suffix in (*BLOCKING_COMMENTS, "# \x00", "pass # type: ignore[",
+                           "def bad(x, # type: (\n        y): ...", 'def bad(x: "int["): ...',
+                           "class Bad:\n    from typing import *", "class Bad(int, int): ...",
+                           "def __debug__(): ...", "class __debug__: ..."):
+                self.write(path, BUILTINS + suffix + "\n")
+                for program in programs:
+                    with self.subTest(root=root, suffix=suffix, program=program):
+                        self.check(program, unknown=True)
+
+    def test_implicit_builtin_declaration_syntax(self):
+        provider = BUILTINS + """
+import sys
+from typing import Any, cast
+class ellipsis: ...
+EllipsisType = ellipsis
+Ellipsis = ellipsis()
+untyped = cast(Any, None)
+if sys.version_info >= (9, 0):
+    Bound = TypeVar("Bound", bound=object, covariant=True)
+    class Holder(Generic[Bound]): ...
+"""
+        self.write("tmp/builtins.pyi", provider)
+        self.check(SCALAR_CALL)
+        for old, bad in (("EllipsisType = ellipsis", "EllipsisType ="),
+                         ("cast(Any, None)", "cast(Any,) extra"),
+                         ("bound=object", "bound="),
+                         ("class Holder(Generic[Bound]): ...", "class Holder(Generic[Bound]):")):
+            with self.subTest(bad=bad):
+                self.write("tmp/builtins.pyi", provider.replace(old, bad))
+                self.check(SCALAR_CALL, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_implicit_builtin_oracle(self):
+        from mypy.errors import CompileError
+
+        valid = Path(SOURCE, "test-data/unit/lib-stub/builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", valid)
+        self.assertEqual(self.list_oracle(SCALAR_CALL), "")
+        self.assertEqual(self.list_oracle(DESCRIPTOR_WRITE), "")
+        self.check(SCALAR_CALL)
+        for header in BLOCKING_ENCODINGS:
+            with self.subTest(header=header):
+                self.write("tmp/builtins.pyi", header + "\n" + valid)
+                with self.assertRaisesRegex(CompileError, "cannot decode file"):
+                    self.list_oracle(SCALAR_CALL)
+        for suffix in BLOCKING_COMMENTS:
+            with self.subTest(suffix=suffix):
+                self.write("tmp/builtins.pyi", valid + "\n" + suffix + "\n")
+                with self.assertRaises(CompileError):
+                    self.list_oracle(SCALAR_CALL)
+                self.check(SCALAR_CALL, unknown=True)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(SCALAR_CALL)
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(DESCRIPTOR_WRITE)
+        self.check(SCALAR_CALL, unknown=True)
+        run = subprocess.run([sys.executable, "-m", "mypy", "--no-incremental", "main.py"],
+                             cwd=self.cwd, env=dict(os.environ, MYPYPATH="tmp"),
+                             text=True, capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('shadows library module "builtins"', run.stderr)
 
     def test_literal_format_provider(self):
         (self.cwd / "stubs/typing.pyi").unlink()

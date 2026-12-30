@@ -977,3 +977,22 @@ test "method placeholders are checked for missing returns in CLI mode" {
     let want = "m.py:2:5: error: Missing return statement  [empty-body]\nm.py:4:5: error: Missing return statement  [empty-body]\n"
     assert render_source(src, "m.py", true, false)? == want
 }
+
+test "supplied overloads split optional arguments without admitting subscriptions" {
+    let src = "from typing import overload, Optional as Maybe\n"
+    src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")
+    src.push("def read(x: object) -> object: return x\nvalue: Maybe[int]\nreveal_type(read(value))\n")
+    for suffix in ["", "bad: Maybe[int] = value[0]\n", "value[0]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$suffix", mut m, mut d)?
+        m.supplied_generic = true
+        if suffix.is_empty() {
+            let c = check_body(m, body, d, false)?
+            assert c.diagnostics.render() == "m.py:8:13: note: Revealed type is \"int | str\"\n"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}

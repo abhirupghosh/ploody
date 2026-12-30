@@ -1464,6 +1464,42 @@ test "generated constructors preserve defaults and move keyword-only fields last
     assert render_source(src, "m.py", true, false)? == expected
 }
 
+test "inherited dataclass fields keep their slots before keyword-only partitioning" {
+    let src = "from dataclasses import dataclass, field\n@dataclass\nclass Root:\n"
+    src.push("    flag: bool = field(kw_only=True)\n    n: int\n@dataclass\nclass Leaf(Root):\n")
+    src.push("    s: str\n    n: int\n    count: int = 0\n")
+    assert render_source("${src}Leaf(1, 'ok', flag=True)\n", "m.py", true, false)? == ""
+    let calls = "reveal_type(Leaf)\nLeaf(1, 'ok', flag=True)\nLeaf('bad', 2, flag=True)\nLeaf(1, 'x')\n"
+    let expected = "m.py:11:13: note: Revealed type is \"def (n: int, s: str, count: int =, *, flag: bool) -> m.Leaf\"\n"
+    expected.push("m.py:13:6: error: Argument 1 to \"Leaf\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:13:13: error: Argument 2 to \"Leaf\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:14:1: error: Missing named argument \"flag\" for \"Leaf\"  [call-arg]\n")
+    assert render_source("$src$calls", "m.py", true, false)? == expected
+    for tail in ["Other(Leaf):\n    n: str", "Other(Leaf):\n    n: int = 1", "Other(Leaf):\n    count: int",
+                 "Other(Root, Leaf):\n    x: int", "Other(Unknown):\n    x: int", "Other(Leaf):\n    x: int"] {
+        let rejected = try render_source("$src@dataclass\nclass $tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
+test "keyword-only overrides use each declaring ancestor's partitioned field order" {
+    let base = "from dataclasses import dataclass, field\n@dataclass\nclass A:\n    x: int = field(kw_only=True)\n    y: str\n"
+    let positional = "$base@dataclass\nclass B(A):\n    x: int\nB(1, 's')\n"
+    let positional_output = "main.py:9:3: error: Argument 1 to \"B\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+    positional_output.push("main.py:9:6: error: Argument 2 to \"B\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(positional, "main.py", true, false)? == positional_output
+    let keyword = "$base@dataclass\nclass B(A):\n    y: str = field(kw_only=True)\nreveal_type(B)\nB()\n"
+    let keyword_output = "main.py:9:13: note: Revealed type is \"def (*, y: str, x: int) -> main.B\"\n"
+    keyword_output.push("main.py:10:1: error: Missing named argument \"y\" for \"B\"  [call-arg]\n")
+    keyword_output.push("main.py:10:1: error: Missing named argument \"x\" for \"B\"  [call-arg]\n")
+    assert render_source(keyword, "main.py", true, false)? == keyword_output
+    let deep = "$base@dataclass\nclass B(A):\n    z: bool\n@dataclass\nclass C(B):\n    x: int\nreveal_type(C)\nC(1, \"s\", True)\n"
+    let deep_output = "main.py:12:13: note: Revealed type is \"def (y: str, x: int, z: bool) -> main.C\"\n"
+    deep_output.push("main.py:13:3: error: Argument 1 to \"C\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    deep_output.push("main.py:13:6: error: Argument 2 to \"C\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(deep, "main.py", true, false)? == deep_output
+}
+
 test "dataclass defaults report at the declaration or field call" {
     let src = "from dataclasses import dataclass, field\n@dataclass()\nclass Data:\n    x: int = field(default='x')\n    y: str\n"
     let expected = "m.py:4:14: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
@@ -2203,6 +2239,65 @@ test "scalar augmented addition checks both operands and preserves the target" {
     assert render_source(src, "m.py", true, false)? == "m.py:5:6: error: Unsupported operand types for + (\"str\" and \"int\")  [operator]\nm.py:6:13: note: Revealed type is \"str\"\n"
     let attempt = try check_source("s = 'a'\ns += 1\ns += int(1)", "m.py", true, false)
     assert attempt.is_err()
+}
+
+test "final method checks follow declarations and use the overriding decorator" {
+    let src = "from typing import final\nclass Base:\n    @final\n    def send(self) -> None: ...\n"
+    src.push("class Mid(Base): pass\nclass Child(Mid):\n    def send(self) -> None: ...\nclass Leaf(Child): pass\n")
+    let msg = "error: Cannot override final attribute \"send\" (previously declared in base class \"Base\")  [misc]\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:7:5: $msg"
+    let decorated = src.replace("Child(Mid):", "Child(Mid):\n    @final")
+    assert render_source(decorated, "m.py", true, false)? == "m.py:7:6: $msg"
+    assert render_source(decorated.replace("Base:\n    @final", "Base:"), "m.py", true, false)?.is_empty()
+    for bad in [src.replace("@final", "@final\n    @staticmethod"), src.replace("@final", "@property\n    @final"),
+        src.replace("class Leaf(Child): pass", "    def send(self) -> None: pass"),
+        src.replace("send", "__init__"), src.replace("@final", "final = 0\n    @final")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "final methods still check unchecked overrides and non-methods point to the marker" {
+    let src = "from typing import final\n@final\ndef helper() -> None: pass\nclass A:\n    @final\n    def run(self): pass\nclass B(A):\n    def run(self): pass\n"
+    let want = "m.py:2:2: error: @final cannot be used with non-method functions  [misc]\n"
+    want.push("m.py:8:5: error: Cannot override final attribute \"run\" (previously declared in base class \"A\")  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "final imports do not mask ordinary redefinitions" {
+    let pre = "from typing import final\n"
+    let funcs = "def foo() -> None: pass\ndef foo() -> None: pass\n"
+    assert render_source("$pre$funcs", "m.py", true, false)? ==
+        "m.py:3:1: error: Name \"foo\" already defined on line 2  [no-redef]\n"
+    assert render_source("$pre$funcs".replace("foo", "_"), "m.py", true, false)?.is_empty()
+    assert render_source("${pre}@final\nclass X: pass\n$funcs", "m.py", true, false)? ==
+        "m.py:5:1: error: Name \"foo\" already defined on line 4  [no-redef]\n"
+    let methods = "    def f(self) -> None: pass\n    def f(self) -> None: pass\n"
+    assert render_source("${pre}class A:\n$methods", "m.py", true, false)? ==
+        "m.py:4:5: error: Name \"f\" already defined on line 3  [no-redef]\n"
+    let base = "${pre}class A:\n    @final\n    def run(self) -> None: pass\n"
+    assert render_source("${base}class B(A):\n$methods", "m.py", true, false)? ==
+        "m.py:7:5: error: Name \"f\" already defined on line 6  [no-redef]\n"
+    for bad in ["${base}    def run(self) -> None: pass", "${base}class B(A):\n$methods".replace("def f", "def run")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "repeated definitions cannot obscure invalid final decorators" {
+    let src = "from typing import final\n@final\ndef helper() -> None: pass\n"
+    for bad in ["${src}def helper() -> None: pass", src.replace("@final", "def helper() -> None: pass\n@final")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "every final ancestor is reported in MRO order" {
+    let src = "from typing import final\n@final\nclass A: pass\n@final\nclass B(A): pass\nclass C(B): pass\n"
+    let want = "m.py:5:1: error: Cannot inherit from final class \"A\"  [misc]\n"
+    want.push("m.py:6:1: error: Cannot inherit from final class \"B\"  [misc]\n")
+    want.push("m.py:6:1: error: Cannot inherit from final class \"A\"  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == want
 }
 
 test "decorated overrides compare bound slots and keep source columns" {

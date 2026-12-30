@@ -593,6 +593,48 @@ Product(1, price='bad')
                 self.assertIn("Revealed type", expected)
                 self.assertIn("incompatible type", expected)
                 self.check(program, expected)
+        inherited = """from dataclasses import dataclass, field
+@dataclass
+class Base:
+    n: int
+    hidden: bool = field(init=False)
+@dataclass
+class Mid(Base):
+    title: str
+    n: int
+@dataclass
+class Leaf(Mid):
+    active: bool = field(kw_only=True)
+reveal_type(Leaf)
+item = Leaf(1, 'ok', active=True)
+reveal_type(item.hidden)
+Leaf('bad', 1, active=False)
+Leaf(1, 'ok')
+Leaf(1, 'ok', active=True, n=2)
+Leaf(1, 'ok', active=True, extra=2)
+"""
+        self.check(inherited, self.list_oracle(inherited))
+        base = """from dataclasses import dataclass, field
+@dataclass
+class A:
+    x: int
+"""
+        for program in (base + "A(int())\n", inherited + "Base(int())\n"):
+            self.check(program, self.list_oracle(program))
+        mixed = base.rstrip() + " = field(kw_only=True)\n    y: str\n"
+        for tail in (
+            "@dataclass\nclass B(A):\n    x: int\nB(1, 's')\nB('s', 1)\nB('s')\nB(1)\n",
+            "@dataclass\nclass B(A):\n    y: str = field(kw_only=True)\nreveal_type(B)\nB()\n",
+            "@dataclass\nclass B(A):\n    z: bool\n@dataclass\nclass C(B):\n    x: int\n"
+            "reveal_type(C)\nC(1, 's', True)\n",
+        ):
+            self.check(mixed + tail, self.list_oracle(mixed + tail))
+        for expression in ("1 + 2", "-1", "+1", "1 * 2", "int(1)"):
+            with self.subTest(expression=expression):
+                self.check(inherited + f"Base({expression})\n", unknown=True)
+        for default in ("-1", "+1", "field(default=-1)", "field(default=+1)"):
+            adjacent = f"@dataclass\nclass Extra:\n    x: int = {default}\n"
+            self.check(inherited.replace("reveal_type(Leaf)", adjacent + "reveal_type(Leaf)"), unknown=True)
         fields = ("", " = 1", " = field(kw_only=True)", " = field(init=False)",
                   " = field(default=1, kw_only=True)")
         calls = ("", "1", "1,2", "'x'", "a=1", "b=1", "c=1", "a=1,b='x'", "1,a=2", "1,b=2", "1,2,3")
@@ -1530,6 +1572,30 @@ reveal_type(Row())
         opts.python_version = (3, 9)
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_final_provider_does_not_prove_unrelated_operations(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("builtins", "typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        program = """from typing import final
+class Parent:
+    @final
+    def run(self) -> None: ...
+class Child(Parent):
+    def run(self) -> None: ...
+"""
+        self.check(program, 'main:6: error: Cannot override final attribute "run" '
+                            '(previously declared in base class "Parent")\n')
+        for suffix in ("x = abs(1)", "x = 2 * 3", "x = 1 + 2",
+                       "def g(x: int = -1) -> None: pass", "def g(x: float = +1.0) -> None: pass"):
+            with self.subTest(suffix=suffix):
+                self.check(program + suffix, unknown=True)
+        self.write("tmp/other.py", "def value() -> int: return abs(1)\n")
+        self.check("from other import value\n" + program, unknown=True)
+        typing = (lib / "typing.pyi").read_text()
+        self.write("stubs/typing.pyi", typing.replace("def final(meth: T) -> T", "def final(meth: T) -> int"))
+        self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_abstract_providers(self):

@@ -105,7 +105,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         for p in sig.params { types.push(p.typ.clone()) }
         for item in types {
             if !item.contains("[") && !item.contains(":") {
-                annotation_binding(c, item, owner, row)?
+                for arm in item.split(" | ") { annotation_binding(c, arm, owner, row)? }
             }
             validate_annotation(c, item, owner, row)?
         }

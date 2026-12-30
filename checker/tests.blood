@@ -553,6 +553,33 @@ test "shadowing, type comments, nested calls and non-ascii strings" {
     assert render_source(src, "main.py", true, false)?.is_empty()
 }
 
+test "module reads check names and both operands without declaring targets" {
+    let src = "known = 5\nknown\nskipped # type: ignore[name-defined]\nother\nNone + 'x'\nknown + 'x'\n"
+    let expected = "m.py:4:1: error: Name \"other\" is not defined  [name-defined]\n"
+    expected.push("m.py:5:1: error: Unsupported left operand type for + (\"None\")  [operator]\n")
+    expected.push("m.py:6:9: error: Unsupported operand types for + (\"int\" and \"str\")  [operator]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    assert render_source("total = 4\ntotal\ntotal + 3\n", "m.py", true, false)? == ""
+    for tail in ["other = 1", "known + 1 extra", "known # type: int", "absent.run(int(1))", "int(1)"] {
+        let result = try check_source("$src$tail", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "flat deletions invalidate each binding before checking later sums" {
+    for targets in ["left, right", "[left, right]", "(left, right)"] {
+        let src = "left = 1\nright = 2\ndel $targets\nleft + 1\nright + 2\n"
+        let expected = "m.py:4:1: error: Trying to read deleted variable \"left\"  [misc]\n"
+        expected.push("m.py:5:1: error: Trying to read deleted variable \"right\"  [misc]\n")
+        assert render_source(src, "m.py", true, false)? == expected
+    }
+    assert render_source("x = 1\ny = 2\ndel x\ny + 3", "m.py", true, false)? == ""
+    for tail in ["del absent", "del (x, x)", "del x.member", "del x\nx = 1", "del x\nx + int(1)"] {
+        let result = try check_source("x = 2\n$tail", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "reject unsupported inputs instead of claiming clean" {
     for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List, UnsupportedType", "x = 1 ** 1", "x = int({}, 2)"] {
         let attempt = try render_source(src, "main.py", true, false)

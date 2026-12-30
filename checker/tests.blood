@@ -26,6 +26,29 @@ test "module assignment chains retain concrete exports and reject changing ident
     }
 }
 
+test "direct module aliases only admit type-preserving literal writes" {
+    for rhs in ["2", "True", "\"bad\""] {
+        let m = new_module()
+        let d = new_diagnostics("main.py", "main", true)
+        let body = declarations("reveal_type(a.item)\nb.item = $rhs\nreveal_type(a.item)\nreveal_type(b.item)\n", mut m, mut d)?
+        for root in ["a", "b"] {
+            m.module_ids.insert(root.clone(), "library")
+            m.module_rows.insert(root.clone(), 0)
+            m.aliases.insert(root.clone(), "@module")
+            m.aliases.insert("$root.item", "library:item")
+            m.values.insert("$root.item", Binding { declared: "int", current: "int" })
+        }
+        if rhs == "2" {
+            let c = check_body(m, body, d, false)?
+            let note = "13: note: Revealed type is \"int\"\n"
+            assert c.diagnostics.render() == "main.py:1:${note}main.py:3:${note}main.py:4:$note"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "slot storage and instance field definitions are independent" {
     let src = "class Base:\n    __slots__ = 'key'\nclass Item(Base):\n    __slots__ = ('key', 'spare')\n"
     src.push("    def __init__(this, k: int) -> None:\n        this.key = k\n        this.cost = 2\n")

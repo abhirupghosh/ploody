@@ -123,6 +123,33 @@ test "TypedDict keyword dictionaries share nested literal contexts" {
     }
 }
 
+test "TypedDict bases preserve local totality and constructor recovery" {
+    let src = "from typing import TypedDict, Required, NotRequired\nclass Job(TypedDict, total=False):\n    id: Required[int]\n    cost: int\n"
+    src.push("class Note(TypedDict):\n    text: NotRequired[str]\nclass Task(TypedDict, Job, Note):\n    name: str\n")
+    src.push("t = Task(id=1, name='a')\nreveal_type(t)\ndel t['cost']\ndel t['id']\nt = Task()\nreveal_type(t)\n")
+    let expected = "m.py:10:13: note: Revealed type is \"TypedDict(m.Task, {'text'?: str, 'id': int, 'cost'?: int, 'name': str})\"\n"
+    expected.push("m.py:12:7: error: Key \"id\" of TypedDict \"Task\" cannot be deleted  [misc]\n")
+    expected.push("m.py:13:5: error: Missing keys (\"id\", \"name\") for TypedDict \"Task\"  [typeddict-item]\n")
+    expected.push("m.py:14:13: note: Revealed type is \"Any\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["class Bad(Job, object):\n    pass", "class Bad(Job, total=1):\n    pass", "Task(**{})", "Task(id=int(1))"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "TypedDict overwrite precedence and qualifier diagnostics" {
+    let src = "from typing import TypedDict, Required, Union\nclass A(TypedDict):\n    x: int\nclass B(TypedDict, total=False):\n    x: str\n"
+    src.push("class C(A, B):\n    x: float\n    y: Required[str, int]\nc: C\nreveal_type(c)\n")
+    src.push("Bad = TypedDict('Bad', {'a': Union[str, Required[int]]})\n")
+    let expected = "m.py:6:1: error: Overwriting TypedDict field \"x\" while merging  [misc]\n"
+    expected.push("m.py:7:5: error: Overwriting TypedDict field \"x\" while extending  [misc]\n")
+    expected.push("m.py:8:8: error: Required[] must have exactly one type argument  [valid-type]\n")
+    expected.push("m.py:10:13: note: Revealed type is \"TypedDict(m.C, {'x': float, 'y': Any})\"\n")
+    expected.push("m.py:11:41: error: Required[] can be only used in a TypedDict definition  [valid-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
 test "TypedDict updates are partial and pop and del respect required keys" {
     let src = "from typing import TypedDict, NotRequired\nclass Stock(TypedDict):\n    count: int\n    tag: NotRequired[str]\ns: Stock\n"
     src.push("s.update({'count': 1})\ns.update(s)\ntag: str = s.pop('tag')\ndel s['tag']\n")
@@ -669,6 +696,23 @@ test "upper bounds check each call without promoting a subtype" {
     want.push("m.py:5:1: error: Value of type variable \"N\" of \"keep\" cannot be \"str\"  [type-var]\n")
     want.push("m.py:6:13: note: Revealed type is \"int\"\n")
     assert render_source(src, "m.py", true, false)? == want
+}
+
+test "repeated variable joins prefer deeper ancestors and break ties by first argument" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\nclass L: pass\nclass R: pass\nclass Mid(R): pass\n"
+    src.push("class X(Mid, L): pass\nclass Y(L, R): pass\nclass Z(L, Mid): pass\n")
+    src.push("def pick(a: T, b: T) -> T: pass\ndef take(x: L) -> None: pass\n")
+    let calls = "take(pick(X(), Y()))\ntake(pick(Y(), X()))\ntake(pick(Z(), X()))\n"
+    let first = "Argument 1 to \"take\" has incompatible type \"R\"; expected \"L\""
+    let last = "Argument 1 to \"take\" has incompatible type \"Mid\"; expected \"L\""
+    assert render_source("$src$calls", "m.py", false, false)? == "main:11: error: $first\nmain:13: error: $last\n"
+    let want = "m.py:9:1: error: Missing return statement  [empty-body]\n"
+    want.push("m.py:11:6: error: $first  [arg-type]\nm.py:13:6: error: $last  [arg-type]\n")
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["pick(b=X(), a=Y())", "class Bad(L, L): pass", "class Deep(X, Y): pass", "class Rich(L, R):\n    field: int"] {
+        let result = try render_source("$src$calls$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "generic solutions belong to calls, not declarations" {
@@ -1504,6 +1548,22 @@ test "stub domains distinguish keyword coverage from positional overlap" {
     }
 }
 
+test "overload implementation checks survive an Any fallthrough" {
+    let first = "from typing import Any, overload\n@overload\ndef convert(x: int) -> str: ...\n"
+    let pair = "${first}@overload\ndef convert(x: str) -> int: ...\n"
+    let good = "${pair}def convert(x: object) -> Any:\n    pass\n"
+    assert render_source(good, "m.py", true, false)? == ""
+    let bad = good.replace("x: object", "x: int")
+    let argument = "m.py:6:1: error: Overloaded function implementation does not accept all possible parameters of signature 2  [misc]\n"
+    assert render_source(bad, "m.py", true, false)? == argument
+    let result = "m.py:6:1: error: Overloaded function implementation cannot produce return type of signature 1  [misc]\n"
+    assert render_source("${pair}def convert(x: Any) -> int: return 0\n", "m.py", true, false)? == result
+    let single = "m.py:2:2: error: Single overload definition, multiple required  [misc]\n"
+    assert render_source(first, "m.py", true, false)? == "${single}m.py:3:1: error: Missing return statement  [empty-body]\n"
+    let refused = try render_source("${bad}unknown_call()\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "overloads require the whole union product, not just paired arms" {
     let src = "from typing import overload\n@overload\ndef pick(x: int, y: int) -> int: ...\n"
     src.push("@overload\ndef pick(x: str, y: str) -> str: ...\ndef pick(x, y): pass\n")
@@ -1680,6 +1740,46 @@ test "overrides check every declaring ancestor and preserve method body diagnost
     let want = "m.py:6:5: error: Return type \"str\" of \"read\" incompatible with return type \"int\" in supertype \"B\"  [override]\n"
     want.push("m.py:7:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
     assert render_source(src, "m.py", true, false)? == want
+}
+
+test "projected overrides check both variance directions and required argument kinds" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Base(Generic[T]):\n"
+    src.push("    def read(self, value: T) -> T: return value\nclass Child(Base[int]):\n")
+    let good = "    def read(self, value: object) -> int: return 1\n"
+    assert render_source("$src$good", "m.py", true, false)?.is_empty()
+    let bad = "    def read(self, value: str) -> object: return 1\n"
+    let want = "m.py:6:5: error: Return type \"object\" of \"read\" incompatible with return type \"int\" in supertype \"Base\"  [override]\n"
+    want.push("m.py:6:20: error: Argument 1 of \"read\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"int\"  [override]\n")
+    want.push("m.py:6:20: note: This violates the Liskov substitution principle\n")
+    want.push("m.py:6:20: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source("$src$bad", "m.py", true, false)? == want
+    let keyword = good.replace("value: object", "*, value: int")
+    let notes = "main:6: error: Signature of \"read\" incompatible with supertype \"Base\"\n"
+    notes.push("main:6: note:      Superclass:\nmain:6: note:          def read(self, value: int) -> int\n")
+    notes.push("main:6: note:      Subclass:\nmain:6: note:          def read(self, *, value: int) -> int\n")
+    assert render_source("$src$keyword", "m.py", false, false)? == notes
+    for other in [bad.replace("value: str", "value"), bad.replace("value: str", "value: str = 'x'"), "${bad}int(1)\n"] {
+        let refused = try render_source("$src$other", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "class variables stay distinct through intermediate and plain bases" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nS = TypeVar('S')\n"
+    let parent = "class Base(Generic[T]):\n    def put(self, x: T) -> None: pass\n"
+    let child = "class Mid(Base[S]): pass\nclass Child(Mid[S], Generic[T, S]):\n    def put(self, x: T) -> None: pass\n"
+    let want = "main:8: error: Argument 1 of \"put\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"S\"\n"
+    want.push("main:8: note: This violates the Liskov substitution principle\n")
+    want.push("main:8: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source("$src$parent$child", "m.py", false, false)? == want
+    let ok = child.replace("x: T", "x: S")
+    assert render_source("$src$parent$ok", "m.py", true, false)?.is_empty()
+    let plain = "class Base:\n    def put(self, x: int) -> None: pass\nclass Child(Base, Generic[T]):\n    def put(self, x: T) -> None: pass\n"
+    assert render_source("$src$plain", "m.py", false, false)? == want.replace("main:8:", "main:7:").replace("\"S\"", "\"int\"")
+    for other in [plain.replace("Generic[T]", "Generic[T, T]"), plain.replace("x: T", "x")] {
+        let refused = try render_source("$src$other", "m.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "implicit override slots use Any and the receiver does not make a method typed" {

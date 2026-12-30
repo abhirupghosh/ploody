@@ -878,6 +878,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             let want = c.diagnostics.contrast(binding.declared, v.typ)
             if binding.optional { want.push(" | None") }
             c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+        } else if declared.is_empty() && v.typ == "<error>" && c.module.typed_dicts.contains(binding.declared) {
+            require(!conditional)?
+            binding.current = v.typ.clone()
         } else if declared.is_empty() && v.typ != "<error>" {
             // Rebinding to a bare class narrows to its constructor callable.
             require(!v.typ.starts_with("type[") || v.name.is_empty())?
@@ -1212,7 +1215,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
-        require(!sig.declaration_only)?
+        require(!sig.declaration_only || (!method && !m.stub))?
         d.error(first.decorator_row, first.col + 1, "Single overload definition, multiple required", "misc")
     } else if !m.stub && sig.declaration_only {
         d.error(first.decorator_row, first.col + 1, "An overloaded function outside a stub file must have an implementation", "no-overload-impl")
@@ -1236,6 +1239,13 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
             if m.is_dynamic(p.typ) { gradual = true }
             check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
+        }
+    }
+    if sig.declaration_only && sig.variants.len() == 1 {
+        // A lone source variant is checked as a function with a trivial body.
+        let result = sig.variants[0].result.clone()
+        if d.cli && !m.subtype("None", result) {
+            d.error(first.row, first.col, "Missing return statement", "empty-body")
         }
     }
     if open || gradual {
@@ -1305,12 +1315,23 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
     }
 }
 
-priv fn plain_method(m: Module, sig: Signature, implicit: bool = false) fails { Unsupported } {
+priv fn override_slot(m: Module, typ: str, params: Vec<str>, implicit: bool) -> bool {
+    concrete_member_type(m, typ) || (implicit && typ == "*") || params.contains(typ)
+}
+
+priv fn plain_method(m: Module, sig: Signature, implicit: bool = false, owner: str = "", declaring: str = "") fails { Unsupported } {
     require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
-    require(sig.variables.is_empty() && sig.variants.is_empty() && (concrete_member_type(m, sig.result) || (implicit && sig.result == "*")))?
-    for p in sig.params {
+    let params = m.parameters(owner)
+    require(sig.variants.is_empty() && override_slot(m, sig.result, params, implicit))?
+    // Slots have been projected into owner, but variables and the inferred
+    // receiver still belong to the original declaration.
+    let bound = m.parameters(declaring)
+    for variable in sig.variables { require(bound.contains(variable))? }
+    for i in 0..sig.params.len() {
+        let p = sig.params[i].clone()
         require(!p.variadic && !p.positional_only && !p.has_default && p.comment_row == 0)?
-        require(concrete_member_type(m, p.typ) || (implicit && p.typ == "*"))?
+        if i == 0 && !bound.is_empty() { require(p.typ == applied(declaring, bound))? }
+        else { require(override_slot(m, p.typ, params, implicit))? }
         require(!implicit || !p.keyword_only)?
     }
 }
@@ -1335,6 +1356,13 @@ priv fn diagnose_override(m: Module, mut d: Diagnostics, name: str, base: str, c
     if d.ignored(row, "override") { return }
     let target = "supertype \"$base\""
     let shape = child.params.len() == parent.params.len()
+    // Moving a required positional slot behind * removes a valid call.
+    // Different minimum positional counts use whole-signature notes.
+    if shape {
+        for i in 1..child.params.len() {
+            if child.params[i].keyword_only && !parent.params[i].keyword_only { shape = false; break }
+        }
+    }
     let detailed = false
     if shape {
         for i in 1..child.params.len() {
@@ -1714,11 +1742,11 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                             require(!m.overrides.contains(first) && !m.overrides.contains(key))?
                             require(!m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
                             let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
-                            require(ancestors.contains(current) && !m.classes.contains(current) && !m.classes.contains(defining))?
+                            require(ancestors.contains(current))?
                             if defining == owner {
                                 if !child.implicit_method && !parent.implicit_method {
-                                    plain_method(m, child)?
-                                    plain_method(m, parent)?
+                                    plain_method(m, child, false, owner, owner)?
+                                    plain_method(m, parent, false, owner, current)?
                                 }
                                 diagnose_override(m, mut d, name, current, child, parent)?
                             }
@@ -2156,7 +2184,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let spec = m.classes.get(owner) ?? ClassSpec {}
         require(parent.len() == spec.arguments.len())?
         if !m.classes.contains(owner) { continue }
-        require(!parent.is_empty() || base == "object")?
+        require(!parent.is_empty() || base == "object" || (order.len() == 3 && m.class_order.contains(base)))?
         require(!" tuple list dict Mapping Callable Literal Generator IO ".contains(" $owner "))?
         let explicit = !spec.params.is_empty()
         let params = Vec.new<str>()
@@ -2769,13 +2797,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Fixture defaults allow trivial bodies; CLI checks the constrained
-                // signature once, even when several specializations fall through.
-                let placeholder = scope.contains("@") || m.constraints.contains(result_key) || !sig.callback_spec.is_empty()
+                // Fixture defaults allow trivial method and generic bodies.
+                let placeholder = scope.contains("@") || type_variable(result_key) || !sig.callback_spec.is_empty()
                 if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
-            } else { let _ = required.insert(scope.clone()) }
+            } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
+                let _ = required.insert(scope.clone())
+            }
         }
         if !sig.callback_spec.is_empty() {
             m.functions.insert(scope.clone(), move sig)

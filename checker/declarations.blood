@@ -227,7 +227,58 @@ priv fn typing_form(m: Module, name: str) -> str {
     m.aliases.get(name) ?? ""
 }
 
-priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported } {
+priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics, row: u64, col: u64, stub: bool) fails { Unsupported } {
+    for field in mut shape.items {
+        if field.name != item.name { continue }
+        require(!stub && field.inherited)?
+        let action = if item.inherited { "merging" } else { "extending" }
+        d.range_error(row, col, row, "Overwriting TypedDict field \"${item.name}\" while $action", "misc", true)
+        field.typ = item.typ.clone()
+        field.required = field.required || item.required
+        field.inherited = item.inherited
+        return
+    }
+    shape.items.push(item.clone())
+}
+
+priv fn dict_bases(mut l: Line, mut m: Module, mut d: Diagnostics, first: str) -> DictShape fails { Unsupported } {
+    let parents = Vec.new<str>()
+    let marker = false
+    let base = first.clone()
+    let site = l.tokens[0]
+    loop {
+        let factory = typing_form(m, base) == "@typing.TypedDict"
+        if factory && !m.extension_factories.contains(base) { m.uses_typing_dict = true }
+        if (factory && marker) || parents.contains(base) {
+            require(!m.stub && !base.contains("."))?
+            let label = if factory { "TypedDict" } else { base.clone() }
+            d.range_error(site.row, site.col, site.row, "Duplicate base class \"$label\"", "misc", true)
+        } else if factory { marker = true }
+        else {
+            require(m.typed_dicts.contains(base))?
+            parents.push(base.clone())
+        }
+        if l.peek() != "," || l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value == ")" ||
+            (l.pos + 2 < l.tokens.len() && l.tokens[l.pos + 2].value == "=") { break }
+        let _ = l.take()?
+        let next = l.name()?
+        base = l.qualified(next)?
+    }
+    let shape = DictShape { total: dict_total(mut l)? }
+    // Mypy keeps insertion order from the right but types from the left.
+    parents.reverse()
+    for parent in parents {
+        let source = m.typed_dicts.get(parent) ?? { fail Unsupported {} }
+        for item in source.items {
+            let copy = item.clone()
+            copy.inherited = true
+            merge_dict_item(mut shape, copy, mut d, site.row, site.col, m.stub)?
+        }
+    }
+    shape
+}
+
+priv fn dict_field(mut l: Line, mut m: Module, mut d: Diagnostics, owner: str) fails { Unsupported } {
     let shape = m.typed_dicts.get(owner) ?? { fail Unsupported {} }
     require(l.annotation.is_empty())?
     if l.accept("pass") || (m.stub && l.accept("...")) {
@@ -236,31 +287,75 @@ priv fn dict_field(mut l: Line, mut m: Module, owner: str) fails { Unsupported }
     }
     let name = l.name()?
     require(!name.starts_with("__") && l.accept(":"))?
-    let _ = dict_item(mut l, m, mut shape, name)?
+    let item = dict_item(mut l, m, name, shape.total, mut d)?
+    merge_dict_item(mut shape, item.field, mut d, l.row, l.tokens[0].col, m.stub)?
     require(l.peek().is_empty())?
     m.typed_dicts.insert(owner.clone(), move shape)
 }
 
-// Return whether the field overrides the declaration's totality.
-priv fn dict_item(mut l: Line, m: Module, mut shape: DictShape, name: str) -> bool fails { Unsupported } {
-    for field in shape.items { require(field.name != name)? }
-    let required = shape.total
-    let wrapper = false
-    if identifier(l.peek()) {
-        let probe = l.clone()
-        let first = probe.name()?
-        let form = typing_form(m, probe.qualified(first)?)
-        if form == "@typing.Required" || form == "@typing.NotRequired" {
-            require(probe.accept("["))?
-            l.pos = probe.pos
-            required = form == "@typing.Required"
-            wrapper = true
-        }
-    }
+priv fn dict_qualifier(mut l: Line, m: Module) -> str fails { Unsupported } {
+    if !identifier(l.peek()) { return "" }
+    let probe = l.clone()
+    let first = probe.name()?
+    let form = typing_form(m, probe.qualified(first)?)
+    if form != "@typing.Required" && form != "@typing.NotRequired" { return "" }
+    require(probe.accept("["))?
+    l.pos = probe.pos
+    if form == "@typing.Required" { "Required" } else { "NotRequired" }
+}
+
+struct ParsedField { field: DictItem, explicit: bool }
+
+priv fn dict_item(mut l: Line, m: Module, name: str, total: bool, mut d: Diagnostics) -> ParsedField fails { Unsupported } {
+    require(!l.peek().is_empty())?
+    let site = l.tokens[l.pos]
+    let qualifier = dict_qualifier(mut l, m)?
     let typ = l.annotation_type(m.aliases)?
-    require(!wrapper || l.accept("]"))?
-    shape.items.push(DictItem { name: name.clone(), typ, required })
-    wrapper
+    let required = total
+    if !qualifier.is_empty() {
+        required = qualifier == "Required"
+        if l.accept(",") && l.peek() != "]" {
+            require(!m.stub && dict_scalar(typ))?
+            loop {
+                require(dict_scalar(l.name()?))?
+                if !l.accept(",") || l.peek() == "]" { break }
+            }
+            d.error(site.row, site.col, "${qualifier}[] must have exactly one type argument", "valid-type")
+            typ = "*"
+            required = total
+        }
+        require(l.accept("]"))?
+    }
+    let explicit = !qualifier.is_empty() && typ != "*"
+    ParsedField { field: DictItem { name: name.clone(), typ, required }, explicit }
+}
+
+priv fn dict_scalar(typ: str) -> bool {
+    identifier(typ) && " int str bytes float bool object ".contains(" $typ ")
+}
+
+// A misplaced qualifier inside Union is an invalid field, not a
+// requiredness override. Only recover when every other arm is proved.
+priv fn invalid_dict_union(mut l: Line, m: Module) -> Diagnostic fails { Unsupported } {
+    let outer = dict_qualifier(mut l, m)?
+    let head = l.name()?
+    require(typing_form(m, l.qualified(head)?) == "@typing.Union" && l.accept("["))?
+    let issue = Diagnostic { row: 0, col: 0, msg: "", code: "valid-type" }
+    loop {
+        require(!l.peek().is_empty())?
+        let site = l.tokens[l.pos]
+        let qualifier = dict_qualifier(mut l, m)?
+        require(dict_scalar(l.name()?))?
+        if !qualifier.is_empty() {
+            require(issue.row == 0 && l.accept("]"))?
+            issue.row = site.row
+            issue.col = site.col
+            issue.msg = "${qualifier}[] can be only used in a TypedDict definition"
+        }
+        if !l.accept(",") || l.peek() == "]" { break }
+    }
+    require(issue.row != 0 && l.accept("]") && (outer.is_empty() || l.accept("]")))?
+    issue
 }
 
 priv fn dict_total(mut l: Line) -> bool fails { Unsupported } {
@@ -289,7 +384,7 @@ priv fn dict_atom(mut l: Line, m: Module) fails { Unsupported } {
     } else { require(value == "dict" || m.bases.contains(value))? }
 }
 
-priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides: Set<str>,
+priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides: Set<str>, mut d: Diagnostics,
     mut errors: Vec<Diagnostic>) -> bool fails { Unsupported } {
     if !l.accept("{") {
         dict_atom(mut l, m)?
@@ -320,12 +415,23 @@ priv fn dict_fields(mut l: Line, m: Module, mut shape: DictShape, mut overrides:
         let value = l.tokens[l.pos]
         if digit(value.value.byte(0)) {
             let n = l.take()?
-            require(n.len() <= 18 && !n.contains(".") && (n == "0" || !n.starts_with("0")))?
+            require(l.tokens[l.tokens.len() - 1].row == l.row && n.len() <= 18 && !n.contains(".") && (n == "0" || !n.starts_with("0")))?
             require(errors.is_empty() || errors[0].code == "valid-type")?
             errors.push(Diagnostic { row: value.row, col: value.col, msg: "Invalid type: try using Literal[$n] instead?", code: "valid-type" })
         } else if !quoted(token.value) {
             dict_atom(mut l, m)?
-        } else if dict_item(mut l, m, mut shape, key)? { let _ = overrides.insert(key.clone()) }
+        } else {
+            let start = l.pos
+            let field = try dict_item(mut l, m, key, shape.total, mut d)
+            if field is .Ok(item) {
+                if item.explicit { let _ = overrides.insert(key.clone()) }
+                shape.items.push(item.field.clone())
+            } else {
+                require(!m.stub && errors.is_empty())?
+                l.pos = start
+                errors.push(invalid_dict_union(mut l, m)?)
+            }
+        }
         if l.accept("}") { break }
         require(l.accept(","))?
     }
@@ -357,7 +463,7 @@ priv fn functional_dict(mut l: Line, mut m: Module, mut d: Diagnostics) fails { 
         if l.accept(",") && l.peek() != ")" {
             let second = dict_keyword(mut l)?
             require(keyword.is_empty() || (!second.is_empty() && second != keyword))?
-            let mapping = dict_fields(mut l, m, mut shape, mut overrides, mut errors)?
+            let mapping = dict_fields(mut l, m, mut shape, mut overrides, mut d, mut errors)?
             let third = l.peek() == "," && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value != ")"
             require(!third || second.is_empty())?
             let positional = third && l.tokens[l.pos + 1].value != "total"
@@ -381,10 +487,13 @@ priv fn functional_dict(mut l: Line, mut m: Module, mut d: Diagnostics) fails { 
         if !overrides.contains(item.name) { item.required = shape.total }
         // Functional fields are expressions: mypy does not interpret every
         // annotation (notably infix unions) as a type in this position.
-        require((identifier(item.typ) || item.typ == "None") && m.known(item.typ))?
+        require((identifier(item.typ) || item.typ == "None" || item.typ == "*") && m.known(item.typ))?
     }
     if !message.is_empty() || !errors.is_empty() {
-        require(!m.stub && l.tokens[l.pos - 1].row == l.row && !d.ignores.contains(l.row))?
+        require(!m.stub && !d.ignores.contains(l.row))?
+        if l.tokens[l.pos - 1].row != l.row {
+            require(message.is_empty() && errors.len() == 1 && errors[0].code == "valid-type" && d.ignores.is_empty())?
+        }
         if !message.is_empty() {
             require(errors.is_empty())?
             d.error(call.row, call.col, message, code)
@@ -740,8 +849,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
         let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
-        let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
-        let placeholder = !m.stub && (static_method || class_method || (instance && result != "None") || constrained || spec || m.pack_class(owner))
+        let slot = m.resolve_name(result)
+        let generic = !method && !continuing && decorator.is_empty() && (m.constraints.contains(slot) ||
+            (type_variable(slot) && params.len() == 2 && params[0].typ == result && params[1].typ == result &&
+             !m.pending_bounds.contains(slot) && !m.variance.contains(slot)))
+        let placeholder = !m.stub && (static_method || class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1203,6 +1315,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     let module_exit = false
     let definition_guards = Set.new<u64>()
+    let plain_chains = Set.new<str>()
     let placeholders = Set.new<u64>()
     for i in 1..lines.len() {
         if lines[i - 1].peek() == "if" && lines[i].peek() == "def" {
@@ -1394,7 +1507,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
             allow_future = false
             if in_class && m.typed_dicts.contains(context.owner) {
-                dict_field(mut l, mut m, context.owner)?
+                dict_field(mut l, mut m, mut d, context.owner)?
                 continue
             }
             if in_class && m.protocols.contains(context.owner) {
@@ -1674,6 +1787,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
                     if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
+                    let plain = !m.stub && !sealed && !type_only && !disjoint && l.tokens[l.tokens.len() - 1].value == "pass"
                     let direct = Vec.new<str>()
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
@@ -1720,11 +1834,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         } else if typing_form(m, base) == "@typing.TypedDict" || m.typed_dicts.contains(base) {
                             require(!sealed && !type_only && !disjoint)?
                             let _ = m.typing_names.insert("TypedDict")
-                            if !m.typed_dicts.contains(base) && !m.extension_factories.contains(base) {
-                                m.uses_typing_dict = true
-                            }
-                            let shape = m.typed_dicts.get(base) ?? DictShape {}
-                            shape.total = dict_total(mut l)?
+                            let shape = dict_bases(mut l, mut m, mut d, base)?
                             require(l.peek() == ")")?
                             m.typed_dicts.insert(name.clone(), move shape)
                             base = "object"
@@ -1733,7 +1843,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         while l.accept(",") {
                             if m.stub && l.peek() == ")" { break }
                             let next = l.name()?
-                            direct.push(l.qualified(next)?)
+                            let other = l.qualified(next)?
+                            if l.peek() == "[" && typing_form(m, other) == "@typing.Generic" {
+                                require(!m.stub && !type_only && !disjoint && direct.len() == 1 && !m.classes.contains(name))?
+                                require(m.class_order.contains(base) && !m.classes.contains(base) && !m.aliases.contains(base))?
+                                m.classes.insert(name.clone(), ClassSpec { params: l.class_arguments()? })
+                                break
+                            }
+                            direct.push(other.clone())
                         }
                         require(l.accept(")"))?
                         if base == "str" || base == "bytes" {
@@ -1744,17 +1861,27 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         header.pos = 0
                         let pair = Vec.new<str>()
                         if !m.stub && direct.len() > 1 {
-                            // Source classes remain diagnostic-only for incompatible pairs.
                             require(direct.len() == 2 && !m.aliases.contains(name))?
-                            child.conflict = true
-                            m.aliases.insert(name.clone(), "@invalid_class")
-                            pair = direct.clone()
+                            if plain_chains.contains(direct[0]) && plain_chains.contains(direct[1]) {
+                                require(plain)?
+                                let _ = m.nominal_pairs.insert(name.clone())
+                            } else {
+                                child.conflict = true
+                                m.aliases.insert(name.clone(), "@invalid_class")
+                                pair = direct.clone()
+                            }
                         }
                         body.push(Statement { line: header, scope: "", conditional: false, conflicting_bases: pair })
                     }
                     if !child.conflict {
                         if direct.is_empty() { direct.push("object") }
                         require(m.stub || !m.bound_references.contains(name))?
+                        // A pair of pass-only single-inheritance chains has no member or layout conflicts.
+                        if plain && !m.classes.contains(name) && !m.typed_dicts.contains(name) &&
+                            !m.protocols.contains(name) && direct.len() == 1 &&
+                            (direct[0] == "object" || plain_chains.contains(direct[0])) {
+                            let _ = plain_chains.insert(name.clone())
+                        }
                         m.class_order.push(name.clone())
                         m.bases.insert(name.clone(), move direct)
                     }

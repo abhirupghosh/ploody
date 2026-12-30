@@ -105,7 +105,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         for p in sig.params { types.push(p.typ.clone()) }
         for item in types {
             if !item.contains("[") && !item.contains(":") {
-                annotation_binding(c, item, owner, row)?
+                for arm in item.split(" | ") { annotation_binding(c, arm, owner, row)? }
             }
             validate_annotation(c, item, owner, row)?
         }
@@ -186,7 +186,18 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
 }
 
-priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str) fails { Unsupported } {
+priv fn check_slot(mut c: Context, l: Line, receiver: str, member: str) {
+    let names = c.module.layouts.get(receiver) ?? { return }
+    if !names.contains("__dict__") && !names.contains(member) {
+        c.diagnostics.error(l.row, l.tokens[0].col,
+            "Trying to assign name \"$member\" that is not in \"__slots__\" of type \"${c.diagnostics.module_name}.$receiver\"", "misc")
+    }
+}
+
+@derive(Copy)
+struct WriteAccess { via_class: bool = false, temporary: bool = false }
+
+priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str, access: WriteAccess = WriteAccess {}) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
     let owner = ""
     for base in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
@@ -195,6 +206,23 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
             break
         }
     }
+    let layout = c.module.layouts.contains(receiver)
+    if layout && owner.is_empty() {
+        // A slot reserves storage; it does not declare an attribute.
+        require(!access.via_class && !access.temporary && !member.starts_with("__"))?
+        let options: Vec<str> = ["__slots__", "__init__"]
+        for base in c.module.bases.get(receiver) ?? Vec.new<str>() {
+            require(!c.module.functions.contains("$base@$member"))?
+            for key in c.module.attributes.keys_view() {
+                if key.starts_with("$base@") { options.push(key.split("@")[1].clone()) }
+            }
+        }
+        require(spelling_hint(options, member)?.is_empty())?
+        let v = expression(mut l, mut c, 0)?
+        require(!v.void_call && l.peek().is_empty())?
+        c.diagnostics.error(l.row, l.tokens[0].col, "\"$receiver\" has no attribute \"$member\"", "attr-defined")
+        return
+    }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
     require(!c.module.final_fields.contains("$owner@$member"))?
     let generic = type_variable(expected)
@@ -202,18 +230,29 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         expected = c.module.specialize(receiver, owner, expected)
         require(!expected.is_empty())?
     }
-    if c.module.class_vars.contains("$owner@$member") {
+    let shared = c.module.class_vars.contains("$owner@$member")
+    require(!access.temporary || shared)?
+    if access.via_class {
+        // Only track straight-line writes to concrete fields.
+        require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
+        require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
+    } else if shared {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
+    } else if layout { check_slot(mut c, l, receiver, member) }
+    else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+    } else if access.via_class {
+        // Narrow the written class expression, not the inherited declaration.
+        require(concrete_member_type(c.module, v.typ))?
+        c.class_refinements.insert("$receiver@$member", v.typ.clone())
     }
 }
 
@@ -341,6 +380,12 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(l.annotation.is_empty() && l.accept("="))?
         let rhs = expression(mut l, mut c, 0)?
         require(!rhs.void_call)?
+        return
+    }
+    if name.contains(".") && c.scope.is_empty() && c.module.class_order.contains(first) {
+        let parts = name.split(".")
+        require(!parens && parts.len() == 2 && !conditional && !stable_writes && !c.vars.contains(":$first"))?
+        restricted_write(mut l, mut c, first, parts[1], WriteAccess { via_class: true })?
         return
     }
     if name.contains(".") && c.vars.contains("${c.scope}:$first") {
@@ -1806,7 +1851,7 @@ priv fn bare_union_annotation(m: Module, line: Line) -> bool fails { Unsupported
 
 // Mypy skips expression checking after an exit, but syntax and name
 // resolution still matter. Validate named calls without publishing effects.
-priv fn dead_statement(move l: Line, c: Context) -> bool fails { Unsupported } {
+priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported } {
     require(l.pos == 0 && l.annotation.is_empty())?
     if l.accept("pass") || l.accept("...") { require(l.peek().is_empty())?; return true }
     if identifier(l.peek()) && is_call(l) {
@@ -1814,6 +1859,7 @@ priv fn dead_statement(move l: Line, c: Context) -> bool fails { Unsupported } {
         probe.diagnostics = new_diagnostics("", "", false)
         let _ = expression(mut l, mut probe, 0)?
         require(l.peek().is_empty() && !probe.diagnostics.has_errors)?
+        c.uses_star_args = probe.uses_star_args
         return !probe.terminating_call
     }
     let assertion = l.accept("assert")
@@ -2244,7 +2290,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let l = stmt.line.clone()
         if warn_unreachable && (ended.contains(c.scope) || stmt.dead_arm != 0) {
             require(!unchecked.contains(c.scope) && !(stmt.conditional && ended.contains(c.scope)))?
-            let report = try { dead_statement(l.clone(), c)? } catch {
+            let report = try { dead_statement(l.clone(), mut c)? } catch {
                 e => fail l.problem(e, "unsupported unreachable statement")
             }
             if report && reported.insert("${c.scope}:${stmt.dead_arm}") {
@@ -2339,7 +2385,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
         if !stmt.attribute.is_empty() {
-            require(!c.module.properties.contains(stmt.attribute) && !c.module.class_vars.contains(stmt.attribute))?
+            require(!c.module.properties.contains(stmt.attribute) && (c.scope.is_empty() || !c.module.class_vars.contains(stmt.attribute)))?
             if !c.scope.is_empty() {
                 require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
             }
@@ -2352,14 +2398,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
+            if stmt.reassign_final {
+                let name = stmt.attribute.split("@")[1].clone()
+                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
+            }
+            if !c.scope.is_empty() { check_slot(mut c, l, c.scope, stmt.attribute.split("@")[1]) }
             if expected == "<pending>" {
                 require(stmt.inferred)?
                 c.module.attributes.insert(stmt.attribute.clone(), v.typ.clone())
                 continue
-            }
-            if stmt.reassign_final {
-                let name = stmt.attribute.split("@")[1].clone()
-                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
             }
             if !c.module.subtype(v.typ, expected) {
                 let got = c.diagnostics.contrast(v.typ, expected)
@@ -2579,6 +2626,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {
             require(l.annotation.is_empty() && l.peek() != "reveal_type" && l.peek() != "reveal_locals")?
             let _ = expression(mut l, mut c, 0, "", true)?
+        } else if l.tokens.len() >= 7 && l.tokens[1].value == "(" && l.tokens[2].value == ")" &&
+            l.tokens[3].value == "." && l.tokens[5].value == "=" {
+            require(!stmt.conditional && !stmt.ordered && !attempt.protected && !attempt.handler)?
+            let call = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(0, 3) }
+            let receiver = expression(mut call, mut c, 0)?
+            require(call.peek().is_empty() && c.module.class_order.contains(receiver.typ))?
+            l.pos = 4
+            let member = l.name()?
+            restricted_write(mut l, mut c, receiver.typ, member, WriteAccess { temporary: true })?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {

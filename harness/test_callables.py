@@ -31,6 +31,76 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_starred_argument_error_order(self):
+        self.check("""def zero() -> None: pass
+zero(*(1,), x=2)
+zero(x=2, *(1, 3), z=4)
+zero(1, 2, x=3)
+zero(x=1, *[2])
+def one(x: int) -> None: pass
+one(x=2, *("bad", 1), typo=3)
+one(*(1, 2), x=3)
+one(*(), typo=4)
+def two(a: int, b: str) -> None: pass
+two(*(1, 2, 3), b="x", a=3, oops=1)
+""", """main.py:2:1: error: Too many arguments for "zero"  [call-arg]
+main.py:2:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Too many arguments for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "z" for "zero"  [call-arg]
+main.py:4:1: error: Too many arguments for "zero"  [call-arg]
+main.py:4:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:5:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:7:1: error: Too many arguments for "one"  [call-arg]
+main.py:7:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:7:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:7:11: error: Argument 1 to "one" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:8:1: error: Too many arguments for "one"  [call-arg]
+main.py:8:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:9:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:11:1: error: Too many arguments for "two"  [call-arg]
+main.py:11:1: error: Unexpected keyword argument "oops" for "two"  [call-arg]
+main.py:11:1: error: "two" gets multiple values for keyword argument "a"  [misc]
+main.py:11:1: error: "two" gets multiple values for keyword argument "b"  [misc]
+main.py:11:6: error: Argument 1 to "two" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+""")
+
+    def test_starred_arguments(self):
+        self.check("""def emit(head: int, *tail: str) -> None: pass
+emit(*(1, 'a'), *('b',))
+emit(*(1, 2, 3))
+emit(*(1, 'x'), 4)
+emit(*())
+items: list[str] = []
+emit(*items)
+""", """main.py:3:7: error: Argument 1 to "emit" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+main.py:4:17: error: Argument 2 to "emit" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:1: error: Too few arguments for "emit"  [call-arg]
+main.py:7:7: error: Argument 1 to "emit" has incompatible type "*list[str]"; expected "int"  [arg-type]
+""")
+        self.check("""def pair(x: int, y: str) -> None: pass
+pair(y='ok', *[2])
+pair(*('x', 2))
+pair(*())
+pair(y='ok', *(2,))
+""", """main.py:2:1: error: "pair" gets multiple values for keyword argument "y"  [misc]
+main.py:2:15: error: Argument 1 to "pair" has incompatible type "*list[int]"; expected "str"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "str"  [arg-type]
+main.py:4:1: error: Missing positional argument "y" in call to "pair"  [call-arg]
+""")
+        self.check("""from typing import Any
+def log(x: int, *, mode: str) -> None: pass
+def post(data: Any) -> None:
+    log(mode='info', *data)
+log(mode='info', *[1])
+""")
+        prefix = "def take(x: int) -> None: pass\ntake('oops')\n"
+        for tail in ("take(*3)", "take(**{'x': 1})", "take(*(1,), **{})",
+                     "def forward(*xs: int) -> None: take(*xs)"):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")
@@ -235,6 +305,53 @@ keep(label)
         self.check(source.replace("keep(label)", "g: int = keep(label)"), None)
         self.check(source.replace("keep(label)", "g = keep(label)\nh: int = g"), None)
         self.check(source.replace("keep(label)", "g = keep(label)\nh = keep(g)\ns: str = h(1)"))
+
+    def test_nullable_slots(self):
+        self.check("""from typing import Callable, Optional
+class Animal: pass
+class Dog(Animal): pass
+def feed(f: Callable[[Dog], Optional[Animal]]) -> None: pass
+def visit(f: Callable[[Optional[int]], int]) -> None: pass
+def good(x: Animal) -> Dog: return Dog()
+def empty(x: Dog) -> None: pass
+def wrong(x: Dog) -> str: return ""
+def strict(x: int) -> int: return x
+feed(good)
+feed(empty)
+feed(wrong)
+visit(strict)
+def use(cb: Callable[[Optional[int]], Optional[str]]) -> None:
+    reveal_type(cb)
+    reveal_type(cb(None))
+    cb("x")
+""", """main.py:12:6: error: Argument 1 to "feed" has incompatible type "Callable[[Dog], str]"; expected "Callable[[Dog], Animal | None]"  [arg-type]
+main.py:13:7: error: Argument 1 to "visit" has incompatible type "Callable[[int], int]"; expected "Callable[[int | None], int]"  [arg-type]
+main.py:15:17: note: Revealed type is "def (int | None) -> str | None"
+main.py:16:17: note: Revealed type is "str | None"
+main.py:17:8: error: Argument 1 has incompatible type "str"; expected "int | None"  [arg-type]
+""")
+        self.check("""from typing import Callable, Optional
+def transform(x: Optional[int]) -> Optional[str]: return None
+def accept(cb: Callable[[int], str | None]) -> None: pass
+def reject(cb: Callable[[int], str]) -> None: pass
+accept(transform)
+reject(transform)
+""", 'main.py:6:8: error: Argument 1 to "reject" has incompatible type '
+            '"Callable[[int | None], str | None]"; expected "Callable[[int], str]"  [arg-type]\n')
+        self.check("""from typing import Callable, Optional, Any
+class Item: pass
+read: Callable[[], Optional[Item]]
+unknown: Callable[[], Any]
+empty: Callable[[], None]
+read = unknown
+reveal_type(read)
+read = empty
+reveal_type(read)
+""", """main.py:7:13: note: Revealed type is "def () -> Any"
+main.py:9:13: note: Revealed type is "def ()"
+""")
+        for slot in ("Missing | None", "int | str | None", "list[int] | None"):
+            self.check(f"from typing import Callable\nreveal_type(1)\nf: Callable[[], {slot}]\n", None)
 
     def test_variance_and_defaults(self):
         self.check("""import typing

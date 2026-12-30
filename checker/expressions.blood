@@ -410,7 +410,8 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
     if m.subtype(prior, actual) { return actual.clone() }
     require(m.bases.contains(prior) && m.bases.contains(actual))?
     // Different sequence types can share structural protocols.
-    require(!(prior == "bytes" && actual == "str") && !(prior == "str" && actual == "bytes"))?
+    require(!(m.subtype(prior, "bytes") && m.subtype(actual, "str")) &&
+            !(m.subtype(prior, "str") && m.subtype(actual, "bytes")))?
     let bound = ""
     let order = m.bases.get(prior) ?? { fail Unsupported {} }
     for base in order {
@@ -758,6 +759,8 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     if constructor {
         key = class_head(target)
         require(!c.module.protocols.contains(key))?
+        // Only the zero-argument form is common to the intrinsic and closed providers.
+        if c.module.text_subclasses.contains(key) { require(args.is_empty())? }
         if c.module.tuple_bases.contains(target) { require(args.is_empty())? }
         if c.module.obligations.lookup(key) is .Some(missing) {
             let attrs = abstract_attributes(missing)
@@ -801,6 +804,7 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if bound_method || (constructor && key != "object") { 1 } else { 0 }
     if !sig.variants.is_empty() {
+        require(c.module.text_subclasses.is_empty())?
         for v in mut sig.variants {
             if v.operand_self { v.params[1].typ = receiver.clone() }
             if v.returns_self { v.result = receiver.clone() }

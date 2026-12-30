@@ -1547,6 +1547,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             require(!m.supplied_generic || !m.uses_list)?
         }
     }
+    if !m.text_subclasses.is_empty() && !m.supplied_generic { p.require_intrinsic("builtins")? }
     for stmt in body {
         if !stmt.line.percent_statement() && !stmt.line.scalar_tuple_assignment() { continue }
         if p.cli {

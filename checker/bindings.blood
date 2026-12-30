@@ -72,7 +72,9 @@ fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
         m.tuple_bases.insert(k.clone(), e.tuple_bases.get(k) ?? { fail Unsupported {} })
     }
     for k in e.bases.keys_view() {
-        m.bases.insert(k.clone(), e.bases.get(k) ?? { fail Unsupported {} })
+        let order = e.bases.get(k) ?? { fail Unsupported {} }
+        if order.len() > 1 { require(order[1] != "str" && order[1] != "bytes")? }
+        m.bases.insert(k.clone(), move order)
     }
     for k in e.functions.keys_view() {
         m.functions.insert(k.clone(), e.functions.get(k) ?? { fail Unsupported {} })

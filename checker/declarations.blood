@@ -859,18 +859,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         // Each later body still needs its own parameters, locals and return type.
         key = if method { "$owner@#$row" } else { "#$row" }
     }
+    if !method && (name == "__getattribute__" || name == "__getattr__") { require(key == name)? }
     if variant {
         for p in params { require(p.typ != "*" && p.comment_row == 0)? }
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
-        let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
-        let slot = m.resolve_name(result)
-        let generic = !method && !continuing && decorator.is_empty() && (m.constraints.contains(slot) ||
-            (type_variable(slot) && params.len() == 2 && params[0].typ == result && params[1].typ == result &&
-             !m.pending_bounds.contains(slot) && !m.variance.contains(slot)))
-        let placeholder = !m.stub && (static_method || class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
-        let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
+        let empty_body = l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
         m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
@@ -1388,7 +1383,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         if lines[i - 1].peek() == "if" && lines[i].peek() == "def" {
             let _ = definition_guards.insert(lines[i - 1].row)
         }
-        if lines[i - 1].peek() != "def" || lines[i].tokens.len() != 1 { continue }
+        let header = lines[i - 1].peek()
+        if (header != "def" && header != "class") || lines[i].tokens.len() != 1 { continue }
         if i + 1 == lines.len() || lines[i + 1].indent < lines[i].indent {
             let _ = placeholders.insert(lines[i].row)
         }
@@ -1548,9 +1544,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 require(!suite_start && identifier(head) && l.tokens.len() >= 3 && l.tokens[1].value == "(")?
             }
             if head != "def" && head != "@" { group = "" }
-            if suite_start && !m.stub && context.scope.contains("@") && placeholders.contains(row) &&
+            if suite_start && !m.stub && placeholders.contains(row) &&
                 (head == "pass" || head == "...") {
                 require(l.annotation.is_empty())?
+                if in_class { continue }
                 let sig = m.functions.get(context.scope) ?? { fail Unsupported {} }
                 sig.empty_body = true
                 m.functions.insert(context.scope.clone(), move sig)
@@ -2031,12 +2028,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
                 } else {
-                    let placeholder = m.stub
-                    if head == "def" && !m.stub {
-                        let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
-                        placeholder = sig.empty_body || (root && sig.result == "None" && sig.identity_decorator.is_empty())
-                        require(placeholder || sig.result == "*" || sig.result == "None")?
-                    }
+                    let placeholder = m.stub || head == "class" || head == "def"
                     require((l.accept("pass") || (placeholder && l.accept("..."))) && l.pos == l.tokens.len())?
                 }
             } else if head == "import" || head == "from" {

@@ -316,8 +316,8 @@ test "ellipsis functions still validate defaults and positional names" {
     expected.push("m.py:2:1: error: Unexpected keyword argument \"n\" for \"accept\"  [call-arg]\n")
     expected.push("m.py:3:1: error: Unexpected keyword argument \"values\" for \"accept\"  [call-arg]\n")
     assert render_source(src, "m.py", true, false)? == expected
-    let nonvoid = try render_source("def f(x: int) -> int: ...\n", "m.py", true, false)
-    assert nonvoid.is_err()
+    let nonvoid = render_source("def f(x: int) -> int: ...\n", "m.py", true, false)?
+    assert nonvoid == "m.py:1:1: error: Missing return statement  [empty-body]\n"
 }
 
 test "immediate lambda arguments use the outer scope before parameter binding" {
@@ -926,6 +926,37 @@ test "guarded replacement checks parameter writes without losing the string type
 test "conditional refinements end before the next argument" {
     let src = "def pair(a: str, b: int) -> None: pass\ndef f(x: str | int) -> None:\n    pair(x if isinstance(x, str) else 'none', x)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"
+}
+
+test "sole pass and ellipsis waive only the fixture return obligation" {
+    for suite in [" pass", " ...", "\n    pass", "\n    ..."] {
+        let src = "def pick(x: int) -> int:$suite\npick('x')  # type: ignore[arg-type]\n"
+        assert render_source(src, "m.py", false, false)?.is_empty()
+        assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Missing return statement  [empty-body]\n"
+        let rejected = try render_source("${src}int(1)\n", "m.py", false, false)
+        assert rejected.is_err()
+    }
+    let prefix = "def f() -> int:\n    pass\n"
+    let mixed = "${prefix}    x = 1\n"
+    assert render_source(mixed, "m.py", true, false)? == "m.py:1:1: error: Missing return statement  [return]\n"
+    assert render_source(mixed, "m.py", false, false)? == "main:1: error: Missing return statement\n"
+    assert render_source("${prefix}    return 1\n", "m.py", true, false)?.is_empty()
+}
+
+test "module hooks are checked before trivial body diagnostics" {
+    let src = "def __getattribute__(name: str) -> int: ...\n"
+    let msg = "__getattribute__ is not valid at the module level"
+    assert render_source(src, "m.py", false, false)? == "main:1: error: $msg\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: $msg  [misc]\nm.py:1:1: error: Missing return statement  [empty-body]\n"
+    let fallback = "def __getattr__(name: object) -> int: return 1\n"
+    assert render_source(fallback, "m.py", true, false)?.is_empty()
+    let invalid = "Invalid signature \"Callable[[int], int]\" for \"__getattr__\""
+    assert render_source(fallback.replace("object", "int"), "m.py", true, false)? == "m.py:1:1: error: $invalid  [misc]\n"
+    for name in ["__add__", "__radd__", "__iadd__"] {
+        assert render_source("def $name(x) -> int: ...\n", "m.py", false, false)?.is_empty()
+    }
+    let rejected = try render_source("${src}int(1)\n", "m.py", true, false)
+    assert rejected.is_err()
 }
 
 test "an unmatched method guard leaves a return obligation" {

@@ -189,8 +189,16 @@ class Interfaces(unittest.TestCase):
         program = "x = +1\ny = -True\n"
         self.assertEqual(self.list_oracle(program), "")
         self.check(program)
-        self.assertIn("Incompatible types in assignment", self.list_oracle("x = +True\n"))
-        self.check("x = +True\n", unknown=True)
+        for program in ("x = True\ny = +x\n", "def f() -> None:\n    x = +True\n",
+                        "x = -+True\ny = +-False\n", "x: int = +False\n"):
+            self.assertEqual(self.list_oracle(program), "")
+            self.check(program)
+        for expr in ("+True", "+(+True)", "++False"):
+            program = f"x = {expr}\n"
+            error = ('main:1: error: Incompatible types in assignment '
+                     '(expression has type "int", variable has type "bool")\n')
+            self.assertEqual(self.list_oracle(program), error)
+            self.check(program, error)
         self.check("x = -1.5\n", unknown=True)
         for sign, method in (("-", "__neg__"), ("+", "__pos__")):
             with self.subTest(method=method):
@@ -198,6 +206,27 @@ class Interfaces(unittest.TestCase):
                 program = f"x = {sign}1\n"
                 self.assertIn("Unsupported operand type for unary", self.list_oracle(program))
                 self.check(program, unknown=True)
+                other = "+" if sign == "-" else "-"
+                original = f"{method}(self) -> 'int'"
+                for replacement in ("missing(self) -> int", f"{method}(self) -> str",
+                                    f"{method}(self, n: int) -> int", None):
+                    altered = stub.replace(original, replacement) if replacement else stub.replace(
+                        f"    def {original}: pass\n", "")
+                    self.write("tmp/builtins.pyi", altered)
+                    valid = f"x = {other}1\ndef f(a: int = {other}0) -> int: return {other}True\n"
+                    self.assertEqual(self.list_oracle(valid), "")
+                    self.check(valid)
+                    self.check(program, unknown=True)
+                    self.check(valid + program, unknown=True)
+                    self.check(f"x = {other}{sign}1\n", unknown=True)
+                    self.check(f"def f(a: int = {sign}1) -> None: pass\n", unknown=True)
+                duplicate = stub.replace(original + ": pass", original + ": pass\n    def " + original + ": pass")
+                self.write("tmp/builtins.pyi", duplicate)
+                self.check(program, unknown=True)
+        self.write("tmp/builtins.pyi", stub.replace("bool(int)", "bool(object)"))
+        self.check("x = -1\ny = +1\n")
+        self.check("x = +True\n", unknown=True)
+        self.check("x = True\ny = -x\n", unknown=True)
 
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)

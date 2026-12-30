@@ -2398,9 +2398,15 @@ test "only evaluated numeric signs require builtin hooks" {
         assert c.diagnostics.render() == ""
         let floating = src.contains("1.5")
         let skipped = src.starts_with("def f():") || src.starts_with("from typing")
-        assert c.module.needs_int_sign == (!floating && !skipped)
+        assert !c.module.int_signs.is_empty() == (!floating && !skipped)
         assert c.module.needs_intrinsic_sign == floating
     }
+}
+
+test "module inference folds unary plus only on boolean constants" {
+    let src = "x = True\ny = +x\ndef f() -> None:\n    z = +True\na = +(+True)\nreveal_type(a)\n"
+    let error = "m.py:5:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"bool\")  [assignment]\n"
+    assert render_source(src, "m.py", true, false)? == "${error}m.py:6:13: note: Revealed type is \"bool\"\n"
 }
 
 test "source signs bind inherited methods independently" {

@@ -899,11 +899,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             require(!binding.optional && binding.current == binding.declared)?
             if c.module.subtype(source_type, binding.declared) { require(v.typ == binding.current)? }
         }
+        // Module inference folds unary plus as identity before checking its int result.
+        if fresh && c.scope.is_empty() && v.folded_bool && v.typ == "int" {
+            binding = Binding { declared: "bool", current: "bool" }
+        }
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
         } else if binding.declared.is_empty() {
-            // Mypy can infer bool for +True before checking its int result.
-            require(!v.positive_bool)?
             // An initial None leaves the non-None component unresolved in this scope.
             require(!conditional || (stable_writes && v.typ != "None"))?
             binding.projected = v.projected.clone()
@@ -1356,9 +1358,9 @@ priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) 
 }
 
 priv fn default_sign(mut m: Module, p: Param) {
-    if !p.signed_default { return }
+    if p.default_sign.is_empty() { return }
     if p.default_type == "float" { m.needs_intrinsic_sign = true }
-    else { m.needs_int_sign = true }
+    else if !m.int_signs.contains(p.default_sign) { m.int_signs.push(p.default_sign) }
 }
 
 priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupported } {
@@ -2835,7 +2837,7 @@ priv fn callback_statement(mut l: Line, sig: Signature, mut c: Context) -> bool 
     let returning = l.accept("return")
     if l.peek() != sig.params[0].name {
         require(returning)?
-        let value = l.evaluated_literal(mut c.module.needs_int_sign)?
+        let value = l.evaluated_literal(mut c.module.int_signs)?
         require(l.peek().is_empty() && value != "None" && literal_fallback(literal_type(value)) == sig.result)?
         return true
     }
@@ -4181,7 +4183,7 @@ priv fn append_error(mut c: Context, row: u64, col: u64, end: u64, item: str, ex
 priv fn field_scalar(mut l: Line, mut c: Context) -> str fails { Unsupported } {
     // Bare class expressions cannot use module lookup for a class-local name.
     if c.scope.is_empty() {
-        let literal = l.evaluated_literal(mut c.module.needs_int_sign)?
+        let literal = l.evaluated_literal(mut c.module.int_signs)?
         require(literal != "None")?
         return literal_fallback(literal_type(literal))
     }

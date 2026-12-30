@@ -99,6 +99,48 @@ reveal_type(3)
                      'main.py:2:1: error: Name "repeated" already defined on line 1  [no-redef]\n',
                      unsupported=True)
 
+    def test_implicit_star_checks_provider_before_caller(self):
+        stub = """from typing import overload
+class Base: ...
+class Child(Base): ...
+@overload
+def pick(x: bytes) -> bytes: ...
+@overload
+def pick(x: Child) -> int: ...
+@overload
+def pick(x: Base) -> str: ...
+"""
+        main = "from api import *\n"
+        error = OVERLAP.replace("main.py:3", "api.pyi:7").replace("1 and 2", "2 and 3")
+        self.compare(main + "reveal_type(pick(Child()))\n",
+                     error + 'main.py:2:13: note: Revealed type is "int"\n', files={"api.pyi": stub})
+        self.compare(main, files={"api.pyi": stub.replace("-> str", "-> object")})
+        self.compare(main + "int(1)\n", error, files={"api.pyi": stub}, unsupported=True)
+
+    def test_stub_domain_direction_and_refusal(self):
+        def variants(a, b):
+            return {"api.pyi": GROUP.replace("x: int", a).replace("x: str", b)}
+
+        main = "from api import *\n"
+        shadow = ("api.pyi:5:1: error: Overloaded function signature 2 will never be matched: "
+                  "signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n")
+        flip = (OVERLAP.replace("main.py", "api.pyi") +
+                "api.pyi:3:1: note: Flipping the order of overloads will fix this error\n")
+        for a, b, expected in (
+            ("x: Any", "x: int", shadow), ("x: int", "x: Any", ""),
+            ("*items: int", "*others: int", shadow), ("*items: str", "*others: int", ""),
+            ("**fields: int", "*, tag: int", shadow), ("*, tag: int", "**fields: int", ""),
+            ("tag: int, *, key: int", "**fields: int", flip),
+            ("tag: int, *, key: str", "**fields: int", ""),
+            ("**fields: int", "tag: int, *, key: int", ""),
+        ):
+            with self.subTest(a=a, b=b):
+                self.compare(main, expected, files=variants(a, b))
+        self.compare(main + "f(1)\n", shadow, unsupported=True,
+                     files=variants("*items: int", "*others: int"))
+        self.compare(main, OVERLAP.replace("main.py", "api.pyi"), unsupported=True,
+                     files=variants("*items: int", "*others: object"))
+
     def test_only_the_first_signature_is_imported(self):
         self.compare("from api import pick\nreveal_type(pick(1))\n",
                      'api.py:2:1: error: Name "pick" already defined on line 1  [no-redef]\n'
@@ -219,6 +261,69 @@ class C:
         self.compare("from api import f\n", OVERLAP.replace("main.py", "api.py"),
                      files={"api.py": source})
         self.compare(source + "int(1)\n", OVERLAP, unsupported=True)
+
+    def test_union_product_joins_in_call_order(self):
+        self.compare("""from typing import overload
+@overload
+def route(a: int, b: int) -> int: ...
+@overload
+def route(a: int, b: str) -> bytes: ...
+@overload
+def route(a: str, b: int) -> str: ...
+@overload
+def route(a: str, b: str) -> int: ...
+def route(a, b): pass
+x: int | str
+y: int | str
+reveal_type(route(x, y))
+reveal_type(route(b=y, a=x))
+""", """main.py:13:13: note: Revealed type is "int | bytes | str"
+main.py:14:13: note: Revealed type is "int | str | bytes"
+""")
+
+    def test_union_product_and_erased_fallback(self):
+        group = """from typing import overload
+@overload
+def choose(a: int, b: int) -> int: ...
+@overload
+def choose(a: object, b: str) -> str: ...
+def choose(a, b): pass
+x: int | str
+y: int | str
+"""
+        self.compare(group + "reveal_type(choose(x, y))\n", """main.py:9:13: note: Revealed type is "int"
+main.py:9:20: error: Argument 1 to "choose" has incompatible type "int | str"; expected "int"  [arg-type]
+main.py:9:23: error: Argument 2 to "choose" has incompatible type "int | str"; expected "int"  [arg-type]
+""")
+        complete = group.replace("a: int", "a: object")
+        self.compare(complete + "reveal_type(choose(x, y))\nreveal_type(choose(b=y, a=x))\n",
+                     'main.py:9:13: note: Revealed type is "int | str"\n'
+                     'main.py:10:13: note: Revealed type is "int | str"\n')
+        self.compare(group.replace("a: int", "a: bytes") + "choose(x, y)\n",
+                     'main.py:9:11: error: Argument 2 to "choose" has incompatible type "int | str"; expected "str"  [arg-type]\n')
+
+    def test_unproven_union_products_refuse_atomically(self):
+        group = """from typing import overload
+@overload
+def combine(a: int, b: object) -> int: ...
+@overload
+def combine(a: str, b: object) -> str: ...
+def combine(a, b): pass
+x: int | str
+y: int | str
+reveal_type(x)
+"""
+        note = 'main.py:9:13: note: Revealed type is "int | str"\n'
+        self.compare(group.replace("-> str", "-> list[str]") + "combine(x, y)\n",
+                     note, unsupported=True)
+        many = group.replace("b: object", "b: object, c: object, d: object, e: object").replace(
+            "combine(a, b)", "combine(a, b, c, d, e)")
+        self.compare(many + "combine(x, y, x, y, x)\n", note, unsupported=True)
+        wide = many.replace(", e: object", "").replace(", e)", ")")
+        wide += "z: int | str | bytes | None\n"
+        self.compare(wide + "reveal_type(combine(x, y, z, z))\n",
+                     note + 'main.py:11:13: note: Revealed type is "int | str"\n')
+        self.compare(wide + "combine(x, z, z, z)\n", note, unsupported=True)
 
     def test_union_and_dynamic_ambiguity(self):
         self.compare(GROUP.replace("int", "bool").replace("str", "int") + IMPL +

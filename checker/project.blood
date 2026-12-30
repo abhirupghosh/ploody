@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    bound_handlers: bool = false,
     verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
     target: Target,
@@ -1235,8 +1236,36 @@ test "builtin bases compare identities without leaking conditional or member bin
     assert pos == lines.len()
 }
 
+// Syntax validation alone does not prove a handler class or that calls
+// to its inherited constructor may omit every argument.
+priv fn exception_provider(lines: Vec<Line>, ids: Map<str, str>) fails { Unsupported } {
+    for name in ["object", "BaseException"] {
+        require((ids.get(name) ?? "") == "class:$name")?
+        for i in 0..lines.len() {
+            let l = lines[i].clone()
+            if l.indent != 0 || !l.accept("class") || !l.accept(name) { continue }
+            if name == "BaseException" && l.accept("(") { require(l.accept("object") && l.accept(")"))? }
+            require(l.accept(":"))?
+            if l.accept("pass") || l.accept("...") { continue }
+            require(i + 1 < lines.len() && lines[i + 1].indent > 0)?
+            let init = lines[i + 1].clone()
+            require(init.accept("def") && init.accept("__init__") && init.accept("(") && init.accept("self"))?
+            if init.accept(",") {
+                require(init.accept("*"))?
+                let _ = init.name()?
+                require(init.accept(":") && init.accept("object"))?
+            }
+            require(init.accept(")"))?
+            if init.accept("->") { require(init.accept("None"))? }
+            require(init.accept(":") && (init.accept("pass") || init.accept("...")) &&
+                (i + 2 == lines.len() || lines[i + 2].indent == 0))?
+        }
+    }
+}
+
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
     if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
+    require(!p.bound_handlers || (p.shared.is_empty() && !p.method_provider))?
     if !p.shared.is_empty() { return }
     if p.method_provider {
         require(p.reports.len() == 1)?
@@ -1261,6 +1290,7 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
         let ids = Map.new<str, str>()
         provider_suite(lines, mut pos, false, mut ids, p.verified_override)?
         require(pos == lines.len())?
+        if p.bound_handlers { exception_provider(lines, ids)? }
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }
     }
@@ -1602,6 +1632,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
     }
+    if m.bound_handlers {
+        require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?
+        p.bound_handlers = true
+    }
     if !m.data_signatures.is_empty() {
         require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?
         if p.cli {
@@ -1648,6 +1682,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             } catch {
                 e => fail l.problem(e, "unsupported import syntax")
             }
+        }
+    }
+    if m.typing_names.contains("NewType") {
+        require(p.single_entry && p.active.len() == 1 && edges.is_empty() && p.shared.is_empty() && !m.stub)?
+        for name in m.typing_names.items_view() {
+            require(" NewType @module Any Union ".contains(" $name "))?
         }
     }
     if !m.import_defaults.is_empty() {
@@ -1790,7 +1830,20 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("builtins")?
     }
     let packs = m.typing_names.contains("TypeVarTuple")
-    let supplied_tuple = !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
+    let views = m.typing_names.contains("Iterable") || m.typing_names.contains("Sequence")
+    if views {
+        require(p.shared.is_empty() && !m.supplied_mapping && !m.stub && edges.is_empty() && p.active.len() == 1)?
+        for name in m.typing_names.items_view() {
+            require(" Iterable Sequence Iterator Tuple TypeVar ".contains(" $name "))?
+        }
+        p.validate_sequence(m.typing_names)?
+        if !p.cli && !p.interface_path("builtins")?.is_empty() {
+            m.supplied_builtins = true
+            m.supplied_views = true
+            let _ = m.bases.remove("complex")
+        }
+    }
+    let supplied_tuple = !views && !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
     if supplied_tuple {
         require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
         p.validate_sequence()?
@@ -1808,7 +1861,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     // Every "in" here introduces a target, not a membership test.
     if iteration_only { m.uses_builtin_protocol = false }
     if m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
+        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs && !views) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if m.typing_names.contains("ReadOnly") {
@@ -1838,10 +1891,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
     } else if m.supplied_mapping {
         require(!m.uses_list)?
-    } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
+    } else if !views && !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = type_form || packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+        let generic = type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = if iteration_only {
             let typing = p.interface_dependency("typing")?

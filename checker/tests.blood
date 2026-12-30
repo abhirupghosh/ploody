@@ -117,6 +117,26 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     }
 }
 
+test "NewType checks one item and preserves distinct nominal ancestry" {
+    let src = "from typing import NewType as Brand\nUser = Brand('User', int)\nAdmin = Brand('Admin', User)\nOther = Brand('Other', int)\n"
+    let good = "def read(user: User) -> int: return user\nx: User = Admin(User(1))\nread(Admin(User(item=1)))\n"
+    assert render_source("$src$good", "m.py", true, false)? == ""
+    let bad = "Admin(1)\nUser('x', 2)\nx: User = Other(3)\nAdmin()\nclass Invalid(User): pass\n"
+    let errors = "m.py:5:7: error: Argument 1 to \"Admin\" has incompatible type \"int\"; expected \"User\"  [arg-type]\n"
+    errors.push("m.py:6:1: error: Too many arguments for \"User\"  [call-arg]\n")
+    errors.push("m.py:6:6: error: Argument 1 to \"User\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    errors.push("m.py:7:11: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"User\")  [assignment]\n")
+    errors.push("m.py:8:1: error: Missing positional argument \"item\" in call to \"Admin\"  [call-arg]\n")
+    errors.push("m.py:9:1: error: Cannot subclass \"NewType\"  [misc]\n")
+    assert render_source("$src$bad", "m.py", true, false)? == errors
+    for tail in ["Bad = Brand('Other', int)", "Bad = Brand('Bad', Missing)", "User = 1",
+                 "Bad = Brand('Bad', list[int])", "Bad = Brand('Bad', Bad)", "Bad = Brand(name='Bad', tp=int)",
+                 "User = Brand('User', str)", "reveal_type(-User(1))", "isinstance(1, User)"] {
+        let refused = try render_source("${src}Admin(1)\n$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "TypedDict views check width, mutability and key presence at every boundary" {
     let src = "from typing import TypedDict, ReadOnly, NotRequired, Union\nclass Source(TypedDict):\n    id: int\n    extra: str\n"
     src.push("class Target(TypedDict):\n    id: ")
@@ -656,6 +676,67 @@ test "mapping proxies widen both slots but do not supply mutable mappings" {
     assert !m.subtype(proxy, "dict[str, int]")
     assert !m.subtype("dict[str, int]", proxy)
     assert !mapping_proxy("types:MappingProxyType[str, int]")
+}
+
+test "read-only views preserve covariance without promising mutation or indexing" {
+    let m = new_module()
+    let ints = "typing:Iterable[int]"
+    let seq = "typing:Sequence[int]"
+    for actual in ["list[bool]", "tuple[bool, int]", "tuple[int, ...]", "tuple[()]", "typing:Sequence[bool]"] {
+        assert m.subtype(actual, seq)
+        assert m.subtype(actual, ints)
+    }
+    for actual in [ints.clone(), "typing:Iterator[bool]", "set[int]", "dict[int, str]"] {
+        assert m.subtype(actual, ints)
+        assert !m.subtype(actual, seq)
+    }
+    assert !m.subtype(seq, "list[int]")
+    assert !m.subtype("tuple[int, str]", ints)
+    assert !m.subtype("typing:Iterable[int]", "typing:Iterable[bool]")
+    assert m.subtype("str", "typing:Sequence[str]")
+    m.supplied_builtins = true
+    assert !m.subtype("str", "typing:Sequence[str]")
+}
+
+test "intrinsic iterable mismatches report the conflicting iterator methods" {
+    for actual in ["str", "bytes", "range"] {
+        let item = if actual == "str" { "str" } else { "int" }
+        let expected = if actual == "str" { "float" } else { "str" }
+        let binding = if actual == "range" { "a = range(2)" } else { "a: $actual" }
+        let src = "from typing import Iterable\ndef f(x: Iterable[$expected]) -> None: pass\n$binding\nf(a)\n"
+        let want = "m.py:4:3: error: Argument 1 to \"f\" has incompatible type \"$actual\"; expected \"Iterable[$expected]\"  [arg-type]\n"
+        want.push("m.py:4:3: note: Following member(s) of \"$actual\" have conflicts:\n")
+        want.push("m.py:4:3: note:     Expected:\nm.py:4:3: note:         def __iter__(self) -> Iterator[$expected]\n")
+        want.push("m.py:4:3: note:     Got:\nm.py:4:3: note:         def __iter__(self) -> Iterator[$item]\n")
+        assert render_source(src, "m.py", true, false)? == want
+    }
+}
+
+test "scalar subclasses inherit sequence elements and iterable conflict notes" {
+    let src = "from typing import Iterable, Sequence\nclass X(bytes): pass\nx: X\n"
+    src.push("def take(xs: Iterable[int]) -> None: pass\ndef read(xs: Sequence[int]) -> None: pass\ntake(x)\nread(x)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    let header = "from typing import Iterable\nclass Text(str): pass\nx: Text\n"
+    for body in ["y: Iterable[int] = x\n", "def f(x: Text) -> Iterable[int]:\n    return x\n",
+        "def f(*xs: Iterable[int]) -> None: pass\nf(x)\n"] {
+        let output = render_source("$header$body", "m.py", true, false)?
+        assert output.contains("Following member(s) of \"Text\" have conflicts:")
+        assert output.contains("def __iter__(self) -> Iterator[int]")
+        assert output.contains("def __iter__(self) -> Iterator[str]")
+    }
+}
+
+test "sequence arguments bind an element per call and reject iterable-only values" {
+    let src = "from typing import Iterable, Sequence as Seq, TypeVar\nT = TypeVar('T')\n"
+    src.push("def first(xs: Seq[T]) -> T:\n    return xs[0]\n")
+    src.push("def consume(xs: Seq[int]) -> None: pass\nit: Iterable[int]\n")
+    let calls = "a: int = first([1])\nb: str = first(('s',))\nconsume(it)\n"
+    let want = "m.py:9:9: error: Argument 1 to \"consume\" has incompatible type \"Iterable[int]\"; expected \"Sequence[int]\"  [arg-type]\n"
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["it[0]\n", "first(it)\n", "bad: Seq[Missing]\n", "bad: Seq[int, str]\n"] {
+        let refused = try render_source("$src$calls$tail", "m.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
@@ -1397,6 +1478,23 @@ test "inline error code sets combine across rows and apply file wide" {
     assert !render_source("$src$off", "m.py", true, false)?.contains("name-defined")
 }
 
+test "checked reveal notes honor misc ignores without swallowing operand errors" {
+    let src = "def f():\n    x: int = 1\n    reveal_type(x)  # type: ignore\n"
+    for tail in ["", "    reveal_type(missing)  # type: ignore[misc]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$tail", mut m, mut d)?
+        let c = check_body(m, body, d, false, true)?
+        assert c.diagnostics.has_errors == !tail.is_empty()
+        if tail.is_empty() { assert c.diagnostics.render() == "" }
+        else {
+            let expected = "m.py:4:17: error: Name \"missing\" is not defined  [name-defined]\n"
+            expected.push("m.py:4:17: note: Error code \"name-defined\" not covered by \"type: ignore\" comment\n")
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "unused ignore checking distinguishes used and unused assignment suppressions" {
     let src = "# mypy: warn-unused-ignores, unfamiliar\nx: int = 'bad' # type: ignore\ny = 2 # type: ignore\n"
     assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Unrecognized option: unfamiliar = True  [misc]\nm.py:3: error: Unused \"type: ignore\" comment  [unused-ignore]\n"
@@ -1757,6 +1855,17 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
+}
+
+test "fresh handler targets have nominal types and do not escape" {
+    let src = "class Fault(BaseException): pass\ntry: pass\nexcept Fault as caught:\n    caught = BaseException()\n"
+    let d = check_source(src, "main.py", true, false)?
+    assert d.render() == "main.py:4:14: error: Incompatible types in assignment (expression has type \"BaseException\", variable has type \"Fault\")  [assignment]\n"
+    for tail in ["caught = Fault()\n", "    caught = unknown()\n", "except Fault as caught: pass\n",
+        "finally: pass\n", "except (Fault, (Fault,)) as other: pass\n"] {
+        let refused = try check_source("$src$tail", "main.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "stub domains distinguish keyword coverage from positional overlap" {

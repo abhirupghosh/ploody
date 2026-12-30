@@ -945,6 +945,14 @@ types. Writes to existing locals must preserve their entry types. Other
 joins, shadowed exceptions, tuples, aliases, nested `try`, `try`-`else` and `finally`
 are unsupported.
 
+A separate closed form checks `except E as err` at module level or in a
+checked function. It requires a pass-only protected suite, fresh targets,
+and plain nominal classes rooted at `BaseException` or `object`. Flat
+tuples drop redundant subclasses for typed reads before reassignment.
+Handlers may check zero-argument constructions against a single target
+or read declared locals. Reusing a target, reading it after the handler,
+and unproved constructor or provider contracts refuse the whole file.
+
 Unannotated parameters in checked functions and their dynamic results
 support attribute reads and positional method calls. The receiver supplies
 no signature, but arguments (including items in list literals) are checked.

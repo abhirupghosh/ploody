@@ -43,6 +43,40 @@ main.py:6:1: error: Not all arguments converted during string formatting  [str-f
                            'main.py:1:1: error: Cannot find replacement for positional format specifier 0  [str-format]\n',
                            unsupported=True)
 
+    def test_percent_statements(self):
+        self.check("""values = 5, 2
+'%+0*.*g %%' % (*values, 7.1)
+'%.f' % (3.0)
+'%s' % b's'  # type: ignore[str-bytes-safe]
+b'%c' % b'y'
+'%*.*g' % (2.0, 4.0, 'q')
+'%(n)f' % {'n': 'oops'}
+b'%c' % b'zz'
+'%w' % 'y'
+'%s %s' % 5
+'%(id)d' % {'other': 3}
+'%(name)*s' % 4
+b'%s' % 'x'
+""", """main.py:6:11: error: * wants int  [str-format]
+main.py:6:11: error: Incompatible types in string interpolation (expression has type "str", placeholder has type "int | float | SupportsFloat")  [str-format]
+main.py:7:11: error: Incompatible types in string interpolation (expression has type "str", placeholder with key 'n' has type "int | float | SupportsFloat")  [str-format]
+main.py:8:9: error: "%c" requires an integer in range(256) or a single byte  [str-format]
+main.py:9:8: error: Unsupported format character "w"  [str-format]
+main.py:10:11: error: Not enough arguments for format string  [str-format]
+main.py:11:12: error: Key "id" not found in mapping  [str-format]
+main.py:12:1: error: String interpolation contains both stars and mapping keys  [str-format]
+main.py:13:9: error: On Python 3 b'%s' requires bytes, not string  [str-format]
+""")
+
+    def test_percent_atomic_refusal(self):
+        prefix = "'%c' % 'bad'\n"
+        error = 'main.py:1:8: error: "%c" requires int or char  [str-format]\n'
+        self.check(prefix, error)
+        for suffix in ("'%s' % ['x']", "'%s' % ('x' + 'y')", "'%s' % 'x' + 'y'",
+                       "'%(x)s' % {**{'x': 2}}", "'%s' % (1, *[2])"):
+            with self.subTest(suffix=suffix):
+                self.check(prefix + suffix + "\n", error, unsupported=True)
+
     def test_converted_fields(self):
         self.check('''def display(s: str, pos: int) -> str:
     reveal_type(f"{s[pos]!r}")

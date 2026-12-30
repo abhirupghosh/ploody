@@ -774,6 +774,16 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
+priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Unsupported } {
+    let form = l.name()?
+    require((m.aliases.get(form) ?? "") == "@typing.ClassVar")?
+    require(!m.attributes.contains("$owner@$form") && !m.functions.contains("$owner@$form"))?
+    require(l.accept("["))?
+    let typ = l.annotation_type(m.aliases)?
+    require(l.accept("]"))?
+    typ
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -1442,20 +1452,23 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                require(!m.attributes.contains(key) && l.annotation.is_empty())?
+                require(!m.attributes.contains(key))?
                 let disabled = member == "__hash__" && m.stub
                 require(!member.starts_with("__") || disabled)?
-                let annotated = l.accept(":")
-                require(annotated || (disabled && l.peek() == "="))?
-                let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
-                if shared {
-                    let form = l.take()?
-                    require(!m.attributes.contains("${context.owner}@$form"))?
-                    require(l.accept("["))?
+                let typ = "None"
+                if !l.annotation.is_empty() {
+                    require(!m.stub && l.peek() == "=")?
+                    let comment = Line { row, indent: 0, tokens: [] }
+                    scan_annotation(l.annotation, mut comment, mut d)?
+                    typ = shared_field_type(mut comment, m, context.owner)?
+                    require(comment.peek().is_empty())?
                     let _ = m.class_vars.insert(key.clone())
-                }
-                let typ = if annotated { l.annotation_type(m.aliases)? } else { "None" }
-                require(!shared || l.accept("]"))?
+                } else if l.accept(":") {
+                    if (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar" {
+                        typ = shared_field_type(mut l, m, context.owner)?
+                        let _ = m.class_vars.insert(key.clone())
+                    } else { typ = l.annotation_type(m.aliases)? }
+                } else { require(disabled && l.peek() == "=")? }
                 if disabled {
                     require(typ == "None" && !m.protocols.contains(context.owner))?
                     let col = l.tokens[0].col
@@ -1466,11 +1479,17 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     m.uses_builtin_protocol = true
                     d.error(row, col, "Incompatible types in assignment (expression has type \"None\", base class \"object\" defined the type as \"Callable[[], int]\")", "assignment")
                 } else if l.accept("=") {
-                    require(!m.stub && !shared && !m.protocols.contains(context.owner))?
-                    // Only literals are independent of class namespace lookup.
+                    require(!m.stub && !m.protocols.contains(context.owner))?
                     let start = l.pos
-                    let _ = l.literal_value()?
-                    require(l.tokens[l.pos - 1].fields.is_empty())?
+                    if m.class_vars.contains(key) && m.class_order.contains(l.peek()) {
+                        // Only a prior, unshadowed module class can be called here.
+                        let constructor = l.name()?
+                        require(constructor != context.owner && !m.class_binding_rows.contains("${context.owner}@$constructor"))?
+                        require(l.accept("(") && l.accept(")"))?
+                    } else {
+                        let _ = l.literal_value()?
+                        require(l.tokens[l.pos - 1].fields.is_empty())?
+                    }
                     let rhs = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
                     body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone() })
                 }
@@ -1484,6 +1503,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
+                if m.class_vars.contains(key) {
+                    l.pos = 0
+                    body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
+                    continue
+                }
                 let reassign_final = m.final_fields.contains(key)
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?

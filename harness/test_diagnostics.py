@@ -87,6 +87,60 @@ class Publication(unittest.TestCase):
                         (code, stderr, stdout),
                     )
 
+    def test_unreachable_suites(self):
+        source = """def choose(flag: bool) -> int:
+    if False:
+        pass
+        reveal_type(flag)
+    if True:
+        reveal_type(flag)
+    else:
+        pass
+    return 12
+    assert False
+    ...
+    pass
+
+def stop() -> int:
+    assert False, "halt"
+    42("oops")
+    return 123
+
+raise RuntimeError
+z = 999
+"""
+        self.check_modes(
+            {"main.py": source}, ["--fixture", "--warn-unreachable"], ["main.py"],
+            (1, b"SUPPORTED\n",
+             b"main:3: error: Statement is unreachable\n"
+             b'main:6: note: Revealed type is "builtins.bool"\n'
+             b"main:8: error: Statement is unreachable\n"
+             b"main:11: error: Statement is unreachable\n"
+             b"main:16: error: Statement is unreachable\n"
+             b"main:20: error: Statement is unreachable\n"),
+            None,
+        )
+
+    def test_unreachable_boundaries(self):
+        flags = ["--fixture", "--warn-unreachable"]
+        refusal = (3, b"UNSUPPORTED\n", b"")
+        prefix = "def f() -> int:\n    return 1\n    pass\n"
+        for source, site in [
+            (prefix + "    42 +\n", "4:5: unsupported unreachable statement"),
+            (prefix + "    missing()\n", "4:5: unresolved call to missing"),
+            ("if False:\n    x = 1\n", "2:5: unsupported declaration"),
+            ("def f(x: int):\n    if x:\n        pass\n", "2:5: unsupported declaration"),
+        ]:
+            self.check_modes({"main.py": source}, flags, ["main.py"], refusal, "main.py:" + site)
+        self.check_modes(
+            {"main.py": prefix}, ["--fixture"], ["main.py"], refusal,
+            "main.py:3:5: statement after terminating branch",
+        )
+        self.check_modes(
+            {"main.py": "if False:\n    pass  # type: ignore[unreachable]\nelse:\n    pass\n"},
+            flags, ["main.py"], (0, b"SUPPORTED\n", b""), None,
+        )
+
     def test_source_sites(self):
         for source, site in [
             ("x = 1 | 2", "1:7: unexpected trailing tokens"),

@@ -19,4 +19,10 @@ examples/demo.py:8:7: error: Argument 1 to "adopt" has incompatible type "Animal
 OUT
 run examples/unsupported.py 3 UNSUPPORTED
 test ! -s "$work/out"
+printf 'def stop() -> None:\n    return\n    pass\n' >"$work/main.py"
+code=0
+"$checker" --fixture --warn-unreachable "$work/main.py" >"$work/out" 2>"$work/err" || code=$?
+test "$code" -eq 1
+printf 'SUPPORTED\n' | cmp - "$work/err"
+printf 'main:3: error: Statement is unreachable\n' | cmp - "$work/out"
 echo "Clean, error and unsupported checks passed"

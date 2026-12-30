@@ -23,7 +23,7 @@ struct Project {
     stack: Vec<str> = [], low: Map<str, u64> = Map.new<str, u64>(),
     opening: Map<str, str> = Map.new<str, str>(),
     pending: Map<str, PendingStub> = Map.new<str, PendingStub>(),
-    roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool,
+    roots: Vec<str>, dependencies: Vec<str>, stub_root: str, cli: bool, warn: bool, check_untyped: bool, warn_unreachable: bool = false,
     installed_reports: Vec<u64> = [],
     locations: Map<str, str> = Map.new<str, str>(),
     active: Set<str>, done: Map<str, Exports>,
@@ -1182,7 +1182,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let body = Vec.new<Statement>()
     if proof.rows.is_empty() || !p.root_failure.reason.is_empty() {
-        body = try { declarations(src, mut m, mut diagnostics, p.target, proof.rows)? } catch {
+        body = try { declarations(src, mut m, mut diagnostics, p.target, proof.rows, p.warn_unreachable)? } catch {
             e => fail e.context("unsupported declaration")
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
@@ -1368,7 +1368,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if low == index { p.component(id)? }
         return
     }
-    let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped)? } catch {
+    let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
@@ -1594,7 +1594,7 @@ fn entry(path: str) -> Entry needs { std.sys.Fs } fails { Unsupported } {
     Entry { root, package_name, id }
 }
 
-priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>, query: str, platform: str) -> Project needs { std.sys.Fs } fails { Unsupported } {
+priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: bool, sources: Vec<str>, dependencies: Vec<str>, query: str, platform: str, warn_unreachable: bool = false) -> Project needs { std.sys.Fs } fails { Unsupported } {
     if !query.is_empty() {
         let parts = query.split(":")
         require(parts.len() == 2 && identifier(parts[1]))?
@@ -1622,7 +1622,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
         }
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
-    let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, warn_unreachable, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
     // Apply the same restrictions to every consumer, independent of DFS
     // order. Preserve the first explicit dependency error for callers that
     // never reach a supplied binding.

@@ -1586,6 +1586,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             }
         }
     }
+    if m.typing_names.contains("NewType") {
+        require(p.single_entry && p.active.len() == 1 && edges.is_empty() && p.shared.is_empty() && !m.stub)?
+        for name in m.typing_names.items_view() {
+            require(" NewType @module Any Union ".contains(" $name "))?
+        }
+    }
     if !m.import_defaults.is_empty() {
         p.require_intrinsic("builtins")?
         let names = Set.new<str>()
@@ -1763,7 +1769,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = type_form || packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+        let generic = type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {

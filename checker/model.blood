@@ -96,6 +96,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    newtypes: Set<str> = Set.new<str>(),
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     record_imports: Set<str> = Set.new<str>(),
@@ -204,7 +205,7 @@ fn scalar_iterable_item(t: str) -> str {
 }
 
 fn typing_key(name: str, stub: bool) -> str {
-    if !stub && (name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
+    if !stub && (name == "NewType" || name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
     if " ClassVar cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ReadOnly ".contains(" $name ") ||
         (stub && " TypeAlias NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {

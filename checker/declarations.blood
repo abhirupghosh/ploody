@@ -227,6 +227,33 @@ priv fn typing_form(m: Module, name: str) -> str {
     m.aliases.get(name) ?? ""
 }
 
+priv fn declare_newtype(mut l: Line, mut m: Module) fails { Unsupported } {
+    let name = l.name()?
+    require(!m.stub && l.annotation.is_empty() && !name.starts_with("__") && !m.aliases.contains(name))?
+    require(!m.functions.contains(name) && !m.bases.contains(name) && !m.excluded.contains(name))?
+    require(l.accept("="))?
+    let first = l.name()?
+    require(typing_form(m, l.qualified(first)?) == "@typing.NewType" && l.accept("("))?
+    require(quoted(l.peek()) && l.tokens[l.pos].fields.is_empty() && l.tokens[l.pos].decoded == name)?
+    let _ = l.take()?
+    require(l.accept(","))?
+    let base = l.name()?
+    require(!m.aliases.contains(base) && m.bases.contains(base) && !m.classes.contains(base))?
+    require(!m.final_classes.contains(base) && !m.tuple_bases.contains(base) && base != "bool")?
+    let _ = l.accept(",")
+    require(l.accept(")") && l.peek().is_empty())?
+    let _ = m.typing_names.insert("NewType")
+    let _ = m.newtypes.insert(name.clone())
+    m.class_rows.insert(name.clone(), l.row)
+    m.class_order.push(name.clone())
+    m.bases.insert(name.clone(), [base.clone()])
+    // The factory replaces the base constructor, not its instance ancestry.
+    m.functions.insert(name.clone(), Signature {
+        params: [Param { name: "self", typ: name.clone() }, Param { name: "item", typ: base }],
+        result: "None", row: l.row, declaration_only: true
+    })
+}
+
 priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics, row: u64, col: u64, stub: bool) fails { Unsupported } {
     for field in mut shape.items {
         if field.name != item.name { continue }
@@ -1790,6 +1817,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
             if root && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
                 let factory = m.resolve_name(l.tokens[2].value)
+                if factory == "@typing.NewType" || (factory == "@typing" && l.tokens.len() > 4 && l.tokens[4].value == "NewType") {
+                    declare_newtype(mut l, mut m)?
+                    continue
+                }
                 if factory == "@typing.TypedDict" || (factory == "@typing" && l.tokens.len() > 4 && l.tokens[4].value == "TypedDict") {
                     functional_dict(mut l, mut m, mut d)?
                     continue
@@ -1872,6 +1903,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         } else {
                             let first = l.name()?
                             base = l.qualified(first)?
+                        }
+                        if m.newtypes.contains(base) {
+                            require(plain && l.peek() == ")")?
+                            d.error(row, l.tokens[0].col, "Cannot subclass \"NewType\"", "misc")
                         }
                         if typing_form(m, base) == "@typing.Protocol" {
                             require(!sealed && !type_only && !disjoint && l.peek() == ")")?

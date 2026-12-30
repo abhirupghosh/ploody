@@ -230,9 +230,14 @@ class variables cannot supply them. The declared protocol still controls
 member reads, calls and writes through the annotated value.
 
 This is not runtime duck typing. Protocol construction, explicit subclasses,
-runtime guards and `@runtime_checkable` are unsupported, as are supplied
-typing interfaces for Protocol. Use inline ellipsis method bodies and
-concrete non-protocol types. Generic or recursive requirements, defaults,
+runtime guards and `@runtime_checkable` are unsupported. Use `pass` or `...`
+on the signature line or as the sole indented statement, with concrete
+non-protocol types. In fixture mode a supplied Protocol requires the
+validated typing, _typeshed and builtins contracts used for generic calls;
+a marker alone is insufficient. A scalar field in place of a required
+method produces a conflict showing the bound callable type.
+
+Generic or recursive requirements, defaults,
 variadic or keyword-only parameters, overloaded methods and mixed field/method shapes
 on matching names can cause the entire check to decline, even for an
 otherwise unrelated class in the linked modules.

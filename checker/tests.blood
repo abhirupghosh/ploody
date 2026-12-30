@@ -98,6 +98,19 @@ test "ord and hex check each argument before returning the builtin result" {
     assert unsupported.is_err()
 }
 
+test "literal format calls bind nested fields in order and refuse unproved operations" {
+    let ok = "def show(n: int, label: str) -> str:\n    return '{{{label!r}}} {0:04x} {0:{width}}'.format(n, label=label, width=3)\n"
+    assert render_source(ok, "m.py", true, false)? == ""
+    let bad = "s = '{item} {2}'.format(1, spare=2)\n'{:x} {:d}'.format('a', 'b')\n"
+    let errors = "m.py:1:5: error: Cannot find replacement for named format specifier \"item\"  [str-format]\n"
+    errors.push("m.py:1:5: error: Cannot find replacement for positional format specifier 2  [str-format]\n")
+    errors.push("m.py:1:5: error: Not all arguments converted during string formatting  [str-format]\n")
+    errors.push("m.py:2:1: error: Incompatible types in string interpolation (expression has type \"str\", placeholder has type \"int\")  [str-format]\n")
+    assert render_source(bad, "m.py", true, false)? == errors
+    let refused = try render_source("${bad}'{0[1]}'.format('ab')\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "string equality composes with a nested boolean guard" {
     let src = "def f(outer: bool, flag: bool, s: str) -> None:\n    if outer:\n        if flag and s == 'ok':\n"
     assert render_source("${src}            pass\n", "m.py", true, false)? == ""

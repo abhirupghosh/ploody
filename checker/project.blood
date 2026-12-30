@@ -1392,6 +1392,16 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
+    if c.uses_str_format {
+        if p.cli || p.interface_path("builtins")?.is_empty() {
+            p.require_intrinsic("builtins")?
+            require(c.missing_format_members.is_empty())?
+        } else {
+            let typing = if p.interface_path("typing")?.is_empty() { "" } else { p.interface_dependency("typing")? }
+            let protocols = if p.interface_path("_typeshed")?.is_empty() { "" } else { p.interface_dependency("_typeshed")? }
+            validate_format_interface(p.interface_dependency("builtins")?, typing, protocols, c.missing_format_members)?
+        }
+    }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
     if c.needs_closed_scalars || c.needs_scalar_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
@@ -1495,7 +1505,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && c.diagnostics.entries.is_empty())?
+    require(!c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

@@ -211,6 +211,37 @@ test "ellipsis functions still validate defaults and positional names" {
     assert nonvoid.is_err()
 }
 
+test "immediate lambda arguments use the outer scope before parameter binding" {
+    let src = "n: str = 'hello'\ns: str = (lambda n: n)(n)\ni: int = (lambda n, m: n + m)(2, 3)\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let refused = try render_source("${src}z = (lambda x: x)(1, 2)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "contextual lambda slots shadow only the body and invoke as positional callbacks" {
+    let src = "from typing import Callable\nx: str = 'outer'\n"
+    src.push("f: Callable[[int], int] = lambda x: x + 1\ns: str = x\ni: int = f(2)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("f('bad')\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:3: error: Argument 1 has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let refused = try render_source("${src}g: Callable[[int], int] = lambda y=0: y\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "lambda result is checked inside the body and at the callback boundary" {
+    let src = "from typing import Callable\nf: Callable[[str], str] = lambda x: 1\n"
+    let expected = "m.py:2:27: error: Incompatible types in assignment (expression has type \"Callable[[str], int]\", variable has type \"Callable[[str], str]\")  [assignment]\n"
+    expected.push("m.py:2:37: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "inferred nullary lambdas retain their scalar result and check operators" {
+    let src = "make = lambda: 7\nn: int = make()\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("bad = lambda: 2 + 'x'\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:3:19: error: Unsupported operand types for + (\"int\" and \"str\")  [operator]\n"
+}
+
 test "nullable callback slots preserve argument and return variance" {
     let src = "from typing import Callable, Optional\n"
     src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")

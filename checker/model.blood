@@ -1050,6 +1050,7 @@ struct Binding {
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
+    uses_super: bool = false,
     alias_scalars: Set<str> = Set.new<str>(),
     type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,
@@ -1058,6 +1059,7 @@ struct Context {
     needs_tuple_ops: bool = false,
     needs_literal_mapping: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
+    narrowed_fields: Set<str> = Set.new<str>(),
     class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     terminating_call: bool = false,

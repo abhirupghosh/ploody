@@ -340,6 +340,8 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
                 if i == s.len() || !digit(s.byte(i)) { break }
                 i = i + 1
             }
+            // CPython limits decimal integer conversion during parsing.
+            require(i - start <= 4300)?
             if i + 1 < s.len() && s.byte(i) == 46 && digit(s.byte(i + 1)) {
                 i = i + 1
                 loop {

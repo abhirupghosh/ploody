@@ -135,6 +135,26 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_signed_super_operands_need_operator_contracts(self):
+        self.write("stubs/typing.pyi", SEQUENCES)
+        scalars = BUILTINS.split("class list")[0] + "class list(Generic[Item]): ...\n"
+        self.write("stubs/builtins.pyi", scalars)
+        head = """class B:
+    def f(self, n: int) -> None: pass
+class C(B):
+    def g(self) -> None:
+        """
+        self.check(head + "super().f(1)\n")
+        for sign in ("+", "-"):
+            self.check(head + f"super(C, x={sign}1).f()\n",
+                       'main:5: error: "super" only accepts positional arguments\n')
+            for call in (f"super(C, {sign}1).f()", f"super({sign}1, self).f()",
+                         f"super().f({sign}1)", f"super().f = {sign}1"):
+                with self.subTest(call=call):
+                    self.check(head + "super().missing()\n        " + call + "\n", unknown=True)
+        self.write("stubs/builtins.pyi", scalars.replace("class str: ...", ""))
+        self.check(head + "super().f(1)\n", unknown=True)
+
     def test_alias_providers(self):
         src = "from typing import Optional\nBlank = type(None)\nCode = Optional[int]\nbad: Blank = 1\n"
         api = "Generic = 0\n" + API

@@ -31,6 +31,77 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_instance_writes_without_stale_reads(self):
+        for annotation in ("object", "int | str"):
+            source = f"""class B:
+    def f(self, n: int) -> int: return n
+class C(B):
+    x: {annotation}
+    def __init__(self, peer: C) -> None:
+"""
+            for values in (("1",), ("1", '"x"'), ('"x"', "1")):
+                writes = "".join(f"        self.x = {value}\n" for value in values)
+                with self.subTest(annotation=annotation, values=values):
+                    self.check(source + writes)
+                    self.check(source + writes + "        super().f(1)\n")
+                    self.check(source + writes + "        super().f(self.x)\n", None)
+
+    def test_super_after_instance_write(self):
+        for annotation in ("object", "int | str", "ClassVar[object]"):
+            source = f"""from typing import ClassVar
+class B:
+    def f(self, n: int) -> int: return n
+class C(B):
+    x: {annotation}
+    def __init__(self, peer: C) -> None:
+        self.x = 1
+        """
+            error = ('main.py:7:9: error: Cannot assign to class variable "x" via instance  [misc]\n'
+                     if annotation.startswith("ClassVar") else "")
+            for tail, note in (
+                ("super().f(self.x)", ""),
+                ("super().f(1)\n        y: int = self.x", ""),
+                ("super().f(1)\n        reveal_type(self.x)",
+                 'main.py:9:21: note: Revealed type is "int"\n'),
+            ):
+                with self.subTest(annotation=annotation, tail=tail):
+                    self.check(source + tail + "\n", None, reference=error + note)
+
+    def test_super_decimal_limit(self):
+        source = """class C:
+    def f(self) -> None:
+        super().missing()
+        """
+        for args in ("C, {}", "{}, self", "C, x={}", "{}"):
+            self.check(source + "super(" + args.format("9" * 4301) + ").f()\n", None)
+
+    def test_super(self):
+        source = """class B:
+    def f(self, n: int) -> int: return n
+class C(B):
+    def g(self, t: type[C]) -> None:
+        """
+        self.check(source + 'super().f("x")\n        super().bad()\n        super().f = None\n',
+                   '''main.py:5:19: error: Argument 1 to "f" of "B" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:9: error: "bad" undefined in superclass  [misc]
+main.py:7:9: error: Invalid assignment target  [misc]
+''')
+        self.check(source + 'pass\ndef h(c: C) -> None:\n    super(C,c).f("bad")\n',
+                   'main.py:7:18: error: Argument 1 to "f" of "B" has incompatible type "str"; expected "int"  [arg-type]\n')
+        self.check('def h() -> None:\n    super().f()\n',
+                   'main.py:2:5: error: "super" used outside class  [misc]\n')
+        self.check(source + 'super(C,x=missing).f()\n        super(self,C).f()\n',
+                   '''main.py:5:9: error: "super" only accepts positional arguments  [misc]
+main.py:5:19: error: Name "missing" is not defined  [name-defined]
+main.py:6:9: error: Argument 1 for "super" must be a type object; got a non-type instance  [arg-type]
+''')
+        self.check("super(C).f()\n" + source + "pass\n", None)
+        self.check(source + "super(C,x=reveal_type).f()\n", None)
+        self.check(source + 'super(C,C).f()\n', None, reference=
+                   'main.py:5:9: error: Missing positional arguments "self", "n" in call to "f" of "B"  [call-arg]\n')
+        self.check(source + 'super(t,self).f()\n', None, reference=
+                   'main.py:5:9: error: Missing positional argument "n" in call to "f" of "B"  [call-arg]\n')
+
     def test_nested_calls(self):
         self.check("""class A:
     def f(self) -> None:

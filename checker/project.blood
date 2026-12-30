@@ -1274,7 +1274,9 @@ priv fn scalar_arithmetic(move lines: Vec<Line>, ids: Map<str, str>) -> Arithmet
             }
             if !l.accept("def") || !l.accept("abs") { continue }
             require(!methods.contains("abs") && l.accept("("))?
-            methods.insert("abs", scalar_signature(mut l, has_bool) ?? "")
+            let param = l.peek()
+            let signature = scalar_signature(mut l, has_bool) ?? ""
+            methods.insert("abs", if signature.is_empty() { "" } else { "$param:$signature" })
             continue
         } else {
             if owner.is_empty() { continue }

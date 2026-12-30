@@ -1412,7 +1412,18 @@ bad: str = choose("x")
             ):
                 with self.subTest(provider=provider, source=source):
                     self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        for expr in ("-1 - 1", "-1 + 1", "1 - -1", "-1 * 1", "+1 + 2"):
+            source = f"x = {expr}\nreveal_type(x)\ny: str = x\n"
+            self.check(source, self.list_oracle(source))
         for stub, source in (
+            (simple, "abs(1, 2)\ndef abs(x: int) -> int: return x\n"),
+            (simple, "abs(1, 2)\ndef abs(x: str) -> str: return x\n"),
+            (simple + "def abs(x: str) -> str: ...\n", "abs(1, 2)\n"),
+            (simple + "def abs(x: int) -> int: ...\n", "abs(x=1)\ndef abs(x: str) -> str: return x\n"),
+            (simple + "def abs(x: str) -> str: ...\n", "reveal_type(abs(1))\ndef abs(x: int) -> int: return x\n"),
+            (simple.replace("class bool(int): pass", "class bool(int):\n    def __radd__(self, x: str) -> bool: ..."),
+             "x = 1 + True\nreveal_type(x)\n"),
             ((unit / "fixtures/tuple.pyi").read_text(), "x = 1 - 2\nx = x + 1\nreveal_type(x)\n"),
             ((unit / "fixtures/primitives.pyi").read_text(), "x = None * 1\n"),
             ((unit / "fixtures/float.pyi").read_text(), "x = 2 * 'a'\ny = 1 * 2.0\n"),

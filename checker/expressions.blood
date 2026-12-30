@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    folded: str = "", provider_result: bool = false,
+    folded: str = "", provider_result: bool = false, signed_operand: bool = false,
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
@@ -782,11 +782,11 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
-priv fn supplied_abs(c: Context, signature: str, arg: str) -> str fails { Unsupported } {
-    require(!signature.is_empty() && orderable(arg))?
-    let parts = signature.split("->")
-    require(c.module.subtype(arg, parts[0]))?
-    parts[1].clone()
+priv fn supplied_abs(signature: str) -> Signature fails { Unsupported } {
+    require(!signature.is_empty())?
+    let fields = signature.split(":")
+    let parts = fields[1].split("->")
+    Signature { params: [Param { name: fields[0].clone(), typ: parts[0].clone() }], result: parts[1].clone() }
 }
 
 priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
@@ -822,15 +822,13 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if target.starts_with("@copy.") {
         return copy_call(mut c, target.split(".")[1], args, row, col, end_row)?
     }
-    if target == "abs" && c.scope.is_empty() && !c.arithmetic.intrinsic &&
-        c.module.functions.lookup(target) is .Some(sig) && row < sig.row {
-        if c.arithmetic.methods.lookup("abs") is .Some(signature) {
-            require(!named && args.len() == 1)?
-            return supplied_abs(c, signature, args[0].value.typ)?
-        }
-        // An enclosing expression can introduce a competing diagnostic at the same column.
-        require(c.arithmetic.closed && col == 1)?
-        c.diagnostics.error(row, col, "Name \"abs\" is used before definition", "used-before-def")
+    let early_abs = target == "abs" && c.scope.is_empty() && !c.arithmetic.intrinsic &&
+        c.module.functions.lookup(target) is .Some(local) && row < local.row
+    let provider_abs = target == "abs" && (early_abs || !c.module.functions.contains(target)) &&
+        !constructor && c.arithmetic.methods.contains("abs")
+    if provider_abs {
+        require(!c.module.aliases.contains(target) && !c.module.excluded.contains(target))?
+        require(!c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target"))?
     }
     if target == "print" && !constructor && !c.module.functions.contains(target) {
         check_builtin(c, target)?
@@ -885,14 +883,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
                 }
                 return if character { "int" } else { "str" }
             }
-            if target == "abs" && !constructor {
+            if target == "abs" && !constructor && !provider_abs {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?
                 if !c.arithmetic.intrinsic {
                     require(c.arithmetic.closed && arg != "<error>")?
-                    if c.arithmetic.methods.lookup("abs") is .Some(signature) {
-                        return supplied_abs(c, signature, arg)?
-                    }
                     c.diagnostics.error(row, col, "Name \"abs\" is not defined", "name-defined")
                     return "<error>"
                 }
@@ -949,7 +944,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         }
         key = constructor_key(c.module, key)?
     }
-    let sig = if target == "@timeit:timeit" {
+    let sig = if provider_abs {
+        let signature = supplied_abs(c.arithmetic.methods.get("abs") ?? "")?
+        if named { require(args.len() == 1 && args[0].keyword == signature.params[0].name)? }
+        signature
+    } else if target == "@timeit:timeit" {
         // Don't infer a callable object from its nominal type, or invent
         // diagnostics for unmodeled slots (notably globals).
         let signature = timeit_signature()
@@ -1050,7 +1049,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let generated = c.module.data_signatures.contains(target)
-    let check_types = generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = early_abs || provider_abs || generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
@@ -1113,6 +1112,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         let v = args[i].value.clone()
         v.contextualize(expected)
         if !c.module.subtype(v.typ, expected) {
+            // An invalid sign can turn the argument into Any before binding.
+            require(!provider_abs || !v.signed_operand)?
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             if sig.params[index].index_input {
@@ -1247,6 +1248,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\"$destination", target, !anonymous && i == 0)
+    }
+    // At the same location mypy publishes arity errors before the name error.
+    if early_abs && !provider_abs {
+        require(c.arithmetic.closed && col == 1)?
+        c.diagnostics.error(row, col, "Name \"abs\" is used before definition", "used-before-def")
     }
     if infer_class {
         let types = Vec.new<str>()
@@ -3423,7 +3429,11 @@ priv fn provider_binary(mut c: Context, left: Value, right: Value, op: str) -> s
     let reverse = if a == b { "" } else { scalar_method(c.arithmetic, b, "__r${stem}__") }
     // A strict subclass can override the left candidate with its reflected method.
     let priority = a == "int" && b == "bool" && c.arithmetic.methods.contains("bool.__r${stem}__")
-    if !priority && !forward.is_empty() {
+    if priority {
+        let parts = reverse.split("->")
+        if c.module.subtype(a, parts[0]) { return parts[1].clone() }
+    }
+    if !forward.is_empty() {
         let parts = forward.split("->")
         if c.module.subtype(b, parts[0]) {
             require(parts[1] == if a == "bool" { "int" } else { a })?
@@ -4507,7 +4517,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
                 literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
             }
         }
-        return Value { typ, literal, row, col, end_row }
+        let folded = if !operand.folded.is_empty() && (typ == "int" || typ == "float") { typ.clone() } else { "" }
+        return Value { typ, literal, folded, signed_operand: true, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     if value.typ.starts_with("tuple[") && l.peek() == "[" {

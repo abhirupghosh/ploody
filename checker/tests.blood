@@ -1,15 +1,20 @@
 namespace checker
 
-test "nullable callback slots preserve argument and return variance" {
-    let src = "from typing import Callable, Optional\n"
-    src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")
-    src.push("def accept(cb: Callable[[int], str | None]) -> None: pass\n")
-    src.push("def reject(cb: Callable[[int], str]) -> None: pass\naccept(transform)\n")
-    assert render_source(src, "m.py", true, false)? == ""
-    src.push("reject(transform)\n")
-    assert render_source(src, "m.py", true, false)? == "m.py:6:8: error: Argument 1 to \"reject\" has incompatible type \"Callable[[int | None], str | None]\"; expected \"Callable[[int], str]\"  [arg-type]\n"
-    let unknown = try render_source("${src}other: Callable[[], Optional[Unknown]]\n", "m.py", true, false)
-    assert unknown.is_err()
+test "literal guards isolate dead diagnostics from reachable calls" {
+    let src = "def consume(x: int) -> None: pass\nif False:\n    consume(2)\n    pass\nelse:\n    consume(3)\n"
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations(src, mut m, mut d, Target {}, Set.new<u64>(), true)?
+    let c = check_body(m, body, d, false, false, true)?
+    assert c.diagnostics.render() == "m.py:3:5: error: Statement is unreachable  [unreachable]\n"
+    let clean = new_module()
+    let report = new_diagnostics("m.py", "m", true)
+    let live = declarations("if True:\n    pass\n", mut clean, mut report, Target {}, Set.new<u64>(), true)?
+    assert check_body(clean, live, report, false, false, true)?.diagnostics.render() == ""
+    let unknown = new_module()
+    let errors = new_diagnostics("m.py", "m", true)
+    let refused = try declarations("if flag:\n    pass\n", mut unknown, mut errors, Target {}, Set.new<u64>(), true)
+    assert refused.is_err()
 }
 
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
@@ -43,6 +48,18 @@ test "ellipsis functions still validate defaults and positional names" {
     assert render_source(src, "m.py", true, false)? == expected
     let nonvoid = try render_source("def f(x: int) -> int: ...\n", "m.py", true, false)
     assert nonvoid.is_err()
+}
+
+test "nullable callback slots preserve argument and return variance" {
+    let src = "from typing import Callable, Optional\n"
+    src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")
+    src.push("def accept(cb: Callable[[int], str | None]) -> None: pass\n")
+    src.push("def reject(cb: Callable[[int], str]) -> None: pass\naccept(transform)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("reject(transform)\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:8: error: Argument 1 to \"reject\" has incompatible type \"Callable[[int | None], str | None]\"; expected \"Callable[[int], str]\"  [arg-type]\n"
+    let unknown = try render_source("${src}other: Callable[[], Optional[Unknown]]\n", "m.py", true, false)
+    assert unknown.is_err()
 }
 
 test "generic identity decorators preserve named arguments and bound receivers" {

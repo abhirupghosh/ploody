@@ -3284,7 +3284,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A bare call to an Any parameter has neither arguments to check
         // nor a result to propagate. Still resolve it through the call parser.
         if l.peek() != "pass" && unchecked.contains(c.scope) && !bare_dynamic_call(l, c) {
-            fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(!check_untyped && !c.module.stub && !c.scope.contains("@") && !c.module.bases.contains(c.scope))?
+            require(!stmt.conditional && !stmt.ordered && stmt.attribute.is_empty() && stmt.container_field.is_empty())?
+            require(sig.variants.is_empty() && sig.identity_decorator.is_empty() && !sig.conditional)?
+            try { unchecked_statement(mut l, mut c)? } catch {
+                e => fail l.problem(e, "unchecked function body")
+            }
+            if l.tokens[0].value == "return" { let _ = ended.insert(c.scope.clone()) }
+            continue
         }
         if !stmt.container_field.is_empty() {
             require(!stmt.ordered && !attempt.protected && !attempt.handler)?
@@ -3936,6 +3944,74 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
         append_error(mut c, row, col, end, item, expected)
     }
     true
+}
+
+// Unchecked bodies still bind names. Use the whole-scope assignment index
+// before accepting a global call, and publish locals only after the RHS.
+priv fn unchecked_value(mut l: Line, mut c: Context, statement: bool) fails { Unsupported } {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "(" {
+        require(!statement)?
+        let _ = l.literal_value()?
+        return
+    }
+    let name = l.name()?
+    require_builtin(c, name)?
+    require(!c.vars.contains(":$name") && !c.module.bases.contains(name) && !c.module.excluded.contains(name))?
+    require(c.module.resolve_name(name) == name && l.accept("("))?
+    if name == "reveal_type" {
+        require(statement && !c.module.functions.contains(name))?
+        let row = l.row
+        let local = l.name()?
+        let col = l.tokens[l.pos - 1].col
+        let binding = c.vars.get("${c.scope}:$local") ?? { fail Unsupported {} }
+        require(binding.current == "*" && l.accept(")"))?
+        c.diagnostics.add(Diagnostic { row, col, msg: "Revealed type is \"Any\"" })
+        c.diagnostics.add(Diagnostic { row, col, msg: "'reveal_type' always outputs 'Any' in unchecked functions" })
+        return
+    }
+    let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+    require(!builtin_name(name) && !sig.conditional && sig.row > 0 && sig.row < l.row)?
+    require(sig.variants.is_empty() && sig.identity_decorator.is_empty())?
+    if !l.accept(")") {
+        loop {
+            let _ = l.literal_value()?
+            if l.accept(")") { break }
+            require(l.accept(","))?
+        }
+    }
+}
+
+priv fn unchecked_statement(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(l.pos == 0 && !c.diagnostics.ignores.contains(l.row))?
+    for token in l.tokens {
+        require(token.end_row == l.row && token.fields.is_empty() && token.annotation.is_empty())?
+    }
+    if l.tokens.len() > 1 && (l.tokens[1].value == ":" || l.tokens[1].value == "=") {
+        let name = l.name()?
+        let key = fresh_local(c, name)?
+        let annotation = l.annotation.clone()
+        if l.accept(":") {
+            require(annotation.is_empty())?
+            annotation = l.name()?
+        }
+        if !annotation.is_empty() {
+            require(identifier(annotation) && " int str bool float ".contains(" $annotation "))?
+            require(!c.module.class_order.contains(annotation) && !c.vars.contains(":$annotation"))?
+            validate_annotation(c, annotation)?
+            c.diagnostics.add(Diagnostic { row: l.row, col: l.tokens[0].col, note_code: "annotation-unchecked",
+                msg: "By default the bodies of untyped functions are not checked, consider using --check-untyped-defs" })
+        }
+        if !l.peek().is_empty() {
+            require(l.accept("="))?
+            unchecked_value(mut l, mut c, false)?
+        }
+        c.vars.insert(key, Binding { declared: "*", current: "*" })
+    } else {
+        require(l.annotation.is_empty())?
+        let returned = l.accept("return")
+        unchecked_value(mut l, mut c, !returned)?
+    }
+    require(l.peek().is_empty())?
 }
 
 priv fn bare_dynamic_call(l: Line, c: Context) -> bool {

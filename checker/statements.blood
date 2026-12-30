@@ -96,7 +96,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     let head = class_head(typ)
     // Check written arguments only, not implicit slots such as Counter's int count.
     if special_map(typ) || (typ != head && !c.module.parameters(head).is_empty()) {
-        for arg in tuple_fields(typ, head.len() + 1) { validate_annotation(c, arg, owner, row)? }
+        for arg in tuple_fields(typ, head.len() + 1) {
+            let item = if arg.starts_with("*tuple[") { arg[1..arg.len()].clone() } else { arg.clone() }
+            validate_annotation(c, item, owner, row)?
+        }
         return
     }
     if typ.starts_with("Callable[") {
@@ -836,11 +839,15 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.vars.insert(key, Binding { declared: typ.clone(), current: typ })
             return
         }
-        let v = expression(mut l, mut c, 0, binding.declared)?
+        let v = if l.peek() == "lambda" {
+            require((fresh || !declared.is_empty()) && !conditional && !name.contains("."))?
+            lambda_value(mut l, mut c, 0, binding.declared)?
+        } else { expression(mut l, mut c, 0, binding.declared)? }
         if shared_member {
             require(!v.literal.is_empty() && v.typ == binding.declared && " int bool str ".contains(" ${v.typ} "))?
         }
         require(binding.projected.is_empty())?
+        if c.module.pack_class(class_head(binding.declared)) { require(binding.declared == v.typ)? }
         if v.typ == "@typing.NoReturn" && binding.declared.is_empty() {
             require(name != "_" && !conditional)?
             c.diagnostics.error(v.row, v.col, "Need type annotation for \"$name\"", "var-annotated")
@@ -2135,6 +2142,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let owner = l.tokens[1].value.clone()
         let order = m.bases.get(owner) ?? { fail Unsupported {} }
         let base = order[1].clone()
+        require(!m.pack_class(base))?
         let parent = m.parameters(base)
         let spec = m.classes.get(owner) ?? ClassSpec {}
         require(parent.len() == spec.arguments.len())?
@@ -2144,6 +2152,11 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let explicit = !spec.params.is_empty()
         let params = Vec.new<str>()
         for name in spec.params {
+            if name.starts_with("~") {
+                require(m.pack_class(owner) && base == "object")?
+                params.push(name.clone())
+                continue
+            }
             let key = m.resolve_name(name)
             require(type_variable(key) && !m.constraints.contains(key) && !m.upper_bounds.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
             params.push(key.clone())
@@ -2400,6 +2413,79 @@ priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported
     !assertion
 }
 
+// A scoped callable binds P even if the function does not expose its tail.
+// Keep the projections out of ordinary tuple/dict subtyping.
+priv fn bind_callback(m: Module, scope: str, mut sig: Signature, mut d: Diagnostics) fails { Unsupported } {
+    require(!m.stub && identifier(scope) && !m.bases.contains(scope) && sig.identity_decorator.is_empty())?
+    require(!sig.conditional && sig.variants.is_empty() && d.ignores.is_empty())?
+    let first = sig.params[0].clone()
+    require(!first.variadic && !first.keyword_only && !first.has_default && first.comment_row == 0)?
+    let fields = tuple_fields(first.typ, 9)
+    require(fields.len() == 2 && m.resolve_name(fields[0]).starts_with("&${d.module_name}:"))?
+    let spec = fields[0].clone()
+    let result = fields[1].clone()
+    let key = m.resolve_name(result)
+    if type_variable(key) {
+        require(key.starts_with("%${d.module_name}:") && !m.constraints.contains(key) && !m.upper_bounds.contains(key) && !m.variance.contains(key))?
+    } else { require(" int str bool bytes float None ".contains(" $result ") && key == result && m.known(key))? }
+    require(sig.result == result || sig.result == "None")?
+    let args = false
+    let kwargs = false
+    let intervening = false
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        require(!p.has_default && p.comment_row == 0)?
+        let projection = if p.keyword_only { "$spec.kwargs" } else { "$spec.args" }
+        if p.variadic && p.typ == projection {
+            if p.keyword_only { kwargs = true } else { args = true }
+        } else {
+            require(p.typ == "*" || (" int str bool bytes float ".contains(" ${p.typ} ") && m.resolve_name(p.typ) == p.typ && m.known(p.typ)))?
+            if !p.variadic {
+                require(args && p.keyword_only)?
+                intervening = true
+            }
+        }
+    }
+    if intervening {
+        d.error(sig.row, 0, "Arguments not allowed after ParamSpec.args", "valid-type")
+    } else if args != kwargs {
+        d.error(sig.row, 0, "ParamSpec must have \"*args\" typed as \"$spec.args\" and \"**kwargs\" typed as \"$spec.kwargs\"", "valid-type")
+    }
+    sig.callback_spec = spec
+    sig.paired = args && kwargs && !intervening
+    require(sig.paired || sig.empty_body || (!args && !kwargs && !intervening))?
+}
+
+// Only direct forwarding can prove that neither half has been replaced.
+priv fn callback_statement(mut l: Line, sig: Signature, mut d: Diagnostics) -> bool fails { Unsupported } {
+    let returning = l.accept("return")
+    if l.peek() != sig.params[0].name {
+        require(returning)?
+        let value = l.literal_value()?
+        require(l.peek().is_empty() && value != "None" && literal_fallback(literal_type(value)) == sig.result)?
+        return true
+    }
+    require(sig.params.len() == 3 && sig.params[1].variadic && !sig.params[1].keyword_only && sig.params[2].variadic && sig.params[2].keyword_only)?
+    require(!returning || sig.result != "None" || tuple_fields(sig.params[0].typ, 9)[1] == "None")?
+    require(l.accept(sig.params[0].name) && l.accept("("))?
+    for i in 1..3 {
+        let p = sig.params[i].clone()
+        let star = if i == 1 { "*" } else { "**" }
+        let part = if i == 1 { "args" } else { "kwargs" }
+        require(l.accept(star) && l.accept(p.name))?
+        if !sig.paired {
+            require(p.typ != "*")?
+            let token = l.tokens[l.pos - 1].clone()
+            let actual = p.local_type()
+            d.error(token.row, token.col, "Argument $i has incompatible type \"$star$actual\"; expected \"${sig.callback_spec}.$part\"", "arg-type")
+        }
+        if i == 1 { require(l.accept(","))? }
+    }
+    let _ = l.accept(",")
+    require(l.accept(")") && l.peek().is_empty())?
+    returning
+}
+
 priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     let name = l.name()?
     require(name != "_" && name != "NamedTuple" && name != "reveal_type" && !builtin_name(name) && !c.module.bases.contains(name))?
@@ -2561,6 +2647,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         let class_params = m.parameters(class_owner)
+        if m.pack_class(class_owner) {
+            require(sig.empty_body && sig.result == "None" && sig.params.len() >= 2)?
+            require(sig.params[sig.params.len() - 1].typ == class_params[0])?
+            for p in sig.params { require(!p.has_default && !p.keyword_only)? }
+        }
         if !class_params.is_empty() {
             require(!sig.class_method && !sig.allocator && sig.variants.is_empty() && !sig.params.is_empty())?
             sig.params[0].typ = applied(class_owner, class_params)
@@ -2623,6 +2714,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             sig.result = pair[1].clone()
             sig.params[0].typ = pair[1].clone()
         }
+        if !sig.params.is_empty() && sig.params[0].typ.starts_with("#forward[") {
+            bind_callback(m, scope, mut sig, mut diagnostics)?
+        }
         let result_key = m.resolve_name(sig.result)
         sig.result = scoped_type(m, diagnostics.module_name, scope, sig.result)?
         if !type_variable(sig.result) && !m.known(sig.result) {
@@ -2633,11 +2727,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
                 // Fixture defaults allow trivial method and generic bodies.
-                let placeholder = scope.contains("@") || type_variable(result_key)
+                let placeholder = scope.contains("@") || type_variable(result_key) || !sig.callback_spec.is_empty()
                 if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
             } else { let _ = required.insert(scope.clone()) }
+        }
+        if !sig.callback_spec.is_empty() {
+            m.functions.insert(scope.clone(), move sig)
+            continue
         }
         let declarations_seen = Set.new<str>()
         for i in 0..sig.params.len() {
@@ -2648,6 +2746,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             let annotation = sig.params[i].typ.clone()
+            if annotation.starts_with("~") {
+                require(m.pack_class(class_owner) && sig.params[i].variadic)?
+                continue
+            }
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
             if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
                 require(!sig.params[i].variadic && !m.supplied_builtins)?
@@ -2769,11 +2871,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // Neither contract proves the full intrinsic operator protocols.
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
+            let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
             let union_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_union_annotation(m, stmt.line)?
+            let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
+                (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This
             // does not authorize subscriptions in executable expressions.
             let class_header = tokens[0].value == "class" && stmt.conflicting_bases.is_empty() && m.classes.contains(tokens[1].value)
             for token in tokens {
+                if forwarding && (token.value == "*" || token.value == "**") { continue }
+                if pack_header && (token.value == "[" || token.value == "*") { continue }
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
                     if (union_annotation || class_header) && token.value == "[" { continue }
@@ -2884,6 +2991,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             validate_annotation(c, v.result, owner, v.row)?
             for p in v.params { validate_annotation(c, p.typ, owner, v.row)? }
         }
+        if !sig.callback_spec.is_empty() {
+            let fields = tuple_fields(sig.params[0].typ, 9)
+            for field in fields { require(!c.assignments.contains(":$field"))? }
+            validate_annotation(c, fields[1], owner, sig.row)?
+        }
         validate_annotation(c, sig.result, owner, sig.row)?
         let parts = scope.split("@")
         if parts.len() == 2 {
@@ -2958,6 +3070,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 c.diagnostics.error(l.row, l.tokens[0].col, "Statement is unreachable", "unreachable")
             }
             continue
+        }
+        if c.module.functions.lookup(c.scope) is .Some(sig) {
+            if !sig.callback_spec.is_empty() {
+                require(!stmt.conditional && !stmt.guard && !ended.contains(c.scope) && l.annotation.is_empty())?
+                if callback_statement(mut l, sig, mut c.diagnostics)? {
+                    let _ = required.remove(c.scope)
+                    let _ = ended.insert(c.scope.clone())
+                }
+                continue
+            }
         }
         // Constraint expansion is unnecessary for pass or a direct projection.
         if restricted.contains(c.scope) && !c.module.stub && l.peek() != "pass" {
@@ -3252,7 +3374,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
                 }
             } else {
-                let v = expression(mut l, mut c, 0, sig.result)?
+                let v = if l.peek() == "lambda" {
+                    require(!sig.result.is_empty())?
+                    lambda_value(mut l, mut c, 0, sig.result)?
+                } else { expression(mut l, mut c, 0, sig.result)? }
                 require(!v.void_call || !sig.result.contains(" | "))?
                 if v.callback_call && v.void_call && sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
@@ -3287,6 +3412,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
+        } else if !c.module.stub && l.peek() == "(" && l.tokens.len() > 1 && l.tokens[1].value == "lambda" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if !stmt.conditional && l.annotation.is_empty() && partial_count > 0 &&
             (l.tokens[1].value == "," || !c.vars.contains("${c.scope}:${l.tokens[0].value}")) {
             require(!c.module.stub && !attempt.protected && !attempt.handler)?

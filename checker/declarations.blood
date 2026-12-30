@@ -172,11 +172,16 @@ priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails {
         let member = l.name()?
         require(member == "TypeVar" || member == "ParamSpec")?
         factory = "typing.$member"
-    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec")? }
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec" || m.resolve_name(factory) == "@typing.TypeVarTuple")? }
     require(l.accept("("))?
     require(quoted(l.peek()))?
     let label = l.tokens[l.pos].decoded.clone()
     let _ = l.take()?
+    if m.resolve_name(factory) == "@typing.TypeVarTuple" {
+        require(!m.stub && !m.bases.contains(name) && label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
+        m.aliases.insert(name.clone(), "~${d.module_name}:$name")
+        return
+    }
     if factory == "typing.ParamSpec" || m.resolve_name(factory) == "@typing.ParamSpec" {
         require(label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
         let _ = m.typing_names.insert("ParamSpec")
@@ -576,6 +581,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             let position = l.tokens[l.pos - 1].clone()
             require(names.insert(arg.clone()))?
             let typ = if !l.accept(":") { "*" }
+            else if variadic && method && !keyword_only && !m.stub && (l.peek() == "*" || m.resolve_name(l.peek()) == "@typing.Unpack") {
+                require(m.pack_class(owner) && decorator.is_empty() && (instance || name == "__init__"))?
+                require(!arg.starts_with("__") && !variant && !continuing)?
+                let pack = l.unpack_variable(m.aliases)?
+                require(m.parameters(owner).contains(pack) && l.peek() == ")")?
+                pack
+            }
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
                 require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
                 "type[BaseException] | None"
@@ -720,11 +732,12 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
+        let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
         let slot = m.resolve_name(result)
         let generic = !method && !continuing && decorator.is_empty() && (m.constraints.contains(slot) ||
             (type_variable(slot) && params.len() == 2 && params[0].typ == result && params[1].typ == result &&
              !m.pending_bounds.contains(slot) && !m.variance.contains(slot)))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || generic)
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1002,6 +1015,129 @@ priv fn record_declarations(lines: Vec<Line>, mut m: Module) -> Vec<Statement> f
     body
 }
 
+// Lower a closed, flat dataclass declaration to ordinary annotated attributes
+// and a constructor. The expression pass still checks defaults and calls.
+priv fn data_field(mut line: Line, has_field: bool, mut params: Vec<Param>) fails { Unsupported } {
+    let l = line.clone()
+    let col = l.column()?
+    let name = l.name()?
+    require(name != "self" && name != "_" && !name.starts_with("__") && l.accept(":"))?
+    let typ = l.name()?
+    require(" str int bool float ".contains(" $typ ") && !" str int bool float field ".contains(" $name "))?
+    let end = l.pos
+    let init = true
+    let keyword_only = false
+    let has_default = l.accept("=")
+    if has_default && has_field && l.accept("field") {
+        require(l.accept("("))?
+        let seen = Set.new<str>()
+        let tokens = l.tokens.slice(0, end)
+        has_default = false
+        while !l.accept(")") {
+            let key = l.name()?
+            require(seen.insert(key.clone()) && l.accept("="))?
+            if key == "default" {
+                let start = l.pos
+                let _ = l.literal_value()?
+                tokens.push(l.tokens[end].clone())
+                for token in l.tokens.slice(start, l.pos) {
+                    require(token.row == l.row)?
+                    tokens.push(token.clone())
+                }
+                // Mypy locates a default mismatch at the field call.
+                tokens[end + 1].col = l.tokens[end + 1].col
+                has_default = true
+            } else {
+                let value = l.accept("True")
+                require(value || l.accept("False"))?
+                if key == "init" { init = value }
+                else {
+                    require(key == "kw_only")?
+                    keyword_only = value
+                }
+            }
+            if !l.accept(",") {
+                require(l.accept(")"))?
+                break
+            }
+        }
+        line.tokens = move tokens
+    } else if has_default { let _ = l.literal_value()? }
+    require(l.peek().is_empty())?
+    if init { params.push(Param { name, typ, has_default, keyword_only, row: l.row, col }) }
+}
+
+priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
+    require(!m.stub && d.ignores.is_empty())?
+    let imp = lines[0].clone()
+    require(imp.indent == 0 && imp.accept("from") && imp.accept("dataclasses") && imp.accept("import"))?
+    let imports = Set.new<str>()
+    loop {
+        let name = imp.name()?
+        require((name == "dataclass" || name == "field") && imports.insert(name))?
+        if !imp.accept(",") { break }
+    }
+    require(imp.peek().is_empty() && imports.contains("dataclass"))?
+    let result = Vec.new<Line>()
+    let i: u64 = 1
+    while i < lines.len() && lines[i].peek() == "@" {
+        let deco = lines[i].clone()
+        i = i + 1
+        require(deco.indent == 0 && deco.accept("@") && deco.accept("dataclass"))?
+        if deco.accept("(") { require(deco.accept(")"))? }
+        require(deco.peek().is_empty() && i < lines.len())?
+        let header = lines[i].clone()
+        require(header.indent == 0 && header.accept("class"))?
+        let owner = header.name()?
+        require(owner != "reveal_type" && owner != "__debug__")?
+        require(header.accept(":") && header.peek().is_empty() && !imports.contains(owner) && !m.bases.contains(owner))?
+        result.push(lines[i].clone())
+        i = i + 1
+        let fields = Vec.new<Param>()
+        while i < lines.len() && lines[i].indent != 0 {
+            let line = lines[i].clone()
+            data_field(mut line, imports.contains("field"), mut fields)?
+            result.push(move line)
+            i = i + 1
+        }
+        let params: Vec<Param> = [Param { name: "self", typ: owner.clone() }]
+        let optional = false
+        for kw in [false, true] {
+            for param in fields {
+                if param.keyword_only != kw { continue }
+                if !kw && optional && !param.has_default {
+                    d.error(param.row, param.col, "Attributes without a default cannot follow attributes with one", "misc")
+                }
+                optional = optional || param.has_default
+                params.push(param.clone())
+            }
+        }
+        require(!m.data_signatures.contains(owner))?
+        m.data_signatures.insert(owner, Signature { params, result: "None", row: header.row })
+    }
+    require(!m.data_signatures.is_empty())?
+    for j in 0..lines.len() {
+        require(lines[j].annotation.is_empty())?
+        for token in lines[j].tokens { require(token.annotation.is_empty())? }
+        if j < i { continue }
+        let l = lines[j].clone()
+        require(l.indent == 0 && identifier(l.peek()) && l.tokens.len() > 1)?
+        for token in l.tokens {
+            require(!imports.contains(token.value) && !token.value.starts_with("__"))?
+            require(token.value != "*" && token.value != "**" && token.fields.is_empty())?
+        }
+        let call = l.clone()
+        if call.tokens[1].value == "=" {
+            let target = call.name()?
+            require(!m.data_signatures.contains(target) && target != "reveal_type" && call.accept("="))?
+        }
+        let callee = call.name()?
+        require((m.data_signatures.contains(callee) || (callee == "reveal_type" && call.pos == 1)) && call.accept("("))?
+        result.push(l)
+    }
+    result
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -1029,6 +1165,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             require(first.indent == 0 && first.annotation.is_empty() && d.ignores.is_empty() && !d.has_errors)?
             return record_declarations(lines, mut m)?
         }
+    }
+    if !warn_unreachable && lines.len() > 1 && lines[1].peek() == "@" && lines[0].peek() == "from" &&
+        lines[0].tokens.len() > 1 && lines[0].tokens[1].value == "dataclasses" {
+        lines = data_classes(move lines, mut m, mut d)?
     }
     if warn_unreachable {
         // Reject implicit branches and unsupported suites before any
@@ -1470,7 +1610,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     functional_dict(mut l, mut m, mut d)?
                     continue
                 }
-                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
+                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing.TypeVarTuple" || factory == "@typing" {
                     declare_variable(mut l, mut m, mut d)?
                     continue
                 }
@@ -1558,7 +1698,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             require(!type_only && !disjoint && !m.private_members.contains(base))?
                             let spec = ClassSpec {}
                             if typing_form(m, base) == "@typing.Generic" {
-                                spec.params = l.class_arguments()?
+                                if l.pack_start(m.aliases) {
+                                    require(!m.stub && !sealed && l.accept("["))?
+                                    let pack = l.unpack_variable(m.aliases)?
+                                    require(l.accept("]") && l.peek() == ")")?
+                                    spec.params = [pack]
+                                } else { spec.params = l.class_arguments()? }
                                 base = "object"
                             } else {
                                 spec.arguments = l.class_arguments()?
@@ -1889,6 +2034,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 body.push(Statement { line: l, scope: context.scope.clone(), conditional: context.conditional })
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
+    }
+    for owner in m.data_signatures.keys_view() {
+        require(m.class_order.contains(owner) && !m.functions.contains(owner))?
+        m.functions.insert(owner.clone(), m.data_signatures.get(owner) ?? { fail Unsupported {} })
     }
     if !m.layouts.is_empty() { link_layouts(mut m)? }
     require(!pending && !placeholder_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?

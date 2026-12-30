@@ -2795,6 +2795,29 @@ priv fn declaration_methods(m: Module, body: Vec<Statement>) fails { Unsupported
     }
 }
 
+// A module fallback must accept a single positional str (PEP 562).
+priv fn module_hook(m: Module, name: str, sig: Signature, mut d: Diagnostics) fails { Unsupported } {
+    if name == "__getattribute__" {
+        d.error(sig.row, sig.col, "__getattribute__ is not valid at the module level", "misc")
+        return
+    }
+    let args = Vec.new<str>()
+    let valid = !sig.params.is_empty()
+    for p in sig.params {
+        let typ = m.resolve_name(p.typ)
+        require(!type_variable(typ) && !p.variadic && !p.keyword_only && m.known(typ))?
+        if args.is_empty() { valid = m.subtype("str", typ) }
+        else if !p.has_default { valid = false }
+        args.push(if m.is_dynamic(typ) { "Any" } else { d.display(typ) })
+    }
+    if valid { return }
+    require(!type_variable(sig.result))?
+    for p in sig.params { require(!p.has_default)? }
+    let params = std.text.join(args, ", ")
+    let result = if m.is_dynamic(sig.result) { "Any" } else { d.display(sig.result) }
+    d.error(sig.row, sig.col, "Invalid signature \"Callable[[$params], $result]\" for \"__getattr__\"", "misc")
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -2927,6 +2950,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
+        if !method && (scope == "__getattribute__" || scope == "__getattr__") {
+            module_hook(m, scope, sig, mut diagnostics)?
+        }
         if generator_type(sig.result) {
             if !m.stub {
                 let _ = needs_yield.insert(scope.clone())
@@ -2934,9 +2960,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Fixture defaults allow trivial method and generic bodies.
-                let placeholder = scope.contains("@") || type_variable(result_key) || !sig.callback_spec.is_empty()
-                if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
+                // Only the fixture runner allows empty source bodies.
+                if diagnostics.cli && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
             } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
@@ -3273,7 +3298,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
     let fields = Vec.new<str>()
+    let previous_pass = false
     for stmt in move body {
+        // A pass beside another statement is real fallthrough, not an empty body.
+        let pass_stmt = stmt.line.peek() == "pass"
+        if c.scope == stmt.scope && (previous_pass || pass_stmt) && required.contains(stmt.scope) {
+            let _ = may_fall_through.insert(stmt.scope.clone())
+        }
+        previous_pass = pass_stmt
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         // Class suites share the module's empty scope, but not its partials.
         if !fields.is_empty() && (c.scope != stmt.scope || stmt.line.indent == 0) {

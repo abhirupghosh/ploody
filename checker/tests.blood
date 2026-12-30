@@ -117,6 +117,26 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     }
 }
 
+test "NewType checks one item and preserves distinct nominal ancestry" {
+    let src = "from typing import NewType as Brand\nUser = Brand('User', int)\nAdmin = Brand('Admin', User)\nOther = Brand('Other', int)\n"
+    let good = "def read(user: User) -> int: return user\nx: User = Admin(User(1))\nread(Admin(User(item=1)))\n"
+    assert render_source("$src$good", "m.py", true, false)? == ""
+    let bad = "Admin(1)\nUser('x', 2)\nx: User = Other(3)\nAdmin()\nclass Invalid(User): pass\n"
+    let errors = "m.py:5:7: error: Argument 1 to \"Admin\" has incompatible type \"int\"; expected \"User\"  [arg-type]\n"
+    errors.push("m.py:6:1: error: Too many arguments for \"User\"  [call-arg]\n")
+    errors.push("m.py:6:6: error: Argument 1 to \"User\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    errors.push("m.py:7:11: error: Incompatible types in assignment (expression has type \"Other\", variable has type \"User\")  [assignment]\n")
+    errors.push("m.py:8:1: error: Missing positional argument \"item\" in call to \"Admin\"  [call-arg]\n")
+    errors.push("m.py:9:1: error: Cannot subclass \"NewType\"  [misc]\n")
+    assert render_source("$src$bad", "m.py", true, false)? == errors
+    for tail in ["Bad = Brand('Other', int)", "Bad = Brand('Bad', Missing)", "User = 1",
+                 "Bad = Brand('Bad', list[int])", "Bad = Brand('Bad', Bad)", "Bad = Brand(name='Bad', tp=int)",
+                 "User = Brand('User', str)", "reveal_type(-User(1))", "isinstance(1, User)"] {
+        let refused = try render_source("${src}Admin(1)\n$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "TypedDict views check width, mutability and key presence at every boundary" {
     let src = "from typing import TypedDict, ReadOnly, NotRequired, Union\nclass Source(TypedDict):\n    id: int\n    extra: str\n"
     src.push("class Target(TypedDict):\n    id: ")

@@ -1190,12 +1190,18 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
     }
 }
 
-priv fn plain_method(m: Module, sig: Signature) fails { Unsupported } {
+priv fn plain_method(m: Module, sig: Signature, implicit: bool = false) fails { Unsupported } {
     require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
-    require(sig.variables.is_empty() && sig.variants.is_empty() && concrete_member_type(m, sig.result))?
+    require(sig.variables.is_empty() && sig.variants.is_empty() && (concrete_member_type(m, sig.result) || (implicit && sig.result == "*")))?
     for p in sig.params {
-        require(!p.variadic && !p.positional_only && !p.has_default && p.comment_row == 0 && concrete_member_type(m, p.typ))?
+        require(!p.variadic && !p.positional_only && !p.has_default && p.comment_row == 0)?
+        require(concrete_member_type(m, p.typ) || (implicit && p.typ == "*"))?
+        require(!implicit || !p.keyword_only)?
     }
+}
+
+priv fn override_type(d: Diagnostics, typ: str) -> str {
+    if typ == "*" { "Any" } else { d.display(typ) }
 }
 
 priv fn override_text(d: Diagnostics, name: str, sig: Signature) -> str {
@@ -1203,14 +1209,12 @@ priv fn override_text(d: Diagnostics, name: str, sig: Signature) -> str {
     for i in 1..sig.params.len() {
         let p = sig.params[i].clone()
         if p.keyword_only && !sig.params[i - 1].keyword_only { args.push(", *") }
-        args.push(", ${p.name}: ${d.display(p.typ)}")
+        args.push(", ${p.name}: ${override_type(d, p.typ)}")
     }
-    "def $name($args) -> ${d.display(sig.result)}"
+    "def $name($args) -> ${override_type(d, sig.result)}"
 }
 
 priv fn diagnose_override(m: Module, mut d: Diagnostics, name: str, base: str, child: Signature, parent: Signature) fails { Unsupported } {
-    plain_method(m, child)?
-    plain_method(m, parent)?
     let row = child.row
     let col = child.col
     if d.ignored(row, "override") { return }
@@ -1352,12 +1356,18 @@ priv fn check_round_shape(m: Module, params: Vec<Param>, result: str, overloaded
 
 // Resolve after linking: an override in a different module has the same
 // obligation as a local one, and a later subclass may re-abstract it.
-priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
+priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>) fails { Unsupported } {
+    let pending = Set.new<str>()
     let members = Map.new<str, Vec<str>>()
     for key in m.functions.keys_view() {
-        if !key.contains("@") || key.contains("@#") { continue }
-        let parts = key.split("@")
+        if !key.contains("@") { continue }
         let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        if sig.implicit_method {
+            require(!key.contains("@#") && !key.contains(":"))?
+            let _ = pending.insert(key.clone())
+        }
+        if key.contains("@#") { continue }
+        let parts = key.split("@")
         if m.classes.contains(parts[0]) { require(!type_variable(m.resolve_name(parts[1])))? }
         // Shared private typing contracts are not ordinary stub declarations.
         if iteration_method(parts[1]) && (!sig.declaration_only || !sig.variants.is_empty()) {
@@ -1504,6 +1514,17 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
                     let parent = m.functions.get(key) ?? { fail Unsupported {} }
                     let receiver = applied(owner, m.parameters(owner))
                     require(m.specialize_signature(receiver, current, mut parent))?
+                    if child.implicit_method || parent.implicit_method {
+                        // One local edge, ordinary required positional slots only.
+                        require(order.len() == 3 && first == "$owner@$name" && !current.contains(":"))?
+                        require(!m.classes.contains(owner) && !m.classes.contains(current))?
+                        require(!m.overrides.contains(first) && !m.overrides.contains(key))?
+                        plain_method(m, child, true)?
+                        plain_method(m, parent, true)?
+                        let _ = pending.remove(first)
+                        let _ = pending.remove(key)
+                        if unchecked.contains(first) { continue }
+                    }
                     try { compatible_override(m, child, parent)? } catch {
                         Unsupported {} => {
                             // Only the defining class reports the conflict. An unrelated
@@ -1513,7 +1534,13 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
                             require(!m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
                             let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
                             require(ancestors.contains(current) && !m.classes.contains(current) && !m.classes.contains(defining))?
-                            if defining == owner { diagnose_override(m, mut d, name, current, child, parent)? }
+                            if defining == owner {
+                                if !child.implicit_method && !parent.implicit_method {
+                                    plain_method(m, child)?
+                                    plain_method(m, parent)?
+                                }
+                                diagnose_override(m, mut d, name, current, child, parent)?
+                            }
                         }
                     }
                     let _ = overridden.insert(name.clone())
@@ -1554,6 +1581,7 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
             m.obligations.insert(owner.clone(), move missing)
         }
     }
+    require(pending.is_empty())?
 }
 
 // Each chain owns its current arm, unmatched path and prior continuing arms.
@@ -2258,13 +2286,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             sig.result = owner.clone()
         }
         // Classify before resolution: even an annotation resolving to Any counts.
-        // Constructors have an implicit self and separate return rules.
+        // An inferred receiver never counts as an annotation.
         let untyped = false
         if sig.result == "*" {
             let constructor = m.bases.contains(scope)
             let annotated = false
             for i in 0..sig.params.len() {
-                if (!constructor || i != 0) && sig.params[i].typ != "*" { annotated = true }
+                if (!method || i != 0) && sig.params[i].typ != "*" { annotated = true }
             }
             if constructor && annotated { sig.result = "None" }
             untyped = !annotated
@@ -2440,7 +2468,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key) || m.upper_bounds.contains(key))? }
         }
     }
-    check_methods(mut m, mut diagnostics)?
+    check_methods(mut m, mut diagnostics, unchecked)?
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
     let imports = Map.new<str, u64>()
@@ -2726,7 +2754,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
             continue
         }
-        if l.peek() != "pass" && unchecked.contains(c.scope) {
+        // A bare call to an Any parameter has neither arguments to check
+        // nor a result to propagate. Still resolve it through the call parser.
+        if l.peek() != "pass" && unchecked.contains(c.scope) && !bare_dynamic_call(l, c) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
         if !stmt.container_field.is_empty() {
@@ -3342,6 +3372,13 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
         append_error(mut c, row, col, end, item, expected)
     }
     true
+}
+
+priv fn bare_dynamic_call(l: Line, c: Context) -> bool {
+    if l.pos != 0 || l.tokens.len() != 3 || l.tokens[1].value != "(" || l.tokens[2].value != ")" { return false }
+    let sig = c.module.functions.get(c.scope) ?? { return false }
+    let binding = c.vars.get("${c.scope}:${l.peek()}") ?? { return false }
+    sig.implicit_method && binding.parameter && binding.declared == "*" && binding.current == "*"
 }
 
 fn is_call(l: Line) -> bool {

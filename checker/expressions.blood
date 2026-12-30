@@ -870,6 +870,9 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             Param { name: "format_spec", typ: "str", positional_only: true, has_default: true }
         ], result: "str" }
     } else { c.module.functions.get(key) ?? { fail Unsupported { reason: "unresolved call to $target", row, col } } }
+    // Implicit methods are validated for overrides only. An invalid call
+    // can change both the diagnostic target and enclosing overload selection.
+    require(!sig.implicit_method)?
     if sig.conditional {
         require(!c.scope.is_empty() || key.contains(":") || row > sig.row)?
         require(!bound_method || sig.result != "*")?
@@ -4699,7 +4702,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                         " bool int float str bytes ".contains(" $target "))))) {
                     return invalid_call(mut l, mut c, depth, row, col, target)?
                 }
-                if target.starts_with("type[") {
+                if target == "*" && local.parameter && local.declared == "*" {
+                    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+                    require(sig.implicit_method && stored.is_empty() && l.peek() == ")")?
+                } else if target.starts_with("type[") {
                     target = if stored.is_empty() { class_object_target(c.module, target)? } else { stored.clone() }
                 } else { require(target.starts_with("Callable[") || (target == "#forwarded" && !stored.is_empty()))? }
             }

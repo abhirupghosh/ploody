@@ -230,7 +230,7 @@ priv fn typing_form(m: Module, name: str) -> str {
 priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics, row: u64, col: u64, stub: bool) fails { Unsupported } {
     for field in mut shape.items {
         if field.name != item.name { continue }
-        require(!stub && field.inherited)?
+        require(!stub && field.inherited && !field.readonly && !item.readonly)?
         let action = if item.inherited { "merging" } else { "extending" }
         d.range_error(row, col, row, "Overwriting TypedDict field \"${item.name}\" while $action", "misc", true)
         field.typ = item.typ.clone()
@@ -293,15 +293,16 @@ priv fn dict_field(mut l: Line, mut m: Module, mut d: Diagnostics, owner: str) f
     m.typed_dicts.insert(owner.clone(), move shape)
 }
 
-priv fn dict_qualifier(mut l: Line, m: Module) -> str fails { Unsupported } {
+priv fn dict_qualifier(mut l: Line, m: Module, allow_readonly: bool = false) -> str fails { Unsupported } {
     if !identifier(l.peek()) { return "" }
     let probe = l.clone()
     let first = probe.name()?
     let form = typing_form(m, probe.qualified(first)?)
-    if form != "@typing.Required" && form != "@typing.NotRequired" { return "" }
+    if form != "@typing.Required" && form != "@typing.NotRequired" &&
+        !(allow_readonly && form == "@typing.ReadOnly") { return "" }
     require(probe.accept("["))?
     l.pos = probe.pos
-    if form == "@typing.Required" { "Required" } else { "NotRequired" }
+    form.split(".")[1].clone()
 }
 
 struct ParsedField { field: DictItem, explicit: bool }
@@ -309,13 +310,26 @@ struct ParsedField { field: DictItem, explicit: bool }
 priv fn dict_item(mut l: Line, m: Module, name: str, total: bool, mut d: Diagnostics) -> ParsedField fails { Unsupported } {
     require(!l.peek().is_empty())?
     let site = l.tokens[l.pos]
-    let qualifier = dict_qualifier(mut l, m)?
+    let qualifier = ""
+    let readonly = false
+    loop {
+        let form = dict_qualifier(mut l, m, true)?
+        if form.is_empty() { break }
+        if form == "ReadOnly" {
+            require(!readonly)?
+            readonly = true
+        } else {
+            require(qualifier.is_empty())?
+            qualifier = form.clone()
+        }
+    }
     let typ = l.annotation_type(m.aliases)?
+    if readonly { require(scalar_field(typ) && l.accept("]"))? }
     let required = total
     if !qualifier.is_empty() {
         required = qualifier == "Required"
         if l.accept(",") && l.peek() != "]" {
-            require(!m.stub && dict_scalar(typ))?
+            require(!readonly && !m.stub && dict_scalar(typ))?
             loop {
                 require(dict_scalar(l.name()?))?
                 if !l.accept(",") || l.peek() == "]" { break }
@@ -327,7 +341,7 @@ priv fn dict_item(mut l: Line, m: Module, name: str, total: bool, mut d: Diagnos
         require(l.accept("]"))?
     }
     let explicit = !qualifier.is_empty() && typ != "*"
-    ParsedField { field: DictItem { name: name.clone(), typ, required }, explicit }
+    ParsedField { field: DictItem { name: name.clone(), typ, required, readonly }, explicit }
 }
 
 priv fn dict_scalar(typ: str) -> bool {

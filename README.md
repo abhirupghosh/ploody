@@ -782,6 +782,12 @@ For both forms of TypedDict, the fixture checker also resolves the closed
 method signatures and overloads before using the shape for constructors,
 key reads and writes, calls and verbose reveals. This does not enable
 general mapping methods, recursive shapes or arbitrary builtin operations.
+Across assignments, arguments and returns, a source can have extra keys.
+Writable keys must match in requiredness and value type, including equivalent
+scalar unions in different orders. With a verified fixture provider,
+`ReadOnly` scalar and scalar-union fields allow narrower values and, as in
+the pinned mypy, either requiredness. A read-only key cannot satisfy a
+writable one. Updates to shapes with read-only fields decline atomically.
 A smaller builtins contract with only a plain `dict` supports scalar record
 fields and keyword construction, not `dict(...)` or indexing.
 A missing dependency or unverified declaration discards the whole result.

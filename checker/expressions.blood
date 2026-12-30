@@ -92,6 +92,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
             let value = Value { typ: item.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }
             let shown = c.revealed(value, depth + 1)?
             let mark = if item.required { "" } else { "?" }
+            if item.readonly { mark.push("=") }
             if !fields.is_empty() { fields.push(", ") }
             fields.push("'${item.name}'$mark: $shown")
             require(fields.len() < 65536)?
@@ -2230,19 +2231,20 @@ priv fn dict_get(mut l: Line, mut c: Context, typ: str, depth: u64, row: u64, co
 }
 
 priv fn update_shape(mut l: Line, mut c: Context, typ: str, depth: u64) fails { Unsupported } {
+    let target = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
+    for item in target.items { require(!item.readonly)? }
     if l.peek() == "{" {
         let token = l.tokens[l.pos].clone()
         let _ = typed_literal(mut l, mut c, depth + 1, typ, token.row, token.col, false, true)?
     } else {
         let source = expression(mut l, mut c, depth + 1)?
         let patch = c.module.typed_dicts.get(source.typ) ?? { fail Unsupported {} }
-        let target = c.module.typed_dicts.get(typ) ?? { fail Unsupported {} }
         // A patch can omit required keys. Only prove identical shared fields.
         for field in patch.items {
             let found = false
             for item in target.items {
                 if item.name == field.name {
-                    require(item.typ == field.typ)?
+                    require(!field.readonly && item.typ == field.typ)?
                     found = true
                 }
             }
@@ -2295,7 +2297,10 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, operation:
     let options = Vec.new<str>()
     for item in shape.items {
         if item.name == key {
-            if item.required && removing {
+            if item.readonly && operation == "statement" && l.peek() == "=" {
+                c.diagnostics.error(l.row, l.tokens[0].col, "ReadOnly TypedDict key \"$key\" TypedDict is mutated", "typeddict-readonly-mutated")
+            }
+            if (item.required || item.readonly) && removing {
                 let name = c.diagnostics.display(typ)
                 c.diagnostics.error(row, col, "Key \"$key\" of TypedDict \"$name\" cannot be deleted", "misc")
             }

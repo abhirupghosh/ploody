@@ -1686,6 +1686,15 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                     let parent = m.functions.get(key) ?? { fail Unsupported {} }
                     let receiver = applied(owner, m.parameters(owner))
                     require(m.specialize_signature(receiver, current, mut parent))?
+                    if m.descriptor_only {
+                        // Both descriptors expose the same bound callable. Do not
+                        // render raw signatures (the receiver differs by kind).
+                        require(first == "$owner@$name" && order.len() == 3 && child.params.len() == parent.params.len())?
+                        for i in 1..child.params.len() { require(child.params[i].name == parent.params[i].name)? }
+                        diagnose_override(m, mut d, name, current, child, parent)?
+                        let _ = overridden.insert(name.clone())
+                        continue
+                    }
                     if child.implicit_method || parent.implicit_method {
                         // One local edge, ordinary required positional slots only.
                         require(order.len() == 3 && first == "$owner@$name" && !current.contains(":"))?
@@ -2598,12 +2607,46 @@ priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+// No expression may consume a declaration-only descriptor. In particular
+// neither an unbound class read nor an instance call is an ordinary method.
+priv fn declaration_methods(m: Module, body: Vec<Statement>) fails { Unsupported } {
+    require(!m.stub && m.attributes.is_empty() && m.aliases.is_empty() && m.values.is_empty())?
+    for stmt in body {
+        require(stmt.scope.is_empty() && stmt.line.peek() == "class")?
+    }
+    for owner in m.class_order {
+        require(!builtin_name(owner) && m.parameters(owner).is_empty())?
+        let bases = m.bases.get(owner) ?? { fail Unsupported {} }
+        require(bases.len() == 2 || (bases.len() == 3 && m.class_order.contains(bases[1])))?
+    }
+    for key in m.functions.keys_view() {
+        if key == "object" { continue }
+        require(key.contains("@") && !builtin_name(key.split("@")[1]))?
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        require((sig.class_method || sig.static_method) && sig.empty_body && sig.variants.is_empty())?
+        require(" int str object None ".contains(" ${sig.result} "))?
+        for i in 0..sig.params.len() {
+            let p = sig.params[i].clone()
+            require(!p.has_default && !p.variadic && !p.keyword_only && !p.positional_only && p.comment_row == 0)?
+            require(i == 0 || " int str object None ".contains(" ${p.typ} "))?
+        }
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
         require((m.aliases.get(alias) ?? "") == (m.extension_decorators.get(alias) ?? ""))?
     }
     let _ = linearize(mut m)?
+    if m.descriptor_only || m.uses_staticmethod {
+        declaration_methods(m, body)?
+        m.descriptor_only = true
+    } else if m.uses_classmethod && !m.stub {
+        // Existing executable class methods retain their regular call path.
+        let declarations = try declaration_methods(m, body)
+        m.descriptor_only = declarations.is_ok()
+    }
     if m.named_records {
         for owner in m.class_order { require(!builtin_name(owner) && owner != "reveal_type")? }
         let c = Context { module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
@@ -2959,6 +3002,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if owner.contains(":") { continue }
         require(!c.module.functions.contains(owner))?
         validate_annotation(c, c.module.tuple_bases.get(owner) ?? { fail Unsupported {} })?
+    }
+    if c.module.uses_staticmethod {
+        require_builtin(c, "staticmethod")?
+        require(!c.module.bases.contains("staticmethod") && !c.module.functions.contains("staticmethod"))?
     }
     if c.module.uses_classmethod {
         require_builtin(c, "classmethod")?

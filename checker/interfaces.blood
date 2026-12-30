@@ -1253,6 +1253,69 @@ struct PrivateClasses {
     rows: Map<u64, str> = Map.new<u64, str>()
 }
 
+// The two decorators are nominal builtins in minimal stubs, not ordinary
+// functions. Only prove flat scalar classes and inert decorator markers here.
+fn validate_method_provider(src: str, typing: str) fails { Unsupported } {
+    let _ = contract_module("typing", typing, "TypeVar Generic Any", true)?
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.len() == 0)?
+    let names = Set.new<str>()
+    let variables = Set.new<str>()
+    let owner = ""
+    let indent: u64 = 0
+    let decorated = false
+    for l in lines {
+        let t = l.tokens.clone()
+        if l.indent != 0 {
+            require(!owner.is_empty() && (indent == 0 || indent == l.indent))?
+            indent = l.indent
+            if matches_line(l, "@ classmethod") {
+                require(!decorated && owner == "int" && names.contains("classmethod"))?
+                decorated = true
+                continue
+            }
+            if decorated {
+                require(matches_line(l, "def from_bytes ( cls , bytes : bytes , byteorder : str ) -> int : pass"))?
+                decorated = false
+            } else {
+                require((owner == "object" && matches_line(l, "def __init__ ( self ) -> None : pass")) ||
+                    (owner == "type" && (matches_line(l, "def __init__ ( self , x ) -> None : pass") ||
+                    matches_line(l, "def mro ( self ) -> typing . Any : pass"))))?
+            }
+            require(names.insert("$owner@${t[1].value}"))?
+            continue
+        }
+        require(!decorated && (owner.is_empty() || indent != 0))?
+        owner = ""
+        indent = 0
+        if matches_line(l, "import typing") { require(names.insert("typing"))?; continue }
+        require(names.contains("typing") && t.len() >= 3)?
+        if t[1].value == "=" {
+            let name = t[0].value.clone()
+            require(identifier(name) && name.starts_with("_") && !name.starts_with("__") && variables.insert(name.clone()))?
+            require(t.len() == 8 && quoted(t[6].value) && t[6].decoded == name &&
+                matches_line(l, "$name = typing . TypeVar ( ${t[6].value} )"))?
+            continue
+        }
+        let name = t[1].value.clone()
+        require(t[0].value == "class" && names.insert(name.clone()))?
+        if matches_line(l, "class $name : pass") {
+            require(" object type function classmethod staticmethod int float str bytes bool ellipsis tuple list dict ".contains(" $name "))?
+        } else if name == "tuple" {
+            require(t.len() > 7 && variables.contains(t[7].value) &&
+                matches_line(l, "class tuple ( typing . Generic [ ${t[7].value} ] ) : pass"))?
+        } else {
+            require(" object type int ".contains(" $name ") && matches_line(l, "class $name :"))?
+            owner = name.clone()
+        }
+    }
+    require(!decorated && (owner.is_empty() || indent != 0))?
+    for name in ["object", "type", "function", "classmethod", "staticmethod", "int", "str", "bytes", "tuple"] {
+        require(names.contains(name))?
+    }
+}
+
 priv fn matches_line(l: Line, pattern: str) -> bool {
     let tokens = pattern.split(" ")
     if l.tokens.len() != tokens.len() || !l.annotation.is_empty() { return false }

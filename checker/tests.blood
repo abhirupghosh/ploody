@@ -1166,6 +1166,26 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     c.diagnostics.clone()
 }
 
+test "stub domains distinguish keyword coverage from positional overlap" {
+    let prefix = "from typing import overload\n@overload\ndef send(**fields: str) -> int: ...\n@overload\n"
+    for params in ["*, value: str", "*, value: int", "*values: str", "*values: object"] {
+        let m = new_module()
+        m.stub = true
+        let d = new_diagnostics("api.pyi", "api", true)
+        let body = declarations("${prefix}def send($params) -> str: ...\n", mut m, mut d)?
+        if params == "*values: object" {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        } else {
+            let c = check_body(m, body, d, false)?
+            let expected = if params == "*, value: str" {
+                "api.pyi:5:1: error: Overloaded function signature 2 will never be matched: signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n"
+            } else { "" }
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "supplied overloads split optional arguments without admitting subscriptions" {
     let src = "from typing import overload, Optional as Maybe\n"
     src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")

@@ -563,6 +563,33 @@ reveal_type(accept(arg))
                 self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
                 self.check(program, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_star_import_checks_overload_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/api.pyi", """from typing import overload
+@overload
+def choose(*items: int) -> int: ...
+@overload
+def choose(*items: int) -> str: ...
+""")
+        main = "from api import *\n"
+        for provider, dependency in (("dict", "Union"), ("tuple", "Type")):
+            with self.subTest(provider=provider):
+                src = (unit / f"fixtures/{provider}.pyi").read_text()
+                self.write("tmp/builtins.pyi", src)
+                self.check(main, "tmp/api.pyi:5: error: Overloaded function signature 2 will never be "
+                                 "matched: signature 1's parameter type(s) are the same or broader\n")
+                self.check(main + "1 * 2\n", unknown=True)
+                self.write("tmp/builtins.pyi", src.replace("bool(int)", "bool(str)"))
+                self.check(main, unknown=True)
+                self.write("tmp/builtins.pyi", src)
+                typing = (unit / "lib-stub/typing.pyi").read_text()
+                self.write("tmp/typing.pyi", typing.replace(f"{dependency} = 0", ""))
+                self.check(main, unknown=True)
+                (self.cwd / "tmp/typing.pyi").unlink()
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0

@@ -2531,6 +2531,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
     }
+    if c.diagnostics.warn_ignores {
+        for row in c.diagnostics.ignores.keys() {
+            if !c.diagnostics.used_ignores.contains(row) {
+                c.diagnostics.has_errors = true
+                c.diagnostics.add(Diagnostic { row, col: 0, msg: "Unused \"type: ignore\" comment", code: "unused-ignore" })
+            }
+        }
+    }
     c
 }
 

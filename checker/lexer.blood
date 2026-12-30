@@ -393,7 +393,7 @@ fn scan_annotation(text: str, mut comment: Line, mut d: Diagnostics) fails { Uns
 }
 
 @derive(Copy)
-struct LineOptions { headers: bool = false, contract: bool = false }
+struct LineOptions { headers: bool = false, contract: bool = false, configure: bool = false }
 
 fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOptions {}) -> Vec<Line> fails { Unsupported } {
     // Bound scanning even for a single giant statement, and stop before
@@ -404,7 +404,10 @@ fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOption
     let l = Line { row: 1, indent: 0, tokens: [] }
     for s in src.lines() {
         row = row + 1
-        if scan(s, row, mut l, mut d, options.headers)? { continue }
+        if options.configure && s.starts_with("# mypy: ") {
+            require(l.open_quote == 0 && l.tokens.is_empty() && !s.contains("coding:"))?
+            inline_config(s[8..s.len()], row, mut d) ?? { fail Unsupported { reason: "unsupported directive", row, col: 1 } }
+        } else if scan(s, row, mut l, mut d, options.headers)? { continue }
         if !l.tokens.is_empty() {
             if options.contract { require(lines.len() < 4096)? }
             lines.push(move l)
@@ -423,6 +426,21 @@ fn logical_lines(src: str, mut d: Diagnostics, options: LineOptions = LineOption
             fail Unsupported { reason: "unterminated triple-quoted string", row: l.tokens[last].row, col: l.tokens[last].col }
         }
         fail Unsupported { reason: "unfinished logical line", row: l.tokens[0].row, col: l.tokens[0].col }
+    }
+    if d.requires_empty_body { require(lines.is_empty())? }
+    if d.warn_ignores && !d.ignores.is_empty() {
+        // Only unconditional single-line name assignments route every
+        // suppression through range_error. Refuse other ignore locations.
+        let counted: u64 = 0
+        for line in lines {
+            if !d.ignores.contains(line.row) { continue }
+            require(line.indent == 0 && line.tokens.len() >= 3 && identifier(line.peek()))?
+            require(line.tokens[1].value == "=" || line.tokens[1].value == ":")?
+            require(line.tokens[line.tokens.len() - 1].end_row == line.row)?
+            require((d.ignores.get(line.row) ?? "") == "*")?
+            counted = counted + 1
+        }
+        require(counted == d.ignores.len())?
     }
     lines
 }

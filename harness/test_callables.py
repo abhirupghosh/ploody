@@ -101,6 +101,102 @@ log(mode='info', *[1])
             with self.subTest(tail=tail):
                 self.check(prefix + tail + "\n", None)
 
+    def test_conditional_signatures(self):
+        self.check("""from typing import Any
+enabled: Any = None
+if enabled:
+    def save(key: int) -> None: pass
+else:
+    def save(label: str = 'a') -> None: pass
+save("wrong")
+class File:
+    if enabled:
+        def write(self, size: int) -> None: pass
+    else:
+        def write(self, size): pass
+""",
+            'main.py:6:5: error: All conditional function variants must have identical signatures  [misc]\n'
+            'main.py:6:5: note: Original:\n'
+            'main.py:6:5: note:     def save(key: int) -> None\n'
+            'main.py:6:5: note: Redefinition:\n'
+            'main.py:6:5: note:     def save(label: str = ...) -> None\n'
+            'main.py:7:6: error: Argument 1 to "save" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:12:9: error: All conditional function variants must have identical signatures  [misc]\n'
+            'main.py:12:9: note: Original:\n'
+            'main.py:12:9: note:     def write(self: File, size: int) -> None\n'
+            'main.py:12:9: note: Redefinition:\n'
+            'main.py:12:9: note:     def write(self: File, size: Any) -> Any\n'
+        )
+
+    def test_conditional_receivers(self):
+        self.check("""from typing import Any
+enabled: Any = None
+class Box:
+    if enabled:
+        def put(self, count: int) -> None: pass
+        put(enabled, 'bad')
+    put(enabled, 'oops')
+Box().put('no')
+""",
+            'main.py:6:22: error: Argument 2 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:7:18: error: Argument 2 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:8:11: error: Argument 1 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+        )
+
+    def test_conditional_duplicates(self):
+        self.check("""from typing import Any
+flag: Any = None
+if flag:
+    def choose(): pass
+def choose(): pass
+class Counter:
+    if flag:
+        def count(self): pass
+    def count(self): pass
+""",
+            'main.py:5:1: error: Name "choose" already defined on line 4  [no-redef]\n'
+            'main.py:9:5: error: Name "count" already defined on line 8  [no-redef]\n'
+        )
+
+    def test_conditional_bodies(self):
+        self.check("""from typing import Any
+flag: Any = None
+if flag:
+    def adjust(value: int) -> None:
+        "bad" + value
+else:
+    def adjust(value: int) -> None:
+        value + "bad"
+        if int():
+            value = "bad"
+""",
+            'main.py:5:17: error: Unsupported operand types for + ("str" and "int")  [operator]\n'
+            'main.py:8:17: error: Unsupported operand types for + ("int" and "str")  [operator]\n'
+            'main.py:10:21: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        )
+
+    def test_conditional_scope(self):
+        prefix = "from typing import Any\nflag: Any = None\n"
+        branch = "if flag:\n    def take(x: int) -> None: pass\n"
+        self.check(prefix + branch + "    take(1)\nelse:\n    def take(x: int) -> None: pass\ntake(2)\n")
+        self.check(prefix + "take(3)\n" + branch, None,
+                   reference='main.py:3:1: error: Name "take" is used before definition  [used-before-def]\n')
+        self.check(prefix + "class C:\n    if flag:\n        def go(self): pass\nC().go(1)\n", None,
+                   reference='main.py:6:1: error: Too many arguments for "go"  [call-arg]\n')
+        for suffix in [
+            "if flag:\n    def take(*items: int) -> None: pass\n",
+            "if flag:\n    def take(x: int, /) -> None: pass\n",
+            "if flag:\n    def take(*, n: int) -> None: pass\n",
+            "if flag:\n    def take(x: int) -> None: pass\n    other = 1\n",
+            "flag2 = bool()\nif flag2:\n    def take() -> None: pass\n",
+            "class Box:\n    flag: bool = True\n    if flag:\n        def take(self) -> None: pass\n",
+        ]:
+            with self.subTest(suffix=suffix):
+                self.check(prefix + "bad: str = 1\n" + suffix, None, reference=(
+                    'main.py:3:12: error: Incompatible types in assignment '
+                    '(expression has type "int", variable has type "str")  [assignment]\n'
+                ))
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

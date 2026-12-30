@@ -175,7 +175,7 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     "${c.diagnostics.module_name}.$t"
 }
 
-struct Argument { keyword: str, value: Value }
+struct Argument { keyword: str, value: Value, source_index: u64 = 0, spread: str = "" }
 
 // SequenceMatcher on short ASCII identifiers: split around the earliest longest block.
 fn matching_bytes(a: str, b: str) -> u64 {
@@ -204,7 +204,7 @@ fn matching_bytes(a: str, b: str) -> u64 {
 
 struct Suggestion { name: str, matches: u64, total: u64 }
 
-priv fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
+fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
     let best = Vec.new<Suggestion>()
     for name in options {
         if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }
@@ -625,7 +625,7 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
-fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false) -> str fails { Unsupported } {
+fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0) -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -812,13 +812,14 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
     if anonymous { require(!sig.variadic())? }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
-    let check_types = check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
     let too_many = false
     let misplaced = Set.new<u64>()
     let duplicates = Set.new<u64>()
+    let spread_errors = Set.new<str>()
     for i in 0..args.len() {
         let kw = args[i].keyword.clone()
         let index = slots.index(i + offset, kw)
@@ -829,7 +830,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 unexpected = true
                 continue
             }
-            too_many = true
+            // Positional extras precede keyword extras at the same call site.
+            if !too_many {
+                c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg")
+                too_many = true
+            }
             continue
         }
         if kw.is_empty() && sig.params[index].keyword_only { let _ = misplaced.insert(index) }
@@ -865,7 +870,12 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 require(" str bytes float complex None ".contains(" ${v.typ} "))?
                 want = "SupportsIndex"
             }
-            let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
+            if !args[i].spread.is_empty() {
+                actual = "*${c.diagnostics.display(args[i].spread)}"
+                if !spread_errors.insert("${args[i].source_index}:$want") { continue }
+            }
+            let number = if args[i].source_index == 0 { i + 1 } else { args[i].source_index }
+            let label = if kw.is_empty() { "$number" } else { "\"$kw\"" }
             if target.ends_with("@__getitem__") || target.ends_with("@__contains__") {
                 let owner_name = c.diagnostics.display(receiver)
                 if target.ends_with("@__getitem__") {
@@ -915,10 +925,6 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$solution\"", "type-var")
         }
     }
-    if too_many {
-        let msg = if anonymous { "Too many arguments" } else { "Too many arguments for \"$name\"" }
-        c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
-    }
     // Even an explicit operator call gets an operator diagnostic on the
     // actual receiver, after arity errors, not an argument-type error.
     if !op.is_empty() {
@@ -952,6 +958,18 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             else if p.keyword_only { required.push(p.name.clone()) }
             else { missing.push("\"${p.name}\"") }
         }
+    }
+    if unpacked_sources != 0 && !missing.is_empty() {
+        // Mypy formats a shortage using source arguments, not expanded fields.
+        missing = Vec.new<str>()
+        for i in unpacked_sources..sig.params.len() {
+            let p = sig.params[i].clone()
+            if p.has_default || p.keyword_only || p.variadic { break }
+            let supplied = false
+            for arg in args { if arg.keyword == p.name { supplied = true } }
+            if !supplied { missing.push("\"${p.name}\"") }
+        }
+        if missing.is_empty() { missing_pos_only = true }
     }
     if anonymous && (missing_pos_only || !missing.is_empty()) {
         c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
@@ -3165,31 +3183,90 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
     }
 }
 
-priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool = false, name: str = "", context: str = "") -> Vec<Argument> fails { Unsupported } {
-    let args = Vec.new<Argument>()
+struct ParsedCall { args: Vec<Argument> = [], unpacked_sources: u64 = 0 }
+
+priv fn expand_star(m: Module, target: str, source: Value, number: u64, mut args: Vec<Argument>) fails { Unsupported } {
+    let sig = m.functions.get(target) ?? { fail Unsupported {} }
+    require(!target.contains("@") && !sig.declaration_only && sig.variants.is_empty() &&
+        sig.variables.is_empty() && sig.text_variable.is_empty() && !sig.forwards_parameters)?
+    for p in sig.params {
+        require(!p.positional_only && !(p.keyword_only && p.variadic) && !p.typ.contains("Literal[") && !type_variable(p.typ))?
+    }
+    let slots = sig.slots(0, false)
+    let t = source.typ.clone()
+    require(!t.contains(" | "))?
+    let fields = Vec.new<str>()
+    if t.starts_with("tuple[") && !repeated_tuple(t) {
+        fields = tuple_fields(t)
+    } else {
+        // Unknown length may fill every remaining positional slot, then
+        // the variadic tail once. It may also be empty.
+        require(m.is_dynamic(t) || (t.starts_with("list[") && (m.uses_list || m.typing_names.contains("List"))))?
+        let item = if m.is_dynamic(t) { "*" } else { container_args(t)[0].clone() }
+        let index = slots.index(args.len(), "")
+        while index < slots.end && !sig.params[index].keyword_only {
+            fields.push(item.clone())
+            if index == slots.star { break }
+            index = index + 1
+        }
+    }
+    for field in fields {
+        let index = slots.index(args.len(), "")
+        require(index == slots.end || !sig.params[index].keyword_only)?
+        let v = Value { typ: field.clone(), row: source.row, col: source.col, end_row: source.end_row }
+        args.push(Argument { keyword: "", value: v, source_index: number, spread: t.clone() })
+    }
+}
+
+priv fn call_arguments(mut l: Line, mut c: Context, depth: u64, target: str) -> Vec<Argument> fails { Unsupported } {
+    let parsed = parse_call(mut l, mut c, depth, target, false, "", "")?
+    parsed.args
+}
+
+// Python binds positional sources before keywords, even stars written after
+// a keyword. Parse in source order but count slots separately from sources.
+priv fn parse_call(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_member: bool, name: str, context: str) -> ParsedCall fails { Unsupported } {
+    let parsed = ParsedCall {}
+    let named = Vec.new<Argument>()
+    let sources: u64 = 0
     let keywords = Set.new<str>()
     if !l.accept(")") {
         loop {
             let keyword = ""
-            require(l.peek() != "*")?
-            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+            let star = l.accept("*")
+            if star {
+                require(!dynamic_member && !name.is_empty() && target == name && !builtin_name(name))?
+            } else if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
                 keyword = l.name()?
                 require(keywords.insert(keyword.clone()) && l.accept("="))?
             } else { require(keywords.len() == 0)? }
             // Like reveal_type, type can diagnose an undefined operand without a parameter type.
-            let v = if name == "type" && target == name && !c.module.functions.contains(name) {
+            let v = if star {
+                iterable_source(mut l, mut c, depth + 1, "", false)?
+            } else if name == "type" && target == name && !c.module.functions.contains(name) {
                 parse_value(mut l, mut c, depth + 1, true)?
             } else if target.is_empty() && (l.peek() == "{" || l.peek() == "[") {
                 container_literal(mut l, mut c, depth + 1, "Any")?
-            } else { argument(mut l, mut c, depth + 1, target, dynamic_member, args.len(), keyword, context)? }
+            } else { argument(mut l, mut c, depth + 1, target, dynamic_member, parsed.args.len() + named.len(), keyword, context)? }
             require(!v.void_call)?
-            args.push(Argument { keyword, value: v })
+            if keyword.is_empty() {
+                sources = sources + 1
+                if star {
+                    expand_star(c.module, target, v, sources, mut parsed.args)?
+                    c.uses_star_args = true
+                    parsed.unpacked_sources = sources
+                } else {
+                    parsed.args.push(Argument { keyword, value: v, source_index: sources })
+                }
+            } else { named.push(Argument { keyword, value: v }) }
             if l.accept(")") { break }
             require(l.accept(","))?
             if l.accept(")") { break }
         }
     }
-    args
+    if parsed.unpacked_sources != 0 { parsed.unpacked_sources = sources }
+    for arg in named { parsed.args.push(arg.clone()) }
+    parsed
 }
 
 priv fn invalid_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64, typ: str) -> Value fails { Unsupported } {
@@ -4172,7 +4249,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 instance_truth(mut l, mut c, depth + 1)?
                 return Value { typ: "bool", row, col, end_row: l.tokens[l.pos - 1].row, predicate: true }
             }
-            let args = call_arguments(mut l, mut c, depth, callee, dynamic_member, name, context)?
+            let parsed = parse_call(mut l, mut c, depth, callee, dynamic_member, name, context)?
+            require(parsed.unpacked_sources == 0 || stored.is_empty())?
+            let args = parsed.args
             if name == "bool" && target == name && args.len() == 1 && args[0].keyword.is_empty() {
                 require_builtin(c, name)?
                 require(!c.module.functions.contains(name) && !c.module.excluded.contains(name))?
@@ -4192,7 +4271,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
                 typ = "<error>"
             } else {
-                typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row, false, "", context)?
+                typ = c.call(target, args, row, col, l.tokens[l.pos - 1].row, false, "", context, false, parsed.unpacked_sources)?
                 projected = projected_target(c.module, target, args, typ)?
                 if l.peek() == "." && typ == target && c.module.class_order.contains(typ) && l.accept(".") {
                     let member = l.name()?

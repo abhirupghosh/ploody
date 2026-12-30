@@ -1607,6 +1607,16 @@ subclass, wholly unreachable tests, and uses of the invalid class still
 decline. This does not infer markers from slots or support the full
 `datetime` dependency.
 
+Local single-inheritance classes can declare `__slots__` as a string
+or tuple of literal names, including the empty tuple. A slot permits
+storage, but only a field definition makes an attribute known. The
+checker distinguishes writes to undefined members from writes to known
+fields outside a closed layout. An unslotted class or `__dict__` opens
+the layout for descendants. This subset covers constructor fields and
+direct instance writes, not dynamic layouts, descriptors, multiple
+inheritance or imported layouts. Supplied tuple providers must prove the
+covariant sequence contract.
+
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The
 marker preserves static class behavior; it makes no runtime guarantee.
@@ -1950,8 +1960,13 @@ match the item type; inside a checked body these names
 have types `tuple[int, ...]` and `dict[str, str]`. For example,
 `def send(x: int, /, *xs: int, flag: bool, **kw: str) -> None: pass`
 accepts `send(1, 2, flag=True, x="label")`: the keyword `x` goes to
-`kw`, and `flag` is still required. Caller unpacking (`send(*args)`,
-`send(**opts)`) remains unsupported even for literals. Variadic overloads,
+`kw`, and `flag` is still required. Direct calls to ordinary local functions
+can unpack fixed tuples, lists and dynamic values. Tuple fields bind
+individually; a list or dynamic value can fill all remaining positional
+parameters up to a keyword-only boundary, including a variadic tail.
+Diagnostics retain the source argument number and starred container.
+Repeated tuples, general iterables, `**opts`, and unpacking into signatures
+with positional-only parameters or keyword packs remain unsupported. Variadic overloads,
 conversion to a fixed callback, and union or type-variable item annotations
 in source bodies also stop the check.
 

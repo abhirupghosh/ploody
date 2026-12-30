@@ -94,6 +94,7 @@ struct ClassSpec {
 
 struct Module {
     module_fallbacks: Map<str, str> = Map.new<str, str>(),
+    layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.
     class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
@@ -900,6 +901,7 @@ struct Binding {
 struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
+    uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),

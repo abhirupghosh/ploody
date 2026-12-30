@@ -81,6 +81,34 @@ class Modules(unittest.TestCase):
                      unsupported=True, oracle=True, reference='main.py:2:13: note: Revealed type is "int"\n'
                      'main.py:3:1: error: Module has no attribute "other"  [attr-defined]\n')
 
+    def test_shared_module_writes_preserve_fallback(self):
+        for result in ("int", "str", "object"):
+            provider = f"known: int\ndef __getattr__(key: str) -> {result}: ...\n"
+            for writer in ("a", "b"):
+                source = ("import provider as a\nimport provider as b\n"
+                          f"{writer}.known = 2\nreveal_type(a.missing)\nreveal_type(b.missing)\n")
+                self.project({"main.py": source, "provider.pyi": provider},
+                             f'main.py:4:13: note: Revealed type is "{result}"\n'
+                             f'main.py:5:13: note: Revealed type is "{result}"\n', oracle=True)
+
+    def test_shared_module_scalar_writes(self):
+        prefix = "import provider as a\nimport provider as b\n"
+        for writer in ("a", "b"):
+            for typ, value in (("int", "2"), ("str", "'text'"), ("bool", "True")):
+                source = (prefix + f"{writer}.known = {value}\n"
+                          "reveal_type(a.known)\nreveal_type(b.known)")
+                self.project({"main.py": source, "provider.pyi": f"known: {typ}"},
+                             f'main.py:4:13: note: Revealed type is "{typ}"\n'
+                             f'main.py:5:13: note: Revealed type is "{typ}"\n', oracle=True)
+            for typ, value, narrowed in (("object", "2", "int"), ("int", "True", "bool")):
+                source = (prefix + f"reveal_type(a.known)\n{writer}.known = {value}\n"
+                          "reveal_type(a.known)\nreveal_type(b.known)")
+                self.project({"main.py": source, "provider.pyi": f"known: {typ}"},
+                             unsupported=True, oracle=True,
+                             reference=f'main.py:3:13: note: Revealed type is "{typ}"\n'
+                             f'main.py:5:13: note: Revealed type is "{narrowed}"\n'
+                             f'main.py:6:13: note: Revealed type is "{narrowed}"\n')
+
     def test_module_alias_writes_refuse_atomically(self):
         for writer in ("origin", "view"):
             source = ("import origin\nview = origin\nreveal_type(view.field)\n"

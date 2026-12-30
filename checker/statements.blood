@@ -604,9 +604,26 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
     require(binding.current != "<unbound>" && binding.current != "<deleted>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
+    let shared_member = false
     if name.contains(".") && binding.final_name.is_empty() && c.module.module_ids.lookup(first) is .Some(identity) {
         for peer in c.module.module_ids.keys_view() {
-            require(peer == first || (c.module.module_ids.get(peer) ?? "") != identity)?
+            if peer == first || (c.module.module_ids.get(peer) ?? "") != identity { continue }
+            // Only direct imports of the same concrete scalar export can keep
+            // independent bindings without propagating a narrowing.
+            require(!parens && !conditional && !stable_writes && l.indent == 0 && !c.module.stub)?
+            require(l.annotation.is_empty() && l.peek() == "=" && l.pos + 2 == l.tokens.len())?
+            let parts = name.split(".")
+            require(parts.len() == 2 && !parts[1].starts_with("__"))?
+            for root in [first.clone(), peer.clone()] {
+                require(!root.contains(".") && (c.module.module_rows.get(root) ?? l.row) < l.row)?
+                require(!c.assignments.contains(":$root") && !c.vars.contains(":$root"))?
+                let path = "$root.${parts[1]}"
+                require(!c.module.private_members.contains(path) && (c.module.aliases.get(path) ?? "") == "$identity:${parts[1]}")?
+                let view = c.vars.get(":$path") ?? { fail Unsupported {} }
+                require(view.final_name.is_empty() && !view.optional && view.projected.is_empty())?
+                require(view.current == binding.declared && view.declared == binding.declared)?
+            }
+            shared_member = true
         }
     }
     if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&
@@ -732,6 +749,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             return
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
+        if shared_member {
+            require(!v.literal.is_empty() && v.typ == binding.declared && " int bool str ".contains(" ${v.typ} "))?
+        }
         require(binding.projected.is_empty())?
         if v.typ == "@typing.NoReturn" && binding.declared.is_empty() {
             require(name != "_" && !conditional)?

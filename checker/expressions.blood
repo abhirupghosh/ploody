@@ -3240,6 +3240,7 @@ priv fn parse_call(mut l: Line, mut c: Context, depth: u64, target: str, dynamic
                 sources = sources + 1
                 if star {
                     expand_star(c.module, target, v, sources, mut parsed.args)?
+                    c.uses_star_args = true
                     parsed.unpacked_sources = sources
                 } else {
                     parsed.args.push(Argument { keyword, value: v, source_index: sources })

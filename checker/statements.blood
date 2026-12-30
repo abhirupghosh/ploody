@@ -1793,7 +1793,7 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
 
 // Mypy skips expression checking after an exit, but syntax and name
 // resolution still matter. Validate named calls without publishing effects.
-priv fn dead_statement(move l: Line, c: Context) -> bool fails { Unsupported } {
+priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported } {
     require(l.pos == 0 && l.annotation.is_empty())?
     if l.accept("pass") || l.accept("...") { require(l.peek().is_empty())?; return true }
     if identifier(l.peek()) && is_call(l) {
@@ -1801,6 +1801,7 @@ priv fn dead_statement(move l: Line, c: Context) -> bool fails { Unsupported } {
         probe.diagnostics = new_diagnostics("", "", false)
         let _ = expression(mut l, mut probe, 0)?
         require(l.peek().is_empty() && !probe.diagnostics.has_errors)?
+        c.uses_star_args = probe.uses_star_args
         return !probe.terminating_call
     }
     let assertion = l.accept("assert")
@@ -2229,7 +2230,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let l = stmt.line.clone()
         if warn_unreachable && (ended.contains(c.scope) || stmt.dead_arm != 0) {
             require(!unchecked.contains(c.scope) && !(stmt.conditional && ended.contains(c.scope)))?
-            let report = try { dead_statement(l.clone(), c)? } catch {
+            let report = try { dead_statement(l.clone(), mut c)? } catch {
                 e => fail l.problem(e, "unsupported unreachable statement")
             }
             if report && reported.insert("${c.scope}:${stmt.dead_arm}") {

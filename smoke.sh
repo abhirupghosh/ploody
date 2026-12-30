@@ -19,6 +19,15 @@ examples/demo.py:8:7: error: Argument 1 to "adopt" has incompatible type "Animal
 OUT
 run examples/unsupported.py 3 UNSUPPORTED
 test ! -s "$work/out"
+printf 'def __getattribute__() -> int:\n    ...\n' >"$work/main.py"
+run "$work/main.py" 1 SUPPORTED
+cmp - "$work/out" <<OUT
+$work/main.py:1:1: error: __getattribute__ is not valid at the module level  [misc]
+$work/main.py:1:1: error: Missing return statement  [empty-body]
+OUT
+printf 'int(1)\n' >>"$work/main.py"
+run "$work/main.py" 3 UNSUPPORTED
+test ! -s "$work/out"
 printf 'def stop() -> None:\n    return\n    pass\n' >"$work/main.py"
 code=0
 "$checker" --fixture --warn-unreachable "$work/main.py" >"$work/out" 2>"$work/err" || code=$?

@@ -701,8 +701,13 @@ For ordinary functions without a return annotation, a typed parameter is
 enough to check the body by default. Use `./check --cli --check-untyped-defs tests.py`
 to check fully unannotated bodies too, including parameterless tests and
 functions in local dependencies. The missing return type remains dynamic.
-Where mypy skips these bodies by default, ploody reports UNSUPPORTED for
-anything beyond `pass` rather than treating skipped calls as verified.
+By default, fully unannotated free functions still bind fresh locals and
+resolve direct calls to earlier functions in the same module. Literal arguments
+are not checked against the signature. Simple assignments and returns can
+use literals or those calls. Local `int`, `str`, `bool` and `float` annotations
+produce an unchecked-annotation note; `reveal_type` on a dynamic local reports
+`Any` and explains why. Unresolved calls, repeated bindings and unsupported
+expressions refuse the whole check, including any earlier notes.
 Constructors without return annotations need an annotated parameter beyond self
 for nontrivial bodies. Their implicit return type is None.
 

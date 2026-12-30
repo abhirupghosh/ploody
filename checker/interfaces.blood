@@ -219,6 +219,11 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
     if needs_contract.generic {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
+        if needs_contract.iteration_only {
+            // First prove Generator's variance and iterator base above, then
+            // link the iteration provider's imports and scalar hierarchy.
+            return validate_interface(src, names, builtins, protocols, InterfaceNeeds { generic: false, iteration_only: true })?
+        }
         if !abc.is_empty() {
             let _ = contract_module("abc", abc, "Type Any TypeVar ABCMeta ABC abstractmethod")?
             // ABCMeta.register binds its type variable to Type[Any].

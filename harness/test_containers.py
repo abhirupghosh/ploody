@@ -1579,12 +1579,36 @@ def relay(xs: list[int], x: int | str) -> Generator[str, None, None]:
                    "def take(a: Generator[int, None, str]) -> None: pass\n"
                    "xs: list[int] = [1]\ntake(x for x in xs)\n", None)
 
+    def test_implicit_generator_contracts(self):
+        self.check("def f(flag: bool) -> object:\n    if flag:\n        return 1\n"
+                   "    yield 2\n    return 3\nreveal_type(f(True))\n",
+                   "main.py:3:9: error: No return value expected  [return-value]\n"
+                   "main.py:5:5: error: No return value expected  [return-value]\n"
+                   'main.py:6:13: note: Revealed type is "object"\n')
+        header = "from typing import Any\ndef f(x: Any) -> object:\n    yield from x\n"
+        self.check(header + "    return\n")
+        self.check(header + "    return x\n",
+                   'main.py:4:5: error: Returning Any from function declared to return "None"  [no-any-return]\n',
+                   flags=("--warn-return-any",))
+        self.check(header.replace("object", "Any") + "    yield\n    return 2\n")
+        self.check(header + "    yield from 1\n",
+                   'main.py:4:5: error: "yield from" can\'t be applied to "int"  [misc]\n')
+        for result in ("int", "str", "None", "Callable[[], None]"):
+            self.check("from typing import Any, Callable\ndef delegate(n: int) -> Any:\n    yield n\n"
+                       f"def emit() -> {result}:\n"
+                       '    yield from delegate("bad")\n    yield unknown\n    x: int = "bad"\n    return "done"\n',
+                       'main.py:4: error: The return type of a generator function should be "Generator" or one of its supertypes  [misc]\n'
+                       'main.py:5:25: error: Argument 1 to "delegate" has incompatible type "str"; expected "int"  [arg-type]\n'
+                       'main.py:6:11: error: Name "unknown" is not defined  [name-defined]\n'
+                       'main.py:7:14: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+
     def test_generator_fallback(self):
         header = "def f() -> Generator[int, None, None]:\n"
         for source in (
             header + "    yield 1\n",
             "from typing import Generator\n" + header + "    pass\n",
-            "yield 1\n", "def f() -> int:\n    yield 1\n",
+            "yield 1\n", "def f() -> int:\n    yield 1\n    x = yield 2\n",
+            "def f() -> list[int]:\n    yield 1\n", "def f():\n    yield 1\n",
             *("from typing import Generator\n" + header.replace("int, None, None", args)
               + "    yield 1\n" for args in ("int, str, None", "int, None, list[str]", "list[int], None, None")),
             *("from typing import Generator\n" + header + "    yield 'bad'\n    " + tail + "\n"

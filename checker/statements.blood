@@ -162,8 +162,9 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         return
     }
     if !container_type(typ) { return }
-    // Only list has a proven generic interface in this closed subset.
-    if c.module.supplied_builtins { require(typ.starts_with("list["))? }
+    if c.module.supplied_builtins {
+        require(typ.starts_with("list[") || (c.module.uses_dict_call && typ.starts_with("dict[")))?
+    }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
     } else {
@@ -614,13 +615,14 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         scan_annotation(declared, mut comment, mut c.diagnostics)?
         let head = c.module.aliases.get(comment.peek()) ?? ""
-        declared = if head == "@typing.Callable" || head == "@typing.List" {
+        declared = if head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
         local_annotation(c, comment, 0)?
         require(comment.peek().is_empty())?
-        if head == "@typing.List" {
-            require(declared.starts_with("list[") && !conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
+        if head == "@typing.List" || head == "@typing.Dict" {
+            let prefix = if head == "@typing.List" { "list[" } else { "dict[" }
+            require(declared.starts_with(prefix) && !conditional && !parens && !name.starts_with("__") && name != "_" && !name.contains("."))?
         }
     }
     let final_name = ""

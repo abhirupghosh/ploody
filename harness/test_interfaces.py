@@ -279,6 +279,42 @@ class str:
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_overload_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/dict.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        src = """from typing import Dict as Lookup
+labels = [('pear', 4), ('kiwi', 3)]
+counts = dict(labels, plum='many')  # type: Lookup[str, int]
+codes = [(7, 'ref')]
+dict(codes, name='label')
+attrs = dict(total=2, count=4)
+attrs.unavailable
+"""
+        expected = ('main:3: error: Argument "plum" to "dict" has incompatible type "str"; expected "int"\n'
+                    'main:5: error: Keyword argument only valid with "str" key type in call to "dict"\n'
+                    'main:7: error: "dict[str, int]" has no attribute "unavailable"\n')
+        self.check(src, expected)
+        self.assertEqual(self.list_oracle(src), expected)
+        for name, old, new in (
+            ("builtins", "**kwargs: VT", "**kwargs: KT"),
+            ("builtins", "Tuple[KT, VT]", "Tuple[VT, KT]"),
+            ("builtins", "class list(Sequence[T])", "class list(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+        for member in ("keys", "update", "get", "getz"):
+            self.check(src.replace("unavailable", member), unknown=True)
+
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", builtins)

@@ -80,12 +80,12 @@ struct Signature {
     forwards_parameters: bool = false,
     callback_spec: str = "", paired: bool = false,
     class_object_self: bool = false,
-    text_variable: str = "", variables: Vec<str> = [], result_col: u64 = 0,
+    text_variable: str = "", variables: Vec<str> = [], result_row: u64 = 0, result_col: u64 = 0,
     variants: Vec<Variant> = [], declaration_only: bool = false, empty_body: bool = false,
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, static_method: bool = false, returns_self: bool = false
 }
-struct DictItem { name: str, typ: str, required: bool, inherited: bool = false }
+struct DictItem { name: str, typ: str, required: bool, readonly: bool = false, inherited: bool = false }
 struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 
 // Arguments on a base edge are expressed in the child's parameters.
@@ -98,7 +98,7 @@ struct ClassSpec {
 struct Module {
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
-    named_records: bool = false,
+    record_imports: Set<str> = Set.new<str>(),
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     module_fallbacks: Map<str, str> = Map.new<str, str>(),
     container_fields: Set<str> = Set.new<str>(),
@@ -120,6 +120,7 @@ struct Module {
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
     supplied_mapping: bool = false, supplied_generic: bool = false,
     numeric_formats: bool = true, tuple_literals: bool = true,
+    dict_writes_only: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
     uses_abc: bool = false,
@@ -205,7 +206,7 @@ fn scalar_iterable_item(t: str) -> str {
 fn typing_key(name: str, stub: bool) -> str {
     if !stub && (name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " ClassVar cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
+    if " ClassVar cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ReadOnly ".contains(" $name ") ||
         (stub && " TypeAlias NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -229,6 +230,8 @@ fn stream_item(t: str) -> str {
 fn generator_type(t: str) -> bool { t.starts_with("Generator[") }
 
 fn generator_item(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[0].clone() }
+
+fn generator_result(t: str) -> str { t[10..t.len() - 1].clone().split(", ")[2].clone() }
 
 fn sequence_union(t: str) -> bool {
     t == "tuple[Any, ...] | list[Any]" || t == "list[Any] | tuple[Any, ...]"
@@ -562,6 +565,26 @@ fn Module.mapping_view(m: Module, t: str) -> str {
     ""
 }
 
+fn scalar_field(t: str) -> bool {
+    for arm in t.split(" | ") {
+        if !" int str bytes float bool object None ".contains(" $arm ") { return false }
+    }
+    true
+}
+
+priv fn Module.accepts_field(m: Module, source: DictItem, target: DictItem) -> bool {
+    // The pinned checker ignores presence differences for read-only keys.
+    if target.readonly { return m.subtype(source.typ, target.typ) }
+    if source.readonly || source.required != target.required { return false }
+    if m.is_dynamic(source.typ) || m.is_dynamic(target.typ) { return true }
+    // Union order is immaterial. Only recurse on leaves, never through
+    // potentially recursive shape definitions during signature linking.
+    if scalar_field(source.typ) && scalar_field(target.typ) {
+        return m.subtype(source.typ, target.typ) && m.subtype(target.typ, source.typ)
+    }
+    invariant_match(source.typ, target.typ)
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "@typing.NoReturn" || actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
@@ -616,9 +639,7 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         for item in shape.items {
             let found = for other in source.items {
                 if item.name != other.name { continue }
-                if item.required != other.required { return false }
-                if !m.is_dynamic(other.typ) && !m.is_dynamic(item.typ) && !invariant_match(other.typ, item.typ) { return false }
-                break true
+                break m.accepts_field(other, item)
             } else { false }
             if !found { return false }
         }
@@ -662,7 +683,8 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
         return true
     }
     if generator_type(expected) {
-        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload)
+        return generator_type(actual) && m.subtype(generator_item(actual), generator_item(expected), overload) &&
+            m.subtype(generator_result(actual), generator_result(expected), overload)
     }
     if special_map(expected) || expected.starts_with("Mapping[") || expected.starts_with("dict[") {
         let view = m.mapping_view(actual)

@@ -122,6 +122,19 @@ main.py:12:13: note: Revealed type is "str | int"
             with self.subTest(tail=tail):
                 self.check(prefix + "result = " + tail + "\n", None)
 
+    def test_named_tuple_factory(self):
+        src = """from typing import (NamedTuple, Tuple, Optional, Union, Any)
+Parcel = NamedTuple('Parcel', [('number', int), ('town', str),])
+p = Parcel(town='Bern', number=3)
+n, city = p
+"""
+        self.check(src)
+        self.check(src + "dest: int = p.town\nParcel('bad', city)\n", None)
+        self.check(src + "dest: int = p.town\nParcel('bad', 'Bern')\n", (
+            'main.py:5:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:6:8: error: Argument 1 to "Parcel" has incompatible type "str"; expected "int"  [arg-type]\n'
+        ))
+
     def test_named_tuple_fields_and_binding(self):
         header = """from typing import NamedTuple
 class Parcel(NamedTuple):
@@ -1524,6 +1537,24 @@ def relay(xs: list[int], x: int | str) -> Generator[str, None, None]:
                     f"    yield {value}\n",
                 )
 
+    def test_generator_completion(self):
+        header = "from typing import Generator\ndef done() -> Generator[int, None, str]:\n    yield 1\n"
+        self.check(header + "    return 'done'\nreveal_type(done())\n",
+                   'main.py:5:13: note: Revealed type is "typing.Generator[int, None, str]"\n')
+        self.check(header, "main.py:2:1: error: Missing return statement  [return]\n")
+        self.check(header + "    return\n", "main.py:4:5: error: Return value expected  [return-value]\n")
+        self.check(header + "    return 1\n",
+                   'main.py:4:12: error: Incompatible return value type (got "int", expected "str")  [return-value]\n')
+        self.check(header + "    return 'done'\n"
+                   "def take(a: Generator[float, None, object]) -> None: pass\n"
+                   "def reject(a: Generator[int, None, None]) -> None: pass\n"
+                   "take(done())\nreject(done())\n",
+                   'main.py:8:8: error: Argument 1 to "reject" has incompatible type "Generator[int, None, str]"; '
+                   'expected "Generator[int, None, None]"  [arg-type]\n')
+        self.check("from typing import Generator\n"
+                   "def take(a: Generator[int, None, str]) -> None: pass\n"
+                   "xs: list[int] = [1]\ntake(x for x in xs)\n", None)
+
     def test_generator_fallback(self):
         header = "def f() -> Generator[int, None, None]:\n"
         for source in (
@@ -1531,7 +1562,7 @@ def relay(xs: list[int], x: int | str) -> Generator[str, None, None]:
             "from typing import Generator\n" + header + "    pass\n",
             "yield 1\n", "def f() -> int:\n    yield 1\n",
             *("from typing import Generator\n" + header.replace("int, None, None", args)
-              + "    yield 1\n" for args in ("int, str, None", "int, None, str", "list[int], None, None")),
+              + "    yield 1\n" for args in ("int, str, None", "int, None, list[str]", "list[int], None, None")),
             *("from typing import Generator\n" + header + "    yield 'bad'\n    " + tail + "\n"
               for tail in ("yield from f().send(None)", "x = yield from f()",
                            "if 1 > 0:\n        yield from int(1)", "x = yield 2", "yield 1, 2",

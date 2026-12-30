@@ -47,6 +47,30 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_nested_sequence_assignment(self):
+        src = "class Left: pass\nclass Right: pass\nx: Left\ny: Right\n"
+        self.check(src + "((x), (y, x)) = x, (y, x)\n")
+        self.check(src + "[x, (y, x)] = x, (x, y)\nx, x = y, y\n", (
+            'main.py:5:19: error: Incompatible types in assignment (expression has type "Left", variable has type "Right")  [assignment]\n'
+            'main.py:5:22: error: Incompatible types in assignment (expression has type "Right", variable has type "Left")  [assignment]\n'
+            'main.py:6:8: error: Incompatible types in assignment (expression has type "Right", variable has type "Left")  [assignment]\n'
+        ))
+        self.check("x: int\ny: int\nx, y = x,\n", None, rejected_oracle=(
+            'main.py:3:8: error: Need more than 1 value to unpack (2 expected)  [misc]\n'
+        ))
+        self.check("class A: pass\nclass B(A): pass\na: A\nb: B\na, b = b, b\nreveal_type(a)\n",
+                   None, rejected_oracle='main.py:6:13: note: Revealed type is "main.B"\n')
+
+    def test_fixed_tuple_spread(self):
+        src = "pair = (2, 'z')\nmore = (True, *pair, *pair)\nreveal_type(more)\nmore = (False, *pair, 7, 'b')\n"
+        note = 'main.py:3:13: note: Revealed type is "tuple[bool, int, str, int, str]"\n'
+        self.check(src, note)
+        self.check(src + "more = (*pair, 1)\n", None, rejected_oracle=note + (
+            'main.py:5:8: error: Incompatible types in assignment (expression has type "tuple[int, str, int]", '
+            'variable has type "tuple[bool, int, str, int, str]")  [assignment]\n'
+        ))
+        self.check("xs: tuple[int, ...]\nys = (*xs, 1)\n", None, rejected_oracle="")
+
     def test_fixed_tuple_arithmetic(self):
         self.check("""a = (False, 'x') + (4,)
 b = 3 * ('x', False)
@@ -97,30 +121,6 @@ main.py:12:13: note: Revealed type is "str | int"
                      "pair * 1000000000", "pair + n", "pair['key']", "pair * 1.5"):
             with self.subTest(tail=tail):
                 self.check(prefix + "result = " + tail + "\n", None)
-
-    def test_nested_sequence_assignment(self):
-        src = "class Left: pass\nclass Right: pass\nx: Left\ny: Right\n"
-        self.check(src + "((x), (y, x)) = x, (y, x)\n")
-        self.check(src + "[x, (y, x)] = x, (x, y)\nx, x = y, y\n", (
-            'main.py:5:19: error: Incompatible types in assignment (expression has type "Left", variable has type "Right")  [assignment]\n'
-            'main.py:5:22: error: Incompatible types in assignment (expression has type "Right", variable has type "Left")  [assignment]\n'
-            'main.py:6:8: error: Incompatible types in assignment (expression has type "Right", variable has type "Left")  [assignment]\n'
-        ))
-        self.check("x: int\ny: int\nx, y = x,\n", None, rejected_oracle=(
-            'main.py:3:8: error: Need more than 1 value to unpack (2 expected)  [misc]\n'
-        ))
-        self.check("class A: pass\nclass B(A): pass\na: A\nb: B\na, b = b, b\nreveal_type(a)\n",
-                   None, rejected_oracle='main.py:6:13: note: Revealed type is "main.B"\n')
-
-    def test_fixed_tuple_spread(self):
-        src = "pair = (2, 'z')\nmore = (True, *pair, *pair)\nreveal_type(more)\nmore = (False, *pair, 7, 'b')\n"
-        note = 'main.py:3:13: note: Revealed type is "tuple[bool, int, str, int, str]"\n'
-        self.check(src, note)
-        self.check(src + "more = (*pair, 1)\n", None, rejected_oracle=note + (
-            'main.py:5:8: error: Incompatible types in assignment (expression has type "tuple[int, str, int]", '
-            'variable has type "tuple[bool, int, str, int, str]")  [assignment]\n'
-        ))
-        self.check("xs: tuple[int, ...]\nys = (*xs, 1)\n", None, rejected_oracle="")
 
     def test_bare_tuple_parameter(self):
         self.check("""from collections.abc import Callable
@@ -547,6 +547,116 @@ def f() -> None:
 """, None, rejected_oracle="""main.py:4:5: error: Name "x" is used before definition  [used-before-def]
 main.py:4:14: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
 """)
+
+    def test_partial_field_slots(self):
+        for initial, write in (("[]", ".append(1)"), ("{}", "[1] = 'ok'"), ("[]", " = [1]")):
+            for layout in ("()", "('other',)", "('items',)", "('__dict__',)", None):
+                with self.subTest(initial=initial, write=write, layout=layout):
+                    src = "class Box:\n"
+                    if layout:
+                        src += f"    __slots__ = {layout}\n"
+                    src += f"""    def __init__(self) -> None:
+        self.items = {initial}
+        self.items{write}
+"""
+                    expected = ""
+                    if layout in ("()", "('other',)"):
+                        rows = (4, 5) if write.startswith(" =") else (4,)
+                        for row in rows:
+                            expected += (f'main.py:{row}:9: error: Trying to assign name "items" '
+                                         'that is not in "__slots__" of type "main.Box"  [misc]\n')
+                    self.check(src, expected)
+
+    def test_partial_field_scopes(self):
+        self.check('''class Bucket:
+    shared = []
+    def __init__(this) -> None:
+        this.labels = {}
+        this.names = []
+        this.items = []
+        if bool():
+            this.names = [1]
+            this.labels[2] = 'ok'
+    def add(this) -> None:
+        this.items.append(1)
+        this.shared.append('a')
+reveal_type(Bucket().names)
+reveal_type(Bucket().items)
+reveal_type(Bucket().labels)
+reveal_type(Bucket().shared)
+''', '''main.py:2:5: error: Need type annotation for "shared" (hint: "shared: list[<type>] = ...")  [var-annotated]
+main.py:6:9: error: Need type annotation for "items" (hint: "items: list[<type>] = ...")  [var-annotated]
+main.py:13:13: note: Revealed type is "list[int]"
+main.py:14:13: note: Revealed type is "list[Any]"
+main.py:15:13: note: Revealed type is "dict[int, str]"
+main.py:16:13: note: Revealed type is "list[Any]"
+''')
+
+    def test_partial_field_atomic_refusals(self):
+        prefix = """class Box:
+    def __init__(self) -> None:
+        self.data = []
+"""
+        hint = 'main.py:3:9: error: Need type annotation for "data" (hint: "data: list[<type>] = ...")  [var-annotated]\n'
+        self.check(prefix + """        alias = self
+        alias.data = [True]
+        alias.data.append(True)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + 'main.py:7:13: note: Revealed type is "list[Any]"\n')
+        self.check(prefix + """        reveal_type(self.data)
+        self.data.append(1)
+reveal_type(Box().data)
+""", None, rejected_oracle=hint + """main.py:4:21: note: Revealed type is "list[Any]"
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+        self.check("""class Store:
+    xs = []
+    def f(self) -> None:
+        self.xs.append('a')
+    xs.append(1)
+reveal_type(Store().xs)
+""", None, rejected_oracle="""main.py:4:24: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:13: note: Revealed type is "list[int]"
+""")
+
+    def test_dict_pairs_and_keywords(self):
+        self.check("""reveal_type(dict([('shop', 5)], sale=False))
+reveal_type(dict(hi=1, there='a'))
+""", '''main.py:1:13: note: Revealed type is "dict[str, int]"
+main.py:2:13: note: Revealed type is "dict[str, object]"
+''')
+        self.check("""from typing import Dict
+pairs = [('tea', 9), ('coffee', 4)]
+stock = dict(pairs, soda=0, juice=True)
+mixed = dict(pairs, note='low')
+reveal_type(stock)
+reveal_type(mixed)
+prices = dict(pairs, lemon='none')  # type: Dict[str, int]
+flags: dict[str, bool] = dict([('ok', 1), (4, False)], log='yes')
+names: dict[int, str] = dict(one=2, two='x')
+empty = dict([], first='ready')
+reveal_type(empty)
+""", '''main.py:5:13: note: Revealed type is "dict[str, int]"
+main.py:6:13: note: Revealed type is "dict[str, object]"
+main.py:7:28: error: Argument "lemon" to "dict" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:32: error: List item 0 has incompatible type "tuple[str, int]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:43: error: List item 1 has incompatible type "tuple[int, bool]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:60: error: Argument "log" to "dict" has incompatible type "str"; expected "bool"  [arg-type]
+main.py:9:34: error: Dict entry 0 has incompatible type "str": "int"; expected "int": "str"  [dict-item]
+main.py:9:41: error: Dict entry 1 has incompatible type "str": "str"; expected "int": "str"  [dict-item]
+main.py:11:13: note: Revealed type is "dict[str, str]"
+''')
+        self.check("rows = [('a', True)]\nflags: dict[str, int] = dict(rows, more=3)\n")
+        for source in (
+            "rows = [(8, 'id')]\nids = dict(rows, extra='id')",
+            "dict = 2\nlabels = dict(label='a')",
+            "labels = dict([('a', 1)], **{'b': 2})",
+            "labels = dict([('a', 1), ('b', None)])",
+            "labels = dict([('a', 1)], tag=1, tag=2)",
+            "labels = dict([('a', 1)], tag=1)\nclass Late: ...\nunknown = {x for x in labels}",
+        ):
+            with self.subTest(source=source):
+                self.check("bad: str = 2\n" + source + "\n", None)
 
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}

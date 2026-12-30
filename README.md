@@ -462,10 +462,13 @@ unconditional exit and writes requiring a back-edge fixed point are unsupported.
 
 ## Synchronous context managers
 
-One manager per indented `with` is supported, optionally binding a fresh
-simple name. A local or imported class must directly derive from `object`
+An indented `with` can list multiple managers, each optionally binding a
+fresh simple name. A local or imported class must directly derive from `object`
 and define both `__enter__(self) -> T` (known, non-dynamic T) and
 `__exit__(self, kind: object, value: object, tb: object) -> None`.
+In source, exit parameters may also be unannotated. For plain local
+classes, missing hooks and incorrect fixed positional arity are reported
+at the manager expression. An invalid enter cannot supply an `as` binding.
 An inline ellipsis stub may instead declare `kind: type[BaseException] | None`
 and/or `value: BaseException | None` with unshadowed builtins. Each of the
 three slots also accepts `object | None` in such stubs. This is a check
@@ -473,7 +476,7 @@ of implicit exit arguments, not general `type[T]` or explicit method calls.
 The checker checks the manager expression and the suite in the enclosing
 scope; `as` binds T, not the manager. Suites use the conservative guard
 rules (no returns or new inferred assignments). Use `--check-untyped-defs`
-for unannotated test functions. Unknown managers, async or multiple managers,
+for unannotated test functions. Unknown managers, async managers,
 destructuring and exception suppression are unsupported, not skipped.
 
 Replay the bad call and repair against mypy after building:
@@ -1756,6 +1759,15 @@ does not emit an error if the other matches. Positional explicit calls
 check just the named method. Direct `Self` binds to the selected receiver.
 Generic methods, dynamic or union-valued infix operands, and other binary
 numeric methods remain outside this subset.
+
+Source classes can also define plain, annotated `__add__` and `__radd__`
+methods with a local nominal operand or `object`. Dispatch follows the
+same defining-class rules as stub addition. Separately, a reverse declaration
+can report unsafe overlap with the left type's forward method, even when
+the expression selects the forward result. This check does not promote
+`int` to `float`. Same-type ordering can use a matching `bool`-returning
+method accepting `object` or its mirror (for example, `>` via `__lt__`). Generic, decorated,
+and overloaded source operators are outside this subset.
 
 Stub `__sub__`, `__floordiv__`, `__truediv__` and their reflected methods
 can have ordered overloads. The first

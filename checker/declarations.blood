@@ -518,7 +518,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
     let descriptor = method && !m.stub && (name == "__get__" || name == "__set__")
     if descriptor { require(decorator.is_empty() && !m.protocols.contains(owner) && m.parameters(owner).is_empty())? }
-    let instance = method && (descriptor || hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
+    let source_operator = method && !m.stub && (binary_operator(name) == "+" || !ordering_operator(name).is_empty())
+    if source_operator { require(decorator.is_empty() && !m.protocols.contains(owner))? }
+    let instance = method && (descriptor || source_operator || hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
@@ -567,7 +569,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 else { variadic = true }
             }
             if variadic {
-                require(!variant && !continuing && l.annotation.is_empty())?
+                require(l.annotation.is_empty() && ((!variant && !continuing) || (variant && m.stub && !method)))?
                 require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
@@ -657,13 +659,17 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let direct = m.bases.get(owner) ?? { fail Unsupported {} }
         require(direct.len() == 1 && direct[0] == "object")?
         if name == "__enter__" {
-            require(params.len() == 1 && result != "*")?
+            require(result != "*" && (!m.stub || params.len() == 1))?
+            for i in 1..params.len() {
+                require(!params[i].keyword_only && !params[i].has_default)?
+            }
         } else {
             // Accept both exception and normal exit, without suppression.
-            require(params.len() == 4 && result == "None")?
-            for i in 1..4 {
+            require(result == "None" && (!m.stub || params.len() == 4))?
+            for i in 1..params.len() {
+                require(params.len() == 4 || !params[i].has_default)?
                 require(!params[i].keyword_only)?
-                if params[i].typ != "object" {
+                if params[i].typ != "object" && (m.stub || params[i].typ != "*") {
                     require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
                     require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
                     m.nullable_exit = true
@@ -875,6 +881,43 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
+// Reserve empty fields without exposing an inferred type before the first
+// write. Only the actual first parameter can supply receiver evidence.
+priv fn container_statement(mut l: Line, block: Block, mut m: Module, mut body: Vec<Statement>) -> bool fails { Unsupported } {
+    if block.owner.is_empty() || m.stub { return false }
+    let bare = block.scope.is_empty()
+    let pos: u64 = if bare { 1 } else { 3 }
+    if l.tokens.len() <= pos || !identifier(l.peek()) { return false }
+    if !bare && l.tokens[1].value != "." { return false }
+    let op = l.tokens[pos].value
+    if op != "=" && op != "." && op != "[" { return false }
+    let member = l.tokens[pos - 1].value.clone()
+    let key = "${block.owner}@$member"
+    let origin = !m.attributes.contains(key)
+    if origin {
+        if op != "=" || l.tokens.len() != pos + 3 { return false }
+        let open = l.tokens[pos + 1].value
+        if open != "[" && open != "{" { return false }
+        require(l.tokens[pos + 2].value == (if open == "[" { "]" } else { "}" }))?
+    } else if !m.container_fields.contains(key) { return false }
+    if !bare {
+        let sig = m.functions.get(block.scope) ?? { fail Unsupported {} }
+        if sig.params.is_empty() || sig.params[0].name != l.peek() { return false }
+        require(!sig.class_method && !sig.allocator && !sig.class_object_self)?
+    } else if !origin { require(m.class_binding_rows.contains(key))? }
+    require(identifier(member) && !member.starts_with("__") && l.annotation.is_empty())?
+    require(!block.iteration && !block.protected && !block.handler && !block.ordered)?
+    if origin {
+        require(!block.conditional && !m.functions.contains(key))?
+        let _ = m.container_fields.insert(key.clone())
+        if bare { m.class_binding_rows.insert(key.clone(), l.row) }
+        m.attributes.insert(key.clone(), "<pending>")
+    }
+    l.pos = pos
+    body.push(Statement { line: l.clone(), scope: block.scope.clone(), conditional: block.conditional, container_field: key, inferred: origin })
+    true
+}
+
 priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Unsupported } {
     let form = l.name()?
     require((m.aliases.get(form) ?? "") == "@typing.ClassVar")?
@@ -950,9 +993,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             let _ = d.ignores.remove(l.row)
             continue
         }
-        if !m.uses_sets || !m.uses_builtin_protocol {
+        if !m.uses_sets || !m.uses_builtin_protocol || !m.uses_dict_call {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value
+                if head == "dict" && l.tokens[i].value == "(" { m.uses_dict_call = true }
                 if l.tokens[i].value == "in" && l.peek() != "for" { m.uses_builtin_protocol = true }
                 if l.tokens[i].value == "(" && (head == "chr" || head == "range" ||
                     (i >= 2 && l.tokens[i - 2].value == "." && chained_string_method(head))) {
@@ -1600,6 +1644,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.class_binding_rows.contains("${context.owner}@${token.value}"))?
                 }
                 body.push(Statement { line: l, scope: "", conditional: context.conditional, class_call: key })
+            } else if container_statement(mut l, context, mut m, mut body)? {
+                continue
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"

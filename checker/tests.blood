@@ -270,6 +270,33 @@ test "ellipsis functions still validate defaults and positional names" {
     assert nonvoid.is_err()
 }
 
+test "closed type aliases expand before annotation and assignment checking" {
+    let src = "from typing import Union as Either\nEmpty = type(None)\nText = Either[str]\nLabel = Text\n"
+    src.push("value: Either[Label, Empty]\nreveal_type(value)\n")
+    assert render_source(src, "a.py", true, false)? == "a.py:6:13: note: Revealed type is \"str | None\"\n"
+    assert render_source("${src}ok: Label = 'yes'\n", "a.py", true, false)?.contains("str | None")
+    let bad = render_source("${src}bad: Label = False\n", "a.py", true, false)?
+    assert bad.ends_with("a.py:7:14: error: Incompatible types in assignment (expression has type \"bool\", variable has type \"str\")  [assignment]\n")
+}
+
+test "arity recovery distinguishes application statements from annotations" {
+    let src = "from typing import Optional\nCell = Optional[bytes]\nx: Cell[int, str]\nCell[bool]\n"
+    let error = "error: Bad number of arguments for type alias, expected 0, given "
+    let expected = "a.py:3:4: ${error}2  [type-arg]\na.py:4:1: ${error}1  [type-arg]\n"
+    expected.push("a.py:4:1: error: Type application is only supported for generic classes  [misc]\n")
+    assert render_source(src, "a.py", true, false)? == expected
+}
+
+test "unproven alias declarations or uses refuse the entire unit" {
+    let prefix = "from typing import Union, Optional\nn: str = 1\n"
+    for tail in ["A = Union[A]", "A = Union[B]\nB = Union[A]", "A = Optional['A']",
+        "A = Optional[int, str]", "A = Optional[int]\nA[Unknown]", "class type: pass\nN = type(None)\nx: N",
+        "A = Optional[int]\nA = {}", "A = Union[int]\nreveal_type(A)", "a = 1\nA = type(a)\nx: A"] {
+        let result = try check_source("$prefix$tail\n", "a.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "nullable callback slots preserve argument and return variance" {
     let src = "from typing import Callable, Optional\n"
     src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")
@@ -291,6 +318,21 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert bad == "m.py:9:11: error: Argument \"word\" to \"size\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nm.py:10:16: error: Argument 1 to \"send\" of \"Service\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
     let stacked = try render_source("${src}@keep\n@keep\ndef other() -> None: pass\n", "m.py", true, false)
     assert stacked.is_err()
+}
+
+test "NamedTuple constructor and unpacking share ordered fields" {
+    let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:7: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:8: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:8: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(zone=1)", "trip[0]", "class Child(Route): pass", "q: Route = q"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
 }
 
 test "bare tuple parameters keep the container constraint" {
@@ -1274,6 +1316,22 @@ test "C3 preserves local precedence without duplicating the common ancestor" {
     assert c.module.subtype("Z", "C")
     assert !c.module.subtype("X", "C")
     assert !c.module.subtype("Y", "X")
+}
+
+test "protocol requirements distinguish missing members from scalar method conflicts" {
+    let src = "from typing import Protocol\nclass Port(Protocol):\n    tag: int\n    def emit(self, n: int) -> str:\n        pass\n"
+    src.push("class Device:\n    emit: int\nport: Port = Device()\n")
+    let expected = "m.py:8:14: error: Incompatible types in assignment (expression has type \"Device\", variable has type \"Port\")  [assignment]\n"
+    expected.push("m.py:8:14: note: \"Device\" is missing following \"Port\" protocol member:\n")
+    expected.push("m.py:8:14: note:     tag\nm.py:8:14: note: Following member(s) of \"Device\" have conflicts:\n")
+    expected.push("m.py:8:14: note:     emit: expected \"Callable[[int], str]\", got \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let good = src.replace("emit: int", "tag: int\n    def emit(self, size: object) -> str: return ''")
+    assert render_source(good, "m.py", true, false)?.is_empty()
+    for body in ["return 'x'", "pass\n        pass", "pass\n        return 'x'"] {
+        let invalid = try check_source(src.replace("        pass", "        $body"), "m.py", true, false)
+        assert invalid.is_err()
+    }
 }
 
 test "abstract obligations follow the nearest method declaration" {

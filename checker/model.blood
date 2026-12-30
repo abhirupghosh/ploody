@@ -95,6 +95,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    named_records: bool = false,
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     module_fallbacks: Map<str, str> = Map.new<str, str>(),
     container_fields: Set<str> = Set.new<str>(),
@@ -330,10 +331,12 @@ fn Signature.variadic(sig: Signature) -> bool {
     false
 }
 
-fn Signature.callback_type(sig: Signature) -> str {
+fn Signature.callback_type(sig: Signature, bound: bool = false) -> str {
     if sig.ellipsis { return "Callable[..., ${sig.result}]".replace(" | None", "|None") }
     let fields = Vec.new<str>()
-    for p in sig.params {
+    let start: u64 = if bound { 1 } else { 0 }
+    for i in start..sig.params.len() {
+        let p = sig.params[i]
         fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
     }
     let args = std.text.join(fields, ", ")
@@ -924,6 +927,8 @@ struct Binding {
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
+    alias_scalars: Set<str> = Set.new<str>(),
+    type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,

@@ -135,6 +135,24 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_alias_providers(self):
+        src = "from typing import Optional\nBlank = type(None)\nCode = Optional[int]\nbad: Blank = 1\n"
+        api = "Generic = 0\n" + API
+        self.write("stubs/typing.pyi", api)
+        base = BUILTINS.split("class list")[0].replace(BUILTINS.splitlines()[0], "from typing import TypeVar, Generic")
+        base += "class list(Generic[Item]): ...\n"
+        self.write("tmp/builtins.pyi", base)
+        self.check(src, 'main:4: error: Incompatible types in assignment (expression has type "int", variable has type "None")\n')
+        self.check(src + "other: Code[bytes]\n", unknown=True)
+        for old, new in (("class type:", "class other:"), ("bool(int)", "bool(str)"),
+                         ("class int:", "class int(str):"), ("list(Generic[Item])", "list(Generic[str])")):
+            self.write("tmp/builtins.pyi", base.replace(old, new))
+            self.check(src, unknown=True)
+        self.write("tmp/builtins.pyi", base)
+        for marker in ("Optional", "TypeVar", "Generic"):
+            self.write("stubs/typing.pyi", api.replace(marker + " = 0", marker + " = 1"))
+            self.check(src, unknown=True)
+
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)
         for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):
@@ -567,6 +585,59 @@ attrs.unavailable
                 self.assertIn(bad, self.list_oracle(source))
                 self.check(source, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_plain_protocol(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        source = """from typing import Protocol as Contract
+class Port(Contract):
+    def emit(self, n: int) -> str:
+        pass
+    tag: int
+class Device:
+    def emit(self, count: object) -> str: return ""
+    tag: int
+class Broken:
+    emit: int
+class Wrong:
+    def emit(self, count: str) -> str: return ""
+    tag: int
+def connect(port: Port) -> None:
+    port.emit(1)
+connect(Device())
+connect(Broken())
+bad: Port = Wrong()
+"""
+        clean = source.split("connect(Broken())")[0]
+        for program in (clean, source, source.replace("        pass", "        ..."),
+                        source.replace("port.emit(1)", "port.emit()\n    port.unknown"),
+                        source.replace("emit: int", "pass"),
+                        source.replace("tag: int", "tag: bool", 1)):
+            with self.subTest(program=program):
+                errors = self.oracle(program, files["typing"])
+                self.assertEqual(bool(errors), program != clean)
+                self.check(program, "".join(line + "\n" for line in errors))
+
+        for name, old, new in (
+            ("typing", "Protocol = 0", "Protocol = 1"),
+            ("typing", "Protocol = 0", ""),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("_typeshed", "def keys", "def values"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(source, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+        for tail in ("int(1)", "port = Port()", "class Child(Port): pass",
+                     "def use(p: Port) -> None:\n    p.emitt"):
+            with self.subTest(tail=tail):
+                self.check(source + tail + "\n", unknown=True)
+
     def test_protocol_marker_does_not_prove_structural_semantics(self):
         for source in (
             "from typing import Protocol as Base\nclass P(Base):\n    x: int\n",
@@ -926,6 +997,44 @@ reveal_type(Inventory.count)
         self.check(program.replace("count:", "Shared: int\n    count:"), unknown=True)
         self.write("tmp/typing.pyi", "ClassVar = 0")
         self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_named_tuple_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        protocol = (unit / "lib-stub/_typeshed.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", protocol)
+        self.list_interfaces(typing, builtin)
+        header = """from typing import NamedTuple
+class Ticket(NamedTuple):
+    code: int
+    label: str
+    valid: bool
+"""
+        for body in (
+            "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            "Ticket('bad')\nTicket(1, 'ok', code=3)\nTicket(valid=True, bogus=1)\n",
+            "t: Ticket\na: str\nb: int\na, b, c = t\na, b = t\nt.unknown\n",
+            "class Unit(NamedTuple):\n    n: int\nx, y = Unit(1)\n",
+            "class Empty(NamedTuple):\n    ...\nx, y = Empty()\n",
+        ):
+            with self.subTest(body=body):
+                self.check(header + body, self.list_oracle(header + body))
+        for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
+                        "    def run(self) -> None: pass", "    nested: Ticket"):
+            self.check(header + invalid + "\n", unknown=True)
+        for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "Other = 0"),
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = object()"),
+            ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
+            ("stubs/_typeshed.pyi", protocol, "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(path=path, new=new):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new))
+                self.check(header + "Ticket('bad')\n", unknown=True)
+                self.write(path, source)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_literal_slot_layouts(self):

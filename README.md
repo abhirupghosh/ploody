@@ -230,9 +230,14 @@ class variables cannot supply them. The declared protocol still controls
 member reads, calls and writes through the annotated value.
 
 This is not runtime duck typing. Protocol construction, explicit subclasses,
-runtime guards and `@runtime_checkable` are unsupported, as are supplied
-typing interfaces for Protocol. Use inline ellipsis method bodies and
-concrete non-protocol types. Generic or recursive requirements, defaults,
+runtime guards and `@runtime_checkable` are unsupported. Use `pass` or `...`
+on the signature line or as the sole indented statement, with concrete
+non-protocol types. In fixture mode a supplied Protocol requires the
+validated typing, _typeshed and builtins contracts used for generic calls;
+a marker alone is insufficient. A scalar field in place of a required
+method produces a conflict showing the bound callable type.
+
+Generic or recursive requirements, defaults,
 variadic or keyword-only parameters, overloaded methods and mixed field/method shapes
 on matching names can cause the entire check to decline, even for an
 otherwise unrelated class in the linked modules.
@@ -969,8 +974,18 @@ For example, `Dict[str, List[Tuple[int, str]]]` and
 `Optional[Union[str, int]]` use the same checks as their modern forms.
 This does not add arbitrary nesting: `List[Optional[int]]`, like
 `list[int | None]`, remains unsupported. Shadowed typing bindings, quoted
-union members, union type comments, user-defined union aliases and runtime
-bitwise OR remain unsupported.
+union members, union type comments and runtime bitwise OR remain unsupported.
+
+Straight-line module assignments can define closed scalar aliases with
+directly imported `Union` or `Optional` (including renames), `type(None)`,
+or a previous alias. For example, `Code = Union[int, str]` and
+`Result = Optional[Code]` let `value: Result` use `int | str | None`.
+These aliases take no type arguments. A subscript in a module variable
+annotation reports the arity error and checks the initializer against the
+expansion. A standalone application of a union or None alias also reports
+that only generic classes support type application. Unresolved or recursive
+aliases, generic alias declarations, signature uses and runtime alias
+values are outside this subset.
 
 At module scope, an indented import-only suite under `if typing.TYPE_CHECKING:`
 or `if TYPE_CHECKING:` uses normal project import resolution. The guard must

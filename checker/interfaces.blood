@@ -204,7 +204,7 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
 }
 
 @derive(Copy)
-struct InterfaceNeeds { generic: bool, string_addition: bool = false }
+struct InterfaceNeeds { generic: bool, string_addition: bool = false, scalar_only: bool = false }
 
 fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, needs_contract: InterfaceNeeds) -> Set<str> fails { Unsupported } {
     if needs_contract.generic {
@@ -212,7 +212,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
         for name in names.items_view() {
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic TypeVar overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic TypeVar Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
         if needs_contract.string_addition { return numeric_builtins(builtins)? }
@@ -287,8 +287,8 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         // Like mypy's normalized builtin aliases, List can only fill a vacant
         // typing slot. No marker or synthetic class stands in for the target.
         require(!env.symbols.contains("List"))?
-        env.sequence_contract()?
-        classes = env.validate_builtins(builtins)?
+        if !needs_contract.scalar_only { env.sequence_contract()? }
+        classes = env.validate_builtins(builtins, needs_contract.scalar_only)?
     }
     // Annotation hooks and the static import guard only. A marker does
     // not prove factory, decorator, class layout or member semantics.
@@ -334,21 +334,22 @@ priv fn Interface.sequence_contract(env: Interface) fails { Unsupported } {
 }
 
 struct BuiltinInterface {
+    scalar_only: bool = false,
     imports: Set<str>, classes: Set<str>, methods: Set<str>, variable: str = "",
     overloaded: bool = false, constructor: bool = false, property: bool = false
 }
 
 priv fn BuiltinInterface.header(mut env: BuiltinInterface, mut l: Line) -> str fails { Unsupported } {
     let name = l.name()?
-    require(" object type ellipsis function int bool float str bytes list dict tuple ".contains(" $name "))?
+    require(" object type ellipsis function int bool float str bytes list dict tuple ".contains(" $name ") || (env.scalar_only && name == "property"))?
     require(env.classes.insert(name.clone()) && name != env.variable)?
     if name == "bool" {
         require(env.classes.contains("int") && l.accept("(") && l.accept("int") && l.accept(")"))?
     } else if name == "list" || name == "tuple" {
-        let base = if name == "list" { "Sequence" } else { "Generic" }
+        let base = if name == "list" && !env.scalar_only { "Sequence" } else { "Generic" }
         require(!env.variable.is_empty() && env.imports.contains(base))?
         require(l.accept("(") && l.accept(base) && l.accept("[") && l.accept(env.variable) && l.accept("]"))?
-        if name == "list" && l.accept(",") {
+        if name == "list" && !env.scalar_only && l.accept(",") {
             require(env.imports.contains("Generic") && l.accept("Generic") && l.accept("[") && l.accept(env.variable) && l.accept("]"))?
         }
         require(l.accept(")"))?
@@ -406,6 +407,10 @@ priv fn BuiltinInterface.method(mut env: BuiltinInterface, owner: str, mut l: Li
         let expected = match key {
             "object.__init__" => "->None",
             "object.__eq__" => "object->bool",
+            "object.__ne__" => {
+                require(env.scalar_only)?
+                "object->bool"
+            },
             "int.__bool__" => "->bool",
             "float.__bool__" => "->bool",
             "str.__len__" => if result == "bool" { "->bool" } else { "->int" },
@@ -425,11 +430,11 @@ priv fn BuiltinInterface.method(mut env: BuiltinInterface, owner: str, mut l: Li
     require(env.methods.insert(key))?
 }
 
-priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fails { Unsupported } {
+priv fn Interface.validate_builtins(typing: Interface, src: str, scalar_only: bool) -> Set<str> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     require(!d.has_errors && d.ignores.len() == 0)?
-    let env = BuiltinInterface { imports: Set.new<str>(), classes: Set.new<str>(), methods: Set.new<str>() }
+    let env = BuiltinInterface { scalar_only, imports: Set.new<str>(), classes: Set.new<str>(), methods: Set.new<str>() }
     let owner = ""
     let indent: u64 = 0
     for l in move lines {
@@ -466,7 +471,7 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
                     owner = ""
                 }
             } else if l.accept("property") {
-                require(!env.property && env.classes.contains("object") && l.accept("=") && l.accept("object") && l.accept("(") && l.accept(")"))?
+                require(!env.scalar_only && !env.property && env.classes.contains("object") && l.accept("=") && l.accept("object") && l.accept("(") && l.accept(")"))?
                 env.property = true
             } else {
                 let name = l.name()?
@@ -487,6 +492,8 @@ priv fn Interface.validate_builtins(typing: Interface, src: str) -> Set<str> fai
         require(env.classes.contains(name))?
     }
     require(env.methods.contains("object.__init__"))?
+    // Scalar annotations need the nominal hierarchy, not list operations.
+    if scalar_only { return env.classes }
     for name in ["__init__", "__iter__", "__getitem__", "__len__", "append", "extend"] { require(env.methods.contains("list.$name"))? }
     env.classes
 }
@@ -1789,9 +1796,10 @@ priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
 
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
-fn validate_sequence_interface(typing: str, builtins: str, protocols: str) fails { Unsupported } {
-    let _ = contract_module("typing", typing,
+fn validate_sequence_interface(typing: str, builtins: str, protocols: str, named: bool = false) fails { Unsupported } {
+    let exports = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
+    if named { require(exports.contains("NamedTuple"))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     let _ = sequence_builtins(builtins)?
 }

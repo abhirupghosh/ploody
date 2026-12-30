@@ -375,6 +375,14 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
 }
 
 fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
+    // Binding a call does not prove structural compatibility with a callback.
+    if expected.contains("Callable[") {
+        for arm in v.typ.split(" | ") {
+            if c.module.bases.contains(class_head(arm)) {
+                require(method_target(c.module, arm, "__call__")?.is_empty())?
+            }
+        }
+    }
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
         require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?

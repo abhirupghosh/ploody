@@ -31,6 +31,32 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_callable_instances(self):
+        source = """class A:
+    def __call__(self, x: int = 1) -> int: return x
+class Child(A): pass
+a = Child()
+"""
+        self.check(source + "a()\nvalue: int = Child()(x=2)\n")
+        self.check(source + 'a("bad")\nChild()(1, 2)\n', '''main.py:5:3: error: Argument 1 to "__call__" of "A" has incompatible type "str"; expected "int"  [arg-type]
+main.py:6:1: error: Too many arguments for "__call__" of "A"  [call-arg]
+''')
+        self.check(source + 'a("bad")\nChild()(*unknown)\n', None)
+        for decorator in ("classmethod", "staticmethod", "property"):
+            self.check(source.replace("    def", f"    @{decorator}\n    def"), None)
+
+    def test_instance_call_does_not_prove_callback_compatibility(self):
+        source = """from typing import Callable
+class A:
+    def __call__(self, x: int) -> int: return x
+a = A()
+"""
+        self.check(source + "factory: Callable[[], A] = A\n")
+        for tail in ("f: Callable[[int], int] = a", "f: Callable[[int], int] = A()",
+                     "def f(x: Callable[[int], int]) -> None: pass\nf(a)",
+                     "def f() -> Callable[[int], int]: return a"):
+            self.check(source + tail + "\n", None, reference="")
+
     def test_repeated_nominal_bounds(self):
         source = """from typing import TypeVar
 T = TypeVar('T')

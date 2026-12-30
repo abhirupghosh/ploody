@@ -1150,3 +1150,27 @@ test "shared field writes check the receiver and the value independently" {
     let refused = try render_source("${src}Meter.missing = 2\n", "m.py", true, false)
     assert refused.is_err()
 }
+
+test "addition selects the defining class independently of reverse overlap" {
+    let forward = "class Root:\n    def __add__(self, x: 'Branch') -> int:\n        return 1\n"
+    let reverse = "    def __radd__(self, x: 'Root') -> str:\n        return 'ok'\n"
+    let use = "class Leaf(Branch): pass\nreveal_type(Root() + Leaf())\n"
+    let inherited = "$forward${reverse}class Branch(Root): pass\n$use"
+    assert render_source(inherited, "m.py", true, false)? == "m.py:8:13: note: Revealed type is \"int\"\n"
+    let refined = "$forward${reverse}class Branch(Root):\n$reverse$use"
+    let overlap = "Signatures of \"__radd__\" of \"Branch\" and \"__add__\" of \"Root\" are unsafely overlapping  [misc]\n"
+    assert render_source(refined, "m.py", true, false)? == "m.py:7:5: error: ${overlap}m.py:10:13: note: Revealed type is \"str\"\n"
+    let peer = "${forward}class Branch:\n    def __radd__(self, x: Root) -> float:\n        return 1.0\n$use"
+    assert render_source(peer, "m.py", true, false)? == "m.py:5:5: error: ${overlap}m.py:8:13: note: Revealed type is \"int\"\n"
+}
+
+test "same-type addition skips reflection but ordering tries the mirror" {
+    let src = "class N:\n    def __radd__(self, other: 'N') -> int:\n        return 1\n"
+    assert render_source("${src}N() + N()\n", "m.py", true, false)? == "m.py:4:1: error: Unsupported left operand type for + (\"N\")  [operator]\n"
+    let order = "    def __le__(self, other: object) -> bool:\n        return True\n"
+    assert render_source("$src${order}ok: bool = N() >= N()\n", "m.py", true, false)? == ""
+    for tail in ["N() > N()", "class X:\n    def __lt__(self, x: X) -> bool: ...", "class X:\n    def __radd__(self, x: int) -> int: ...", "class X:\n    def __lt__(self, x: object) -> str: ..."] {
+        let refused = try render_source("$src${order}N() + N()\n$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}

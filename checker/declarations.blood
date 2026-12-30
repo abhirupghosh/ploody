@@ -445,7 +445,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let truth = method && m.stub && name == "__bool__"
     let hook = method && m.stub && iteration_method(name)
     if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
-    let instance = method && (hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
+    let source_operator = method && !m.stub && (binary_operator(name) == "+" || !ordering_operator(name).is_empty())
+    if source_operator { require(decorator.is_empty() && !m.protocols.contains(owner))? }
+    let instance = method && (source_operator || hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?

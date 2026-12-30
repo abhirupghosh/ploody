@@ -985,6 +985,29 @@ priv fn method_cases(sig: Signature) -> Vec<Variant> {
     [Variant { params: sig.params.clone(), result: sig.result.clone(), row: sig.row, col: sig.col, decorator_row: 0 }]
 }
 
+// Normalize both methods to (left, right). For a strict subclass the
+// reverse result must fit the forward result; otherwise the order flips.
+priv fn check_add_overlap(m: Module, mut d: Diagnostics, owner: str, reverse: Signature) fails { Unsupported } {
+    let left = reverse.params[1].typ.clone()
+    if left == owner || reverse.result == "object" { return }
+    let order = m.bases.get(left) ?? { fail Unsupported {} }
+    for base in order {
+        require(!m.attributes.contains("$base@__add__"))?
+        if m.functions.lookup("$base@__add__") is .Some(forward) {
+            require(forward.params.len() == 2 && forward.variants.is_empty())?
+            let right = forward.params[1].typ.clone()
+            if !arms_overlap(m, owner, right) { return }
+            let safe = if m.subtype(owner, left) { m.subtype(reverse.result, forward.result, true) }
+                else { m.subtype(forward.result, reverse.result, true) }
+            if !safe {
+                let msg = "Signatures of \"__radd__\" of \"$owner\" and \"__add__\" of \"$left\" are unsafely overlapping"
+                d.error(reverse.row, reverse.col, msg, "misc")
+            }
+            return
+        }
+    }
+}
+
 // A reflected method may win over a wider forward signature. Do not
 // silently accept incompatible results where both signatures apply.
 priv fn check_reflected_overlap(m: Module, owner: str, reverse: Variant, member: str) fails { Unsupported } {
@@ -1090,6 +1113,17 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
             }
         }
         let op = binary_operator(parts[1])
+        if !m.stub && !parts[0].contains(":") && (op == "+" || !ordering_operator(parts[1]).is_empty()) {
+            require(sig.params.len() == 2 && !sig.variadic() && sig.variables.is_empty() && !sig.returns_self)?
+            let arg = sig.params[1].typ.clone()
+            require(concrete_member_type(m, arg) && concrete_member_type(m, sig.result))?
+            require(arg == "object" || (op == "+" && m.class_order.contains(arg)))?
+            require(m.parameters(parts[0]).is_empty())?
+            for typ in [parts[0].clone(), arg.clone()] {
+                for base in m.bases.get(typ) ?? Vec.new<str>() { require(!base.contains(":") && !m.classes.contains(base))? }
+            }
+            if parts[1] == "__radd__" { check_add_overlap(m, mut d, parts[0], sig)? }
+        }
         if !op.is_empty() {
             require(sig.variables.is_empty() && m.parameters(parts[0]).is_empty())?
             require(!sig.variadic() && (sig.variants.is_empty() || sig.declaration_only))?

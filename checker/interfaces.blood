@@ -224,6 +224,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
             // ABCMeta.register binds its type variable to Type[Any].
             require(exports.contains("Type") && !protocols.is_empty())?
         }
+        if names.contains("NewType") { require(typing_markers(src)?.contains("NewType"))? }
         let packs = names.contains("TypeVarTuple")
         for name in names.items_view() {
             if packs && (name == "Generic" || name == "TypeVarTuple" || name == "Unpack") {
@@ -231,7 +232,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final final TYPE_CHECKING Callable Type Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " NewType ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final final TYPE_CHECKING Callable Type Optional Union ".contains(" $name "))?
         }
         // A scalar provider without _typeshed imports can prove nominal
         // signatures independently of sequence operations.

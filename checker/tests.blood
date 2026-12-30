@@ -1845,6 +1845,17 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     c.diagnostics.clone()
 }
 
+test "fresh handler targets have nominal types and do not escape" {
+    let src = "class Fault(BaseException): pass\ntry: pass\nexcept Fault as caught:\n    caught = BaseException()\n"
+    let d = check_source(src, "main.py", true, false)?
+    assert d.render() == "main.py:4:14: error: Incompatible types in assignment (expression has type \"BaseException\", variable has type \"Fault\")  [assignment]\n"
+    for tail in ["caught = Fault()\n", "    caught = unknown()\n", "except Fault as caught: pass\n",
+        "finally: pass\n", "except (Fault, (Fault,)) as other: pass\n"] {
+        let refused = try check_source("$src$tail", "main.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "stub domains distinguish keyword coverage from positional overlap" {
     let prefix = "from typing import overload\n@overload\ndef send(**fields: str) -> int: ...\n@overload\n"
     for params in ["*, value: str", "*, value: int", "*values: str", "*values: object"] {

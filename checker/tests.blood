@@ -1,5 +1,22 @@
 namespace checker
 
+test "literal guards isolate dead diagnostics from reachable calls" {
+    let src = "def consume(x: int) -> None: pass\nif False:\n    consume(2)\n    pass\nelse:\n    consume(3)\n"
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations(src, mut m, mut d, Target {}, Set.new<u64>(), true)?
+    let c = check_body(m, body, d, false, false, true)?
+    assert c.diagnostics.render() == "m.py:3:5: error: Statement is unreachable  [unreachable]\n"
+    let clean = new_module()
+    let report = new_diagnostics("m.py", "m", true)
+    let live = declarations("if True:\n    pass\n", mut clean, mut report, Target {}, Set.new<u64>(), true)?
+    assert check_body(clean, live, report, false, false, true)?.diagnostics.render() == ""
+    let unknown = new_module()
+    let errors = new_diagnostics("m.py", "m", true)
+    let refused = try declarations("if flag:\n    pass\n", mut unknown, mut errors, Target {}, Set.new<u64>(), true)
+    assert refused.is_err()
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")

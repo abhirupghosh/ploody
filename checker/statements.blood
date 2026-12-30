@@ -1751,7 +1751,43 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     }
 }
 
-priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false) -> Context fails { Unsupported } {
+// Mypy skips expression checking after an exit, but syntax and name
+// resolution still matter. Validate named calls without publishing effects.
+priv fn dead_statement(move l: Line, c: Context) -> bool fails { Unsupported } {
+    require(l.pos == 0 && l.annotation.is_empty())?
+    if l.accept("pass") || l.accept("...") { require(l.peek().is_empty())?; return true }
+    if identifier(l.peek()) && is_call(l) {
+        let probe = c.clone()
+        probe.diagnostics = new_diagnostics("", "", false)
+        let _ = expression(mut l, mut probe, 0)?
+        require(l.peek().is_empty() && !probe.diagnostics.has_errors)?
+        return !probe.terminating_call
+    }
+    let assertion = l.accept("assert")
+    if assertion {
+        require(l.accept("False"))?
+        if l.peek().is_empty() { return false }
+        require(l.accept(","))?
+    } else if l.accept("return") {
+        require(!c.scope.is_empty())?
+        if l.peek().is_empty() { return true }
+    } else if identifier(l.peek()) {
+        let target = l.name()?
+        require(target != "__debug__" && !c.module.functions.contains(target) && l.accept("="))?
+    }
+    let _ = l.literal_value()?
+    if l.accept("(") {
+        while !l.accept(")") {
+            let _ = l.literal_value()?
+            if l.accept(")") { break }
+            require(l.accept(","))?
+        }
+    }
+    require(l.peek().is_empty())?
+    !assertion
+}
+
+priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
         require((m.aliases.get(alias) ?? "") == (m.extension_decorators.get(alias) ?? ""))?
@@ -2143,6 +2179,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let iterations = Vec.new<Iteration>()
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
+    let reported = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
@@ -2150,6 +2187,16 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         c.scope = stmt.scope.clone()
         let l = stmt.line.clone()
+        if warn_unreachable && (ended.contains(c.scope) || stmt.dead_arm != 0) {
+            require(!unchecked.contains(c.scope) && !(stmt.conditional && ended.contains(c.scope)))?
+            let report = try { dead_statement(l.clone(), c)? } catch {
+                e => fail l.problem(e, "unsupported unreachable statement")
+            }
+            if report && reported.insert("${c.scope}:${stmt.dead_arm}") {
+                c.diagnostics.error(l.row, l.tokens[0].col, "Statement is unreachable", "unreachable")
+            }
+            continue
+        }
         // Constraint expansion is unnecessary for pass or a direct projection.
         if restricted.contains(c.scope) && !c.module.stub && l.peek() != "pass" {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
@@ -2301,7 +2348,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if attempt.protected && stmt.branch_exit { attempt.normal_exit = true }
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
-            require(!c.scope.is_empty() && l.annotation.is_empty())?
+            require((!c.scope.is_empty() || (warn_unreachable && l.peek() == "raise")) && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
             if !stmt.conditional {
                 let _ = required.remove(c.scope)
@@ -2362,8 +2409,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 e => fail l.problem(e, "unsupported iteration")
             }
         } else if l.accept("assert") {
-            try { assertion(mut l, mut c)? } catch {
-                e => fail l.problem(e, "unsupported assertion")
+            if warn_unreachable {
+                require(l.accept("False") && l.annotation.is_empty())?
+                if l.accept(",") {
+                    let message = expression(mut l, mut c, 0)?
+                    require(!message.void_call)?
+                }
+                let _ = required.remove(c.scope)
+                let _ = ended.insert(c.scope.clone())
+            } else {
+                try { assertion(mut l, mut c)? } catch {
+                    e => fail l.problem(e, "unsupported assertion")
+                }
             }
         } else if l.accept("with") {
             try { with_header(mut l, mut c)? } catch {

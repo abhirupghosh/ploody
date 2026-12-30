@@ -2534,8 +2534,8 @@ priv fn StubContract.validate(mut m: StubContract, move lines: Vec<Line>, mut d:
     m.symbols.clone()
 }
 
-fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str, protocols: str, constructor: bool = false) fails { Unsupported } {
-    // Both contracts must prove the same dict overloads and list iterator.
+fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str, protocols: str, constructor: bool = false) -> bool fails { Unsupported } {
+    // Return whether only scalar fields and named constructors are proved.
     // A direct constructor needs no TypedDict factory or ABCMeta.
     let exports = if constructor {
         contract_module("typing", src,
@@ -2546,9 +2546,6 @@ fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str
             "ABCMeta TypeVar Generic Protocol Any Tuple Union Optional NoReturn overload TypedDict Iterable Iterator Sequence Mapping _TypedDict")?
     }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    let imports = contract_module("builtins", builtins,
-        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes")?
-    if imports.contains("Self") { require(exports.contains("Self"))? }
     for name in names.items_view() {
         if name == "@module" { continue }
         if constructor {
@@ -2558,6 +2555,15 @@ fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str
             require(exports.contains(name) && " TypedDict Mapping Required NotRequired Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
     }
+    if !constructor {
+        let minimal = try contract_module("builtins", builtins,
+            "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)
+        if minimal.is_ok() { return true }
+    }
+    let imports = contract_module("builtins", builtins,
+        "SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes")?
+    if imports.contains("Self") { require(exports.contains("Self"))? }
+    false
 }
 
 // A decorator preserves a method only if it returns the very same

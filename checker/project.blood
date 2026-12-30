@@ -1159,7 +1159,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             for edge in edges {
                 let name = edge.alias.split(".")[0].clone()
                 require(name != "__debug__" && edge.member != "*")?
-                let identity = if edge.target == "typing" && " Generic Sequence Mapping Iterable ".contains(" ${edge.member} ") {
+                let identity = if edge.target == "typing" && " Generic Sequence Mapping Iterable Union ".contains(" ${edge.member} ") {
                     "typing:${edge.member}"
                 } else { "" }
                 provider_name(mut ids, name, identity)
@@ -1178,7 +1178,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
                         let identity = ids.get(l.peek()) ?? ""
                         builtin_stub_type(mut l)?
                         if !bases.is_empty() || l.peek() == "," {
-                            require(!identity.is_empty() && bases.insert(identity.clone()))?
+                            require(!identity.is_empty() && identity != "typing:Union" && bases.insert(identity.clone()))?
                         }
                         if !l.accept(",") { break }
                     }
@@ -1237,24 +1237,37 @@ test "builtin bases compare identities without leaking conditional or member bin
     assert pos == lines.len()
 }
 
-priv fn scalar_signature(mut l: Line, has_bool: bool) -> str fails { Unsupported } {
+priv fn scalar_signature(mut l: Line, has_bool: bool, numeric_union: bool = false) -> str fails { Unsupported } {
     let _ = l.name()?
     require(l.accept(":"))?
     let arg = l.type_name()?
+    if numeric_union && arg == "Union" {
+        require(l.accept("["))?
+        let first = l.type_name()?
+        require(l.accept(","))?
+        let second = l.type_name()?
+        require(l.accept("]"))?
+        arg = "$first | $second"
+        for arm in [first, second] { require(" int float complex ".contains(" $arm "))? }
+    } else {
+        require(" int str float bool ".contains(" $arg "))?
+    }
     require(l.accept(")") && l.accept("->"))?
     let result = l.type_name()?
     require(l.accept(":") && (l.accept("pass") || l.accept("...")) && l.peek().is_empty())?
-    require(" int str float bool ".contains(" $arg ") && " int str float bool ".contains(" $result "))?
+    require(" int str float bool ".contains(" $result "))?
     require(has_bool || (arg != "bool" && result != "bool"))?
     "$arg->$result"
 }
 
 // Keep only single-argument signatures on scalar classes without dynamic
 // bases. Absence proves a missing method only after checking the entire suite.
-priv fn scalar_arithmetic(move lines: Vec<Line>, ids: Map<str, str>) -> Arithmetic fails { Unsupported } {
+priv fn Project.scalar_arithmetic(p: Project, move lines: Vec<Line>, ids: Map<str, str>) -> Arithmetic needs { std.sys.Fs } fails { Unsupported } {
     for name in ["object", "int", "str", "float"] {
         require((ids.get(name) ?? "") == "class:$name")?
     }
+    let numeric_union = (ids.get("Union") ?? "") == "typing:Union" && (ids.get("complex") ?? "") == "class:complex"
+    let uses_union = false
     let has_bool = ids.contains("bool")
     require(!has_bool || (ids.get("bool") ?? "") == "class:bool")?
     let methods = Map.new<str, str>()
@@ -1289,7 +1302,14 @@ priv fn scalar_arithmetic(move lines: Vec<Line>, ids: Map<str, str>) -> Arithmet
             require(l.accept("(") && l.accept("self") && l.accept(","))?
         }
         require(!methods.contains(key))?
-        methods.insert(key, scalar_signature(mut l, has_bool)?)
+        let signature = scalar_signature(mut l, has_bool, numeric_union)?
+        if signature.contains(" | ") { uses_union = true }
+        methods.insert(key, signature)
+    }
+    if uses_union {
+        let names = Set.new<str>()
+        let _ = names.insert("Union")
+        let _ = p.validate_typing(names, false, false)?
     }
     if (ids.contains("abs") && !methods.contains("abs")) || ids.contains("__getattr__") {
         methods.insert("abs", "")
@@ -1309,7 +1329,7 @@ priv fn Project.arithmetic_contract(p: Project) -> Arithmetic needs { std.sys.Fs
     let pos: u64 = 0
     provider_suite(lines, mut pos, false, mut ids)?
     require(pos == lines.len())?
-    let scalar = scalar_arithmetic(move lines, ids) ?? Arithmetic {}
+    let scalar = p.scalar_arithmetic(move lines, ids) ?? Arithmetic {}
     if scalar.closed { return scalar }
     let numeric = try p.validate_typing(Set.new<str>(), false, true, true)
     if numeric.is_ok() {

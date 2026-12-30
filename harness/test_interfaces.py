@@ -1388,6 +1388,30 @@ bad: str = choose("x")
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_numeric_union_operands(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed", "mypy_extensions"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/dict.pyi").read_text()
+        self.write("tmp/builtins.pyi", stub)
+        for op in ("+", "-"):
+            for source in (
+                f"x = 1{op}2\n",
+                f"from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n    cb(1{op}2)\n",
+                f"x = 1 {op} 2\nreveal_type(x)\n",
+                f"x = 1 {op} 1.0\nreveal_type(x)\n",
+            ):
+                self.check(source, self.list_oracle(source))
+        for invalid in (
+            stub.replace("Union[int, complex]", "Union[int, T]"),
+            stub.replace("Optional, Union,", "Optional,"),
+            stub + "\nUnion = int\n",
+            stub.replace("class complex: pass", ""),
+        ):
+            self.write("tmp/builtins.pyi", invalid)
+            self.check("x = 1 + 2\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_scalar_arithmetic_providers(self):
         unit = Path(SOURCE, "test-data/unit")
         for name in ("typing", "_typeshed", "builtins"):

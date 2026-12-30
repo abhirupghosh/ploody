@@ -31,6 +31,56 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_nested_calls(self):
+        self.check("""class A:
+    def f(self) -> None:
+        def g(x: int) -> None:
+            a = x  # type: A
+        g(2)
+        g(A())
+""", '''main.py:4:17: error: Incompatible types in assignment (expression has type "int", variable has type "A")  [assignment]
+main.py:6:11: error: Argument 1 to "g" has incompatible type "A"; expected "int"  [arg-type]
+''')
+        self.check("""def outer(x: object) -> None:
+    def inner(y): pass
+    inner()
+    inner(x)
+""", 'main.py:3:5: error: Missing positional argument "y" in call to "inner"  [call-arg]\n')
+        self.check("""def outer() -> None:
+    def take(x: int, y: str) -> None: pass
+    take("s", 1)
+""", '''main.py:3:10: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]
+main.py:3:15: error: Argument 2 to "take" has incompatible type "int"; expected "str"  [arg-type]
+''')
+
+    def test_nested_calls_refuse_incomplete_diagnostics(self):
+        for params, args, arity in [
+            ("x: int", '"s", 2', 'Too many arguments for "take"'),
+            ("x: int, y: str", '"s"', 'Missing positional argument "y" in call to "take"'),
+        ]:
+            source = f'def outer() -> None:\n    def take({params}) -> None: pass\n    take({args})\n'
+            self.check(source, None, reference=(
+                f'main.py:3:5: error: {arity}  [call-arg]\n'
+                'main.py:3:10: error: Argument 1 to "take" has incompatible type "str"; expected "int"  [arg-type]\n'))
+        for name, prefix in [("int", ""), ("A", "class A: pass\n")]:
+            row = 2 + int(bool(prefix))
+            self.check(prefix + f'def outer({name}: str) -> None:\n    def inner(x: {name}) -> None: pass\n',
+                       None, reference=(
+                           f'main.py:{row}:18: error: Variable "{name}" is not valid as a type  [valid-type]\n'
+                           f'main.py:{row}:18: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#variables-vs-type-aliases\n'))
+
+    def test_nested_binding_boundaries(self):
+        head = "def outer(x: int) -> None:\n"
+        decl = "    def g(y: int) -> None: pass\n"
+        for body in ["    g(1)\n" + decl, "    def g() -> int: return x\n",
+                     "    def x() -> None: pass\n", decl + decl,
+                     "    if x:\n        def g() -> None: pass\n",
+                     "    def g() -> None: return g()\n"]:
+            self.check(head + body, None)
+        for tail in ["g(bad)", "g(*bad)", "g(f'{bad}')", "g(x=bad)", "a = g",
+                     "from typing import Any as int", "g = 1", "int = 2", "g('s', 1)"]:
+            self.check(head + decl + "    g('s')\n    " + tail + "\n", None)
+
     def test_callable_instances(self):
         source = """class A:
     def __call__(self, x: int = 1) -> int: return x

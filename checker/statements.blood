@@ -124,6 +124,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         }
         return
     }
+    if !view_item(typ).is_empty() {
+        validate_annotation(c, view_item(typ), owner, row)?
+        return
+    }
     if !iterator_item(typ).is_empty() {
         validate_annotation(c, iterator_item(typ), owner, row)?
         return
@@ -1057,6 +1061,120 @@ fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
 priv fn exception_class(c: Context, name: str) fails { Unsupported } {
     require_builtin(c, name)?
     require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
+}
+
+priv fn handler_class(c: Context, name: str, row: u64) fails { Unsupported } {
+    require(!c.module.aliases.contains(name) && !c.vars.contains("${c.scope}:$name"))?
+    if name == "object" || name == "BaseException" { return }
+    let declared = c.module.class_rows.get(name) ?? { fail Unsupported {} }
+    require(!c.scope.is_empty() || declared < row)?
+    let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || base == "BaseException" || c.module.class_rows.contains(base))?
+    }
+}
+
+priv fn handler_local(c: Context, mut locals: Set<str>, name: str) fails { Unsupported } {
+    require(!builtin_name(name) && !c.module.bases.contains(name) && !c.module.aliases.contains(name) &&
+        (!c.scope.is_empty() || !c.module.functions.contains(name)) && !c.vars.contains("${c.scope}:$name") &&
+        locals.insert("${c.scope}:$name"))?
+}
+
+// Remove subclasses covered by another arm, retaining source order for
+// unrelated classes. Nested tuples and arbitrary class expressions refuse.
+priv fn caught_type(mut c: Context, mut header: Line) -> str fails { Unsupported } {
+    let start = header.pos
+    let grouped = header.accept("(")
+    let tuple = false
+    let arms = Vec.new<str>()
+    let valid = true
+    loop {
+        let name = header.name()?
+        handler_class(c, name, header.row)?
+        if !c.module.subtype(name, "BaseException") { valid = false }
+        if !arms.contains(name) { arms.push(name.clone()) }
+        if !grouped || !header.accept(",") { break }
+        tuple = true
+        if header.peek() == ")" { break }
+    }
+    if grouped { require(header.accept(")"))? }
+    if !valid {
+        // Parentheses belong to the expression only when a comma forms a tuple.
+        let index = if grouped && !tuple { start + 1 } else { start }
+        let token = header.tokens[index].clone()
+        c.diagnostics.error(token.row, token.col, "Exception type must be derived from BaseException (or be a tuple of exception classes)", "misc")
+        return ""
+    }
+    let result = Vec.new<str>()
+    for arm in arms {
+        let covered = for other in arms {
+            if other != arm && c.module.subtype(arm, other) { break true }
+        } else { false }
+        if !covered { result.push(arm.clone()) }
+    }
+    std.text.join(result, " | ")
+}
+
+priv fn check_handlers(mut c: Context, suite: Vec<Line>, mut locals: Set<str>) fails { Unsupported } {
+    let i: u64 = 0
+    while i < suite.len() {
+        let header = suite[i].clone()
+        i = i + 1
+        require(header.annotation.is_empty() && header.accept("except"))?
+        require(header.indent == suite[0].indent && header.tokens[header.tokens.len() - 1].row == header.row)?
+        let caught = caught_type(mut c, mut header)?
+        let target = if header.accept("as") { header.name()? } else { "" }
+        if !target.is_empty() { handler_local(c, mut locals, target)? }
+        require(header.accept(":"))?
+        if header.accept("pass") {
+            require(header.peek().is_empty())?
+            continue
+        }
+        require(header.peek().is_empty() && i < suite.len() && suite[i].indent > header.indent)?
+        let indent = suite[i].indent
+        let declarations = Map.new<str, str>()
+        let written = false
+        while i < suite.len() && suite[i].indent > header.indent {
+            let l = suite[i].clone()
+            i = i + 1
+            require(l.indent == indent && l.tokens[l.tokens.len() - 1].row == l.row)?
+            if l.accept("pass") { require(l.annotation.is_empty() && l.peek().is_empty())?; continue }
+            require(!caught.is_empty())?
+            let name = l.name()?
+            if !l.annotation.is_empty() {
+                // After a write, the current type can be narrower than the catch.
+                require(!written && !target.is_empty() && l.accept("=") && l.accept(target) && l.peek().is_empty())?
+                handler_local(c, mut locals, name)?
+                let expected = l.annotation.clone()
+                handler_class(c, expected, l.row)?
+                if !c.module.subtype(caught, expected) {
+                    c.diagnostics.error(l.row, l.tokens[2].col, "Incompatible types in assignment (expression has type \"$caught\", variable has type \"$expected\")", "assignment")
+                }
+                continue
+            }
+            if l.accept(":") {
+                handler_local(c, mut locals, name)?
+                let typ = l.name()?
+                handler_class(c, typ, l.row)?
+                require(l.peek().is_empty())?
+                declarations.insert(name.clone(), typ.clone())
+                continue
+            }
+            require(name == target && !caught.contains(" | ") && l.accept("="))?
+            written = true
+            let col = l.column()?
+            let rhs = l.name()?
+            let actual = if l.accept("(") {
+                handler_class(c, rhs, l.row)?
+                require(l.accept(")"))?
+                rhs.clone()
+            } else { declarations.get(rhs) ?? { fail Unsupported {} } }
+            require(l.peek().is_empty())?
+            if !c.module.subtype(actual, caught) {
+                c.diagnostics.error(l.row, col, "Incompatible types in assignment (expression has type \"$actual\", variable has type \"$caught\")", "assignment")
+            }
+        }
+    }
 }
 
 struct TryFlow {
@@ -2398,7 +2516,7 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
                     " int str float bytes complex object ".contains(" $base ")))?
             } else if m.text_subclasses.contains(owner) {
                 require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
-            } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
+            } else { require(base == "object" || (m.bound_handlers && base == "BaseException") || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
@@ -2961,6 +3079,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
+            // A single covariant input can bind the same unbounded result
+            // variable. Do not publish a free TypeVar as a concrete view.
+            if sig.params[i].typ.is_empty() && annotation.starts_with("!") && type_variable(result_key) {
+                let head = class_head(annotation)
+                let form = m.resolve_name(head[1..head.len()].clone())
+                require(!m.private_members.contains(head[1..head.len()].clone()))?
+                require(form == "@typing.Sequence" || form == "@typing.Iterable")?
+                require(!method && sig.params.len() == 1 && sig.variants.is_empty() && !sig.variadic() && !sig.params[i].has_default)?
+                require(!m.constraints.contains(result_key) && !m.upper_bounds.contains(result_key) && !m.variance.contains(result_key))?
+                let args = tuple_fields(annotation, head.len() + 1)
+                require(args.len() == 1 && !m.private_members.contains(args[0]) && scoped_type(m, diagnostics.module_name, scope, args[0])? == sig.result)?
+                sig.params[i].typ = "typing:${form.split(".")[1]}[${sig.result}]"
+                sig.variables.push(sig.result.clone())
+                let _ = bound_variables.insert(result_key.clone())
+            }
             if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
                 require(!sig.params[i].variadic && !m.supplied_builtins)?
                 sig.params[i].bare_tuple = true
@@ -3083,6 +3216,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let has_arm_writes = false
     for stmt in body {
         let tokens = stmt.line.tokens
+        // The sequence provider proves reads, not scalar operators,
+        // exception classes, mutable methods or other builtin functions.
+        if m.supplied_views {
+            for token in tokens {
+                let op = token.value
+                require(token.fields.is_empty() && !" . { += -= ~ & | ^ << >> with yield + - ** / // % < <= > >= != == raise try ".contains(" $op "))?
+                if builtin_name(op) { require(" tuple list isinstance reveal_type ".contains(" $op "))? }
+            }
+        }
         // Neither contract proves the full intrinsic operator protocols.
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
@@ -3274,6 +3416,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
     let reported = Set.new<str>()
+    let handler_names = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
@@ -3510,6 +3653,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             assignment(mut l, mut c, false, false)?
             require(l.peek().is_empty())?
+            continue
+        }
+        if !stmt.handlers.is_empty() {
+            require(!unchecked.contains(c.scope))?
+            try { check_handlers(mut c, stmt.handlers, mut handler_names)? } catch {
+                e => fail l.problem(e, "unsupported exception binding")
+            }
             continue
         }
         if !stmt.guard && l.peek() == "try" {

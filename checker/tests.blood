@@ -678,6 +678,67 @@ test "mapping proxies widen both slots but do not supply mutable mappings" {
     assert !mapping_proxy("types:MappingProxyType[str, int]")
 }
 
+test "read-only views preserve covariance without promising mutation or indexing" {
+    let m = new_module()
+    let ints = "typing:Iterable[int]"
+    let seq = "typing:Sequence[int]"
+    for actual in ["list[bool]", "tuple[bool, int]", "tuple[int, ...]", "tuple[()]", "typing:Sequence[bool]"] {
+        assert m.subtype(actual, seq)
+        assert m.subtype(actual, ints)
+    }
+    for actual in [ints.clone(), "typing:Iterator[bool]", "set[int]", "dict[int, str]"] {
+        assert m.subtype(actual, ints)
+        assert !m.subtype(actual, seq)
+    }
+    assert !m.subtype(seq, "list[int]")
+    assert !m.subtype("tuple[int, str]", ints)
+    assert !m.subtype("typing:Iterable[int]", "typing:Iterable[bool]")
+    assert m.subtype("str", "typing:Sequence[str]")
+    m.supplied_builtins = true
+    assert !m.subtype("str", "typing:Sequence[str]")
+}
+
+test "intrinsic iterable mismatches report the conflicting iterator methods" {
+    for actual in ["str", "bytes", "range"] {
+        let item = if actual == "str" { "str" } else { "int" }
+        let expected = if actual == "str" { "float" } else { "str" }
+        let binding = if actual == "range" { "a = range(2)" } else { "a: $actual" }
+        let src = "from typing import Iterable\ndef f(x: Iterable[$expected]) -> None: pass\n$binding\nf(a)\n"
+        let want = "m.py:4:3: error: Argument 1 to \"f\" has incompatible type \"$actual\"; expected \"Iterable[$expected]\"  [arg-type]\n"
+        want.push("m.py:4:3: note: Following member(s) of \"$actual\" have conflicts:\n")
+        want.push("m.py:4:3: note:     Expected:\nm.py:4:3: note:         def __iter__(self) -> Iterator[$expected]\n")
+        want.push("m.py:4:3: note:     Got:\nm.py:4:3: note:         def __iter__(self) -> Iterator[$item]\n")
+        assert render_source(src, "m.py", true, false)? == want
+    }
+}
+
+test "scalar subclasses inherit sequence elements and iterable conflict notes" {
+    let src = "from typing import Iterable, Sequence\nclass X(bytes): pass\nx: X\n"
+    src.push("def take(xs: Iterable[int]) -> None: pass\ndef read(xs: Sequence[int]) -> None: pass\ntake(x)\nread(x)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    let header = "from typing import Iterable\nclass Text(str): pass\nx: Text\n"
+    for body in ["y: Iterable[int] = x\n", "def f(x: Text) -> Iterable[int]:\n    return x\n",
+        "def f(*xs: Iterable[int]) -> None: pass\nf(x)\n"] {
+        let output = render_source("$header$body", "m.py", true, false)?
+        assert output.contains("Following member(s) of \"Text\" have conflicts:")
+        assert output.contains("def __iter__(self) -> Iterator[int]")
+        assert output.contains("def __iter__(self) -> Iterator[str]")
+    }
+}
+
+test "sequence arguments bind an element per call and reject iterable-only values" {
+    let src = "from typing import Iterable, Sequence as Seq, TypeVar\nT = TypeVar('T')\n"
+    src.push("def first(xs: Seq[T]) -> T:\n    return xs[0]\n")
+    src.push("def consume(xs: Seq[int]) -> None: pass\nit: Iterable[int]\n")
+    let calls = "a: int = first([1])\nb: str = first(('s',))\nconsume(it)\n"
+    let want = "m.py:9:9: error: Argument 1 to \"consume\" has incompatible type \"Iterable[int]\"; expected \"Sequence[int]\"  [arg-type]\n"
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["it[0]\n", "first(it)\n", "bad: Seq[Missing]\n", "bad: Seq[int, str]\n"] {
+        let refused = try render_source("$src$calls$tail", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
     let m = new_module()
     assert m.subtype("tuple[()]", "tuple[int, ...]")
@@ -879,6 +940,18 @@ test "generic solutions belong to calls, not declarations" {
             let want = "m.py:5:13: note: Revealed type is \"${types[join]}\"\nm.py:6:13: note: Revealed type is \"${types[i]}\"\n"
             assert render_source("$src$calls", "m.py", true, false)? == want
         }
+    }
+}
+
+test "list comprehension checks the iterable outside the target scope" {
+    let src = "xs: list[int] = [1]\nys: list[str] = [xs for xs in xs]\nreveal_type(xs)\n"
+    let msg = "m.py:2:18: error: List comprehension has incompatible type List[int]; expected List[str]  [misc]\n"
+    msg.push("m.py:3:13: note: Revealed type is \"list[int]\"\n")
+    assert render_source(src, "m.py", true, false)? == msg
+    assert render_source("xs: list[int]\nys: list[object] = [item for item in xs]\n", "m.py", true, false)?.is_empty()
+    for expr in ["[i for i in xs if i]", "[i for i in xs for j in xs]", "[i async for i in xs]", "[i for i, i in xs]"] {
+        let refused = try render_source("${src}result = $expr\n", "m.py", true, false)
+        assert refused.is_err()
     }
 }
 
@@ -1405,6 +1478,23 @@ test "inline error code sets combine across rows and apply file wide" {
     assert !render_source("$src$off", "m.py", true, false)?.contains("name-defined")
 }
 
+test "checked reveal notes honor misc ignores without swallowing operand errors" {
+    let src = "def f():\n    x: int = 1\n    reveal_type(x)  # type: ignore\n"
+    for tail in ["", "    reveal_type(missing)  # type: ignore[misc]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$tail", mut m, mut d)?
+        let c = check_body(m, body, d, false, true)?
+        assert c.diagnostics.has_errors == !tail.is_empty()
+        if tail.is_empty() { assert c.diagnostics.render() == "" }
+        else {
+            let expected = "m.py:4:17: error: Name \"missing\" is not defined  [name-defined]\n"
+            expected.push("m.py:4:17: note: Error code \"name-defined\" not covered by \"type: ignore\" comment\n")
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "unused ignore checking distinguishes used and unused assignment suppressions" {
     let src = "# mypy: warn-unused-ignores, unfamiliar\nx: int = 'bad' # type: ignore\ny = 2 # type: ignore\n"
     assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Unrecognized option: unfamiliar = True  [misc]\nm.py:3: error: Unused \"type: ignore\" comment  [unused-ignore]\n"
@@ -1773,6 +1863,17 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
+}
+
+test "fresh handler targets have nominal types and do not escape" {
+    let src = "class Fault(BaseException): pass\ntry: pass\nexcept Fault as caught:\n    caught = BaseException()\n"
+    let d = check_source(src, "main.py", true, false)?
+    assert d.render() == "main.py:4:14: error: Incompatible types in assignment (expression has type \"BaseException\", variable has type \"Fault\")  [assignment]\n"
+    for tail in ["caught = Fault()\n", "    caught = unknown()\n", "except Fault as caught: pass\n",
+        "finally: pass\n", "except (Fault, (Fault,)) as other: pass\n"] {
+        let refused = try check_source("$src$tail", "main.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "stub domains distinguish keyword coverage from positional overlap" {

@@ -47,6 +47,30 @@ class Containers(unittest.TestCase):
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in oracle), oracle, ""))
 
+    def test_list_comprehension_scope(self):
+        prefix = "values: list[int] = [1]\n"
+        self.check(prefix + "copy = [values for values in values]\n"
+                   "reveal_type(copy)\nreveal_type(values)\n", (
+                       'main.py:3:13: note: Revealed type is "list[int]"\n'
+                       'main.py:4:13: note: Revealed type is "list[int]"\n'))
+        self.check(prefix + "reveal_type([str(n) for n in values])\n",
+                   'main.py:2:13: note: Revealed type is "list[str]"\n')
+        self.check(prefix + "copy = [n for n in values]\nreveal_type(n)\n", (
+            'main.py:3:13: error: Name "n" is not defined  [name-defined]\n'
+            'main.py:3:13: note: Revealed type is "Any"\n'))
+        self.check(prefix + "def copy() -> list[object]:\n    return [i for i in values]\n")
+        bad = "ys: list[str] = [x for x in values]\n"
+        self.check(prefix + bad,
+                   'main.py:2:18: error: List comprehension has incompatible type List[int]; expected List[str]  [misc]\n')
+        self.check("xs: list[str] = [1]\nx: list[int] = [i for i in xs]", (
+            'main.py:1:18: error: List item 0 has incompatible type "int"; expected "str"  [list-item]\n'
+            'main.py:2:17: error: List comprehension has incompatible type List[str]; expected List[int]  [misc]\n'))
+        for expr in ("[x for x in values if x]", "[x for x in values for y in values]",
+                     "[x async for x in values]", "[x for x, y in values]",
+                     "[(y := x) for x in values]", "[x for x in 1]"):
+            with self.subTest(expr=expr):
+                self.check(prefix + bad + f"other = {expr}\n", None)
+
     def test_nested_sequence_assignment(self):
         src = "class Left: pass\nclass Right: pass\nx: Left\ny: Right\n"
         self.check(src + "((x), (y, x)) = x, (y, x)\n")
@@ -2534,7 +2558,7 @@ main.py:10:17: note: Revealed type is "typing.Mapping[str, typing.Mapping[str, i
             "x = [1]", "x = {}\nx.update(**other)", "x: dict[int] = {}", "x: list[str, int] = []",
             "x: list[list[int]] = [[]]", "x: list[Missing] = []",
             "x: list[int] = [*xs]", "x: dict[str, int] = {**other}",
-            "x: list[int] = [i for i in xs]", "x: list[int] = [1, bad()]",
+            "x: list[int] = [i for i in xs if i]", "x: list[int] = [1, bad()]",
             "x: list[int] = [1, {}]", "x: list[int] = {}",
             "def f(x: list[list[int]]) -> None: pass",
             "def f(x: list[int] = []) -> None: pass",

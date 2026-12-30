@@ -39,6 +39,13 @@ fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str
     d.range_error(row, col, row, msg, code)
 }
 fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool = false) {
+    d.report(row, col, end_row, msg, code, once_per_line, true)
+}
+fn Diagnostics.reveal(mut d: Diagnostics, row: u64, col: u64, end_row: u64, shown: str) {
+    // mypy filters reveal notes as misc but prints them without a code.
+    d.report(row, col, end_row, "Revealed type is \"$shown\"", "misc", true, false)
+}
+priv fn Diagnostics.report(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool, is_error: bool) {
     if code == "name-defined" && d.disable_names && !d.enable_names { return }
     if code != "syntax" {
         for i in row..end_row + 1 {
@@ -48,15 +55,12 @@ fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64,
             }
         }
     }
-    d.has_errors = true
-    d.add(Diagnostic { row, col, msg: msg.clone(), code: code.clone() }, once_per_line)
+    if is_error { d.has_errors = true }
+    d.add(Diagnostic { row, col, msg: msg.clone(), code: if is_error { code.clone() } else { "" } }, once_per_line)
     if code != "syntax" && d.ignores.contains(row) {
         // Several bad items on one line share one uncovered-code note.
         let note = "Error code \"$code\" not covered by \"type: ignore\" comment"
-        for entry in d.entries {
-            if entry.row == row && entry.msg == note { return }
-        }
-        d.add(Diagnostic { row, col, msg: note })
+        d.add(Diagnostic { row, col, msg: note }, true)
     }
 }
 fn Diagnostics.missing_import(mut d: Diagnostics, row: u64, name: str) {

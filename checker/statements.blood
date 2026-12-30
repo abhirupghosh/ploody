@@ -1919,14 +1919,19 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require((plain && !sig.abstract_method) ||
+                    require(plain ||
                         m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
         if !missing.is_empty() {
-            require(!m.final_classes.contains(owner))?
             missing.sort()
+            if m.final_classes.contains(owner) {
+                require(!m.stub && !owner.contains(":"))?
+                let row = m.class_rows.get(owner) ?? { fail Unsupported {} }
+                let attrs = std.text.join(missing, "\", \"")
+                d.error(row, 1, "Final class ${d.module_name}.$owner has abstract attributes \"$attrs\"", "misc")
+            }
             m.obligations.insert(owner.clone(), move missing)
         }
     }
@@ -3045,9 +3050,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Only the fixture runner allows empty source bodies.
-                if diagnostics.cli && !m.subtype("None", sig.result) {
+                // Abstract declarations need no implementation even outside fixtures.
+                if diagnostics.cli && !sig.abstract_method && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
+                    if !diagnostics.ignored(sig.row, "empty-body") && m.bases.lookup(class_owner) is .Some(order) && order.contains("abc:ABC") {
+                        diagnostics.add(Diagnostic { row: sig.row, col: sig.col, msg: "If the method is meant to be abstract, use @abc.abstractmethod" })
+                    }
                 }
             } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
                 let _ = required.insert(scope.clone())

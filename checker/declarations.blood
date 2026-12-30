@@ -117,6 +117,7 @@ priv fn typing_import(mut l: Line, mut m: Module, inactive: bool = false) fails 
         let key = if product { form.clone() } else if nominal { "typing:$name" }
             else if !from { "@typing" }
             else if m.decorators.contains(name) { "@typing.$name" }
+            else if name == "final" { "@final" }
             else { typing_key(name, m.stub) }
         require(!key.is_empty())?
         let renamed = l.accept("as")
@@ -1783,7 +1784,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     decorator = "#$form"
                     continue
                 }
-                if !m.stub && !(in_class && (form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty()) {
+                if !m.stub && binding != "@abc.abstractmethod" && binding != "@final" &&
+                    !(in_class && (form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty()) {
                     fail Unsupported { reason: "unsupported token '@'", row, col: l.tokens[0].col }
                 }
                 group = ""
@@ -1802,8 +1804,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(in_class)?
                     let key = "${context.owner}@$first"
                     require(!m.attributes.contains(key) && !m.functions.contains(key))?
-                    if binding == "@abc.abstractmethod" { decorator = binding.clone() }
-                    else {
+                    if binding == "@abc.abstractmethod" {
+                        require(m.stub || (!m.protocols.contains(context.owner) && !d.ignores.contains(row)))?
+                        decorator = binding.clone()
+                    } else {
                         require((form == "property" || form == "classmethod" || form == "staticmethod") && binding.is_empty())?
                         decorator = form.clone()
                         if form == "classmethod" { m.uses_classmethod = true }
@@ -2191,7 +2195,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 if root && sys_import {
                     imported_sys = true
                 }
-                if root && m.stub && l.tokens.len() > 1 && l.tokens[1].value == "abc" {
+                if root && l.tokens.len() > 1 && l.tokens[1].value == "abc" {
                     abc_import(mut l, mut m)?
                 } else if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
                     try { typing_import(mut l, mut m)? } catch {
@@ -2393,7 +2397,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             let members = qualified_names.get(alias) ?? Set.new<str>()
             for member in members.items_view() { let _ = m.typing_names.insert(member.clone()) }
         }
-        if m.special.contains(binding) || binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
+        if (!m.stub && (binding == "@final" || binding.starts_with("@abc") || binding == "abc:ABC")) ||
+            m.special.contains(binding) || binding == "@IO" || binding == "@typing" || binding.starts_with("@typing.") {
             require(m.unshadowed_typing_name(alias))?
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?

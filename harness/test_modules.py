@@ -1207,6 +1207,45 @@ main.py:4:13: note: Revealed type is "int"
         self.project(files, unsupported=True, oracle=True,
                      reference='api.pyi:3:1: error: Duplicate base class "Item"  [misc]\n')
 
+    def test_source_abstract_obligations(self):
+        src = """from abc import ABC, abstractmethod as required
+class Source(ABC):
+    @required
+    def write(self, key: int) -> None: ...
+    @required
+    def read(self) -> object: ...
+class Partial(Source):
+    def read(self) -> int: return 1
+class Ready(Partial):
+    def write(self, key: object) -> None: pass
+class Renewed(Ready):
+    @required
+    def read(self) -> int: ...
+"""
+        self.project({"main.py": src + "Source()\nPartial()\nReady()\nRenewed()\n"},
+                     'main.py:14:1: error: Cannot instantiate abstract class "Source" with abstract attributes "read" and "write"  [abstract]\n'
+                     'main.py:15:1: error: Cannot instantiate abstract class "Partial" with abstract attribute "write"  [abstract]\n'
+                     'main.py:17:1: error: Cannot instantiate abstract class "Renewed" with abstract attribute "read"  [abstract]\n',
+                     oracle=True)
+        self.project({"main.py": src + "from typing import final\n@final\nclass Leaf(Partial): pass\n"},
+                     'main.py:16:1: error: Final class main.Leaf has abstract attributes "write"  [misc]\n',
+                     oracle=True)
+        self.project({"main.py": src + "class Empty(Ready):\n    def read(self) -> int: ...\n"},
+                     'main.py:15:5: error: Missing return statement  [empty-body]\n'
+                     'main.py:15:5: note: If the method is meant to be abstract, use @abc.abstractmethod\n',
+                     oracle=True)
+        qualified = src.replace("from abc import ABC, abstractmethod as required", "import abc as api")
+        qualified = qualified.replace("(ABC)", "(api.ABC)").replace("@required", "@api.abstractmethod")
+        self.project({"main.py": qualified + "Ready()\nPartial()\n"},
+                     'main.py:15:1: error: Cannot instantiate abstract class "Partial" with abstract attribute "write"  [abstract]\n',
+                     oracle=True)
+        for override in ("def write(self, key: str) -> None: pass", "write: int",
+                         "def write(self, key): pass", "def read(self, extra: int) -> int: return 1"):
+            self.project({"main.py": src + f"Source()\nclass Bad(Source):\n    {override}\nBad()\n"},
+                         unsupported=True)
+        for shadow in ("abc.py", "abc.pyi"):
+            self.project({"main.py": src + "Partial()\n", shadow: "abstractmethod = 1\n"}, unsupported=True)
+
     def test_stub_first_method_and_abstract_obligation(self):
         files = {"api.pyi": """from abc import abstractmethod
 class A:

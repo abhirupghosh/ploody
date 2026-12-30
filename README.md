@@ -1729,6 +1729,14 @@ matching compatible fixed tuples, not the reverse. The checker supports
 iteration. It declines slices, variadic bases and constructor arguments.
 The isolated `_IsoCalendarDate` test copies only the import and class.
 
+Source classes can mark typed instance methods with `@abc.abstractmethod`
+(also direct imports and aliases), with or without `abc.ABC`. Subclasses
+inherit missing methods, can implement them with compatible signatures,
+and can make a method abstract again. Calls to incomplete classes report
+`[abstract]`; a `@final` class with outstanding methods reports `[misc]`.
+Explicit metaclasses, abstract constructors and stacked decorators remain
+unsupported. A local replacement for the intrinsic CLI provider is refused.
+
 Stubs can declare typed instance methods with an inline ellipsis body,
 optionally marked `@abc.abstractmethod` (also direct imports and aliases). A class call reports
 `[abstract]` until a concrete override implements each inherited method.

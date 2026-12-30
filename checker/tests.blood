@@ -1834,6 +1834,14 @@ test "protocol requirements distinguish missing members from scalar method confl
     }
 }
 
+test "source classes inherit, discharge and renew abstract obligations" {
+    let src = "from abc import ABC, abstractmethod as required\nclass Reader(ABC):\n    @required\n    def read(self, key: int) -> object: ...\nclass Pending(Reader): pass\nclass Ready(Pending):\n    def read(self, key: object) -> int: return 1\nclass Retry(Ready):\n    @required\n    def read(self, key: object) -> int: ...\n"
+    let calls = render_source("${src}Pending()\nReady()\nRetry()\n", "m.py", true, false)?
+    assert calls == "m.py:11:1: error: Cannot instantiate abstract class \"Pending\" with abstract attribute \"read\"  [abstract]\nm.py:13:1: error: Cannot instantiate abstract class \"Retry\" with abstract attribute \"read\"  [abstract]\n"
+    let bad = try render_source("${src}class Bad(Reader):\n    def read(self, key: str) -> int: return 1\nBad()\n", "m.py", true, false)
+    assert bad.is_err()
+}
+
 test "abstract obligations follow the nearest method declaration" {
     let m = new_module()
     m.stub = true

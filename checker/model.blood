@@ -110,7 +110,15 @@ struct ClassSpec {
     partial: bool = false, scalar_inputs: Vec<str> = []
 }
 
+@derive(Copy)
+struct FieldSite {
+    row: u64, col: u64, value_col: u64, inferred: bool, constructed: bool = false
+}
+
 struct Module {
+    needs_field_providers: bool = false,
+    field_sites: Map<str, FieldSite> = Map.new<str, FieldSite>(),
+    ordinary_classes: Set<str> = Set.new<str>(),
     implicit_generators: Set<str> = Set.new<str>(),
     bound_handlers: bool = false,
     forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
@@ -369,6 +377,16 @@ fn Signature.callback_type(sig: Signature, bound: bool = false) -> str {
     }
     let args = std.text.join(fields, ", ")
     "Callable[[$args], ${sig.result}]".replace(" | None", "|None")
+}
+
+// Before linearization bases contains direct parents; afterwards it contains
+// the complete search order. Never look through a method to a hidden field.
+fn Module.field_owner(m: Module, order: Vec<str>, member: str) -> str {
+    for owner in order {
+        if m.functions.contains("$owner@$member") { break }
+        if m.attributes.contains("$owner@$member") { return owner.clone() }
+    }
+    ""
 }
 
 fn Module.descriptor_hook(m: Module, stored: str, hook: str) -> str {
@@ -1049,6 +1067,7 @@ struct Binding {
     class_receiver: bool = false, projected: str = "", named_constructor: bool = false, parameter: bool = false
 }
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
+struct NarrowedField { root: str, member: str, actual: str }
 
 struct Context {
     alias_scalars: Set<str> = Set.new<str>(),
@@ -1060,6 +1079,7 @@ struct Context {
     needs_literal_mapping: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),
+    narrowed_fields: Map<str, NarrowedField> = Map.new<str, NarrowedField>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     terminating_call: bool = false,
     partials: Map<str, PartialContainer> = Map.new<str, PartialContainer>(),

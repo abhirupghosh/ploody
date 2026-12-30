@@ -197,10 +197,21 @@ def render(badge: Badge) -> str:
     return f"{badge.caption:>{badge.width}}"
 ```
 
-Constructor writes must be unconditional and use the first parameter as
-receiver. Missing or dynamic fields, redeclarations, inherited overrides,
-and chains are unsupported in these writes. This does not check definite
-initialization or implement `Final` inference.
+In ordinary local single-inheritance classes, unconditional first-parameter
+writes in checked methods can also introduce fields from scalar literals or
+simple local constructors. A write to an inherited field checks its existing
+type; a class declaration checks the nearest base declaration. Scalar defaults
+can carry ordinary type comments or inherit `ClassVar` storage implicitly.
+Class access requires a class binding. Bare missing-member diagnostics require
+a closed hierarchy and no spelling suggestion.
+
+Private names, unresolved providers, descriptor collisions and instance
+writes that require untracked narrowing are refused. A constructor can
+narrow one plain class-body field on its receiver without changing peer
+or class reads. Straight-line scalar reads use that path until a field
+overwrite or receiver rebinding, after evaluating the right-hand side. Only the declaring constructor
+can initialize a deferred `Final`.
+This does not check definite initialization.
 
 ## Static protocol checks
 

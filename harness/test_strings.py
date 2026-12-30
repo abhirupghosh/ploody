@@ -645,11 +645,11 @@ def show(label: Label, text: str) -> str:
         for read in ("t.missing", 'f"{t.missing}"', 'f"{t:>{t.missing}}"'):
             with self.subTest(read=read):
                 self.check(prefix + "x = " + read, unsupported=True, oracle_code="attr-defined")
-        for declaration, code in (
-            ("class Tag:\n    name: str\n    name: int", "no-redef"),
-            ("class Base:\n    name: str\nclass Tag(Base):\n    name: int", "assignment"),
-        ):
-            self.check(declaration + '\nt = Tag()\nx = f"{t.name}"', unsupported=True, oracle_code=code)
+        read = '\nt = Tag()\nx = f"{t.name}"'
+        self.check("class Tag:\n    name: str\n    name: int" + read, unsupported=True, oracle_code="no-redef")
+        self.check("class Base:\n    name: str\nclass Tag(Base):\n    name: int" + read,
+                   'main.py:4:5: error: Incompatible types in assignment (expression has type "int", '
+                   'base class "Base" defined the type as "str")  [assignment]\n')
         for read in ("t.name", 'f"{t.name}"'):
             self.check('from typing import Any\ndef show(t: Any) -> str: return ' + read, unsupported=True)
         self.check('reveal_type(1)\nx = f"""first\n{n:>{n.x}}"""', unsupported=True, oracle_code="name-defined")

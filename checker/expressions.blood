@@ -3100,30 +3100,47 @@ fn descriptor_type(mut c: Context, receiver: str, stored: str, write: bool, row:
     if setter { sig.params[2].typ.clone() } else { result.clone() }
 }
 
+fn absent_field(m: Module, receiver: str, member: str) -> bool fails { Unsupported } {
+    if !m.ordinary_classes.contains(receiver) || member.starts_with("_") || member == "mro" { return false }
+    let order = m.bases.get(receiver) ?? { fail Unsupported {} }
+    if !m.field_owner(order, member).is_empty() { return false }
+    let options: Vec<str> = ["__init__", "__class__", "mro"]
+    for owner in order {
+        if owner != "object" && !m.ordinary_classes.contains(owner) { return false }
+        for hook in ["__getattr__", "__getattribute__", "__setattr__"] {
+            if m.attributes.contains("$owner@$hook") || m.functions.contains("$owner@$hook") { return false }
+        }
+        for key in m.functions.keys_view() {
+            if key == "$owner@$member" { return false }
+            if key.starts_with("$owner@") { options.push(key.split("@")[1].clone()) }
+        }
+        for key in m.attributes.keys_view() {
+            if key.starts_with("$owner@") { options.push(key.split("@")[1].clone()) }
+        }
+    }
+    spelling_hint(options, member)?.is_empty()
+}
+
 priv fn instance_read(mut c: Context, receiver: str, member: str, row: u64, col: u64, temporary: bool = false) -> str fails { Unsupported } {
     if !temporary && c.module.descriptor_fields.is_empty() { return attribute_type(c, receiver, member)? }
-    for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
-        if c.module.descriptor_fields.contains("$owner@$member") {
-            let typ = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
-            return descriptor_type(mut c, receiver, typ, false, row, col)?
-        }
+    let owner = c.module.field_owner(c.module.bases.get(class_head(receiver)) ?? Vec.new<str>(), member)
+    if c.module.descriptor_fields.contains("$owner@$member") {
+        let typ = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
+        return descriptor_type(mut c, receiver, typ, false, row, col)?
     }
     attribute_type(c, receiver, member, temporary)?
 }
 
 priv fn attribute_type(c: Context, receiver: str, member: str, shared_only: bool = false) -> str fails { Unsupported } {
-    for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
-        let typ = c.module.attributes.get("$owner@$member") ?? ""
-        require(typ != "<pending>")?
-        if !typ.is_empty() {
-            require(!c.module.descriptor_fields.contains("$owner@$member"))?
-            require(!shared_only || c.module.class_vars.contains("$owner@$member"))?
-            let result = c.module.specialize(receiver, owner, typ)
-            require(!result.is_empty())?
-            return result
-        }
-    }
-    fail Unsupported {}
+    let owner = c.module.field_owner(c.module.bases.get(class_head(receiver)) ?? Vec.new<str>(), member)
+    let key = "$owner@$member"
+    let typ = c.module.attributes.get(key) ?? { fail Unsupported {} }
+    require(typ != "<pending>" && !c.module.descriptor_fields.contains(key))?
+    require(!shared_only || c.module.class_vars.contains(key) || (c.module.ordinary_classes.contains(receiver) &&
+        c.module.class_binding_rows.contains(key) && c.module.field_sites.contains(key) && !c.module.final_fields.contains(key)))?
+    let result = c.module.specialize(receiver, owner, typ)
+    require(!result.is_empty())?
+    result
 }
 
 priv fn orderable(t: str) -> bool {
@@ -5083,7 +5100,16 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 c.diagnostics.error(row, col, "\"$receiver\" has no attribute \"${parts[1]}\"", "attr-defined")
                 return Value { typ: "<error>", row, col, end_row: l.tokens[l.pos - 1].row }
             }
+            if l.tokens.len() == 3 && l.peek().is_empty() && absent_field(c.module, receiver, parts[1])? {
+                c.module.needs_field_providers = true
+                c.diagnostics.error(row, col, "\"$receiver\" has no attribute \"${parts[1]}\"", "attr-defined")
+                return Value { typ: "<error>", row, col, end_row: row }
+            }
             typ = instance_read(mut c, receiver, parts[1], row, col)?
+            if c.narrowed_fields.lookup(c.scope) is .Some(path) && path.root == atom && path.member == parts[1] {
+                require(" bool int str float bytes ".contains(" ${path.actual} ") && c.module.subtype(path.actual, typ))?
+                typ = path.actual.clone()
+            }
             if local.parameter && c.vars.lookup("${c.scope}:$name") is .Some(field) {
                 require(field.declared == typ)?
                 typ = field.current.clone()
@@ -5160,6 +5186,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
         }
         if !class_receiver.is_empty() {
+            require(class_member != "mro")?
             if l.accept("(") {
                 let method = method_target(c.module, class_receiver, class_member)?
                 if class_member == "__hash__" && method.is_empty() && attribute_type(c, class_receiver, class_member, true)? == "None" {
@@ -5169,7 +5196,17 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(sig.class_method)?
                 return method_call(mut l, mut c, depth, class_receiver, method, row, col)?
             }
+            if l.tokens.len() == 3 && l.peek().is_empty() && absent_field(c.module, class_receiver, class_member)? {
+                c.module.needs_field_providers = true
+                c.diagnostics.error(row, col, "\"type[$class_receiver]\" has no attribute \"$class_member\"", "attr-defined")
+                return Value { typ: "<error>", row, col, end_row: row }
+            }
             typ = attribute_type(c, class_receiver, class_member, true)?
+            if c.module.ordinary_classes.contains(class_receiver) {
+                let order = c.module.bases.get(class_receiver) ?? { fail Unsupported {} }
+                let owner = c.module.field_owner(order, class_member)
+                if !c.module.class_vars.contains("$owner@$class_member") { c.module.needs_field_providers = true }
+            }
             if c.scope.is_empty() {
                 typ = c.class_refinements.get("$class_receiver@$class_member") ?? typ.clone()
             }

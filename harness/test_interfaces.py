@@ -1717,6 +1717,12 @@ reveal_type(Token("ok"))
         self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
         self.check(clean, unknown=True)
 
+    def test_missing_field_needs_closed_object(self):
+        program = "class Record: pass\nrecord = Record()\nrecord.missing\n"
+        self.check(program, 'main:3: error: "Record" has no attribute "missing"\n')
+        self.write("tmp/builtins.pyi", "class object:\n    missing: int\n")
+        self.check(program, unknown=True)
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_implicit_generator_providers(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")

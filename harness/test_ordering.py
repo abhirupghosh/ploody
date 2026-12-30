@@ -37,6 +37,109 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_constructor_field_flow(self):
+        for annotation in ("object", "object = 0", "int | str", "ClassVar[object]"):
+            with self.subTest(annotation=annotation):
+                src = (f"from typing import ClassVar\nclass A:\n    x: {annotation}\n"
+                       "    def __init__(self, peer: A) -> None:\n        self.x = 1\n")
+                error = ('main.py:5:9: error: Cannot assign to class variable "x" via instance  [misc]\n'
+                         if annotation.startswith("ClassVar") else "")
+                self.check(src, error)
+                peer = "int | str" if annotation == "int | str" else "object"
+                self.check(src + "        reveal_type(peer.x)\n",
+                           error + f'main.py:6:21: note: Revealed type is "{peer}"\n')
+                self.check(src + "        n: int = peer.x\n",
+                           error + 'main.py:6:18: error: Incompatible types in assignment '
+                           f'(expression has type "{peer}", variable has type "int")  [assignment]\n')
+                self.check(src + "        return self.x\n",
+                           error + "main.py:6:9: error: No return value expected  [return-value]\n")
+                if error:
+                    self.check(src + "        reveal_type(A.x)\n",
+                               error + 'main.py:6:21: note: Revealed type is "object"\n')
+                self.check(src + "        peer = A(self)\n        return self.x\n",
+                           error + "main.py:7:9: error: No return value expected  [return-value]\n")
+                rebound = src + "        self = self\n        reveal_type(self.x)\n"
+                declared = error + f'main.py:7:21: note: Revealed type is "{peer}"\n'
+                if error:
+                    self.check(rebound, declared)
+                else:
+                    self.check(rebound, None, reference=declared)
+                self.check(src + "        reveal_type(peer.x)\n        reveal_type(self.x)\n",
+                           error + f'main.py:6:21: note: Revealed type is "{peer}"\n'
+                           'main.py:7:21: note: Revealed type is "int"\n')
+                self.check(src + "        self.x = self.x\n        reveal_type(self.x)\n",
+                           error + error.replace(":5:", ":6:") +
+                           'main.py:7:21: note: Revealed type is "int"\n')
+                self.check(src + '        print(f"{self.x}")\n', error)
+                self.check(src + '        print(f"{self.x[0]}")\n', None)
+                self.check(src + "        other = self\n        reveal_type(other.x)\n",
+                           error + f'main.py:7:21: note: Revealed type is "{peer}"\n')
+                self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n",
+                           error + 'main.py:6:21: note: Revealed type is "int"\n'
+                           f'main.py:7:21: note: Revealed type is "{peer}"\n')
+
+    def test_scalar_field_union(self):
+        src = ("class A:\n    x: int | bool\n    def __init__(me, peer: A) -> None:\n"
+               "        me.x = True\n        reveal_type(me.x)\n        reveal_type(peer.x)\n")
+        self.check(src, 'main.py:5:21: note: Revealed type is "bool"\n'
+                   'main.py:6:21: note: Revealed type is "int"\n')
+
+    def test_restricted_field_flow(self):
+        for decl in ("ClassVar[int]", "Final[int]", "Final[int] = 1"):
+            prefix = f"from typing import ClassVar, Final\nclass A:\n    x: {decl}\n"
+            missing = "main.py:3:5: error: Final name must be initialized with a value  [misc]\n" if decl == "Final[int]" else ""
+            reason = ('Cannot assign to class variable "x" via instance' if decl.startswith("ClassVar")
+                      else 'Cannot assign to final attribute "x"')
+            start = prefix + "class B(A): pass\nb = B()\nb.x = True\n"
+            errors = missing + "".join(f"main.py:{row}:1: error: {reason}  [misc]\n" for row in (6, 7))
+            for value in ("1", '"bad"'):
+                mismatch = ('main.py:7:7: error: Incompatible types in assignment '
+                            '(expression has type "str", variable has type "int")  [assignment]\n'
+                            if value != "1" else "")
+                self.check(start + f"b.x = {value}\nreveal_type(b.x)\n",
+                           errors + mismatch + 'main.py:8:13: note: Revealed type is "int"\n')
+            self.check(start + "b.x = True\nreveal_type(b.x)\n",
+                       errors + 'main.py:8:13: note: Revealed type is "bool"\n')
+            self.check(start + "b.x = b.x\nreveal_type(b.x)\n",
+                       errors + 'main.py:8:13: note: Revealed type is "bool"\n')
+            self.check(start + "b = b\nreveal_type(b.x)\n",
+                       missing + f"main.py:6:1: error: {reason}  [misc]\n"
+                       'main.py:8:13: note: Revealed type is "int"\n')
+            if not missing:
+                init = prefix + "    def __init__(me) -> None:\n        me.x = True\n"
+                self.check(init + "        n: int = me.x\n", f"main.py:5:9: error: {reason}  [misc]\n")
+                self.check(init + "        n: str = me.x\n", f"main.py:5:9: error: {reason}  [misc]\n"
+                           'main.py:6:18: error: Incompatible types in assignment '
+                           '(expression has type "bool", variable has type "str")  [assignment]\n')
+            self.check(start + "b = B()\nreveal_type(b.x)\n",
+                       missing + f"main.py:6:1: error: {reason}  [misc]\n"
+                       'main.py:8:13: note: Revealed type is "int"\n')
+            method = ("from typing import ClassVar, Final\nclass A:\n    def reset(me) -> None:\n"
+                      f"        me.x = 1\n        reveal_type(me.x)\n    x: {decl}\n")
+            self.check(method, f"main.py:4:9: error: {reason}  [misc]\n"
+                       'main.py:5:21: note: Revealed type is "int"\n' + missing.replace(":3:", ":6:"))
+            self.check(method.replace("me.x = 1", "me.x = True"), None)
+
+    def test_field_ownership(self):
+        head = "class A:\n    x = 1  # type: int\nclass B(A):\n"
+        self.check(head + "    x: str\n", 'main.py:4:5: error: Incompatible types in assignment '
+                   '(expression has type "str", base class "A" defined the type as "int")  [assignment]\n')
+        self.check(head + "    def reset(self) -> None:\n        self.x = 3\nb = B()\nb.x = 4\n")
+        self.check(head + "    pass\nb = B()\nb.y\nB.z\n",
+                   'main.py:6:1: error: "B" has no attribute "y"  [attr-defined]\n'
+                   'main.py:7:1: error: "type[B]" has no attribute "z"  [attr-defined]\n')
+        self.check("class A:\n    def f(self) -> None:\n        self.x = 1\n        self.x: int = 1\n",
+                   'main.py:4:9: error: Attribute "x" already defined on line 3  [no-redef]\n')
+        self.check("class A:\n    x: object\na = A()\na.x = 1\nreveal_type(a.x)\n",
+                   None, reference='main.py:5:13: note: Revealed type is "int"\n')
+        self.check(head + "    def f(self) -> None:\n        self.x = True\n        reveal_type(self.x)\n",
+                   None, reference='main.py:6:21: note: Revealed type is "bool"\n')
+        self.check("class Slot:\n    def __get__(self, obj: object, owner: object) -> int: return 1\n"
+                   "class A:\n    x = Slot()\nclass B(A):\n    x = 2\n", None)
+        self.check("class D: pass\nclass A:\n    def f(self, D: int) -> None:\n        self.x: D = 1\n", None)
+        self.check("class A:\n    mro = 1\nreveal_type(A.mro)\n", None,
+                   reference='main.py:3:13: note: Revealed type is "def () -> list[type]"\n')
+
     def test_final_field_initializers(self):
         header = """from typing import Final
 class Parent:

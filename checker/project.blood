@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    detached_bool: bool = false,
     bound_handlers: bool = false,
     verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
@@ -1600,6 +1601,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         idx.source.clone()
     } else { std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read source" } } }
     let m = new_module()
+    if p.detached_bool { m.bases.insert("bool", ["bool", "object"]) }
     m.stub = path.ends_with(".pyi")
     m.resolved = true
     m.special = p.special.clone()
@@ -2356,6 +2358,19 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     if cli {
         try { p.check_roots()? } catch {
             e => p.root_failure = e.context("cannot prove supplied roots")
+        }
+    }
+    // Apply the fixture hierarchy before checking any statement. Sign
+    // validation still verifies the closed provider before publication.
+    if !cli && !p.interface_path("builtins")?.is_empty() {
+        let d = new_diagnostics("", "", false)
+        let lines = logical_lines(p.interface_dependency("builtins")?, mut d, LineOptions { contract: true })?
+        for line in lines {
+            if line.indent != 0 || line.peek() != "class" { continue }
+            let l = line.clone()
+            if l.accept("class") && l.accept("bool") && l.accept("(") && l.accept("object") && l.accept(")") && l.accept(":") {
+                p.detached_bool = true
+            }
         }
     }
     let queue = Vec.new<u64>()

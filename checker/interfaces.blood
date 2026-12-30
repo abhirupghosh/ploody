@@ -1344,7 +1344,11 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
     let variants = expected.split(";")
     let positional_key = m.shared && m.module_name == "_typeshed" && m.owner == "SupportsKeysAndGetItem" &&
         name == "__getitem__" && actual == "self,key:@0,/->@1"
-    require(actual == variants[0] || positional_key)?
+    // Mypy's int_neg_callback/int_pos_callback replace the return type for
+    // known integer literals, but still check the call against the signature.
+    let folded_sign = !m.int_signs.is_empty() && m.owner == "int" &&
+        (name == "__neg__" || name == "__pos__") && !m.int_signs.contains(name) && actual == "self->str"
+    require(actual == variants[0] || positional_key || folded_sign)?
     if m.owner == "Mapping" && name == "get" && result == "@1" {
         // The verified second overload uses the covariant slot as a
         // parameter. mypy reports misc at the name, not the def or type.

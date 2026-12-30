@@ -4338,12 +4338,16 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
     result
 }
 
-priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64, known_int: bool = false) -> str fails { Unsupported } {
     // A nominal wrapper can inherit scalar hooks absent from the method table.
     require(!c.module.newtypes.contains(operand))?
     if op == "-" || op == "+" {
         if operand == "int" || operand == "bool" {
             if !c.module.int_signs.contains(op) { c.module.int_signs.push(op) }
+            if !known_int {
+                let hook = if op == "-" { "__neg__" } else { "__pos__" }
+                if !c.module.int_signs.contains(hook) { c.module.int_signs.push(hook) }
+            }
             if operand == "bool" && !c.module.int_signs.contains("bool") { c.module.int_signs.push("bool") }
         }
         else if operand == "float" || operand == "complex" { c.module.needs_intrinsic_sign = true }
@@ -4420,9 +4424,10 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let operand = primary(mut l, mut c, depth + 1, revealing)?
         require(!operand.void_call)?
         let end_row = operand.end_row
-        let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
+        let known_int = operand.typ == "int" && !operand.literal.is_empty()
+        let typ = unary_result(mut c, operand.typ, op, row, col, end_row, known_int)?
         let literal = ""
-        if operand.typ == "int" && !operand.literal.is_empty() {
+        if known_int {
             literal = operand.literal.clone()
             if op == "-" && literal != "0" {
                 literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }

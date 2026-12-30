@@ -216,6 +216,23 @@ class Interfaces(unittest.TestCase):
                     valid = f"x = {other}1\ndef f(a: int = {other}0) -> int: return {other}True\n"
                     self.assertEqual(self.list_oracle(valid), "")
                     self.check(valid)
+                    if replacement == f"{method}(self) -> str":
+                        for src in (program, valid + program, f"x = {other}{sign}1\n",
+                                    f"def f(a: int = {sign}1) -> None: pass\n",
+                                    f"from typing import Literal\nx: Literal[{sign}1] = {sign}1\n"):
+                            self.assertEqual(self.list_oracle(src), "")
+                            self.check(src)
+                        downstream = program + "y: int = x\nz: str = x\n"
+                        error = ('main:3: error: Incompatible types in assignment '
+                                 '(expression has type "int", variable has type "str")\n')
+                        self.assertEqual(self.list_oracle(downstream), error)
+                        self.check(downstream, error)
+                        for src in (f"x = True\ny = {sign}x\nreveal_type(y)\n",
+                                    f"def f() -> None:\n    x = {sign}True\n    reveal_type(x)\n",
+                                    program + f"y = {sign}x\nreveal_type(y)\n"):
+                            self.assertIn('Revealed type is "builtins.str"', self.list_oracle(src))
+                            self.check(src, unknown=True)
+                        continue
                     self.check(program, unknown=True)
                     self.check(valid + program, unknown=True)
                     self.check(f"x = {other}{sign}1\n", unknown=True)
@@ -227,6 +244,11 @@ class Interfaces(unittest.TestCase):
         self.check("x = -1\ny = +1\n")
         self.check("x = +True\n", unknown=True)
         self.check("x = True\ny = -x\n", unknown=True)
+        program = "a = +1\nx: int = True\n"
+        error = ('main:2: error: Incompatible types in assignment '
+                 '(expression has type "bool", variable has type "int")\n')
+        self.assertEqual(self.list_oracle(program), error)
+        self.check(program, error)
 
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)

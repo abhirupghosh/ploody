@@ -283,14 +283,26 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         if minimal is .Ok(classes) { return classes }
         // Both richer contracts prove the same scalar hierarchy. Their
         // additional typing imports must come from this provider.
-        require(names.contains("overload"))?
+        if !names.contains("overload") {
+            require(names.contains("TypeVar") && (names.contains("Generic") || names.contains("Union")))?
+            for name in names.items_view() {
+                require(" Generic TypeVar Literal Union ".contains(" $name "))?
+            }
+        }
         for name in ["Tuple", "overload", "Optional"] { require(exports.contains(name))? }
         let tuples = try sequence_builtins(builtins)
         if tuples is .Ok(classes) {
             require(exports.contains("Type") && exports.contains("Self"))?
+            let markers = typing_markers(src)?
+            for name in ["TypeVar", "Generic", "Optional", "overload", "Tuple", "Type", "Self"] {
+                require(markers.contains(name))?
+            }
+            for name in ["Literal", "Union"] {
+                require(!names.contains(name) || markers.contains(name))?
+            }
             return classes
         }
-        require(exports.contains("Union"))?
+        require(names.contains("overload") && exports.contains("Union"))?
         let classes = contract_module("builtins", builtins,
             "_typeshed SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
         if classes.contains("Self") { require(exports.contains("Self"))? }

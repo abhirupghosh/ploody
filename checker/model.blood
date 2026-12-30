@@ -267,6 +267,14 @@ fn repeated_tuple(t: str) -> bool { t.starts_with("tuple[") && t.ends_with(", ..
 
 fn repeated_item(t: str) -> str { t[6..t.len() - 6].clone() }
 
+fn scalar_tuple(t: str) -> bool {
+    if !t.starts_with("tuple[") || repeated_tuple(t) || t.contains(" | ") { return false }
+    for field in tuple_fields(t) {
+        if !" int str bool ".contains(" $field ") { return false }
+    }
+    true
+}
+
 // Ellipsis describes cardinality, not a second field.
 fn tuple_fields(t: str, offset: u64 = 6) -> Vec<str> {
     if repeated_tuple(t) { return [repeated_item(t)] }

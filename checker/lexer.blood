@@ -468,6 +468,7 @@ fn Line.scalar_tuple_assignment(l: Line) -> bool {
     if l.tokens.len() < 4 || !identifier(l.tokens[0].value) || l.tokens[1].value != "=" { return false }
     let start: u64 = if l.tokens[2].value == "(" { 3 } else { 2 }
     let atom = l.tokens[start].value
+    if atom == "*" { return start + 2 < l.tokens.len() && l.tokens[start + 2].value == "," }
     start + 1 < l.tokens.len() && l.tokens[start + 1].value == "," &&
         (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False")
 }

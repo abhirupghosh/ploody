@@ -152,6 +152,11 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if generator_type(t) { t = "typing.$t" }
         t = t.replace("Mapping[", "typing.Mapping[").replace("Sequence[", "typing.Sequence[")
         if c.diagnostics.cli { return t }
+        if scalar_tuple(t) && t != "tuple[()]" {
+            let fields = tuple_fields(t)
+            for field in mut fields { field = "builtins.$field" }
+            return applied("tuple", fields)
+        }
         for name in ["list", "dict", "tuple", "int", "str", "bool", "float", "complex", "object", "bytes"] {
             t = t.replace(name, "builtins.$name")
         }

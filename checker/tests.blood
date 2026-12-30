@@ -1,5 +1,28 @@
 namespace checker
 
+test "unpacking matches nested slots before checking each RHS name" {
+    let src = "class Left: pass\nclass Right: pass\nx: Left\ny: Right\n"
+    assert render_source("${src}((x), (y, x)) = x, (y, x)\n", "m.py", true, false)? == ""
+    src.push("[x, (y, x)] = x, (x, y)\nx, x = y, y\n")
+    let expected = "m.py:5:19: error: Incompatible types in assignment (expression has type \"Left\", variable has type \"Right\")  [assignment]\n"
+    expected.push("m.py:5:22: error: Incompatible types in assignment (expression has type \"Right\", variable has type \"Left\")  [assignment]\n")
+    expected.push("m.py:6:8: error: Incompatible types in assignment (expression has type \"Right\", variable has type \"Left\")  [assignment]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["x, (y, x) = (x, y), x", "x, *y = x, y", "x, z = y, x", "x, y = x,"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
+test "fixed tuple spreads preserve field order and require a stable shape" {
+    let src = "pair = (2, 'z')\nmore = (True, *pair, *pair)\nreveal_type(more)\nmore = (False, *pair, 7, 'b')\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:13: note: Revealed type is \"tuple[bool, int, str, int, str]\"\n"
+    for tail in ["more = (*pair, 1)", "bad = (*more)", "bad = (*unknown,)", "bad = (*pair, *[1])"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"

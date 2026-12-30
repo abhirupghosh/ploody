@@ -107,6 +107,7 @@ struct ClassSpec {
     partial: bool = false, scalar_inputs: Vec<str> = []
 }
 
+@derive(Copy)
 struct FieldSite {
     row: u64, col: u64, value_col: u64, inferred: bool, constructed: bool = false
 }

@@ -5141,6 +5141,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
         }
         if !class_receiver.is_empty() {
+            require(class_member != "mro")?
             if l.accept("(") {
                 let method = method_target(c.module, class_receiver, class_member)?
                 if class_member == "__hash__" && method.is_empty() && attribute_type(c, class_receiver, class_member, true)? == "None" {

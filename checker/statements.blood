@@ -245,7 +245,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     if plain && (!shared || expected.contains(" | ")) { c.module.needs_field_providers = true }
     if access.via_class {
         // Only track straight-line writes to concrete fields.
-        require(l.indent == 0 && (plain || (shared && concrete_member_type(c.module, expected))))?
+        require(member != "mro" && l.indent == 0 && (plain || (shared && concrete_member_type(c.module, expected))))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
     } else if immutable {
         require(expected != "<pending>")?
@@ -1714,6 +1714,8 @@ priv fn field_overrides(mut m: Module, mut d: Diagnostics) -> Set<str> fails { U
                 continue
             }
             let parent = "$base@$member"
+            // A third declaration after a storage conflict may depend on
+            // both ancestors, unlike ordinary nearest-type checks.
             require(!changed_storage.contains(parent))?
             require(m.class_binding_rows.contains(parent) && m.field_sites.contains(parent))?
             for field in [key.clone(), parent.clone()] {

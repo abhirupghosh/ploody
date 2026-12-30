@@ -37,6 +37,23 @@ class Ordering(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_field_ownership(self):
+        head = "class A:\n    x = 1  # type: int\nclass B(A):\n"
+        self.check(head + "    x: str\n", 'main.py:4:5: error: Incompatible types in assignment '
+                   '(expression has type "str", base class "A" defined the type as "int")  [assignment]\n')
+        self.check(head + "    def reset(self) -> None:\n        self.x = 3\nb = B()\nb.x = 4\n")
+        self.check(head + "    pass\nb = B()\nb.y\nB.z\n",
+                   'main.py:6:1: error: "B" has no attribute "y"  [attr-defined]\n'
+                   'main.py:7:1: error: "type[B]" has no attribute "z"  [attr-defined]\n')
+        self.check("class A:\n    def f(self) -> None:\n        self.x = 1\n        self.x: int = 1\n",
+                   'main.py:4:9: error: Attribute "x" already defined on line 3  [no-redef]\n')
+        self.check("class A:\n    x: object\na = A()\na.x = 1\nreveal_type(a.x)\n",
+                   None, reference='main.py:5:13: note: Revealed type is "int"\n')
+        self.check(head + "    def f(self) -> None:\n        self.x = True\n        reveal_type(self.x)\n",
+                   None, reference='main.py:6:21: note: Revealed type is "bool"\n')
+        self.check("class Slot:\n    def __get__(self, obj: object, owner: object) -> int: return 1\n"
+                   "class A:\n    x = Slot()\nclass B(A):\n    x = 2\n", None)
+
     def test_final_field_initializers(self):
         header = """from typing import Final
 class Parent:

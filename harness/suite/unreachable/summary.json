@@ -1,0 +1,45 @@
+{
+  "binary": "ef67692e0a05a3d9a4417532d11cfe607a9f0379ef09724bd728c5a3aa5ebad6",
+  "cohort": "8d4b3222898e739f30562ab36f68d25991ab11b42371aa53ec8cb3dcfcb09569",
+  "controls": {
+    "missing_import": {
+      "actual": {
+        "exit": 1,
+        "stderr": "SUPPORTED\n",
+        "stdout": "main:1: error: Cannot find implementation or library stub for module named \"missing_ploody_module\"\nmain:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n"
+      },
+      "expected": "main:1: error: Cannot find implementation or library stub for module named \"missing_ploody_module\"\nmain:1: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n",
+      "status": "exact"
+    },
+    "silent_skip": {
+      "actual": {
+        "exit": 3,
+        "stderr": "UNSUPPORTED\n",
+        "stdout": ""
+      },
+      "expected": "main:1: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")\nmain:2: error: Name \"unknown_call\" is not defined\n",
+      "status": "unsupported"
+    }
+  },
+  "inputs": "5288a9375a530a647af4c12beb100a04fea68c3fdf2bcdd29da7cf350810c225",
+  "nodes_sha256": "60c8b093e9ade774a4d1a5154e96976c9ec66dd1ef9135a813745835386ec02f",
+  "pin": "145a062651b5f9996b75ef32b7040bd2e885ed82",
+  "reasons": {
+    "external stub": 4,
+    "python 3.10": 19
+  },
+  "totals": {
+    "crash": 0,
+    "exact": 7,
+    "executed": 240,
+    "mismatch": 0,
+    "oracle_failure": 0,
+    "skip": 0,
+    "timeout": 0,
+    "total": 263,
+    "unadapted": 23,
+    "unsupported": 233,
+    "xfail": 0,
+    "xpass": 0
+  }
+}

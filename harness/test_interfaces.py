@@ -1698,6 +1698,66 @@ def send(x: Contra) -> Contra: return x
                 self.check(PROGRAM, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_typed_dict_structural_variance(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "fixtures/typing-typeddict.pyi").read_text()
+        builtins = (unit / "fixtures/dict.pyi").read_text()
+        for name in ("abc", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/builtins.pyi", builtins)
+
+        def program(source, target):
+            return f"""from typing import TypedDict, NotRequired, ReadOnly as View, Union
+class Source(TypedDict):
+    key: {source}
+    extra: str
+class Target(TypedDict):
+    key: {target}
+def take(x: Target) -> None: pass
+def convert(x: Source) -> Target:
+    return x
+x: Source
+y: Target = x
+take(x)
+"""
+
+        for source, target, valid in (
+            ("int", "int", True),
+            ("Union[int, str]", "Union[str, int]", True),
+            ("bool", "int", False),
+            ("int", "object", False),
+            ("NotRequired[int]", "int", False),
+            ("int", "NotRequired[int]", False),
+            ("View[int]", "int", False),
+            ("int", "View[Union[str, int]]", True),
+            ("View[bool]", "NotRequired[View[int]]", True),
+            ("NotRequired[int]", "View[int]", True),
+            ("View[object]", "View[int]", False),
+        ):
+            with self.subTest(source=source, target=target):
+                src = program(source, target)
+                errors = self.oracle(src, typing)
+                self.assertEqual(len(errors), 0 if valid else 3)
+                self.check(src, "".join(line + "\n" for line in errors))
+
+        src = program("int", "View[NotRequired[int]]")
+        writes = src + 'reveal_type(y)\ny["key"] = "bad"\ndel y["key"]\n'
+        self.check(writes, "".join(line + "\n" for line in self.oracle(writes, typing)))
+        self.check(writes + 'y.update({"key": 1})\n', unknown=True)
+        for replacement in ("", "ReadOnly = 1", "from missing import ReadOnly"):
+            changed = typing.replace("ReadOnly = 0", replacement)
+            self.assertNotEqual(changed, typing)
+            if replacement == "ReadOnly = 1":
+                self.write("tmp/typing.pyi", changed)
+            else:
+                self.assertIn("ReadOnly", "\n".join(self.oracle(src, changed)))
+            self.check(writes, unknown=True)
+        self.write("tmp/builtins.pyi", builtins.replace("class bool(int)", "class bool(str)"))
+        src = program("bool", "View[int]")
+        self.assertEqual(len(self.oracle(src, typing)), 3)
+        self.check(src, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_typed_dict_key_inheritance(self):
         unit = Path(SOURCE, "test-data/unit")
         stub = (unit / "fixtures/typing-typeddict.pyi").read_text()

@@ -105,6 +105,29 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     }
 }
 
+test "TypedDict views check width, mutability and key presence at every boundary" {
+    let src = "from typing import TypedDict, ReadOnly, NotRequired, Union\nclass Source(TypedDict):\n    id: int\n    extra: str\n"
+    src.push("class Target(TypedDict):\n    id: ")
+    let usage = "\ndef take(x: Target) -> None: pass\ndef convert(x: Source) -> Target:\n    return x\nx: Source\ny: Target = x\ntake(x)\n"
+    for field in ["int", "ReadOnly[object]", "NotRequired[ReadOnly[Union[int, str]]]"] {
+        assert render_source("$src$field$usage", "m.py", false, false)? == ""
+    }
+    let expected = "main:9: error: Incompatible return value type (got \"Source\", expected \"Target\")\n"
+    expected.push("main:11: error: Incompatible types in assignment (expression has type \"Source\", variable has type \"Target\")\n")
+    expected.push("main:12: error: Argument 1 to \"take\" has incompatible type \"Source\"; expected \"Target\"\n")
+    for field in ["object", "NotRequired[int]", "ReadOnly[str]", "int\n    missing: str"] {
+        let errors = render_source("$src$field$usage", "m.py", false, false)?
+        assert errors.contains("Incompatible return value type")
+        assert errors.contains("Incompatible types in assignment")
+        assert errors.contains("Argument 1")
+    }
+    assert render_source("${src}object$usage", "m.py", false, false)? == expected
+    for field in ["ReadOnly[ReadOnly[int]]", "ReadOnly[Source]", "NotRequired[ReadOnly[int, str]]"] {
+        let result = try render_source("$src$field$usage", "m.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "TypedDict keyword dictionaries share nested literal contexts" {
     let src = "from typing import TypedDict\nclass Entry(TypedDict):\n    sku: int\nclass Batch(TypedDict):\n    item: Entry\n"
     src.push("def submit(order: Batch) -> None: pass\nsubmit(dict(item={'sku': 1}))\n")

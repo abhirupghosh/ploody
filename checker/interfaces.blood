@@ -2877,7 +2877,7 @@ fn validate_mapping_interface(src: str, names: Set<str>, abc: str, builtins: str
             if name == "Dict" || name == "List" { require(!exports.contains(name))? }
             else { require(name == "Any")? }
         } else {
-            require(exports.contains(name) && " TypedDict Mapping Required NotRequired Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " TypedDict Mapping Required NotRequired ReadOnly Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
     }
     if !constructor {
@@ -4666,7 +4666,7 @@ fn shared_interfaces(units: Map<str, RootUnit>, private: Set<str>, cast: CastCon
     if fallback { let _ = forms.insert("@mapping-fallback") }
     if annotation_form { let _ = forms.insert("_typeshed:AnnotationForm") }
     if typing.contains("_TypedDict") && typing.contains("TypedDict") {
-        for name in ["TypedDict", "Required", "NotRequired"] {
+        for name in ["TypedDict", "Required", "NotRequired", "ReadOnly"] {
             if typing.contains(name) { let _ = forms.insert(name.clone()) }
         }
         let _ = forms.insert("@typed-dict-base")

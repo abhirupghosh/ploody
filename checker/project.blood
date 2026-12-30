@@ -946,6 +946,7 @@ priv fn Project.check_roots(mut p: Project) needs { std.sys.Fs } fails { Unsuppo
 // Check its declaration syntax even when no feature needs a member contract.
 priv fn builtin_stub_type(mut l: Line, depth: u64 = 0) fails { Unsupported } {
     require(depth < 32)?
+    if quoted(l.peek()) { require(identifier(l.tokens[l.pos].decoded))? }
     if quoted(l.peek()) || l.peek() == "None" || l.peek() == "..." {
         let _ = l.take()?
         return
@@ -1031,6 +1032,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
             provider_suite(lines, mut pos, false)?
         } else if l.peek() == "import" || l.peek() == "from" {
+            require(!member)?
             let edges = Vec.new<Import>()
             imports(mut l, "", mut edges)?
         } else if l.peek() == "def" || l.peek() == "class" {
@@ -1080,8 +1082,14 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
     let source = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
     let d = new_diagnostics(path, "builtins", true)
     try {
-        let lines = logical_lines(source, mut d, LineOptions { headers: true, contract: true })?
+        let lines = logical_lines(source, mut d, LineOptions { contract: true })?
         require(!lines.is_empty() && lines[0].indent == 0)?
+        // Ignore directives are parsed by the lexer. Neither statement nor
+        // parameter type comments are part of the standalone stub grammar.
+        for line in lines {
+            require(line.annotation.is_empty())?
+            for token in line.tokens { require(token.annotation.is_empty())? }
+        }
         let pos: u64 = 0
         provider_suite(lines, mut pos, false)?
         require(pos == lines.len())?

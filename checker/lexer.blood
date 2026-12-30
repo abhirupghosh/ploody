@@ -309,8 +309,11 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
             i = i + 1
             continue
         }
-        if b == 35 && headers { break }
         if b == 35 {
+            for j in i + 1..s.len() {
+                if s.byte(j) == 0 { fail Unsupported { reason: "null byte", row, col: j + 1 } }
+            }
+            if headers { break }
             let comment = s[i + 1..s.len()].trim()
             if comment.starts_with("type:") {
                 type_comment(comment, row, mut line, mut d) ?? { fail Unsupported { reason: "unsupported type comment", row, col: i + 1 } }

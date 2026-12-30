@@ -10,6 +10,22 @@ from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
 SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+BLOCKING_COMMENTS = (
+    "def bad(x: int) -> int: ... # type: (int) -> int",
+    "def bad(x): ... # type: (",
+    "def bad(x): # type: (int) -> int\n    # type: (int) -> int\n    pass",
+    "def bad(x):\n    pass # type: int",
+    "def bad(x): ... # type: int",
+    "class X: ... # type: int",
+    "pass # type: x",
+    "def bad(x): ... # \x00",
+    "def bad(x): ... # type: ignoreNOT",
+    "class A:\n    pass\n    def bad(x): ... # type: (",
+    "def bad(*args, **kwargs): ... # type: nonsense",
+    "def bad(x):\n    ... # type: ignorefoo",
+    "def bad(x): ... # type: (int) -> int",
+    "def bad(x: int): ... # type: () -> int",
+)
 PROGRAM = "from typing import Literal\nx: Literal[1] = 2\n"
 ERROR = ('main:2: error: Incompatible types in assignment (expression has type '
          '"Literal[2]", variable has type "Literal[1]")\n')
@@ -114,6 +130,22 @@ class Interfaces(unittest.TestCase):
         self.write("builtins.pyi", "broken =\n")
         self.check(SCALAR_CALL, cli=True, unknown=True)
 
+    def test_implicit_builtin_comments(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), "x: int = 'bad'\n")
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            self.write(path, BUILTINS + "class Valid: ... # type: ignore[misc]\n")
+            self.check(SCALAR_CALL)
+            for suffix in (*BLOCKING_COMMENTS, "# \x00", "pass # type: ignore[",
+                           "def bad(x, # type: (\n        y): ...", 'def bad(x: "int["): ...',
+                           "class Bad:\n    from typing import *"):
+                self.write(path, BUILTINS + suffix + "\n")
+                for program in programs:
+                    with self.subTest(root=root, suffix=suffix, program=program):
+                        self.check(program, unknown=True)
+
     def test_implicit_builtin_declaration_syntax(self):
         provider = BUILTINS + """
 import sys
@@ -144,6 +176,12 @@ if sys.version_info >= (9, 0):
         self.write("tmp/builtins.pyi", valid)
         self.assertEqual(self.list_oracle(SCALAR_CALL), "")
         self.check(SCALAR_CALL)
+        for suffix in BLOCKING_COMMENTS:
+            with self.subTest(suffix=suffix):
+                self.write("tmp/builtins.pyi", valid + "\n" + suffix + "\n")
+                with self.assertRaises(CompileError):
+                    self.list_oracle(SCALAR_CALL)
+                self.check(SCALAR_CALL, unknown=True)
         self.write("tmp/builtins.pyi", "broken =\n")
         with self.assertRaisesRegex(CompileError, "Invalid syntax"):
             self.list_oracle(SCALAR_CALL)

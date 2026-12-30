@@ -3589,11 +3589,204 @@ priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Un
     origin
 }
 
+struct Replacement {
+    key: str, member: str, conversion: str, presentation: str, numeric: bool = false
+}
+
+// Delimiter errors take precedence over invalid fields, even earlier ones.
+priv fn brace_targets(s: str, mut targets: Vec<str>) -> str fails { Unsupported } {
+    let i: u64 = 0
+    let start: u64 = 0
+    let level: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        i = i + 1
+        if b != 123 && b != 125 { continue }
+        if level == 0 && i < s.len() && s.byte(i) == b {
+            i = i + 1
+        } else if b == 123 {
+            if level == 0 { start = i }
+            level = level + 1
+        } else if level == 0 {
+            return "Invalid conversion specifier in format string: unexpected }"
+        } else {
+            level = level - 1
+            if level == 0 {
+                require(targets.len() < 256)?
+                targets.push(s[start..i - 1].clone())
+            }
+        }
+    }
+    if level != 0 { return "Invalid conversion specifier in format string: unmatched {" }
+    ""
+}
+
+priv fn presentation(mut field: Replacement, spec: str) fails { Unsupported } {
+    let i: u64 = 0
+    if spec.len() >= 2 && "<>=^".contains(spec[1..2]) { i = 2 }
+    else if !spec.is_empty() && "<>=^".contains(spec[0..1]) { i = 1 }
+    for choices in ["+- ", "#", "0"] {
+        if i < spec.len() && choices.contains(spec[i..i + 1]) {
+            field.numeric = true
+            i = i + 1
+        }
+    }
+    while i < spec.len() && digit(spec.byte(i)) { i = i + 1 }
+    if i < spec.len() && ",_".contains(spec[i..i + 1]) { i = i + 1 }
+    if i < spec.len() && spec.byte(i) == 46 {
+        i = i + 1
+        require(i < spec.len() && digit(spec.byte(i)))?
+        while i < spec.len() && digit(spec.byte(i)) { i = i + 1 }
+    }
+    if i < spec.len() {
+        // Character presentation needs a separate single-character proof.
+        require(i + 1 == spec.len() && spec[i..i + 1] != "c")?
+        field.presentation = spec[i..i + 1].clone()
+    }
+}
+
+priv fn brace_fields(s: str, nested: bool, mut fields: Vec<Replacement>) -> str fails { Unsupported } {
+    let targets = Vec.new<str>()
+    let error = brace_targets(s, mut targets)?
+    if !error.is_empty() { return error }
+    for target in targets {
+        require(fields.len() < 256)?
+        for b in 0..target.len() { require(target.byte(b) >= 32 && target.byte(b) < 127)? }
+        let i: u64 = 0
+        while i < target.len() && !".[:!".contains(target[i..i + 1]) { i = i + 1 }
+        let key = target[0..i].clone()
+        if key.contains("{") || key.contains("}") { return "Conversion value must not contain { or }" }
+        if !key.is_empty() && !identifier(key) {
+            require(key.len() <= 16 && (key.len() == 1 || !key.starts_with("0")))?
+            for j in 0..key.len() { require(digit(key.byte(j)))? }
+        }
+        let member = ""
+        if i < target.len() && target.byte(i) == 46 {
+            i = i + 1
+            let start = i
+            while i < target.len() && !":!".contains(target[i..i + 1]) { i = i + 1 }
+            member = target[start..i].clone()
+            require(identifier(member) && !member.starts_with("_"))?
+        }
+        let conversion = ""
+        if i < target.len() && target.byte(i) == 33 {
+            i = i + 1
+            if i == target.len() || target.byte(i) == 58 {
+                return "Invalid conversion specifier in format string"
+            }
+            conversion = target[i..i + 1].clone()
+            i = i + 1
+            if i < target.len() && target.byte(i) != 58 { return "Invalid conversion specifier in format string" }
+        }
+        let field = Replacement { key, member, conversion, presentation: "" }
+        if i < target.len() {
+            require(target.byte(i) == 58)?
+            let spec = target[i + 1..target.len()].clone()
+            if spec.contains("{") || spec.contains("}") {
+                if nested { return "Formatting nesting must be at most two levels deep" }
+                fields.push(move field)
+                let problem = brace_fields(spec, true, mut fields)?
+                if !problem.is_empty() { return problem }
+                continue
+            }
+            presentation(mut field, spec)?
+        }
+        fields.push(move field)
+    }
+    ""
+}
+
+priv fn format_problem(mut c: Context, site: Value, message: str, code: str = "str-format") {
+    c.diagnostics.range_error(site.row, site.col, site.end_row, message, code, true)
+}
+
+priv fn check_replacement(mut c: Context, site: Value, field: Replacement, typ: str) fails { Unsupported } {
+    let actual = typ.clone()
+    if !field.member.is_empty() && !actual.is_empty() {
+        require(actual == "int" || actual == "str" || actual == "float")?
+        let _ = c.missing_format_members.insert("$actual.${field.member}")
+        format_problem(mut c, site, "\"$actual\" has no attribute \"${field.member}\"", "attr-defined")
+        actual = ""
+    }
+    let code = field.presentation.clone()
+    let expected = ""
+    if !code.is_empty() {
+        if "bdoxX".contains(code) { expected = "int" }
+        else if "eEfFgGn%".contains(code) { expected = "int | float" }
+        else if !"sra".contains(code) { format_problem(mut c, site, "Unsupported format character \"$code\"") }
+    }
+    let conv = field.conversion.clone()
+    if !conv.is_empty() {
+        if !"rsa".contains(conv) {
+            format_problem(mut c, site, "Invalid conversion type \"$conv\", must be one of \"r\", \"s\" or \"a\"")
+        }
+        actual = "str"
+    }
+    if !expected.is_empty() && !actual.is_empty() {
+        if actual != "int" && actual != "bool" && !(expected != "int" && actual == "float") {
+            format_problem(mut c, site, "Incompatible types in string interpolation (expression has type \"$actual\", placeholder has type \"$expected\")")
+        }
+    } else if field.numeric && ((!code.is_empty() && "sra".contains(code)) ||
+        (code.is_empty() && actual == "str")) {
+        format_problem(mut c, site, "Numeric flags are only allowed for numeric types")
+    }
+}
+
+priv fn check_braces(mut c: Context, site: Value, template: str, args: Vec<Argument>) fails { Unsupported } {
+    c.uses_str_format = true
+    let bindings = Map.new<str, str>()
+    for i in 0..args.len() {
+        let arg = args[i]
+        require(" int bool str float ".contains(" ${arg.value.typ} "))?
+        bindings.insert(if arg.keyword.is_empty() { "$i" } else { arg.keyword.clone() }, arg.value.typ.clone())
+    }
+    let fields = Vec.new<Replacement>()
+    let problem = brace_fields(template, false, mut fields)?
+    if !problem.is_empty() {
+        format_problem(mut c, site, problem)
+        return
+    }
+    let manual = false
+    let auto: u64 = 0
+    for i in 0..fields.len() {
+        if fields[i].key.is_empty() {
+            fields[i].key = "$auto"
+            auto = auto + 1
+        } else if digit(fields[i].key.byte(0)) { manual = true }
+    }
+    if manual && auto != 0 {
+        format_problem(mut c, site, "Cannot combine automatic field numbering and manual field specification")
+        return
+    }
+    let used = Set.new<str>()
+    for field in fields {
+        let key = field.key.clone()
+        if bindings.contains(key) { let _ = used.insert(key) }
+        else {
+            let label = if digit(key.byte(0)) { "positional format specifier $key" } else { "named format specifier \"$key\"" }
+            format_problem(mut c, site, "Cannot find replacement for $label")
+        }
+    }
+    if used.len() < args.len() { format_problem(mut c, site, "Not all arguments converted during string formatting") }
+    for field in fields { check_replacement(mut c, site, field, bindings.get(field.key) ?? "")? }
+}
+
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
+        let first = l.pos
         let text = string_value(mut l, mut c)?
+        let after = l.pos
         if string_suffix(l) || !l.accept(".") { return text }
+        if l.accept("format") {
+            require(!text.literal.is_empty() && l.accept("("))?
+            let template = ""
+            for i in first..after { template.push(l.tokens[i].decoded) }
+            let args = call_arguments(mut l, mut c, depth, "")?
+            let site = Value { typ: "str", row: text.row, col: text.col, end_row: l.tokens[l.pos - 1].row, method_result: true }
+            check_braces(mut c, site, template, args)?
+            return site
+        }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?
     }

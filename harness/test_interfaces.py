@@ -91,6 +91,49 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_literal_format_provider(self):
+        (self.cwd / "stubs/typing.pyi").unlink()
+        api = """class object: ...
+class int: ...
+class bool(int): ...
+class float: ...
+class str:
+    def format(self, *items: object, **named: object) -> str: ...
+"""
+        self.write("tmp/builtins.pyi", api)
+        program = "'{key.missing}'.format(key=42)\n"
+        self.check(program, 'main:1: error: "int" has no attribute "missing"\n')
+        for old, new in (("**named", "*named"), ("*items: object", "*items: int"),
+                         ("-> str", "-> int"), ("**named", "**items"),
+                         ("class bool(int)", "class bool(str)"), ("format(", "other("),
+                         ("class int: ...", "class int:\n    def missing(self) -> int: ...")):
+            with self.subTest(new=new):
+                self.write("tmp/builtins.pyi", api.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_format_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = "'{1.unknown} {0}'.format(1, 'a')\n"
+        self.check(program, 'main:1: error: "str" has no attribute "unknown"\n')
+        self.check(program.replace("unknown", "split"), unknown=True)
+        for name, old, new in (
+            ("builtins", "**kwargs: object", "**kwargs: int"),
+            ("builtins", "class str(Sequence[str])", "class str(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", builtins)

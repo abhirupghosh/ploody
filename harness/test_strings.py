@@ -10,6 +10,39 @@ from common import ENV, FLAGS, MYPY, ROOT
 
 
 class Strings(unittest.TestCase):
+    def test_literal_format_calls(self):
+        self.check("""def display(n: int, caption: str) -> str:
+    return '{{{caption!r}}}: {0:04x} / {0:{width}}'.format(n, caption=caption, width=3)
+reveal_type('{}'.format('text'))
+'{:>8.2f}'.format(1)
+'{0!s:d}'.format(3)
+'{:{width:x}}'.format(7, width='wide')
+'{:Z}'.format('abc')
+'{:d}'.format('abc')  # type: ignore[str-format]
+""", '''main.py:3:13: note: Revealed type is "str"
+main.py:5:1: error: Incompatible types in string interpolation (expression has type "str", placeholder has type "int")  [str-format]
+main.py:6:1: error: Incompatible types in string interpolation (expression has type "str", placeholder has type "int")  [str-format]
+main.py:7:1: error: Unsupported format character "Z"  [str-format]
+''')
+        self.check("""'{0} {}'.format(2)
+'{!q}'.format(3)
+'{:{:{}}}'.format(1, 2, 3)
+'{!}}'.format(1)
+'{{{'.format()
+'{{}}'.format(8)
+""", '''main.py:1:1: error: Cannot combine automatic field numbering and manual field specification  [str-format]
+main.py:2:1: error: Invalid conversion type "q", must be one of "r", "s" or "a"  [str-format]
+main.py:3:1: error: Formatting nesting must be at most two levels deep  [str-format]
+main.py:4:1: error: Invalid conversion specifier in format string: unexpected }  [str-format]
+main.py:5:1: error: Invalid conversion specifier in format string: unmatched {  [str-format]
+main.py:6:1: error: Not all arguments converted during string formatting  [str-format]
+''')
+        for call in ("'{0[1]}'.format('abc')", "'{}'.format(*(1,))", "'{:c}'.format(65)"):
+            with self.subTest(call=call):
+                self.check("'{}'.format()\n" + call + "\n",
+                           'main.py:1:1: error: Cannot find replacement for positional format specifier 0  [str-format]\n',
+                           unsupported=True)
+
     def test_converted_fields(self):
         self.check('''def display(s: str, pos: int) -> str:
     reveal_type(f"{s[pos]!r}")

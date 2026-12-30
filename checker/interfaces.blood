@@ -488,6 +488,7 @@ struct StubContract {
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
     inequality: Map<str, str> = Map.new<str, str>(),
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
+    scalar: bool = false, scalar_members: Set<str> = Set.new<str>(),
     pending: str = "", generics: bool = false, shared: bool = false
 }
 
@@ -499,7 +500,10 @@ priv fn StubContract.imports(mut m: StubContract, mut l: Line) fails { Unsupport
     require(l.accept("from"))?
     let source = l.name()?
     require(l.accept("import"))?
-    let allowed = if m.generics {
+    let allowed = if m.scalar {
+            require(source == "typing")?
+            " Generic Iterator Sequence TypeVar Mapping Iterable Tuple Union "
+        } else if m.generics {
             require(m.module_name == "builtins" && source == "typing")?
             " Generic Iterator Sequence TypeVar "
         } else if m.module_name == "typing" && source == "abc" { " ABCMeta " }
@@ -714,6 +718,99 @@ priv fn StubContract.contract_type(mut m: StubContract, mut l: Line, base: bool,
     "${name}[${std.text.join(args, ",")}]"
 }
 
+// A literal call needs a real variadic method, not just a class called str.
+// Validate the entire scalar provider, including the bases used by lookup.
+fn validate_format_interface(src: str, typing: str, protocols: str, missing: Set<str>) fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let declared = false
+    for l in lines {
+        if l.indent != 0 { continue }
+        if l.peek() == "from" || l.peek() == "import" {
+            require(!declared && !typing.is_empty() && !protocols.is_empty())?
+        } else { declared = true }
+    }
+    let m = StubContract { module_name: "builtins", scalar: true }
+    let exports = m.validate(move lines, mut d, "object str int float bool", RootUnit {}, CastContract {})?
+    if exports.contains("Sequence") {
+        let _ = contract_module("typing", typing,
+            "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type Tuple Union", true)?
+        let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+        for name in ["_typeshed", "Generic", "TypeVar", "Iterator", "Mapping", "Iterable", "Tuple", "Union",
+                     "type", "complex", "list", "bytes", "tuple", "dict"] { require(exports.contains(name))? }
+    } else {
+        require(typing.is_empty() && protocols.is_empty() && exports.len() == 5)?
+    }
+    for member in missing.items_view() { require(!m.scalar_members.contains(member))? }
+}
+
+priv fn StubContract.scalar_class(mut m: StubContract, mut expected: str) -> str fails { Unsupported } {
+    let owner = m.owner.clone()
+    let full = m.symbols.contains("Sequence")
+    let variance = ""
+    if owner == "str" {
+        m.signatures.insert("format", "self,*:object,**:object->str")
+        if full {
+            expected = "Sequence[str]"
+            m.signatures.insert("__add__", "self,s:str->str")
+            m.signatures.insert("__iter__", "self->Iterator[str]")
+            m.signatures.insert("__contains__", "self,other:object->bool")
+            m.signatures.insert("__getitem__", "self,item:int->str")
+            m.signatures.insert("split", "self,sep:str=...->list[str]")
+        }
+    } else if owner == "bool" { expected = "int" }
+    else if !full { require(" object int float ".contains(" $owner "))? }
+    else if owner == "object" {
+        m.signatures.insert("__init__", "self->None")
+        m.signatures.insert("__str__", "self->str")
+        m.signatures.insert("__eq__", "self,other:object->bool")
+        m.signatures.insert("__ne__", "self,other:object->bool")
+    } else if owner == "type" {
+        m.signatures.insert("__init__", "self,x:object->None")
+        m.signatures.insert("__or__", "self,value:object,/->object")
+    } else if owner == "int" {
+        m.signatures.insert("__init__", "self,x:object=...,base:int=...->None")
+        m.signatures.insert("__add__", "self,i:int->int")
+        m.signatures.insert("__rmul__", "self,x:int->int")
+        m.signatures.insert("__bool__", "self->bool")
+    } else if owner == "float" {
+        m.signatures.insert("__float__", "self->float")
+        m.signatures.insert("__add__", "self,x:float->float")
+        m.signatures.insert("hex", "self->str")
+    } else if owner == "complex" { m.signatures.insert("__add__", "self,x:complex->complex") }
+    else if " bytes bytearray memoryview range ".contains(" $owner ") {
+        expected = "Sequence[int]"
+        m.signatures.insert("__iter__", "self->Iterator[int]")
+        m.signatures.insert("__contains__", "self,other:object->bool")
+        if owner == "range" {
+            m.signatures.insert("__init__", "self,__x:int,__y:int=...,__z:int=...->None")
+            m.signatures.insert("count", "self,value:int->int")
+            m.signatures.insert("index", "self,value:int->int")
+            m.signatures.insert("__getitem__", "self,i:int->int")
+        } else {
+            if owner != "bytes" { m.signatures.insert("__init__", "self,x:bytes->None") }
+            m.signatures.insert("__getitem__", "self,item:int->int")
+            m.signatures.insert("__eq__", "self,other:object->bool")
+        }
+    } else if owner == "tuple" {
+        expected = "Generic[@0]"
+        variance = "="
+        m.signatures.insert("__contains__", "self,other:object->bool")
+    } else if " list dict set frozenset ".contains(" $owner ") {
+        variance = if owner == "dict" { "==" } else { "=" }
+        expected = if owner == "list" { "Sequence[@0]" } else if owner == "dict" { "Mapping[@0,@1]" } else { "Iterable[@0]" }
+        m.signatures.insert("__iter__", "self->Iterator[@0]")
+        if owner == "list" {
+            m.signatures.insert("append", "self,v:@0->None")
+            m.signatures.insert("__contains__", "self,other:object->bool")
+            m.signatures.insert("__getitem__", "self,item:int->@0")
+        }
+        if owner == "set" { m.signatures.insert("__contains__", "self,o:object,/->bool") }
+    } else { require(" function ellipsis BaseException ".contains(" $owner "))? }
+    variance
+}
+
 priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Unsupported } {
     let owner = m.owner.clone()
     let expected = ""
@@ -838,6 +935,8 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
             m.signatures.insert("keys", "self->Iterable[@0]")
             m.signatures.insert("__getitem__", "self,__key:@0->@1")
         }
+    } else if m.scalar {
+        variance = m.scalar_class(mut expected)?
     } else if m.generics {
         if owner == "object" { m.signatures.insert("__init__", "self->None") }
         else if owner == "type" { m.signatures.insert("__init__", "self,x:object->None") }
@@ -977,27 +1076,32 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
         m.signatures.insert(name.clone(), if name == "final" { "meth:@F->@F" } else { "__obj:@F->@F" })
     } else if m.owner.is_empty() {
         require(m.module_name == "builtins" && m.symbols.insert(name.clone()))?
-        if name == "iter" { m.signatures.insert(name.clone(), "__iterable:Iterable[@F]->Iterator[@F]") }
-        if name == "isinstance" { m.signatures.insert(name.clone(), "x:object,t:Union[type,Tuple[type,...]]->bool") }
+        if !m.scalar && name == "iter" { m.signatures.insert(name.clone(), "__iterable:Iterable[@F]->Iterator[@F]") }
+        if name == "isinstance" { m.signatures.insert(name.clone(), if m.scalar { "x:object,t:Union[type,Tuple]->bool" } else { "x:object,t:Union[type,Tuple[type,...]]->bool" }) }
     } else { require(!m.variance.contains(name))? }
     if m.shared && m.module_name == "builtins" && m.owner == "list" && name == "__add__" {
         require(!m.list_add)?
         m.list_add = true
         m.signatures.insert(name.clone(), "self,other:list[@0]->list[@0]")
     }
+    if m.scalar { let _ = m.scalar_members.insert("${m.owner}.$name") }
     let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
     require(m.pending.is_empty() || m.pending == name)?
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
     m.free = ""
     let args = Vec.new<str>()
     let default_row: u64 = 0
+    let variadics = Set.new<str>()
     loop {
         if l.accept("/") { args.push("/") }
         else {
-            let prefix = if l.accept("**") { "**" } else { "" }
+            let prefix = if l.accept("**") { "**" } else if m.scalar && l.accept("*") { "*" } else { "" }
             let param = l.name()?
             if param == "default" { default_row = l.tokens[l.pos - 1].row }
-            let arg = "$prefix$param"
+            let arg = if m.scalar && name == "format" && !prefix.is_empty() {
+                require(param != "self" && variadics.insert(param.clone()))?
+                prefix.clone()
+            } else { "$prefix$param" }
             if l.accept(":") { arg.push(":${m.contract_type(mut l, false)?}") }
             if l.accept("=") {
                 let value = l.take()?

@@ -17,6 +17,16 @@ test "literal guards isolate dead diagnostics from reachable calls" {
     assert refused.is_err()
 }
 
+test "excess positional arguments precede unexpected keywords" {
+    let src = "def f() -> None: pass\nf(*(1,), x=2)\nf(x=2, *(1, 3))\n"
+    let expected = ""
+    for row in 2..4 {
+        expected.push("m.py:$row:1: error: Too many arguments for \"f\"  [call-arg]\n")
+        expected.push("m.py:$row:1: error: Unexpected keyword argument \"x\" for \"f\"  [call-arg]\n")
+    }
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
 test "starred arguments keep their source number and container" {
     let src = "def emit(head: int, *tail: str) -> None: pass\n"
     src.push("emit(*(1, 'a'), *('b',))\nemit(*(1, 2, 3))\nemit(*(1, 'x'), 4)\nemit(*())\n")

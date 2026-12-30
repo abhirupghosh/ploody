@@ -830,7 +830,11 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
                 unexpected = true
                 continue
             }
-            too_many = true
+            // Positional extras precede keyword extras at the same call site.
+            if !too_many {
+                c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg")
+                too_many = true
+            }
             continue
         }
         if kw.is_empty() && sig.params[index].keyword_only { let _ = misplaced.insert(index) }
@@ -920,10 +924,6 @@ fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col:
             let variable = c.diagnostics.display(sig.text_variable)
             c.diagnostics.range_error(row, col, end_row, "Value of type variable \"$variable\" of \"$name\" cannot be \"$solution\"", "type-var")
         }
-    }
-    if too_many {
-        let msg = if anonymous { "Too many arguments" } else { "Too many arguments for \"$name\"" }
-        c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
     }
     // Even an explicit operator call gets an operator diagnostic on the
     // actual receiver, after arity errors, not an argument-type error.

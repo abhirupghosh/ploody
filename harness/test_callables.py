@@ -31,6 +31,40 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_starred_argument_error_order(self):
+        self.check("""def zero() -> None: pass
+zero(*(1,), x=2)
+zero(x=2, *(1, 3), z=4)
+zero(1, 2, x=3)
+zero(x=1, *[2])
+def one(x: int) -> None: pass
+one(x=2, *("bad", 1), typo=3)
+one(*(1, 2), x=3)
+one(*(), typo=4)
+def two(a: int, b: str) -> None: pass
+two(*(1, 2, 3), b="x", a=3, oops=1)
+""", """main.py:2:1: error: Too many arguments for "zero"  [call-arg]
+main.py:2:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Too many arguments for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "z" for "zero"  [call-arg]
+main.py:4:1: error: Too many arguments for "zero"  [call-arg]
+main.py:4:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:5:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:7:1: error: Too many arguments for "one"  [call-arg]
+main.py:7:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:7:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:7:11: error: Argument 1 to "one" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:8:1: error: Too many arguments for "one"  [call-arg]
+main.py:8:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:9:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:11:1: error: Too many arguments for "two"  [call-arg]
+main.py:11:1: error: Unexpected keyword argument "oops" for "two"  [call-arg]
+main.py:11:1: error: "two" gets multiple values for keyword argument "a"  [misc]
+main.py:11:1: error: "two" gets multiple values for keyword argument "b"  [misc]
+main.py:11:6: error: Argument 1 to "two" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+""")
+
     def test_starred_arguments(self):
         self.check("""def emit(head: int, *tail: str) -> None: pass
 emit(*(1, 'a'), *('b',))

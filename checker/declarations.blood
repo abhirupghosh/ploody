@@ -1361,7 +1361,15 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
             }
         }
         require(!m.data_signatures.contains(owner))?
-        layouts.insert(owner.clone(), move fields)
+        // Mypy visits ancestors oldest first, each with keyword-only fields
+        // last. Only newly introduced names get slots on this pass.
+        let layout = fields.slice(0, inherited.len())
+        for kw in [false, true] {
+            for j in inherited.len()..fields.len() {
+                if fields[j].param.keyword_only == kw { layout.push(fields[j].clone()) }
+            }
+        }
+        layouts.insert(owner.clone(), move layout)
         m.data_signatures.insert(owner, Signature { params, result: "None", row: header.row })
     }
     require(!m.data_signatures.is_empty())?

@@ -2004,7 +2004,7 @@ priv fn annotation_body(m: Module, body: Vec<Statement>, tuples: bool) -> bool {
             let token = l.tokens[i].value
             if token == "(" && i > 0 && identifier(l.tokens[i - 1].value) {
                 let name = l.tokens[i - 1].value
-                if name == "int" && m.data_signatures.is_empty() {
+                if name == "int" {
                     if i + 1 >= l.tokens.len() || l.tokens[i + 1].value != ")" { return false }
                 } else if name != "reveal_type" && !m.functions.contains(name) { return false }
             }

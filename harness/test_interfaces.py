@@ -614,7 +614,22 @@ Leaf(1, 'ok', active=True, n=2)
 Leaf(1, 'ok', active=True, extra=2)
 """
         self.check(inherited, self.list_oracle(inherited))
-        for expression in ("1 + 2", "-1", "+1", "1 * 2", "int()"):
+        base = """from dataclasses import dataclass, field
+@dataclass
+class A:
+    x: int
+"""
+        for program in (base + "A(int())\n", inherited + "Base(int())\n"):
+            self.check(program, self.list_oracle(program))
+        mixed = base.rstrip() + " = field(kw_only=True)\n    y: str\n"
+        for tail in (
+            "@dataclass\nclass B(A):\n    x: int\nB(1, 's')\nB('s', 1)\nB('s')\nB(1)\n",
+            "@dataclass\nclass B(A):\n    y: str = field(kw_only=True)\nreveal_type(B)\nB()\n",
+            "@dataclass\nclass B(A):\n    z: bool\n@dataclass\nclass C(B):\n    x: int\n"
+            "reveal_type(C)\nC(1, 's', True)\n",
+        ):
+            self.check(mixed + tail, self.list_oracle(mixed + tail))
+        for expression in ("1 + 2", "-1", "+1", "1 * 2", "int(1)"):
             with self.subTest(expression=expression):
                 self.check(inherited + f"Base({expression})\n", unknown=True)
         for default in ("-1", "+1", "field(default=-1)", "field(default=+1)"):

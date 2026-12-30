@@ -1766,7 +1766,20 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("builtins")?
     }
     let packs = m.typing_names.contains("TypeVarTuple")
-    let supplied_tuple = !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
+    let views = m.typing_names.contains("Iterable") || m.typing_names.contains("Sequence")
+    if views {
+        require(p.shared.is_empty() && !m.supplied_mapping && !m.stub && edges.is_empty() && p.active.len() == 1)?
+        for name in m.typing_names.items_view() {
+            require(" Iterable Sequence Iterator Tuple TypeVar ".contains(" $name "))?
+        }
+        p.validate_sequence(m.typing_names)?
+        if !p.cli && !p.interface_path("builtins")?.is_empty() {
+            m.supplied_builtins = true
+            m.supplied_views = true
+            let _ = m.bases.remove("complex")
+        }
+    }
+    let supplied_tuple = !views && !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
     if supplied_tuple {
         require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
         p.validate_sequence()?
@@ -1778,7 +1791,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("builtins")?
     }
     if m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
+        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs && !views) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if m.typing_names.contains("ReadOnly") {
@@ -1808,7 +1821,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
     } else if m.supplied_mapping {
         require(!m.uses_list)?
-    } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
+    } else if !views && !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = type_form || packs || m.typing_names.contains("NewType") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||

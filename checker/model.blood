@@ -24,6 +24,14 @@ fn iteration_method(name: str) -> bool {
     " __iter__ __next__ __getitem__ __len__ __contains__ __call__ ".contains(" $name ")
 }
 
+fn view_item(t: str) -> str {
+    if !t.starts_with("typing:") || !t.ends_with("]") { return "" }
+    for prefix in ["typing:Iterable[", "typing:Sequence["] {
+        if t.starts_with(prefix) { return t[prefix.len()..t.len() - 1].clone() }
+    }
+    ""
+}
+
 fn iterator_item(t: str) -> str {
     let prefix = "typing:Iterator["
     if t.starts_with(prefix) && t.ends_with("]") { return t[prefix.len()..t.len() - 1].clone() }
@@ -120,7 +128,7 @@ struct Module {
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
-    supplied_mapping: bool = false, supplied_generic: bool = false,
+    supplied_mapping: bool = false, supplied_generic: bool = false, supplied_views: bool = false,
     numeric_formats: bool = true, tuple_literals: bool = true,
     dict_writes_only: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
@@ -208,7 +216,7 @@ fn scalar_iterable_item(t: str) -> str {
 fn typing_key(name: str, stub: bool) -> str {
     if !stub && (name == "NewType" || name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
-    if " ClassVar cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ReadOnly ".contains(" $name ") ||
+    if " ClassVar cast Any AnyStr Iterable Sequence Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ReadOnly ".contains(" $name ") ||
         (stub && " TypeAlias NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
         return "@typing.$name"
     }
@@ -504,7 +512,7 @@ fn Module.known(m: Module, t: str) -> bool {
         }
         return true
     }
-    if !iterator_item(t).is_empty() || special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
+    if !view_item(t).is_empty() || !iterator_item(t).is_empty() || special_map(t) || !scalar_iterable_item(t).is_empty() || !membership_item(t).is_empty() { return true }
     if t == "typing:ForwardRef" || t == "@typing.TextIO" || t == "@typing.BinaryIO" { return true }
     if t == "IO[str]" || t == "IO[bytes]" { return (m.aliases.get("IO") ?? "") == "@IO" }
     t.starts_with("Literal[") || m.is_dynamic(t) || generator_type(t) || container_type(t) || t == "None" || m.bases.contains(t)
@@ -587,6 +595,13 @@ priv fn Module.accepts_field(m: Module, source: DictItem, target: DictItem) -> b
     invariant_match(source.typ, target.typ)
 }
 
+fn Module.scalar_sequence_item(m: Module, actual: str) -> str {
+    if m.supplied_builtins { return "" }
+    if m.nominal(actual, "str") { return "str" }
+    if actual == "range" || m.nominal(actual, "bytes") { return "int" }
+    ""
+}
+
 fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false) -> bool {
     if actual == "@typing.NoReturn" || actual == "<error>" || expected == "<error>" { return true }
     if m.is_dynamic(expected) || m.is_dynamic(actual) || expected == "object" { return true }
@@ -608,6 +623,27 @@ fn Module.subtype(m: Module, actual: str, expected: str, overload: bool = false)
             if m.subtype(actual, arm, overload) { return true }
         }
         return false
+    }
+    let element = view_item(expected)
+    if !element.is_empty() {
+        let sequence = expected.starts_with("typing:Sequence[")
+        if actual.starts_with("tuple[") {
+            for field in tuple_fields(actual) {
+                if field != "Any" && !m.subtype(field, element, overload) { return false }
+            }
+            return true
+        }
+        if sequence && actual.starts_with("typing:Iterable[") { return false }
+        let item = view_item(actual)
+        if actual.starts_with("list[") { item = container_args(actual)[0].clone() }
+        if item.is_empty() { item = m.scalar_sequence_item(actual) }
+        if !sequence {
+            if !iterator_item(actual).is_empty() { item = iterator_item(actual) }
+            if generator_type(actual) { item = generator_item(actual) }
+            if container_type(actual) { item = container_args(actual)[0].clone() }
+            if !scalar_iterable_item(actual).is_empty() { item = scalar_iterable_item(actual) }
+        }
+        return !item.is_empty() && m.subtype(item, element, overload)
     }
     if !iterator_item(expected).is_empty() {
         return !iterator_item(actual).is_empty() && m.subtype(iterator_item(actual), iterator_item(expected), overload)
@@ -809,11 +845,11 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if m.text_alias(arg) { arg = "str" }
         }
         let parts = spelling.split(".")
-        if head == "@typing.Iterator" {
+        if head == "@typing.Iterator" || head == "@typing.Iterable" || head == "@typing.Sequence" {
             if args.len() != 1 || m.private_members.contains(args[0]) { return "" }
             let item = m.resolve_name(args[0])
             if !m.class_argument(item) || m.protocols.contains(item) { return "" }
-            return "typing:Iterator[$item]"
+            return "typing:${head.split(".")[1]}[$item]"
         }
         if head == "@typing.Type" || (spelling == "type" && head == spelling && !m.bases.contains(head)) {
             if args.len() != 1 || m.private_members.contains(args[0]) { return "" }

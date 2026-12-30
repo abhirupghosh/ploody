@@ -1288,7 +1288,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     children.reverse()
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
-    if m.uses_abc || m.uses_tuple || m.uses_list || !m.typing_names.is_empty() {
+    if m.uses_abc || m.uses_tuple || m.uses_list || m.uses_dict_call || !m.typing_names.is_empty() {
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
     }
     if !p.shared.is_empty() {
@@ -1350,7 +1350,17 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
         m.supplied_mapping = p.validate_mapping(m.typing_names)?
     }
-    if m.supplied_mapping {
+    if m.uses_dict_call {
+        require(!m.supplied_mapping && p.shared.is_empty())?
+        if p.cli || (p.interface_path("typing")?.is_empty() && p.interface_path("builtins")?.is_empty()) {
+            p.require_intrinsic("builtins")?
+            p.require_intrinsic("typing")?
+        } else {
+            validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
+            m.supplied_builtins = true
+        }
+    } else if m.supplied_mapping {
         require(!m.uses_list)?
     } else if !m.typing_names.is_empty() || m.uses_list {
         // Supplied overloads rely on the same scalar hierarchy for overlap,

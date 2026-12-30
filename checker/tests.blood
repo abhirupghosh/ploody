@@ -835,6 +835,20 @@ test "mapping signatures preserve value variance and verbose reveals" {
     assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"
 }
 
+test "dict joins pair values with keyword values and checks contextual slots" {
+    let src = "from typing import Dict as Table\npairs = [('first', 4), ('last', 9)]\na = dict(pairs, more='later')\nreveal_type(a)\nb = dict(pairs, more='later')  # type: Table[str, int]\nc: dict[str, bool] = dict([(2, False)])\n"
+    let output = render_source(src, "m.py", true, false)?
+    assert output == "m.py:4:13: note: Revealed type is \"dict[str, object]\"\nm.py:5:22: error: Argument \"more\" to \"dict\" has incompatible type \"str\"; expected \"int\"  [arg-type]\nm.py:6:28: error: List item 0 has incompatible type \"tuple[int, bool]\"; expected \"tuple[str, bool]\"  [list-item]\n"
+    assert render_source("rows = dict([], item=True)\nlabels = dict(red=1, blue=2)\n", "m.py", true, false)? == ""
+}
+
+test "dict refuses ambiguous sources without publishing earlier diagnostics" {
+    for args in ["[]", "[(1,)]", "[('x', 1, 2)]", "[('x', 1), ('y', 's')]", "[('a', 2)], **other", "x=1, x=2", "x=None"] {
+        let result = try check_source("bad: str = 1\nrecords = dict($args)\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "dictionary inference keeps mutable nested arguments intact" {
     let src = "d = {'x': [{'key': 1}]}\nreveal_type(d)\nrows = {'k': ['a', ['b']]}\nreveal_type(rows)\n"
     assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[builtins.dict[builtins.str, builtins.int]]]\"\nmain:4: note: Revealed type is \"builtins.dict[builtins.str, builtins.list[typing.Sequence[builtins.str]]]\"\n"

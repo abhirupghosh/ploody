@@ -890,9 +890,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             let _ = d.ignores.remove(l.row)
             continue
         }
-        if !m.uses_sets || !m.uses_builtin_protocol {
+        if !m.uses_sets || !m.uses_builtin_protocol || !m.uses_dict_call {
             for i in 1..l.tokens.len() {
                 let head = l.tokens[i - 1].value
+                if head == "dict" && l.tokens[i].value == "(" { m.uses_dict_call = true }
                 if l.tokens[i].value == "in" && l.peek() != "for" { m.uses_builtin_protocol = true }
                 if l.tokens[i].value == "(" && (head == "chr" || head == "range" ||
                     (i >= 2 && l.tokens[i - 2].value == "." && chained_string_method(head))) {

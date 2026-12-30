@@ -41,6 +41,9 @@ fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str
 fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool = false) {
     d.report(row, col, end_row, msg, code, once_per_line, true)
 }
+fn Diagnostics.receiver_note(mut d: Diagnostics, row: u64, col: u64, end_row: u64) {
+    d.report(row, col, end_row, "Looks like the first special argument in a method is not named \"self\", \"cls\", or \"mcs\", maybe it is missing?", "misc", true, false)
+}
 fn Diagnostics.reveal(mut d: Diagnostics, row: u64, col: u64, end_row: u64, shown: str) {
     // mypy filters reveal notes as misc but prints them without a code.
     d.report(row, col, end_row, "Revealed type is \"$shown\"", "misc", true, false)

@@ -628,6 +628,33 @@ attrs.unavailable
                        alt_lib_path=str(self.cwd / "tmp"))
         return "".join(line + "\n" for line in result.errors)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_type_comments_require_proven_builtin_operations(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        original = (unit / "builtins.pyi").read_text()
+        required = original.replace("class int:", "class int:\n    def __init__(self, n: int) -> None: pass")
+        method = "class A:\n    def m(self, n): # type: (int) -> None\n        pass\nA().m(n=1)\n"
+        for head in (method, "x = 1 # type: int | str\n", "from typing import Optional\nx = 1 # type: Optional[int]\n"):
+            self.write("tmp/builtins.pyi", original)
+            self.check(head)
+            self.check(head + "def len(x: int) -> int: return x\ny = len(1)\n")
+            self.check(head + "class Z:\n    def len(self) -> int: return 1\ny = Z().len()\n")
+            for expr in ('f"{s}"', 'f"{s[0]}"', 'f"{s[0]!r}"', 's.replace("a", "b")'):
+                tail = f's = "abc"\ny = {expr}\n'
+                for mixed in (head + tail, tail + head):
+                    with self.subTest(source=mixed):
+                        self.assertIn(": error:", self.list_oracle(mixed))
+                        self.check(mixed, unknown=True)
+            for expr in ("'1'[0]", "-1", "1 * 2", "1 < 2", "abs(1)", "int()"):
+                self.write("tmp/builtins.pyi", required if expr == "int()" else original)
+                tail = f"y = {expr}\n"
+                for mixed in (head + tail, tail + head):
+                    with self.subTest(source=mixed):
+                        self.assertIn(": error:", self.list_oracle(mixed))
+                        self.check(mixed, unknown=True)
+
     def test_dataclass_cli(self):
         from common import ENV, FLAGS, MYPY
 

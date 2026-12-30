@@ -734,9 +734,16 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             l.peek() == "=" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
             head = "@typing.List"
         }
-        declared = if head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
+        let pipe = comment.tokens.len() > 1 && comment.tokens[1].value == "|"
+        if pipe { c.pipe_comment = true }
+        let union = head == "@typing.Optional" || head == "@typing.Union" || pipe
+        declared = if union || head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
+        if union {
+            c.module.extended_binding = true
+            for arm in declared.split(" | ") { require(local_scalar(arm))? }
+        }
         local_annotation(c, comment, 0)?
         require(comment.peek().is_empty())?
         if head == "@typing.List" || head == "@typing.Dict" {
@@ -2999,7 +3006,8 @@ priv fn declaration_methods(m: Module, body: Vec<Statement>) fails { Unsupported
         for i in 0..sig.params.len() {
             let p = sig.params[i].clone()
             require(!p.has_default && !p.variadic && !p.keyword_only && !p.positional_only && p.comment_row == 0)?
-            require(i == 0 || " int str object None ".contains(" ${p.typ} "))?
+            let dynamic_slot = p.typ == "*" && sig.method_comment
+            require(i == 0 || dynamic_slot || " int str object None ".contains(" ${p.typ} "))?
         }
     }
 }
@@ -4405,6 +4413,7 @@ priv fn dict_update(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
 
 // A stable scalar result needs no new binding at a branch join or loop back-edge.
 priv fn scalar_addition(mut l: Line, mut c: Context) fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     let name = l.name()?
     require(!c.module.stub && name != "__all__" && l.accept("+="))?
     let binding = c.vars.get("${c.scope}:$name") ?? { fail Unsupported {} }
@@ -4752,6 +4761,7 @@ priv fn check_replacement(mut d: Diagnostics, slot: PercentSlot, value: Replacem
 }
 
 priv fn check_percent(mut l: Line, mut c: Context) fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     require(l.annotation.is_empty() && !c.module.stub)?
     for token in l.tokens { require(token.row == l.row && token.end_row == l.row)? }
     let left = l.column()?

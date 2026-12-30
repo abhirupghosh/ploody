@@ -12,7 +12,7 @@ API = {
     "diagnostics": (
         "literal_type decode_literals Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
-        "Diagnostics.private_access Diagnostics.range_error Diagnostics.render Diagnostics.reveal"
+        "Diagnostics.private_access Diagnostics.range_error Diagnostics.render Diagnostics.receiver_note Diagnostics.reveal"
     ),
     "config": "inline_config",
     "lexer": (

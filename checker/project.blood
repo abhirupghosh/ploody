@@ -2094,7 +2094,12 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
                 p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
         }
     }
-    if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
+    if c.needs_intrinsic_builtins || (c.module.extended_binding && c.module.unchecked_intrinsic) {
+        p.require_intrinsic("builtins")?
+    }
+    if c.pipe_comment && !p.cli {
+        for entry in c.diagnostics.entries { require(entry.code != "name-defined")? }
+    }
     if c.needs_string_index {
         if p.cli || p.interface_path("builtins")?.is_empty() {
             p.require_intrinsic("builtins")?

@@ -1048,7 +1048,7 @@ struct Binding {
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
-    local_calls: Map<str, str> = Map.new<str, str>(),
+    deferred_calls: bool = false, local_calls: Map<str, str> = Map.new<str, str>(),
     alias_scalars: Set<str> = Set.new<str>(),
     type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,

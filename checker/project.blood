@@ -2066,7 +2066,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
         }
     }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
-    if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
+    if c.deferred_calls || c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
         let classes = p.validate_typing(Set.new<str>(), false, true, c.needs_string_addition)?
         require(!c.needs_closed_scalars || !classes.is_empty())?

@@ -341,6 +341,25 @@ class str:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_recursive_calls_require_scalar_provider(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed", "builtins"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        recursive = "def outer() -> None:\n    def recur() -> None:\n        recur()\n"
+        self.check(recursive)
+        signed = "def outer() -> None:\n    def recur(x: int) -> None:\n        recur(+1)\n"
+        self.check(signed, unknown=True)
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        self.check(recursive, unknown=True)
+        for source in ["1 + 2\n" + recursive, recursive + "1 + 2\n",
+                       "def other() -> None:\n    1 + 2\n" + recursive,
+                       "bad: int = 's'\n1 + 2\n" + recursive]:
+            with self.subTest(source=source):
+                self.check(source, unknown=True)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    self.assertIn('Unsupported left operand type for + ("int")', self.list_oracle(source))
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_tuple_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         for name in ("typing", "_typeshed"):

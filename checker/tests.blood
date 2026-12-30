@@ -1911,6 +1911,25 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "literal inference simplifies call contexts but preserves declared reveal order" {
+    let src = "from typing import Literal, TypeVar\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\n"
+    src.push("a: Literal[True, False]\na = echo('x')\nreveal_type(a)\n")
+    src.push("b: Literal[1, 1]\nb = echo('x')\nreveal_type(b)\n")
+    src.push("c: Literal[None, 1]\nc = echo('x')\nreveal_type(c)\n")
+    let want = "main:5: error: Argument 1 to \"echo\" has incompatible type \"str\"; expected \"bool\"\n"
+    want.push("main:6: note: Revealed type is \"builtins.bool\"\n")
+    want.push("main:8: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"Literal[1]\"\n")
+    want.push("main:9: note: Revealed type is \"Literal[1]\"\n")
+    want.push("main:11: error: Argument 1 to \"echo\" has incompatible type \"Literal['x']\"; expected \"Literal[1] | None\"\n")
+    want.push("main:12: note: Revealed type is \"None | Literal[1]\"\n")
+    let m = new_module()
+    let d = new_diagnostics("main", "main", false)
+    let body = declarations(src, mut m, mut d)?
+    m.supplied_generic = true
+    let c = check_body(m, body, d, false)?
+    assert c.diagnostics.render() == want
+}
+
 test "supplied annotations admit type applications but not runtime subscriptions" {
     let src = "from typing import Generic, TypeVar, Literal, Union\nT = TypeVar('T')\n"
     src.push("class Box(Generic[T]):\n    item: T\nclass A: pass\nclass B(A): pass\n")

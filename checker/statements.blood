@@ -2527,6 +2527,15 @@ priv fn provider_annotation_allowed(m: Module, line: Line) -> bool fails { Unsup
     if !class_slot && !applied_class && binding != "@typing.Optional" && binding != "@typing.Union" && binding != "@typing.Literal" { return false }
     let typ = annotation.annotation_type(m.aliases)?
     if applied_class || binding == "@typing.Literal" {
+        if binding == "@typing.Literal" {
+            let nullable = false
+            for arm in typ.split(" | ") {
+                if arm == "None" {
+                    require(!nullable)?
+                    nullable = true
+                }
+            }
+        }
         return annotation.peek().is_empty() && !m.resolve_name(typ).is_empty()
     }
     if binding == "@typing.Union" && annotation.accept("=") {

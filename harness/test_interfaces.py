@@ -1367,11 +1367,19 @@ bad: U[int, L['yes']] = echo('no')
         clean = src.replace("a: A", "a: B").replace("echo('no')", "echo('yes')")
         self.assertEqual(self.oracle(clean, providers["typing"]), [])
         self.check(clean)
+        for arms in ("True, False", "False, True", "1, 1", "None, 1", "1, None"):
+            for assignment in ("echo('a')", "True", "1\nx = 2"):
+                with self.subTest(arms=arms, assignment=assignment):
+                    case = clean + f"x: L[{arms}]\nx = {assignment}\nreveal_type(x)\n"
+                    expected = self.oracle(case, providers["typing"])
+                    self.check(case, "".join(line + "\n" for line in expected))
         output = "".join(line + "\n" for line in self.oracle(src, providers["typing"]))
         self.assertIn('variable has type "B"', output)
         self.assertIn('Argument 1 to "echo"', output)
         self.check(src, output)
         for tail in ("item[0]", "other: Child[A, B]", "other: Child[Missing]",
+                     "x: L[None, None]", "x: L[1, 2, 1]\nx = echo('a')",
+                     "x: L[True, False, 1]\nx = echo('a')",
                      "other: Child[B] = Child[B]()", "x: U[int, str] = A()",
                      "x: U[int, str] = echo('a')[0]", "x: U[int, str] = echo",
                      "x: U[int, str] = echo('a', 'b')",

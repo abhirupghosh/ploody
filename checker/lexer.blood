@@ -323,7 +323,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 46 && b != 39 && b != 34 && b != 92 {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 43 && b != 46 && b != 39 && b != 34 && b != 92 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {
@@ -855,6 +855,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 }
 
 struct Statement {
+    definition_guard: bool = false, class_call: str = "",
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,
     targets: Vec<str> = [], unpack: bool = false, source_pos: u64 = 0,
     conflicting_bases: Vec<str> = [], local_alias: str = "", elif_arm: bool = false, handler_end: bool = false,

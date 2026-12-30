@@ -10,6 +10,14 @@ from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
 SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
+DESCRIPTOR_WRITE = """class Slot:
+    def __get__(self, obj: object, owner: object) -> str: return 'ok'
+    def __set__(self, obj: object, value: int) -> None: pass
+class Store:
+    x = Slot()
+s = Store()
+s.x = 1
+"""
 BLOCKING_COMMENTS = (
     "def bad(x: int) -> int: ... # type: (int) -> int",
     "def bad(x): ... # type: (",
@@ -122,6 +130,7 @@ class Interfaces(unittest.TestCase):
         self.write("stubs/builtins.pyi", BUILTINS)
         self.write("tmp/builtins.pyi", "broken =\n")
         self.check(SCALAR_CALL, unknown=True)
+        self.check(DESCRIPTOR_WRITE, unknown=True)
         self.check(SCALAR_CALL, cli=True)  # Neither directory is on the CLI search path.
         for flag in ("--source-root", "--dependency-root"):
             run = subprocess.run([ROOT.parent / "check", "--cli", flag, "tmp", "main.py"],
@@ -132,7 +141,8 @@ class Interfaces(unittest.TestCase):
 
     def test_implicit_builtin_comments(self):
         programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
-                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), "x: int = 'bad'\n")
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), DESCRIPTOR_WRITE,
+                    "x: int = 'bad'\n")
         for root in ("stubs", "tmp"):
             self.write(f"{root}/typing.pyi", SEQUENCES)
             path = f"{root}/builtins.pyi"
@@ -175,6 +185,7 @@ if sys.version_info >= (9, 0):
         valid = Path(SOURCE, "test-data/unit/lib-stub/builtins.pyi").read_text()
         self.write("tmp/builtins.pyi", valid)
         self.assertEqual(self.list_oracle(SCALAR_CALL), "")
+        self.assertEqual(self.list_oracle(DESCRIPTOR_WRITE), "")
         self.check(SCALAR_CALL)
         for suffix in BLOCKING_COMMENTS:
             with self.subTest(suffix=suffix):
@@ -185,6 +196,8 @@ if sys.version_info >= (9, 0):
         self.write("tmp/builtins.pyi", "broken =\n")
         with self.assertRaisesRegex(CompileError, "Invalid syntax"):
             self.list_oracle(SCALAR_CALL)
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(DESCRIPTOR_WRITE)
         self.check(SCALAR_CALL, unknown=True)
         run = subprocess.run([sys.executable, "-m", "mypy", "--no-incremental", "main.py"],
                              cwd=self.cwd, env=dict(os.environ, MYPYPATH="tmp"),

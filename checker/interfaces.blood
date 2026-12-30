@@ -212,8 +212,23 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
             require(exports.contains(name) && " ClassVar TypeVar overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-        return contract_module("builtins", builtins,
-            "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)?
+        let minimal = try contract_module("builtins", builtins,
+            "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)
+        if minimal is .Ok(classes) { return classes }
+        // Both richer contracts prove the same scalar hierarchy. Their
+        // additional typing imports must come from this provider.
+        require(names.contains("overload"))?
+        for name in ["Tuple", "overload", "Optional"] { require(exports.contains(name))? }
+        let tuples = try sequence_builtins(builtins)
+        if tuples is .Ok(classes) {
+            require(exports.contains("Type") && exports.contains("Self"))?
+            return classes
+        }
+        require(exports.contains("Union"))?
+        let classes = contract_module("builtins", builtins,
+            "_typeshed SupportsKeysAndGetItem TypeVar Generic Iterable Iterator Mapping Tuple overload Optional Union Sequence object type dict int str list tuple bool complex float bytes function ellipsis")?
+        if classes.contains("Self") { require(exports.contains("Self"))? }
+        return classes
     }
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
@@ -1763,8 +1778,8 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
     }
 }
 
-priv fn sequence_builtins(builtins: str) fails { Unsupported } {
-    let _ = contract_module("builtins", builtins,
+priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
+    contract_module("builtins", builtins,
         "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
 }
 
@@ -1774,7 +1789,7 @@ fn validate_sequence_interface(typing: str, builtins: str, protocols: str) fails
     let _ = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    sequence_builtins(builtins)?
+    let _ = sequence_builtins(builtins)?
 }
 
 // Numeric interpolation needs real SupportsInt/SupportsFloat protocols,
@@ -1796,7 +1811,7 @@ fn format_providers(src: str, builtins: str, protocols: str) -> Set<str> fails {
     let scalar = try contract_module("builtins", builtins,
         "_typeshed TypeVar Generic Iterator Sequence Mapping Iterable Tuple Union object type int bool float str bytes function ellipsis list dict tuple", true, true)
     if scalar.is_err() {
-        sequence_builtins(builtins)?
+        let _ = sequence_builtins(builtins)?
     }
     let _ = proved.insert("tuple")
     proved

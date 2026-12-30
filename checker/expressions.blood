@@ -549,6 +549,10 @@ priv fn variant_note(d: Diagnostics, v: Variant, name: str, offset: u64) -> str 
 }
 
 priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, operator: bool, args: Vec<Argument>, offset: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    // Domain checks do not prove call binding or failure rendering.
+    for v in variants {
+        for p in v.params { require(!p.variadic && !c.module.is_dynamic(p.typ))? }
+    }
     let dynamic = false
     let union_index = args.len()
     for i in 0..args.len() {

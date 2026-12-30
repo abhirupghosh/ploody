@@ -9,6 +9,7 @@ import unittest
 from common import ROOT
 
 SOURCE = os.environ.get("MYPY_SOURCE")
+SCALAR_CALL = "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n"
 PROGRAM = "from typing import Literal\nx: Literal[1] = 2\n"
 ERROR = ('main:2: error: Incompatible types in assignment (expression has type '
          '"Literal[2]", variable has type "Literal[1]")\n')
@@ -90,6 +91,46 @@ class Interfaces(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr, run.stdout),
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
+
+    def test_implicit_builtin_provider(self):
+        self.check(SCALAR_CALL)
+        for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):
+            self.write(path, BUILTINS)
+            self.check(SCALAR_CALL)
+            for broken in ("broken =", "class Broken:", "def bad(x: ) -> int: ...",
+                           "class Broken:\n    attr: str =", "class Broken(]: ..."):
+                with self.subTest(path=path, broken=broken):
+                    self.write(path, BUILTINS + broken + "\n")
+                    self.check(SCALAR_CALL, unknown=True)
+                    self.check("x: int = 'bad'\n", unknown=True)
+        self.write("stubs/builtins.pyi", BUILTINS)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, unknown=True)
+        self.check(SCALAR_CALL, cli=True)  # Neither directory is on the CLI search path.
+        for flag in ("--source-root", "--dependency-root"):
+            run = subprocess.run([ROOT.parent / "check", "--cli", flag, "tmp", "main.py"],
+                                 cwd=self.cwd, text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stderr, run.stdout), (3, "UNSUPPORTED\n", ""))
+        self.write("builtins.pyi", "broken =\n")
+        self.check(SCALAR_CALL, cli=True, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_implicit_builtin_oracle(self):
+        from mypy.errors import CompileError
+
+        valid = Path(SOURCE, "test-data/unit/lib-stub/builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", valid)
+        self.assertEqual(self.list_oracle(SCALAR_CALL), "")
+        self.check(SCALAR_CALL)
+        self.write("tmp/builtins.pyi", "broken =\n")
+        with self.assertRaisesRegex(CompileError, "Invalid syntax"):
+            self.list_oracle(SCALAR_CALL)
+        self.check(SCALAR_CALL, unknown=True)
+        run = subprocess.run([sys.executable, "-m", "mypy", "--no-incremental", "main.py"],
+                             cwd=self.cwd, env=dict(os.environ, MYPYPATH="tmp"),
+                             text=True, capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('shadows library module "builtins"', run.stderr)
 
     def test_literal_format_provider(self):
         (self.cwd / "stubs/typing.pyi").unlink()

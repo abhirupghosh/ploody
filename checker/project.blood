@@ -418,7 +418,21 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
             return
         }
         let exports = p.done.get(target) ?? { fail Unsupported {} }
-        require(exports.explicit && !exports.names.contains("__getattr__"))?
+        require(!exports.names.contains("__getattr__"))?
+        if !exports.explicit {
+            // A local declaration stub has a closed namespace. Imported
+            // helpers are private unless the stub explicitly re-exports them.
+            require(exports.path.ends_with(".pyi") && !exports.path.ends_with("/__init__.pyi") &&
+                !p.interfaces.contains(target) && exports.values.is_empty())?
+            for name in exports.names.keys_view() {
+                if name.starts_with("_") || exports.hidden.contains(name) { continue }
+                require(!m.aliases.contains(name) && name != "reveal_type")?
+                let key = exports.names.get(name) ?? { fail Unsupported {} }
+                require(key == "$target:$name" && (exports.bases.contains(key) || exports.functions.contains(key)))?
+                let _ = exports.public_names.insert(name.clone())
+            }
+            require(!exports.public_names.is_empty())?
+        }
         m.link(exports)?
         for name in exports.names.keys_view() {
             if exports.public_names.contains(name) {

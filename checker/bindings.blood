@@ -42,7 +42,10 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
     require(!e.has_descriptors)?
-    if e.supplied_generic { let _ = m.typing_names.insert("TypeVar") }
+    if e.supplied_generic {
+        let _ = m.typing_names.insert("TypeVar")
+        if e.typing_names.contains("overload") { let _ = m.typing_names.insert("overload") }
+    }
     for k in e.protocols.keys_view() {
         m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
     }

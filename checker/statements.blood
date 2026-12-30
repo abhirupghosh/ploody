@@ -400,52 +400,6 @@ priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
     if !closer.is_empty() { require(l.accept(closer))? }
 }
 
-priv fn module_assignment(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
-    if c.module.module_ids.is_empty() || !c.scope.is_empty() || !chain_target(l, 0) { return false }
-    let pos: u64 = 2
-    while chain_target(l, pos) { pos = pos + 2 }
-    if pos + 1 != l.tokens.len() { return false }
-    let source = l.tokens[pos].value.clone()
-    let identity = c.module.module_ids.get(source) ?? { return false }
-    require(!c.module.stub && l.indent == 0 && l.annotation.is_empty())?
-    require((c.module.module_rows.get(source) ?? l.row) < l.row && !c.vars.contains(":$source"))?
-    while l.pos < pos {
-        let col = l.column()?
-        let name = l.name()?
-        require(l.accept("=") && name != "_" && !builtin_name(name) && !typing_binding(c.module, name))?
-        require(!c.vars.contains(":$name") && !c.partials.contains(":$name") && !c.class_info.contains(":$name"))?
-        if c.module.module_ids.lookup(name) is .Some(previous) {
-            require((c.module.module_rows.get(name) ?? l.row) < l.row)?
-            if previous != identity {
-                c.diagnostics.error(l.row, col, "Cannot assign multiple modules to name \"$name\" without explicit \"types.ModuleType\" annotation", "misc")
-            }
-            continue
-        }
-        require(!c.module.aliases.contains(name) && !c.module.known(name) && !c.module.functions.contains(name))?
-        c.module.module_ids.insert(name.clone(), identity.clone())
-        c.module.module_rows.insert(name.clone(), l.row)
-        c.module.aliases.insert(name.clone(), "@module")
-        // Preserve the original nominal keys and visibility, not just the value types.
-        for key in c.module.aliases.keys() {
-            if !key.starts_with("$source.") { continue }
-            let alias = name.clone()
-            alias.push(key[source.len()..key.len()])
-            // A write would narrow one spelling without updating its peers.
-            require(!c.assignments.contains(":$key") && !c.assignments.contains(":$alias"))?
-            let target = c.module.aliases.get(key) ?? { fail Unsupported {} }
-            c.module.aliases.insert(alias.clone(), move target)
-            if c.module.private_members.lookup(key) is .Some(owner) {
-                c.module.private_members.insert(alias.clone(), owner.clone())
-            }
-            if c.vars.lookup(":$key") is .Some(value) {
-                c.vars.insert(":$alias", value.clone())
-            }
-        }
-    }
-    let _ = l.name()?
-    true
-}
-
 struct UnpackSlot { typ: str, col: u64 }
 
 // Parentheses group a single name; commas and list targets introduce slots.
@@ -514,13 +468,59 @@ priv fn tuple_spread(l: Line) -> bool {
     false
 }
 
+priv fn module_assignment(mut l: Line, mut c: Context) -> bool fails { Unsupported } {
+    if c.module.module_ids.is_empty() || !c.scope.is_empty() || !chain_target(l, 0) { return false }
+    let pos: u64 = 2
+    while chain_target(l, pos) { pos = pos + 2 }
+    if pos + 1 != l.tokens.len() { return false }
+    let source = l.tokens[pos].value.clone()
+    let identity = c.module.module_ids.get(source) ?? { return false }
+    require(!c.module.stub && l.indent == 0 && l.annotation.is_empty())?
+    require((c.module.module_rows.get(source) ?? l.row) < l.row && !c.vars.contains(":$source"))?
+    while l.pos < pos {
+        let col = l.column()?
+        let name = l.name()?
+        require(l.accept("=") && name != "_" && !builtin_name(name) && !typing_binding(c.module, name))?
+        require(!c.vars.contains(":$name") && !c.partials.contains(":$name") && !c.class_info.contains(":$name"))?
+        if c.module.module_ids.lookup(name) is .Some(previous) {
+            require((c.module.module_rows.get(name) ?? l.row) < l.row)?
+            if previous != identity {
+                c.diagnostics.error(l.row, col, "Cannot assign multiple modules to name \"$name\" without explicit \"types.ModuleType\" annotation", "misc")
+            }
+            continue
+        }
+        require(!c.module.aliases.contains(name) && !c.module.known(name) && !c.module.functions.contains(name))?
+        c.module.module_ids.insert(name.clone(), identity.clone())
+        c.module.module_rows.insert(name.clone(), l.row)
+        c.module.aliases.insert(name.clone(), "@module")
+        // Preserve the original nominal keys and visibility, not just the value types.
+        for key in c.module.aliases.keys() {
+            if !key.starts_with("$source.") { continue }
+            let alias = name.clone()
+            alias.push(key[source.len()..key.len()])
+            // A write would narrow one spelling without updating its peers.
+            require(!c.assignments.contains(":$key") && !c.assignments.contains(":$alias"))?
+            let target = c.module.aliases.get(key) ?? { fail Unsupported {} }
+            c.module.aliases.insert(alias.clone(), move target)
+            if c.module.private_members.lookup(key) is .Some(owner) {
+                c.module.private_members.insert(alias.clone(), owner.clone())
+            }
+            if c.vars.lookup(":$key") is .Some(value) {
+                c.vars.insert(":$alias", value.clone())
+            }
+        }
+    }
+    let _ = l.name()?
+    true
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
-    if !conditional && !stable_writes && module_assignment(mut l, mut c)? { return }
     if unpack_target(l) {
         require(!stable_writes)?
         unpack_names(mut l, mut c)?
         return
     }
+    if !conditional && !stable_writes && module_assignment(mut l, mut c)? { return }
     if chain_target(l, 0) && chain_target(l, 2) {
         require(!conditional && !stable_writes)?
         local_chain(mut l, mut c)?
@@ -864,19 +864,39 @@ priv fn for_header(mut l: Line, mut c: Context, stmt: Statement, mut frames: Vec
     }
 }
 
+priv fn manager_hook(mut c: Context, typ: str, name: str, arity: u64, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    let key = "$typ@$name"
+    let order = c.module.bases.get(typ) ?? { fail Unsupported {} }
+    if c.module.functions.lookup(key) is .Some(sig) {
+        require(!c.module.is_dynamic(sig.result) && sig.variants.is_empty())?
+        if sig.params.len() == arity + 1 { return sig.result.clone() }
+        require(!typ.contains(":"))?
+        let count = if sig.params.len() > arity + 1 { "few" } else { "many" }
+        c.diagnostics.range_error(row, col, end_row, "Too $count arguments for \"$name\" of \"$typ\"", "call-arg", true)
+    } else {
+        // Only a complete local class directly over object proves absence.
+        require(c.module.class_order.contains(typ) && order.len() == 2 && order[1] == "object")?
+        require(!c.module.attributes.contains(key) && !c.module.functions.contains("object@$name"))?
+        c.diagnostics.range_error(row, col, end_row, "\"$typ\" has no attribute \"$name\"", "attr-defined", true)
+    }
+    ""
+}
+
 fn with_header(mut l: Line, mut c: Context) fails { Unsupported } {
-    let manager = expression(mut l, mut c, 0)?
-    let typ = manager.typ.clone()
-    require(c.module.bases.contains(typ) && c.module.functions.contains("$typ@__exit__"))?
-    let enter = c.module.functions.get("$typ@__enter__") ?? { fail Unsupported {} }
-    require(!c.module.is_dynamic(enter.result))?
-    if l.accept("as") {
-        let name = l.name()?
-        let key = "${c.scope}:$name"
-        require(name != "_" && name != "__all__" && !c.module.known(name))?
-        require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
-        require(!c.vars.contains(key) && !c.vars.contains(":$name") && !c.class_info.contains(key))?
-        c.vars.insert(key, Binding { declared: enter.result.clone(), current: enter.result.clone() })
+    loop {
+        let manager = expression(mut l, mut c, 0)?
+        let result = manager_hook(mut c, manager.typ, "__enter__", 0, manager.row, manager.col, manager.end_row)?
+        let _ = manager_hook(mut c, manager.typ, "__exit__", 3, manager.row, manager.col, manager.end_row)?
+        if l.accept("as") {
+            require(!result.is_empty())?
+            let name = l.name()?
+            let key = "${c.scope}:$name"
+            require(name != "_" && name != "__all__" && !c.module.known(name))?
+            require(!c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+            require(!c.vars.contains(key) && !c.vars.contains(":$name") && !c.class_info.contains(key))?
+            c.vars.insert(key, Binding { declared: result.clone(), current: result.clone() })
+        }
+        if !l.accept(",") { break }
     }
     require(l.accept(":"))?
 }
@@ -950,8 +970,21 @@ priv fn raised_value(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+priv fn open_domain(params: Vec<Param>) -> bool {
+    params.len() == 1 && params[0].variadic
+}
+
 // Every call admitted by the narrower signature must bind in the broader one.
 priv fn covers(m: Module, broad: Vec<Param>, narrow: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    if open_domain(broad) {
+        let tail = broad[0].clone()
+        for p in narrow {
+            if p.keyword_only != tail.keyword_only || (!p.keyword_only && !p.variadic && !p.positional_only) ||
+                !m.subtype(p.typ, tail.typ) { return false }
+        }
+        return true
+    }
+    if open_domain(narrow) { return false }
     if broad.len() < narrow.len() { return false }
     for i in offset..broad.len() {
         let b = broad[i].clone()
@@ -963,6 +996,7 @@ priv fn covers(m: Module, broad: Vec<Param>, narrow: Vec<Param>, offset: u64) ->
         if n.keyword_only && b.name != n.name { fail Unsupported {} }
         if !n.positional_only && (b.positional_only || n.name != b.name) { return false }
         if (!n.keyword_only && b.keyword_only) || (n.has_default && !b.has_default) { return false }
+        if m.is_dynamic(n.typ) && !m.is_dynamic(b.typ) { return false }
         if !m.subtype(n.typ, b.typ) { return false }
     }
     true
@@ -987,6 +1021,18 @@ priv fn arms_overlap(m: Module, x: str, y: str) -> bool {
 // A common call is unsafe only if the later signature widens some
 // argument. Two optional parameters can both be omitted.
 priv fn widens_on_overlap(m: Module, a: Vec<Param>, b: Vec<Param>, offset: u64) -> bool fails { Unsupported } {
+    if open_domain(a) || open_domain(b) {
+        // Equal or disjoint scalar tails do not widen on an empty call.
+        // A later **kwargs can also take a positional-or-keyword slot
+        // by name, without accepting the positional form.
+        if open_domain(a) || !b[0].keyword_only { return false }
+        let positional = false
+        for p in a {
+            if !p.has_default && p.typ != b[0].typ { return false }
+            if !p.keyword_only { positional = true }
+        }
+        return positional
+    }
     let shared = if a.len() < b.len() { a.len() } else { b.len() }
     for i in shared..a.len() {
         if !a[i].has_default { return false }
@@ -1047,14 +1093,37 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
     if m.stub && !sig.declaration_only {
         d.error(sig.row, sig.col, "An implementation for an overloaded function is not allowed in a stub file", "misc")
     }
+    let open = false
+    let gradual = false
     for v in mut sig.variants {
         v.result = m.resolve_name(v.result)
         require((binary && v.result == "@typing.NoReturn") || (m.known(v.result) && !generator_type(v.result)))?
+        let arity = v.params.len()
         for p in mut v.params {
             p.typ = m.resolve_name(p.typ)
-            require(m.known(p.typ) && !m.is_dynamic(p.typ))?
+            require(m.known(p.typ))?
+            if p.variadic {
+                require(arity == 1)?
+                open = true
+            }
+            if m.is_dynamic(p.typ) { gradual = true }
             check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
+        }
+    }
+    if open || gradual {
+        require(m.stub && !method && sig.declaration_only && !(open && gradual))?
+        for v in sig.variants {
+            require(!v.params.is_empty())?
+            for p in v.params {
+                require(!p.positional_only)?
+                if open {
+                    // No promotions, subtyping or partial intersections.
+                    require(p.typ == "int" || p.typ == "str" || p.typ == "bytes")?
+                } else {
+                    require(v.params.len() == 1 && !p.keyword_only && !p.has_default && !p.typ.contains(" | "))?
+                }
+            }
         }
     }
     for i in 0..sig.variants.len() {
@@ -1067,7 +1136,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
                 d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
             } else if !m.subtype(a.result, b.result, true) && widens_on_overlap(m, a.params, b.params, offset)? {
                 let nested = covers(m, b.params, a.params, offset)?
-                if !nested {
+                if !nested && !open_domain(b.params) {
                     // Partial intersections need unambiguous argument alignment.
                     require(a.params.len() == b.params.len())?
                     for pos in offset..a.params.len() {
@@ -2366,9 +2435,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     for stmt in body {
         let tokens = stmt.line.tokens
         // Neither contract proves the full intrinsic operator protocols.
+        // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
             let union_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_union_annotation(m, stmt.line)?
             for token in tokens {
+                if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
                     if union_annotation && token.value == "[" { continue }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?

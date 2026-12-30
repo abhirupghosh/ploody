@@ -1192,6 +1192,26 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     c.diagnostics.clone()
 }
 
+test "stub domains distinguish keyword coverage from positional overlap" {
+    let prefix = "from typing import overload\n@overload\ndef send(**fields: str) -> int: ...\n@overload\n"
+    for params in ["*, value: str", "*, value: int", "*values: str", "*values: object"] {
+        let m = new_module()
+        m.stub = true
+        let d = new_diagnostics("api.pyi", "api", true)
+        let body = declarations("${prefix}def send($params) -> str: ...\n", mut m, mut d)?
+        if params == "*values: object" {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        } else {
+            let c = check_body(m, body, d, false)?
+            let expected = if params == "*, value: str" {
+                "api.pyi:5:1: error: Overloaded function signature 2 will never be matched: signature 1's parameter type(s) are the same or broader  [overload-cannot-match]\n"
+            } else { "" }
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "supplied overloads split optional arguments without admitting subscriptions" {
     let src = "from typing import overload, Optional as Maybe\n"
     src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")
@@ -1324,6 +1344,26 @@ test "required keyword overrides match by name and print both signatures on shap
     assert render_source("$src$bad", "m.py", false, false)? == want
     let optional = try render_source("${src}    def send(self, *, a: str = 'a') -> None: pass\n", "m.py", true, false)
     assert optional.is_err()
+}
+
+test "with checks both implicit calls at each manager expression" {
+    let src = "class Reader:\n    def __enter__(self, index) -> None: pass\n    def __exit__(self, t, v) -> None: pass\n"
+    src.push("class Empty: pass\nwith Reader(), Empty(), Reader(), Empty():\n    pass\n")
+    let expected = "m.py:5:6: error: Too few arguments for \"__enter__\" of \"Reader\"  [call-arg]\n"
+    expected.push("m.py:5:6: error: Too many arguments for \"__exit__\" of \"Reader\"  [call-arg]\n")
+    expected.push("m.py:5:16: error: \"Empty\" has no attribute \"__enter__\"  [attr-defined]\n")
+    expected.push("m.py:5:16: error: \"Empty\" has no attribute \"__exit__\"  [attr-defined]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}with Reader() as item:\n    pass\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "with binds each enter result before checking the suite" {
+    let src = "class Pool:\n    def __enter__(self) -> str: return 'ready'\n    def __exit__(self, t, v, tb) -> None: pass\n"
+    src.push("with Pool() as first, Pool() as second:\n    pass\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("count: int = second\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:14: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
 }
 
 test "method placeholders are checked for missing returns in CLI mode" {

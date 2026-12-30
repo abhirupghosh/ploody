@@ -16,6 +16,41 @@ BINARY = ROOT.parent / "check"
 
 
 class Modules(unittest.TestCase):
+    def test_module_hook_members(self):
+        self.project({
+            "provider.pyi": "known: int\ndef __getattr__(key: str) -> str: ...\n",
+            "main.py": "import provider as p\np.token = 1\nreveal_type(p.token)\n"
+                       "from provider import extra as x\nreveal_type(x)\nreveal_type(p.known)\n",
+        }, 'main.py:2:11: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+           'main.py:3:13: note: Revealed type is "str"\n'
+           'main.py:5:13: note: Revealed type is "str"\n'
+           'main.py:6:13: note: Revealed type is "int"\n', oracle=True)
+        self.project({
+            "plugin.pyi": "def __getattr__(key): ...\n",
+            "main.py": "import plugin\nplugin.options.enabled = True\nreveal_type(plugin.value)\n",
+        }, 'main.py:3:13: note: Revealed type is "Any"\n', oracle=True)
+
+    def test_module_hook_refusal(self):
+        for param, signature in (("key: int", "Callable[[int], int]"),
+                                 ("*, key: str", "def __getattr__(*, str) -> int")):
+            with self.subTest(param=param):
+                self.project({
+                    "provider.pyi": f"def __getattr__({param}) -> int: ...\n",
+                    "main.py": "import provider\nreveal_type(provider.value)\n",
+                }, "", "main.py", "provider.pyi", unsupported=True, oracle=True,
+                    reference=f'provider.pyi:1:1: error: Invalid signature "{signature}" for "__getattr__"  [misc]\n'
+                              'main.py:2:13: note: Revealed type is "int"\n')
+        self.project({
+            "provider.pyi": "def __getattr__(key: str) -> object: ...\n",
+            "main.py": "import provider\nprovider.token = 1\nreveal_type(provider.token)\n",
+        }, unsupported=True, oracle=True, reference='main.py:3:13: note: Revealed type is "int"\n')
+        for action in ("reveal_type(provider.__name__)", "provider.text.nested = 1",
+                       "from provider import __spec__"):
+            self.project({
+                "provider.pyi": "def __getattr__(key: str) -> str: ...\n",
+                "main.py": f"import provider\nreveal_type(provider.other)\n{action}\n",
+            }, unsupported=True)
+
     def test_package_identity(self):
         files = {"orchard/__init__.py": "size = 10",
                  "orchard/tree/__init__.py": "size = 'large'",
@@ -65,41 +100,6 @@ class Modules(unittest.TestCase):
                       "main.py": "from forest import Branch"},
                      'main.py:1:1: error: Module "forest" does not explicitly export attribute "Branch"  [attr-defined]\n',
                      oracle=True)
-
-    def test_module_hook_members(self):
-        self.project({
-            "provider.pyi": "known: int\ndef __getattr__(key: str) -> str: ...\n",
-            "main.py": "import provider as p\np.token = 1\nreveal_type(p.token)\n"
-                       "from provider import extra as x\nreveal_type(x)\nreveal_type(p.known)\n",
-        }, 'main.py:2:11: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
-           'main.py:3:13: note: Revealed type is "str"\n'
-           'main.py:5:13: note: Revealed type is "str"\n'
-           'main.py:6:13: note: Revealed type is "int"\n', oracle=True)
-        self.project({
-            "plugin.pyi": "def __getattr__(key): ...\n",
-            "main.py": "import plugin\nplugin.options.enabled = True\nreveal_type(plugin.value)\n",
-        }, 'main.py:3:13: note: Revealed type is "Any"\n', oracle=True)
-
-    def test_module_hook_refusal(self):
-        for param, signature in (("key: int", "Callable[[int], int]"),
-                                 ("*, key: str", "def __getattr__(*, str) -> int")):
-            with self.subTest(param=param):
-                self.project({
-                    "provider.pyi": f"def __getattr__({param}) -> int: ...\n",
-                    "main.py": "import provider\nreveal_type(provider.value)\n",
-                }, "", "main.py", "provider.pyi", unsupported=True, oracle=True,
-                    reference=f'provider.pyi:1:1: error: Invalid signature "{signature}" for "__getattr__"  [misc]\n'
-                              'main.py:2:13: note: Revealed type is "int"\n')
-        self.project({
-            "provider.pyi": "def __getattr__(key: str) -> object: ...\n",
-            "main.py": "import provider\nprovider.token = 1\nreveal_type(provider.token)\n",
-        }, unsupported=True, oracle=True, reference='main.py:3:13: note: Revealed type is "int"\n')
-        for action in ("reveal_type(provider.__name__)", "provider.text.nested = 1",
-                       "from provider import __spec__"):
-            self.project({
-                "provider.pyi": "def __getattr__(key: str) -> str: ...\n",
-                "main.py": f"import provider\nreveal_type(provider.other)\n{action}\n",
-            }, unsupported=True)
 
     def test_import_fallback_atomic(self):
         files = {

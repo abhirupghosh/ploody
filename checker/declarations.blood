@@ -569,7 +569,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 else { variadic = true }
             }
             if variadic {
-                require(!variant && !continuing && l.annotation.is_empty())?
+                require(l.annotation.is_empty() && ((!variant && !continuing) || (variant && m.stub && !method)))?
                 require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
@@ -659,13 +659,17 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let direct = m.bases.get(owner) ?? { fail Unsupported {} }
         require(direct.len() == 1 && direct[0] == "object")?
         if name == "__enter__" {
-            require(params.len() == 1 && result != "*")?
+            require(result != "*" && (!m.stub || params.len() == 1))?
+            for i in 1..params.len() {
+                require(!params[i].keyword_only && !params[i].has_default)?
+            }
         } else {
             // Accept both exception and normal exit, without suppression.
-            require(params.len() == 4 && result == "None")?
-            for i in 1..4 {
+            require(result == "None" && (!m.stub || params.len() == 4))?
+            for i in 1..params.len() {
+                require(params.len() == 4 || !params[i].has_default)?
                 require(!params[i].keyword_only)?
-                if params[i].typ != "object" {
+                if params[i].typ != "object" && (m.stub || params[i].typ != "*") {
                     require(m.stub && params[i].typ.ends_with(" | None") && !params[i].has_default)?
                     require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")?
                     m.nullable_exit = true

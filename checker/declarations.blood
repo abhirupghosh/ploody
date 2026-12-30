@@ -1257,7 +1257,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     let placeholder = m.stub
                     if head == "def" && !m.stub {
                         let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
-                        placeholder = sig.empty_body
+                        placeholder = sig.empty_body || (root && sig.result == "None" && sig.identity_decorator.is_empty())
                         require(placeholder || sig.result == "*" || sig.result == "None")?
                     }
                     require((l.accept("pass") || (placeholder && l.accept("..."))) && l.pos == l.tokens.len())?

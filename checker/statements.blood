@@ -1699,7 +1699,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
         let class_owner = scope.split("@")[0].clone()
-        if scope.contains("@") || m.bases.contains(scope) {
+        let method = scope.contains("@") || m.bases.contains(scope)
+        if method {
             source_annotation(m, sig.result, class_owner, sig.row)?
             for p in sig.params { source_annotation(m, p.typ, class_owner, sig.row)? }
             for v in sig.variants {
@@ -1845,7 +1846,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 p.typ = "*"
                 sig.params[i].typ = "*"
             }
-            check_default(m, p, mut diagnostics)?
+            // An unannotated parameter stays Any; a literal default only makes its slot optional.
+            if annotation != "*" || m.stub || method || !sig.identity_decorator.is_empty() || !sig.variants.is_empty() {
+                check_default(m, p, mut diagnostics)?
+            }
             if typing_binding(m, p.name) {
                 require(!m.stub && !scope.contains("@") && !m.bases.contains(scope) &&
                         !builtin_name(p.name) && p.name != "Any" && p.name != "Final")?

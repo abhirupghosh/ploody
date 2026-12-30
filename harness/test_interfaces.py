@@ -748,6 +748,20 @@ def parse(n: int) -> int: ...
                         error = f'main:9: error: Unsupported operand type for unary {sign} ("int")'
                         self.assertEqual(self.oracle(src, typing, allow_empty_bodies=True),
                                          [error] if missing else [])
+                for value in ("+1", "-1", "+1.0", "-1.0"):
+                    with self.subTest(provider=provider, call=call, default=value):
+                        src = calls.replace("n: int", f"n: int = {value}") + call.format("1") + "\n"
+                        self.check(src, unknown=True)
+                for op in ("1 - 2", "abs(1)"):
+                    with self.subTest(provider=provider, call=call, op=op):
+                        self.check(calls + call.format(op) + "\n", unknown=True)
+                        body = calls.replace("-> int: ...", f"-> int: return {op}")
+                        self.check(body + call.format("1") + "\n", unknown=True)
+            mixed = calls + 'keep(parse)("s", 0)\n'
+            errors = ('main:9: error: Too many arguments\n'
+                      'main:9: error: Argument 1 has incompatible type "str"; expected "int"\n')
+            self.check(mixed, errors)
+            self.assertEqual(self.oracle(mixed, typing, allow_empty_bodies=True), errors.splitlines())
             for src, expected in (
                 (relay, 'main:9: error: Argument "text" to "run" has incompatible type "int"; expected "str"\n'),
                 (changed, 'main:6: note: Revealed type is "def (n: builtins.int, *, text: builtins.str) -> builtins.int"\n'),

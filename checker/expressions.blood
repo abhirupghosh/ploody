@@ -1026,7 +1026,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let generated = c.module.data_signatures.contains(target)
-    let check_types = generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() ||
+        unpacked_sources != 0 || check_partial || c.module.extension_paramspec || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false

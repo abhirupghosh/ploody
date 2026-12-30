@@ -611,7 +611,10 @@ priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, o
         return
     }
     let start = l.pos
-    if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
+    if l.peek() == "-" || l.peek() == "+" {
+        p.signed_default = true
+        let _ = l.take()?
+    }
     let token = l.peek()
     if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
         let _ = l.take()?

@@ -3526,6 +3526,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if c.module.stub && scope.ends_with("@__exit__") { validate_exit(c, owner, sig)? }
         for param in sig.params {
+            // A supplied ParamSpec provider does not prove scalar unary hooks.
+            require(!param.signed_default || !c.module.extension_paramspec || c.diagnostics.cli)?
             validate_annotation(c, param.typ, owner, sig.row, param.bare_tuple)?
             if param.default_type.starts_with("type[") {
                 let cls = param.default_type[5..param.default_type.len() - 1].clone()

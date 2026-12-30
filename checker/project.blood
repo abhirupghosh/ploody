@@ -2020,6 +2020,16 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         }
     }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
+    if c.module.needs_field_providers {
+        if p.cli || p.interface_path("builtins")?.is_empty() { p.require_intrinsic("builtins")? }
+        else {
+            // Both supplied contracts close object and the scalar hierarchy.
+            try {
+                let classes = p.validate_typing(Set.new<str>(), false, true)?
+                require(classes.contains("object"))?
+            } catch { _ => p.validate_sequence()? }
+        }
+    }
     if c.needs_closed_scalars || c.needs_scalar_addition || c.needs_string_addition {
         // Intrinsic sums are known, but negative member lookups need closed declarations.
         let classes = p.validate_typing(Set.new<str>(), false, true, c.needs_string_addition)?

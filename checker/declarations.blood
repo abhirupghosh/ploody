@@ -1105,19 +1105,37 @@ priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Uns
     typ
 }
 
+priv fn constructed_field(m: Module, key: str) -> bool {
+    let site = m.field_sites.get(key) ?? { return false }
+    site.constructed
+}
+
+priv fn receiver_write(m: Module, block: Block, l: Line) -> bool {
+    if block.owner.is_empty() || l.tokens.len() < 4 || l.tokens[1].value != "." ||
+        (l.tokens[3].value != ":" && l.tokens[3].value != "=") { return false }
+    if block.scope == block.owner { return true }
+    let sig = m.functions.get(block.scope) ?? { return false }
+    !sig.static_method && !sig.class_method && !sig.params.is_empty() && sig.params[0].name == l.tokens[0].value
+}
+
 // Before MRO resolution only a local single-base chain proves ownership.
-priv fn final_write_target(m: Module, l: Line, owner: str, member: str) -> str {
-    if m.final_fields.is_empty() || l.peek() != "=" || !l.annotation.is_empty() || m.stub { return "" }
+priv fn declared_field(m: Module, owner: str, member: str) -> str {
     let current = owner.clone()
     for _ in 0..m.class_order.len() {
         let key = "$current@$member"
-        if m.final_fields.contains(key) { return key }
-        if m.attributes.contains(key) || m.functions.contains(key) { break }
+        if m.attributes.contains(key) { return key }
+        if m.functions.contains(key) { break }
         let bases = m.bases.get(current) ?? { break }
         if bases.len() != 1 { break }
         current = bases[0].clone()
     }
     ""
+}
+
+priv fn final_write_target(m: Module, l: Line, owner: str, member: str) -> str {
+    if m.final_fields.is_empty() || l.peek() != "=" || !l.annotation.is_empty() || m.stub { return "" }
+    let key = declared_field(m, owner, member)
+    if m.final_fields.contains(key) { key.clone() } else { "" }
 }
 
 priv fn record_label(mut l: Line) -> str fails { Unsupported } {
@@ -2094,6 +2112,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             let _ = plain_chains.insert(name.clone())
                         }
                         m.class_rows.insert(name.clone(), row)
+                        if !m.stub && direct.len() == 1 && (direct[0] == "object" || m.ordinary_classes.contains(direct[0])) &&
+                            !m.classes.contains(name) && !m.protocols.contains(name) && !m.typed_dicts.contains(name) &&
+                            !m.tuple_bases.contains(name) && !m.data_signatures.contains(name) {
+                            let _ = m.ordinary_classes.insert(name.clone())
+                        }
                         m.class_order.push(name.clone())
                         m.bases.insert(name.clone(), move direct)
                     }
@@ -2170,7 +2193,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     stack.push(move child)
                     pending = true
                 } else if head == "def" && !m.stub && child.scope == context.owner && l.pos + 4 < l.tokens.len() &&
-                    m.descriptor_fields.contains("${context.owner}@${l.tokens[l.pos + 2].value}") {
+                    constructed_field(m, "${context.owner}@${l.tokens[l.pos + 2].value}") {
                     let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
                     l = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     require(l.accept(sig.params[0].name) && l.accept("."))?
@@ -2250,10 +2273,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 if l.annotation.is_empty() && !m.stub && l.tokens.len() == 5 && l.peek() == "=" && l.tokens[3].value == "(" && l.tokens[4].value == ")" {
                     let cls = l.tokens[2].value.clone()
                     require(!member.starts_with("__") && !m.protocols.contains(context.owner))?
-                    require(cls != context.owner && m.class_order.contains(cls) && !m.class_binding_rows.contains("${context.owner}@$cls"))?
+                    require(cls != context.owner && (m.class_order.contains(cls) || cls == "object") &&
+                        !m.class_binding_rows.contains("${context.owner}@$cls"))?
                     let rhs = Line { row, indent: l.indent, tokens: l.tokens.slice(2, 5) }
                     body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone() })
-                    let _ = m.descriptor_fields.insert(key.clone())
+                    m.field_sites.insert(key.clone(), FieldSite { row, col: l.tokens[0].col, value_col: l.tokens[2].col, inferred: true, constructed: true })
                     m.class_binding_rows.insert(key.clone(), row)
                     m.attributes.insert(key, cls)
                     continue
@@ -2261,14 +2285,21 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let disabled = member == "__hash__" && m.stub
                 require(!member.starts_with("__") || disabled)?
                 let inferred = !m.stub && l.annotation.is_empty() && l.peek() == "="
+                let value_col = l.tokens[0].col
                 let typ = "None"
                 if !l.annotation.is_empty() {
                     require(!m.stub && l.peek() == "=")?
                     let comment = Line { row, indent: 0, tokens: [] }
                     scan_annotation(l.annotation, mut comment, mut d)?
-                    typ = shared_field_type(mut comment, m, context.owner)?
+                    if (m.aliases.get(comment.peek()) ?? "") == "@typing.ClassVar" {
+                        typ = shared_field_type(mut comment, m, context.owner)?
+                        let _ = m.class_vars.insert(key.clone())
+                    } else {
+                        require(m.ordinary_classes.contains(context.owner))?
+                        m.needs_field_providers = true
+                        typ = comment.annotation_type(m.aliases)?
+                    }
                     require(comment.peek().is_empty())?
-                    let _ = m.class_vars.insert(key.clone())
                 } else if l.accept(":") {
                     if (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar" {
                         typ = shared_field_type(mut l, m, context.owner)?
@@ -2296,6 +2327,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 } else if l.accept("=") {
                     require(!m.stub && !m.protocols.contains(context.owner))?
                     let start = l.pos
+                    value_col = l.column()?
                     if m.class_vars.contains(key) && m.class_order.contains(l.peek()) {
                         // Only a prior, unshadowed module class can be called here.
                         let constructor = l.name()?
@@ -2313,16 +2345,18 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone(), inferred })
                 }
                 require(l.peek().is_empty())?
+                m.field_sites.insert(key.clone(), FieldSite { row, col: l.tokens[0].col, value_col, inferred })
                 m.class_binding_rows.insert(key.clone(), row)
                 m.attributes.insert(key, typ)
-            } else if context.scope == context.owner && !context.owner.is_empty() && l.tokens.len() >= 4 &&
-                l.tokens[1].value == "." && (l.tokens[3].value == ":" || l.tokens[3].value == "=") {
+            } else if receiver_write(m, context, l) {
                 let sig = m.functions.get(context.scope) ?? { fail Unsupported {} }
                 require(!context.conditional && l.annotation.is_empty() && l.accept(sig.params[0].name) && l.accept("."))?
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
-                if m.class_vars.contains(key) {
+                let existing = declared_field(m, context.owner, member)
+                if l.peek() == "=" && !existing.is_empty() && !m.final_fields.contains(existing) &&
+                    (existing != key || m.class_vars.contains(key) || context.scope != context.owner) {
                     l.pos = 0
                     body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
                     continue
@@ -2331,13 +2365,31 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let field_key = final_write_target(m, l, context.owner, member)
                 if !field_key.is_empty() {
                     // Only the declaring constructor consumes a deferred initializer.
-                    reassign_final = field_key != key || !delayed.contains(key)
+                    reassign_final = context.scope != context.owner || field_key != key || !delayed.contains(key)
                     if !reassign_final { let _ = delayed.remove(key) }
                     key = field_key.clone()
                 }
                 if l.accept(":") {
-                    require(!m.attributes.contains(key))?
+                    if m.attributes.contains(key) {
+                        let prior = m.field_sites.get(key) ?? { fail Unsupported {} }
+                        require(prior.inferred && !prior.constructed && !m.final_fields.contains(key) && !m.class_vars.contains(key))?
+                        m.needs_field_providers = true
+                        if (m.aliases.get(l.peek()) ?? "") == "@Final" {
+                            require(context.scope == context.owner)?
+                            let _ = l.take()?
+                            d.error(row, l.tokens[0].col, "Cannot redefine an existing name as final", "misc")
+                        } else {
+                            let annotation = l.annotation_type(m.aliases)?
+                            require(" int bool float str ".contains(" $annotation "))?
+                            d.error(row, l.tokens[0].col, "Attribute \"$member\" already defined on line ${prior.row}", "no-redef")
+                        }
+                        require(l.accept("=") && l.pos + 1 == l.tokens.len())?
+                        body.push(Statement { line: l, scope: context.scope.clone(), conditional: false, attribute: key })
+                        continue
+                    }
+                    require(existing.is_empty())?
                     if (m.aliases.get(l.peek()) ?? "") == "@Final" {
+                        require(context.scope == context.owner)?
                         let _ = l.take()?
                         let _ = m.final_fields.insert(key.clone())
                         if l.accept("[") {
@@ -2348,10 +2400,20 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
+                if existing.is_empty() {
+                    require(context.scope == context.owner || m.ordinary_classes.contains(context.owner))?
+                    if context.scope != context.owner { m.needs_field_providers = true }
+                    m.field_sites.insert(key.clone(), FieldSite { row, col: l.tokens[0].col, value_col: l.column()?, inferred })
+                }
                 let scalar = l.pos + 1 == l.tokens.len() && (digit(l.peek().byte(0)) || quoted(l.peek()) ||
                     l.peek() == "True" || l.peek() == "False")
-                let layout = scalar && (m.layouts.contains(context.owner) || m.layouts.contains((m.bases.get(context.owner) ?? [""])[0]))
-                if inferred && (layout || (l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*")) {
+                let constructor = l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "(" &&
+                    l.tokens[l.pos + 2].value == ")" && (l.peek() == "object" || m.ordinary_classes.contains(l.peek()))
+                if inferred && (scalar || constructor || (l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*")) {
+                    if (scalar || constructor) && !m.layouts.contains(context.owner) {
+                        require(m.ordinary_classes.contains(context.owner))?
+                        m.needs_field_providers = true
+                    }
                     // Reserve the field; only the expression pass determines its type.
                     m.attributes.insert(key.clone(), "<pending>")
                 } else if inferred {

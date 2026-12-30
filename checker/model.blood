@@ -107,7 +107,14 @@ struct ClassSpec {
     partial: bool = false, scalar_inputs: Vec<str> = []
 }
 
+struct FieldSite {
+    row: u64, col: u64, value_col: u64, inferred: bool, constructed: bool = false
+}
+
 struct Module {
+    needs_field_providers: bool = false,
+    field_sites: Map<str, FieldSite> = Map.new<str, FieldSite>(),
+    ordinary_classes: Set<str> = Set.new<str>(),
     bound_handlers: bool = false,
     forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
@@ -364,6 +371,16 @@ fn Signature.callback_type(sig: Signature, bound: bool = false) -> str {
     }
     let args = std.text.join(fields, ", ")
     "Callable[[$args], ${sig.result}]".replace(" | None", "|None")
+}
+
+// Before linearization bases contains direct parents; afterwards it contains
+// the complete search order. Never look through a method to a hidden field.
+fn Module.field_owner(m: Module, order: Vec<str>, member: str) -> str {
+    for owner in order {
+        if m.functions.contains("$owner@$member") { break }
+        if m.attributes.contains("$owner@$member") { return owner.clone() }
+    }
+    ""
 }
 
 fn Module.descriptor_hook(m: Module, stored: str, hook: str) -> str {

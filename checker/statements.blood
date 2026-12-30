@@ -210,15 +210,10 @@ struct WriteAccess { via_class: bool = false, temporary: bool = false }
 
 priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str, access: WriteAccess = WriteAccess {}) fails { Unsupported } {
     require(l.annotation.is_empty() && l.accept("="))?
-    let owner = ""
-    for base in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
-        if c.module.attributes.contains("$base@$member") {
-            owner = base.clone()
-            break
-        }
-    }
+    let owner = c.module.field_owner(c.module.bases.get(class_head(receiver)) ?? Vec.new<str>(), member)
     let layout = c.module.layouts.contains(receiver)
-    if layout && owner.is_empty() {
+    if owner.is_empty() && (layout || (c.scope.is_empty() && absent_field(c.module, receiver, member)?)) {
+        if !layout { c.module.needs_field_providers = true }
         // A slot reserves storage; it does not declare an attribute.
         require(!access.via_class && !access.temporary && !member.starts_with("__"))?
         let options: Vec<str> = ["__slots__", "__init__"]
@@ -244,10 +239,13 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
     let descriptor = c.module.descriptor_fields.contains("$owner@$member")
     let shared = c.module.class_vars.contains("$owner@$member")
-    require(!access.temporary || shared || descriptor)?
+    let plain = c.module.ordinary_classes.contains(receiver) && c.module.field_sites.contains("$owner@$member") &&
+        !immutable && !descriptor && !c.module.properties.contains("$owner@$member") && plain_field_type(c.module, expected)
+    require(!access.temporary || shared || descriptor || plain)?
+    if plain && (!shared || expected.contains(" | ")) { c.module.needs_field_providers = true }
     if access.via_class {
         // Only track straight-line writes to concrete fields.
-        require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
+        require(l.indent == 0 && (plain || (shared && concrete_member_type(c.module, expected))))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
     } else if immutable {
         require(expected != "<pending>")?
@@ -261,7 +259,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
     } else if layout { check_slot(mut c, l, receiver, member) }
-    else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
+    else { require(plain || generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if descriptor && !access.temporary {
@@ -280,6 +278,9 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         // Narrow the written class expression, not the inherited declaration.
         require(concrete_member_type(c.module, v.typ))?
         c.class_refinements.insert("$receiver@$member", v.typ.clone())
+    } else if !descriptor && !access.temporary {
+        // No receiver-specific narrowing survives this assignment.
+        require(v.typ == expected)?
     }
 }
 
@@ -1666,36 +1667,82 @@ priv fn check_round_shape(m: Module, params: Vec<Param>, result: str, overloaded
     }
 }
 
-// An unannotated scalar default keeps its own inferred type. Only admit
-// collisions with a single ordinary field on a closed generic base.
-priv fn field_overrides(m: Module, body: Vec<Statement>) -> Map<str, str> fails { Unsupported } {
-    let result = Map.new<str, str>()
-    for stmt in body {
-        if !stmt.inferred || stmt.attribute.is_empty() || !stmt.scope.is_empty() { continue }
-        let parts = stmt.attribute.split("@")
-        let owner = parts[0].clone()
-        require(m.parameters(owner).is_empty())?
-        let order = m.bases.get(owner) ?? { fail Unsupported {} }
-        for base in order {
-            require(!m.layouts.contains(base))?
-            if base == owner { continue }
-            let key = "$base@${parts[1]}"
-            if m.attributes.lookup(key) is .Some(raw) {
-                require(!base.contains(":") && !result.contains(stmt.attribute))?
-                require(m.class_binding_rows.contains(key) && !m.class_vars.contains(key) && !m.properties.contains(key))?
-                let variable = m.resolve_name(raw)
-                require(m.parameters(base).contains(variable))?
-                result.insert(stmt.attribute.clone(), key.clone())
+priv fn plain_field_type(m: Module, typ: str) -> bool {
+    for arm in typ.split(" | ") {
+        if !" int bool float complex str bytes object None ".contains(" $arm ") &&
+            (!m.ordinary_classes.contains(arm) || arm != typ) { return false }
+    }
+    true
+}
+
+// Link in declaration order so implicit ClassVar storage travels through
+// intermediate defaults. A write in a method is never a class override.
+priv fn field_overrides(mut m: Module, mut d: Diagnostics) -> Set<str> fails { Unsupported } {
+    let result = Set.new<str>()
+    let members = Map.new<str, Vec<str>>()
+    for key in m.field_sites.keys_view() {
+        if !m.class_binding_rows.contains(key) { continue }
+        let owner = key.split("@")[0].clone()
+        let names = members.get(owner) ?? Vec.new<str>()
+        names.push(key.clone())
+        members.insert(owner.clone(), move names)
+        let site = m.field_sites.get(key) ?? { fail Unsupported {} }
+        if site.constructed {
+            let typ = m.attributes.get(key) ?? { fail Unsupported {} }
+            if !m.descriptor_hook(typ, "__get__").is_empty() || !m.descriptor_hook(typ, "__set__").is_empty() {
+                let _ = m.descriptor_fields.insert(key.clone())
+            } else {
+                require(m.ordinary_classes.contains(owner) && plain_field_type(m, typ) && m.descriptor_hook(typ, "__delete__").is_empty())?
+                m.needs_field_providers = true
             }
         }
-        require(result.contains(stmt.attribute))?
+    }
+    let changed_storage = Set.new<str>()
+    for owner in m.class_order {
+        let names = members.get(owner) ?? { continue }
+        let order = m.bases.get(owner) ?? { fail Unsupported {} }
+        for key in names {
+            let site = m.field_sites.get(key) ?? { fail Unsupported {} }
+            let member = key.split("@")[1].clone()
+            let base = m.field_owner(order.slice(1, order.len()), member)
+            if base.is_empty() {
+                require(!site.inferred || m.ordinary_classes.contains(owner) || m.descriptor_fields.contains(key))?
+                if site.inferred && !site.constructed { m.needs_field_providers = true }
+                continue
+            }
+            let parent = "$base@$member"
+            require(!changed_storage.contains(parent))?
+            require(m.class_binding_rows.contains(parent) && m.field_sites.contains(parent))?
+            for field in [key.clone(), parent.clone()] {
+                require(!m.properties.contains(field) && !m.final_fields.contains(field) && !m.descriptor_fields.contains(field))?
+            }
+            let child = m.resolve_name(m.attributes.get(key) ?? { fail Unsupported {} })
+            let raw = m.resolve_name(m.attributes.get(parent) ?? { fail Unsupported {} })
+            if !m.ordinary_classes.contains(owner) {
+                require(site.inferred && !site.constructed && m.parameters(owner).is_empty() &&
+                    m.parameters(base).contains(raw) && !m.class_vars.contains(parent))?
+            } else { m.needs_field_providers = true }
+            let expected = m.specialize(owner, base, raw)
+            require(plain_field_type(m, child) && plain_field_type(m, expected))?
+            if site.inferred && m.class_vars.contains(parent) { let _ = m.class_vars.insert(key.clone()) }
+            if m.class_vars.contains(key) != m.class_vars.contains(parent) {
+                let _ = changed_storage.insert(key.clone())
+                let old = if m.class_vars.contains(parent) { "class" } else { "instance" }
+                let kind = if m.class_vars.contains(key) { "class" } else { "instance" }
+                d.error(site.row, site.col, "Cannot override $old variable (previously declared on base class \"$base\") with $kind variable", "misc")
+            }
+            if !m.subtype(child, expected) {
+                d.error(site.row, site.value_col, "Incompatible types in assignment (expression has type \"$child\", base class \"$base\" defined the type as \"$expected\")", "assignment")
+            }
+            let _ = result.insert(key.clone())
+        }
     }
     result
 }
 
 // Resolve after linking: an override in a different module has the same
 // obligation as a local one, and a later subclass may re-abstract it.
-priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, defaults: Map<str, str>) fails { Unsupported } {
+priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, defaults: Set<str>) fails { Unsupported } {
     let pending = Set.new<str>()
     let members = Map.new<str, Vec<str>>()
     for key in m.functions.keys_view() {
@@ -1846,7 +1893,10 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
             for name in names {
                 let key = "$current@$name"
                 if selected.lookup(name) is .Some(first) {
-                    if (defaults.get(first) ?? "") == key { continue }
+                    if defaults.contains(first) && m.attributes.contains(key) {
+                        require(order.contains(first.split("@")[0]) && (m.bases.get(first.split("@")[0]) ?? Vec.new<str>()).contains(current))?
+                        continue
+                    }
                     // A shared ancestor occurs only once. Distinct fields or
                     // field/method collisions need descriptor semantics.
                     require(!m.attributes.contains(first) && !m.attributes.contains(key))?
@@ -3214,7 +3264,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key) || m.upper_bounds.contains(key))? }
         }
     }
-    let fields_overridden = field_overrides(m, body)?
+    let fields_overridden = field_overrides(mut m, mut diagnostics)?
     check_methods(mut m, mut diagnostics, unchecked, fields_overridden)?
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
@@ -3606,27 +3656,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!v.void_call && l.peek().is_empty())?
             if stmt.inferred && c.scope.is_empty() {
                 require(v.typ == expected)?
-                let key = fields_overridden.get(stmt.attribute) ?? { fail Unsupported {} }
-                let base = key.split("@")[0].clone()
-                let variable = c.module.attributes.get(key) ?? { fail Unsupported {} }
-                let parent = c.module.specialize(stmt.attribute.split("@")[0], base, variable)
-                require(" int bool float complex str bytes object ".contains(" $parent "))?
-                if !c.module.subtype(v.typ, parent) {
-                    c.type_error(v, parent, "Incompatible types in assignment (expression has type \"$expected\", base class \"$base\" defined the type as \"$parent\")", "assignment")?
-                }
                 continue
             }
             if stmt.reassign_final {
                 let name = stmt.attribute.split("@")[1].clone()
                 c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
             }
-            if !c.scope.is_empty() { check_slot(mut c, l, c.scope, stmt.attribute.split("@")[1]) }
+            if !c.scope.is_empty() { check_slot(mut c, l, c.scope.split("@")[0], stmt.attribute.split("@")[1]) }
             if expected == "<pending>" {
                 require(stmt.inferred)?
                 c.module.attributes.insert(stmt.attribute.clone(), v.typ.clone())
                 continue
             }
+            if !c.scope.is_empty() && v.typ != expected { require(!c.module.subtype(v.typ, expected))? }
             if !c.module.subtype(v.typ, expected) {
+                require(!fields_overridden.contains(stmt.attribute))?
                 let got = c.diagnostics.contrast(v.typ, expected)
                 let want = c.diagnostics.contrast(expected, v.typ)
                 c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?

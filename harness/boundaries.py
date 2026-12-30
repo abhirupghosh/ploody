@@ -23,7 +23,7 @@ API = {
         "typing_key scalar_field Module.unshadowed_typing_name Param.local_type Signature.variadic scalar_tuple "
         "ClassSpec Module.pack_class Module.pack_items pack_instance Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_object_arm class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head mapping_proxy membership_item scalar_iterable_item stream_item generator_item generator_result generator_type "
         "new_module binary_operator conversion_result iteration_method iterator_item view_item Module.scalar_sequence_item copy_method numeric_method sign_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
-        "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.descriptor_hook Module.resolve_name Module.protocol_member Module.subtype"
+        "FieldSite Module.field_owner Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.descriptor_hook Module.resolve_name Module.protocol_member Module.subtype"
     ),
     "graph": "Import imports InterfaceIndex index_interface resolve_interfaces",
     "stdlib": "stdlib_module",
@@ -33,7 +33,7 @@ API = {
     ),
     "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
     "declarations": "declarations",
-    "expressions": "Context.type_error spelling_hint descriptor_type class_body_call dict_statement expression lambda_value callback_assignment class_callback iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
+    "expressions": "Context.type_error spelling_hint absent_field descriptor_type class_body_call dict_statement expression lambda_value callback_assignment class_callback iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",
     "project": "Project check_project",
     "main": "",

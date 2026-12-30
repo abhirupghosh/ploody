@@ -408,6 +408,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
+            let position = l.tokens[l.pos - 1].clone()
             require(names.insert(arg.clone()))?
             let typ = if !l.accept(":") { "*" }
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
@@ -422,7 +423,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 comment_row = token.row
             }
             let has_default = l.accept("=")
-            let param = Param { name: arg, typ, type_col: token.col, comment_row, keyword_only, has_default, variadic }
+            let param = Param { name: arg, typ, row: position.row, col: position.col, type_col: token.col, comment_row, keyword_only, has_default, variadic }
             if variadic {
                 require(!has_default && comment_row == 0)?
                 if keyword_only {
@@ -517,7 +518,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
-        let empty_body = (continuing || getter || (class_method && !m.stub)) && l.pos + 2 == l.tokens.len() &&
+        let placeholder = !m.stub && (class_method || (instance && result != "None"))
+        let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
         m.functions.insert(key.clone(), Signature { params, result, result_col, identity_decorator, abstract_method, allocator, class_method, row, col, variants, empty_body })
@@ -715,6 +717,13 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     }
     // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
+    let placeholders = Set.new<u64>()
+    for i in 1..lines.len() {
+        if lines[i - 1].peek() != "def" || lines[i].tokens.len() != 1 { continue }
+        if i + 1 == lines.len() || lines[i + 1].indent < lines[i].indent {
+            let _ = placeholders.insert(lines[i].row)
+        }
+    }
     for l in move lines {
         if checked.contains(l.row) {
             require(m.stub && !pending && !pending_final && !pending_type_only && !pending_disjoint && decorator.is_empty())?
@@ -832,6 +841,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
             let in_class = context.scope.is_empty() && !context.owner.is_empty()
             if head != "def" && head != "@" { group = "" }
+            if suite_start && !m.stub && context.scope.contains("@") && placeholders.contains(row) &&
+                (head == "pass" || head == "...") {
+                require(l.annotation.is_empty())?
+                let sig = m.functions.get(context.scope) ?? { fail Unsupported {} }
+                sig.empty_body = true
+                m.functions.insert(context.scope.clone(), move sig)
+                continue
+            }
             if context.conflict {
                 require(head == "pass" && l.tokens.len() == 1 && l.annotation.is_empty())?
                 continue

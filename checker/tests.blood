@@ -933,3 +933,47 @@ test "scalar augmented addition checks both operands and preserves the target" {
     let attempt = try check_source("s = 'a'\ns += 1\ns += int(1)", "m.py", true, false)
     assert attempt.is_err()
 }
+
+test "override errors use the argument position and skip inherited duplicates" {
+    let src = "class Base:\n    def take(self, x: object) -> None: pass\nclass Mid(Base): pass\n"
+    src.push("class Leaf(Mid):\n    def take(\n        self,\n        x: str,\n    ) -> None: pass\nclass More(Leaf): pass\n")
+    let want = "m.py:7:9: error: Argument 1 of \"take\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"object\"  [override]\n"
+    want.push("m.py:7:9: note: This violates the Liskov substitution principle\n")
+    want.push("m.py:7:9: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for part in ["def take(\n", "x: str,\n"] {
+        let ignored = src.replace(part, part.replace("\n", "  # type: ignore[override]\n"))
+        assert render_source(ignored, "m.py", true, false)?.is_empty()
+    }
+    let late = try render_source("${src}int(1)\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "overrides check every declaring ancestor and preserve method body diagnostics" {
+    let src = "class A:\n    def read(self) -> object: return 1\nclass B(A):\n    def read(self) -> int: return 2\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    src.push("class C(B):\n    def read(self) -> str:\n        return 0\n")
+    let want = "m.py:6:5: error: Return type \"str\" of \"read\" incompatible with return type \"int\" in supertype \"B\"  [override]\n"
+    want.push("m.py:7:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "required keyword overrides match by name and print both signatures on shape changes" {
+    let src = "class Base:\n    def send(self, *, a: int, b: str) -> None: pass\nclass Sub(Base):\n"
+    let good = "    def send(self, *, b: object, a: int) -> None: pass\n"
+    assert render_source("$src$good", "m.py", true, false)?.is_empty()
+    let bad = "    def send(self, *, a: int) -> None: pass\n"
+    let want = "main:4: error: Signature of \"send\" incompatible with supertype \"Base\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def send(self, *, a: int, b: str) -> None\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def send(self, *, a: int) -> None\n")
+    assert render_source("$src$bad", "m.py", false, false)? == want
+    let optional = try render_source("${src}    def send(self, *, a: str = 'a') -> None: pass\n", "m.py", true, false)
+    assert optional.is_err()
+}
+
+test "method placeholders are checked for missing returns in CLI mode" {
+    let src = "class A:\n    def f(self) -> int: pass\nclass B(A):\n    def f(self) -> bool:\n        ...\n"
+    assert render_source(src, "m.py", false, false)?.is_empty()
+    let want = "m.py:2:5: error: Missing return statement  [empty-body]\nm.py:4:5: error: Missing return statement  [empty-body]\n"
+    assert render_source(src, "m.py", true, false)? == want
+}

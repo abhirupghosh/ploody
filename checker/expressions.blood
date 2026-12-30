@@ -747,9 +747,10 @@ priv fn overloaded_call(mut c: Context, variants: Vec<Variant>, name: str, opera
     }
     overload_failure(mut c, name, types, row, col, operator)
     let function_name = name.split("\"")[0].clone()
+    let shown = Set.new<str>()
     for v in variants {
         let note = variant_note(c.diagnostics, v, function_name, offset)
-        c.diagnostics.add(Diagnostic { row, col, msg: note })
+        if shown.insert(note.clone()) { c.diagnostics.add(Diagnostic { row, col, msg: note }) }
     }
     "<error>"
 }
@@ -973,10 +974,16 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if !sig.variants.is_empty() {
         require(c.module.text_subclasses.is_empty())?
         for v in mut sig.variants {
+            if constructor {
+                // Bind __init__ as a class callable before matching and rendering.
+                require(offset == 1 && !specialized && v.result == "None" && !v.params.is_empty())?
+                v.params = v.params.slice(1, v.params.len())
+                v.result = constructed.clone()
+            }
             if v.operand_self { v.params[1].typ = receiver.clone() }
             if v.returns_self { v.result = receiver.clone() }
         }
-        return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, offset, row, col, end_row)?
+        return overloaded_call(mut c, sig.variants, name, !op.is_empty(), args, if constructor { 0 } else { offset }, row, col, end_row)?
     }
     // Preserve the original arity-only errors for plain positional calls.
     require(!sig.forwards_parameters && sig.callback_spec.is_empty())?

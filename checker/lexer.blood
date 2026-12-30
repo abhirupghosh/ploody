@@ -615,6 +615,14 @@ fn Line.annotation_type(mut l: Line, aliases: Map<str, str>, depth: u64 = 0, sig
     std.text.join(arms, " | ")
 }
 
+// Keep a nullable slot distinct from a union of callables.
+priv fn callback_slot(typ: str) -> str fails { Unsupported } {
+    if !typ.contains(" | ") { return typ.clone() }
+    let arms = typ.split(" | ")
+    require(arms.len() == 2 && arms[1] == "None" && identifier(arms[0]))?
+    "${arms[0]}|None"
+}
+
 priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, signature: bool) -> str fails { Unsupported } {
     let kind = l.annotation_head(aliases)?
     if kind == "@typing.Callable" {
@@ -634,15 +642,15 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
             require(l.accept("["))?
             let items = Vec.new<str>()
             while !l.accept("]") {
-                items.push(l.annotation_type(aliases, depth + 1)?)
+                items.push(callback_slot(l.annotation_type(aliases, depth + 1)?)?)
                 if l.accept("]") { break }
                 require(l.accept(","))?
             }
             args = "[${std.text.join(items, ", ")}]"
         }
         require(l.accept(","))?
-        let result = l.annotation_type(aliases, depth + 1)?
-        require(l.accept("]") && !args.contains(" | ") && !result.contains(" | "))?
+        let result = callback_slot(l.annotation_type(aliases, depth + 1)?)?
+        require(l.accept("]"))?
         require(!args.contains("Literal[") && !result.contains("Literal["))?
         return "Callable[$args, $result]"
     }

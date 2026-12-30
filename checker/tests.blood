@@ -1,5 +1,17 @@
 namespace checker
 
+test "nullable callback slots preserve argument and return variance" {
+    let src = "from typing import Callable, Optional\n"
+    src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")
+    src.push("def accept(cb: Callable[[int], str | None]) -> None: pass\n")
+    src.push("def reject(cb: Callable[[int], str]) -> None: pass\naccept(transform)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("reject(transform)\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:8: error: Argument 1 to \"reject\" has incompatible type \"Callable[[int | None], str | None]\"; expected \"Callable[[int], str]\"  [arg-type]\n"
+    let unknown = try render_source("${src}other: Callable[[], Optional[Unknown]]\n", "m.py", true, false)
+    assert unknown.is_err()
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")

@@ -1018,7 +1018,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_indent: u64 = 0
     let group = ""
     let decorator_row: u64 = 0
-    let variant_body = false
+    let placeholder_body = false
     let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
     if !m.stub && !warn_unreachable && !lines.is_empty() {
         let first = lines[0].clone()
@@ -1099,10 +1099,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         }
         let row = l.row
         try {
-            if variant_body {
+            if placeholder_body {
                 require(l.indent > decorator_indent && l.tokens.len() == 1 && l.annotation.is_empty())?
                 require(l.peek() == "..." || l.peek() == "pass")?
-                variant_body = false
+                placeholder_body = false
                 continue
             }
             let suite_start = first_line || pending
@@ -1616,15 +1616,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     decorator_row = 0
                     group = if variant { child.scope.clone() } else { "" }
-                    if m.protocols.contains(context.owner) {
+                    let contract = m.protocols.contains(context.owner)
+                    if contract {
                         require(!variant && child.scope.contains("@") && !child.scope.contains("@__"))?
-                        require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
-                        continue
+                        decorator_indent = l.indent
                     }
-                    if variant {
+                    if variant || contract {
                         require(l.accept(":"))?
-                        variant_body = l.peek().is_empty()
-                        if !variant_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
+                        placeholder_body = l.peek().is_empty()
+                        if !placeholder_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
                         continue
                     }
                 } else {
@@ -1876,7 +1876,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
     if !m.layouts.is_empty() { link_layouts(mut m)? }
-    require(!pending && !variant_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
+    require(!pending && !placeholder_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?

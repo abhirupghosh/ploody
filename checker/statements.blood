@@ -1298,7 +1298,10 @@ priv fn validate_protocols(m: Module) fails { Unsupported } {
             for base in m.bases.keys_view() {
                 let key = "$base@$name"
                 if m.attributes.lookup(key) is .Some(field) {
-                    require(!method && (owner != base || !m.class_vars.contains(key)))?
+                    // A scalar cannot implement a method. Other fields may
+                    // bind descriptors or be callable themselves.
+                    if method { require(" int bool str float bytes complex ".contains(" $field "))? }
+                    require(owner != base || !m.class_vars.contains(key))?
                     require(concrete_member_type(m, field))?
                 }
                 if m.functions.lookup(key) is .Some(sig) {
@@ -1312,6 +1315,32 @@ priv fn validate_protocols(m: Module) fails { Unsupported } {
             }
         }
     }
+}
+
+// A discarded read on a protocol parameter can still diagnose a missing
+// member. Refuse close spellings: mypy may add fuzzy suggestions.
+priv fn protocol_read(l: Line, mut c: Context) -> bool fails { Unsupported } {
+    if c.module.stub || c.scope.is_empty() || l.tokens.len() != 3 || l.tokens[1].value != "." { return false }
+    let name = l.peek()
+    let binding = c.vars.get("${c.scope}:$name") ?? { return false }
+    let members = c.module.protocols.get(binding.current) ?? { return false }
+    let attr = l.tokens[2].value
+    require(binding.parameter && identifier(attr) && !attr.starts_with("_") && l.annotation.is_empty())?
+    let root = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(0, 1) }
+    let receiver = expression(mut root, mut c, 0)?
+    require(receiver.typ == binding.current)?
+    if members.contains(attr) { return true }
+    for candidate in members {
+        require(attr != "add" || (candidate != "append" && candidate != "extend"))?
+        let overlap: u64 = 0
+        for i in 0..attr.len() {
+            if candidate.contains(attr[i..i + 1]) { overlap += 1 }
+        }
+        require(8 * overlap <= 3 * (attr.len() + candidate.len()))?
+    }
+    let label = c.diagnostics.display(receiver.typ)
+    c.diagnostics.error(l.row, l.tokens[0].col, "\"$label\" has no attribute \"$attr\"", "attr-defined")
+    true
 }
 
 priv fn method_cases(sig: Signature) -> Vec<Variant> {
@@ -3219,6 +3248,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if !c.module.stub && !c.scope.is_empty() && l.tokens.len() == 3 && l.tokens[1].value == "+" {
             require(l.annotation.is_empty())?
             let _ = expression(mut l, mut c, 0)?
+        } else if protocol_read(l, mut c)? {
+            l.pos = l.tokens.len()
         } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
             (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {

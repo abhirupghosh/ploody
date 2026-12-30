@@ -567,6 +567,59 @@ attrs.unavailable
                 self.assertIn(bad, self.list_oracle(source))
                 self.check(source, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_supplied_plain_protocol(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        source = """from typing import Protocol as Contract
+class Port(Contract):
+    def emit(self, n: int) -> str:
+        pass
+    tag: int
+class Device:
+    def emit(self, count: object) -> str: return ""
+    tag: int
+class Broken:
+    emit: int
+class Wrong:
+    def emit(self, count: str) -> str: return ""
+    tag: int
+def connect(port: Port) -> None:
+    port.emit(1)
+connect(Device())
+connect(Broken())
+bad: Port = Wrong()
+"""
+        clean = source.split("connect(Broken())")[0]
+        for program in (clean, source, source.replace("        pass", "        ..."),
+                        source.replace("port.emit(1)", "port.emit()\n    port.unknown"),
+                        source.replace("emit: int", "pass"),
+                        source.replace("tag: int", "tag: bool", 1)):
+            with self.subTest(program=program):
+                errors = self.oracle(program, files["typing"])
+                self.assertEqual(bool(errors), program != clean)
+                self.check(program, "".join(line + "\n" for line in errors))
+
+        for name, old, new in (
+            ("typing", "Protocol = 0", "Protocol = 1"),
+            ("typing", "Protocol = 0", ""),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("_typeshed", "def keys", "def values"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(source, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+        for tail in ("int(1)", "port = Port()", "class Child(Port): pass",
+                     "def use(p: Port) -> None:\n    p.emitt"):
+            with self.subTest(tail=tail):
+                self.check(source + tail + "\n", unknown=True)
+
     def test_protocol_marker_does_not_prove_structural_semantics(self):
         for source in (
             "from typing import Protocol as Base\nclass P(Base):\n    x: int\n",

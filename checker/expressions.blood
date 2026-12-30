@@ -303,6 +303,13 @@ priv fn method_text(d: Diagnostics, name: str, sig: Signature) -> str {
     "        def $name($args) -> $result"
 }
 
+priv fn iterator_notes(mut d: Diagnostics, source: Value, got: str, want: str, item: str) {
+    for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
+        "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
+        d.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
+    }
+}
+
 priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
     let names = m.protocols.get(expected) ?? { return }
     let missing = Vec.new<str>()
@@ -375,13 +382,6 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
             break
         }
         d.add(Diagnostic { row, col, msg: flags[i].clone() })
-    }
-}
-
-priv fn iterator_notes(mut d: Diagnostics, source: Value, got: str, want: str, item: str) {
-    for note in ["Following member(s) of \"$got\" have conflicts:", "    Expected:",
-        "        def __iter__(self) -> Iterator[$want]", "    Got:", "        def __iter__(self) -> Iterator[$item]"] {
-        d.add(Diagnostic { row: source.row, col: source.col, msg: note.clone() })
     }
 }
 

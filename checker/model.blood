@@ -53,8 +53,12 @@ fn conversion_result(name: str) -> str {
     ""
 }
 
+fn sign_method(name: str) -> bool {
+    name == "__neg__" || name == "__pos__"
+}
+
 fn numeric_unary_method(name: str) -> bool {
-    name == "__floor__" || name == "__ceil__" || name == "__abs__" || name == "__neg__" || name == "__pos__"
+    name == "__floor__" || name == "__ceil__" || name == "__abs__" || sign_method(name)
 }
 
 fn comparison_method(name: str) -> bool {
@@ -104,6 +108,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    bound_handlers: bool = false,
     forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),

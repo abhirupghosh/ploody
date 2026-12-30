@@ -276,6 +276,9 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+    } else if generic && c.module.supplied_generic {
+        // A strict subtype would narrow later reads of this particular instance.
+        require(v.typ == expected)?
     } else if access.via_class {
         // Narrow the written class expression, not the inherited declaration.
         require(concrete_member_type(c.module, v.typ))?
@@ -1077,6 +1080,120 @@ priv fn exception_class(c: Context, name: str) fails { Unsupported } {
     require(!c.vars.contains(":$name") && !c.module.functions.contains(name) && !c.module.bases.contains(name))?
 }
 
+priv fn handler_class(c: Context, name: str, row: u64) fails { Unsupported } {
+    require(!c.module.aliases.contains(name) && !c.vars.contains("${c.scope}:$name"))?
+    if name == "object" || name == "BaseException" { return }
+    let declared = c.module.class_rows.get(name) ?? { fail Unsupported {} }
+    require(!c.scope.is_empty() || declared < row)?
+    let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || base == "BaseException" || c.module.class_rows.contains(base))?
+    }
+}
+
+priv fn handler_local(c: Context, mut locals: Set<str>, name: str) fails { Unsupported } {
+    require(!builtin_name(name) && !c.module.bases.contains(name) && !c.module.aliases.contains(name) &&
+        (!c.scope.is_empty() || !c.module.functions.contains(name)) && !c.vars.contains("${c.scope}:$name") &&
+        locals.insert("${c.scope}:$name"))?
+}
+
+// Remove subclasses covered by another arm, retaining source order for
+// unrelated classes. Nested tuples and arbitrary class expressions refuse.
+priv fn caught_type(mut c: Context, mut header: Line) -> str fails { Unsupported } {
+    let start = header.pos
+    let grouped = header.accept("(")
+    let tuple = false
+    let arms = Vec.new<str>()
+    let valid = true
+    loop {
+        let name = header.name()?
+        handler_class(c, name, header.row)?
+        if !c.module.subtype(name, "BaseException") { valid = false }
+        if !arms.contains(name) { arms.push(name.clone()) }
+        if !grouped || !header.accept(",") { break }
+        tuple = true
+        if header.peek() == ")" { break }
+    }
+    if grouped { require(header.accept(")"))? }
+    if !valid {
+        // Parentheses belong to the expression only when a comma forms a tuple.
+        let index = if grouped && !tuple { start + 1 } else { start }
+        let token = header.tokens[index].clone()
+        c.diagnostics.error(token.row, token.col, "Exception type must be derived from BaseException (or be a tuple of exception classes)", "misc")
+        return ""
+    }
+    let result = Vec.new<str>()
+    for arm in arms {
+        let covered = for other in arms {
+            if other != arm && c.module.subtype(arm, other) { break true }
+        } else { false }
+        if !covered { result.push(arm.clone()) }
+    }
+    std.text.join(result, " | ")
+}
+
+priv fn check_handlers(mut c: Context, suite: Vec<Line>, mut locals: Set<str>) fails { Unsupported } {
+    let i: u64 = 0
+    while i < suite.len() {
+        let header = suite[i].clone()
+        i = i + 1
+        require(header.annotation.is_empty() && header.accept("except"))?
+        require(header.indent == suite[0].indent && header.tokens[header.tokens.len() - 1].row == header.row)?
+        let caught = caught_type(mut c, mut header)?
+        let target = if header.accept("as") { header.name()? } else { "" }
+        if !target.is_empty() { handler_local(c, mut locals, target)? }
+        require(header.accept(":"))?
+        if header.accept("pass") {
+            require(header.peek().is_empty())?
+            continue
+        }
+        require(header.peek().is_empty() && i < suite.len() && suite[i].indent > header.indent)?
+        let indent = suite[i].indent
+        let declarations = Map.new<str, str>()
+        let written = false
+        while i < suite.len() && suite[i].indent > header.indent {
+            let l = suite[i].clone()
+            i = i + 1
+            require(l.indent == indent && l.tokens[l.tokens.len() - 1].row == l.row)?
+            if l.accept("pass") { require(l.annotation.is_empty() && l.peek().is_empty())?; continue }
+            require(!caught.is_empty())?
+            let name = l.name()?
+            if !l.annotation.is_empty() {
+                // After a write, the current type can be narrower than the catch.
+                require(!written && !target.is_empty() && l.accept("=") && l.accept(target) && l.peek().is_empty())?
+                handler_local(c, mut locals, name)?
+                let expected = l.annotation.clone()
+                handler_class(c, expected, l.row)?
+                if !c.module.subtype(caught, expected) {
+                    c.diagnostics.error(l.row, l.tokens[2].col, "Incompatible types in assignment (expression has type \"$caught\", variable has type \"$expected\")", "assignment")
+                }
+                continue
+            }
+            if l.accept(":") {
+                handler_local(c, mut locals, name)?
+                let typ = l.name()?
+                handler_class(c, typ, l.row)?
+                require(l.peek().is_empty())?
+                declarations.insert(name.clone(), typ.clone())
+                continue
+            }
+            require(name == target && !caught.contains(" | ") && l.accept("="))?
+            written = true
+            let col = l.column()?
+            let rhs = l.name()?
+            let actual = if l.accept("(") {
+                handler_class(c, rhs, l.row)?
+                require(l.accept(")"))?
+                rhs.clone()
+            } else { declarations.get(rhs) ?? { fail Unsupported {} } }
+            require(l.peek().is_empty())?
+            if !c.module.subtype(actual, caught) {
+                c.diagnostics.error(l.row, col, "Incompatible types in assignment (expression has type \"$actual\", variable has type \"$caught\")", "assignment")
+            }
+        }
+    }
+}
+
 struct TryFlow {
     protected: bool = false, handler: bool = false, normal_exit: bool = false,
     fresh: Vec<str> = [], normal: Map<str, Binding>
@@ -1819,14 +1936,19 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
             for name in members.get(owner) ?? Vec.new<str>() {
                 if !name.starts_with("__") && m.functions.contains("$owner@$name") {
                     let sig = m.functions.get("$owner@$name") ?? { fail Unsupported {} }
-                    require((plain && !sig.abstract_method) ||
+                    require(plain ||
                         m.classes.contains(owner) || sig.class_method || sig.variadic() || overridden.contains(name) || !sig.variants.is_empty())?
                 }
             }
         }
         if !missing.is_empty() {
-            require(!m.final_classes.contains(owner))?
             missing.sort()
+            if m.final_classes.contains(owner) {
+                require(!m.stub && !owner.contains(":"))?
+                let row = m.class_rows.get(owner) ?? { fail Unsupported {} }
+                let attrs = std.text.join(missing, "\", \"")
+                d.error(row, 1, "Final class ${d.module_name}.$owner has abstract attributes \"$attrs\"", "misc")
+            }
             m.obligations.insert(owner.clone(), move missing)
         }
     }
@@ -2411,7 +2533,7 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
                     " int str float bytes complex object ".contains(" $base ")))?
             } else if m.text_subclasses.contains(owner) {
                 require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
-            } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
+            } else { require(base == "object" || (m.bound_handlers && base == "BaseException") || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
             if m.classes.lookup(base) is .Some(spec) { require(!spec.partial)? }
             require(unique.insert(base.clone()) && (!m.stub || !m.final_classes.contains(base)))?
@@ -2511,17 +2633,78 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     }
 }
 
-// Only a complete annotation can exempt brackets from the subscription guard.
-// The assignment pass still validates each arm in the declaring namespace.
-priv fn bare_provider_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
+// Exempt only the type application in a complete module-level constructor
+// call. The expression pass resolves the specialization and checks __init__.
+priv fn provider_constructor(m: Module, stmt: Statement) fails { Unsupported } {
+    require(stmt.scope.is_empty() && !stmt.conditional && !stmt.guard && stmt.line.annotation.is_empty())?
+    let call = stmt.line.clone()
+    call.pos = 0
+    let owner = call.name()?
+    if call.accept("=") { owner = call.name()? }
+    let row = m.class_rows.get(owner) ?? { fail Unsupported {} }
+    require(row < call.row && !m.pack_class(owner) && !m.aliases.contains(owner))?
+    let args = call.class_arguments()?
+    require(args.len() == m.parameters(owner).len() && call.accept("("))?
+    for arg in args {
+        require(!m.aliases.contains(arg) && !m.excluded.contains(arg) && !m.classes.contains(arg))?
+        if m.class_rows.lookup(arg) is .Some(declared) {
+            require(declared < call.row)?
+        } else {
+            require(" int str bool ".contains(" $arg ") && m.bases.contains(arg))?
+        }
+    }
+    if !call.accept(")") {
+        loop {
+            let value = call.take()?
+            require(quoted(value) || digit(value.byte(0)) || value == "True" || value == "False" || value == "None")?
+            if call.accept(")") { break }
+            require(call.accept(","))?
+        }
+    }
+    require(call.peek().is_empty())?
+}
+
+// Only a direct unary call can inherit the union context here. The
+// expression pass still checks the argument and solves the type variable.
+priv fn union_initializer(m: Module, mut line: Line) -> bool fails { Unsupported } {
+    let name = line.name()?
+    let sig = m.functions.get(name) ?? { return false }
+    if m.bases.contains(name) || m.newtypes.contains(name) || sig.row >= line.row ||
+        !sig.variants.is_empty() || sig.params.len() != 1 || !type_variable(sig.result) ||
+        sig.params[0].typ != sig.result || sig.params[0].variadic || sig.params[0].keyword_only ||
+        m.constraints.contains(sig.result) || m.upper_bounds.contains(sig.result) { return false }
+    if !line.accept("(") || !quoted(line.peek()) { return false }
+    let _ = line.literal_value()?
+    line.accept(")") && line.peek().is_empty()
+}
+
+// Exempt only parsed annotation brackets, never runtime subscriptions.
+priv fn provider_annotation_allowed(m: Module, line: Line) -> bool fails { Unsupported } {
     if line.tokens.len() < 4 || !identifier(line.tokens[0].value) ||
         line.tokens[1].value != ":" || line.tokens[3].value != "[" { return false }
     let binding = m.aliases.get(line.tokens[2].value) ?? ""
     let class_slot = binding == "@typing.Type" || binding == "@typing.Callable"
-    if !class_slot && binding != "@typing.Optional" && binding != "@typing.Union" { return false }
     let annotation = line.clone()
     annotation.pos = 2
+    let head = annotation.peek()
+    let applied_class = !m.parameters(head).is_empty() && !m.pack_class(head)
+    if !class_slot && !applied_class && binding != "@typing.Optional" && binding != "@typing.Union" && binding != "@typing.Literal" { return false }
     let typ = annotation.annotation_type(m.aliases)?
+    if applied_class || binding == "@typing.Literal" {
+        if binding == "@typing.Literal" {
+            let nullable = false
+            for arm in typ.split(" | ") {
+                if arm == "None" {
+                    require(!nullable)?
+                    nullable = true
+                }
+            }
+        }
+        return annotation.peek().is_empty() && !m.resolve_name(typ).is_empty()
+    }
+    if binding == "@typing.Union" && annotation.accept("=") {
+        return typ.contains(" | ") && union_initializer(m, mut annotation)?
+    }
     if class_slot && annotation.accept("=") {
         return identifier(annotation.peek()) && annotation.pos + 1 == line.tokens.len()
     }
@@ -2935,6 +3118,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
+        if !m.stub && member.len() == 2 && sign_method(member[1]) {
+            // Unary dispatch supplies only the receiver and needs a concrete value result.
+            require(class_params.is_empty() && sig.params.len() == 1 && !sig.variadic() && !self_result)?
+            let scalar = " int str bytes float bool complex object ".contains(" ${sig.result} ")
+            require(scalar || (m.class_order.contains(sig.result) && m.parameters(sig.result).is_empty() && !m.protocols.contains(sig.result)))?
+        }
         if !method && (scope == "__getattribute__" || scope == "__getattr__") {
             module_hook(m, scope, sig, mut diagnostics)?
         }
@@ -2945,9 +3134,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Only the fixture runner allows empty source bodies.
-                if diagnostics.cli && !m.subtype("None", sig.result) {
+                // Abstract declarations need no implementation even outside fixtures.
+                if diagnostics.cli && !sig.abstract_method && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
+                    if !diagnostics.ignored(sig.row, "empty-body") && m.bases.lookup(class_owner) is .Some(order) && order.contains("abc:ABC") {
+                        diagnostics.add(Diagnostic { row: sig.row, col: sig.col, msg: "If the method is meant to be abstract, use @abc.abstractmethod" })
+                    }
                 }
             } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
                 let _ = required.insert(scope.clone())
@@ -3121,7 +3313,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
             let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
-            let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_provider_annotation(m, stmt.line)?
+            let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && provider_annotation_allowed(m, stmt.line)?
             let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
                 (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This
@@ -3132,7 +3324,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if pack_header && (token.value == "[" || token.value == "*") { continue }
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
-                    if (provider_annotation || class_header) && token.value == "[" { continue }
+                    if token.value == "[" {
+                        if !provider_annotation && !class_header { provider_constructor(m, stmt)? }
+                        continue
+                    }
                     if token.value == "yield" && tokens[0].value == "yield" && needs_yield.contains(stmt.scope) {
                         require(tokens.len() == 1 || tokens[1].value != "from")?
                         continue
@@ -3308,6 +3503,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let may_fall_through = Set.new<str>()
     let ended = Set.new<str>()
     let reported = Set.new<str>()
+    let handler_names = Set.new<str>()
     let attempt = TryFlow { normal: Map.new<str, Binding>() }
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
@@ -3544,6 +3740,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             assignment(mut l, mut c, false, false)?
             require(l.peek().is_empty())?
+            continue
+        }
+        if !stmt.handlers.is_empty() {
+            require(!unchecked.contains(c.scope))?
+            try { check_handlers(mut c, stmt.handlers, mut handler_names)? } catch {
+                e => fail l.problem(e, "unsupported exception binding")
+            }
             continue
         }
         if !stmt.guard && l.peek() == "try" {

@@ -32,6 +32,7 @@ test: build boundaries
 	$(PYTHON) harness/reveals.py ./check
 	$(PYTHON) harness/test_untyped.py
 	$(PYTHON) harness/test_with.py
+	$(PYTHON) harness/test_handlers.py
 	$(PYTHON) harness/test_containers.py
 	$(PYTHON) harness/test_strings.py
 	$(PYTHON) harness/test_ordering.py

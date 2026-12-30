@@ -705,6 +705,31 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.check(source, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    def test_list_iteration_contract(self):
+        provider = BUILTINS.split("class list")[0] + (
+            "class list(Iterable[Item], Generic[Item]):\n"
+            "    def __iter__(self) -> Iterator[Item]: ...\n")
+        source = ("from typing import List as Vector\nclass Parent: pass\n"
+                  "class Child(Parent): pass\nitems: Vector[Child]\n"
+                  "wide: Vector[Parent] = [x for x in items]\n"
+                  "wrong: Vector[str] = [item for item in items]\n")
+        expected = ('main:6: error: List comprehension has incompatible type '
+                    'List[Child]; expected List[str]\n')
+        for builtins in (provider, BUILTINS):
+            self.list_interfaces(builtins=builtins)
+            self.check(source, expected)
+            if os.getenv("VERIFY_MYPY") == "1":
+                self.assertEqual(self.list_oracle(source), expected)
+        for old, new in (("Iterator[Item]", "Iterator[str]"),
+                         ("Iterable[Item]", "Iterable[int]"),
+                         ("__iter__", "__other__"), ("Generic[Item]", "Generic[Other]")):
+            with self.subTest(new=new):
+                self.list_interfaces(builtins=provider.replace(old, new))
+                self.check(source, unknown=True)
+        self.list_interfaces(builtins=provider)
+        for tail in ("items.append(1)", "first = items[0]", "flag = 1 in items"):
+            self.check(source + tail + "\n", unknown=True)
+
     def test_list_contract(self):
         self.list_interfaces()
         variance = ('main:4: note: "list" is invariant -- see '
@@ -1097,6 +1122,48 @@ def choose(*items: int) -> str: ...
                 self.check(main, unknown=True)
                 (self.cwd / "tmp/typing.pyi").unlink()
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_applied_constructors(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        for name in ("builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        prefix = """from typing import Generic, TypeVar
+T = TypeVar("T")
+U = TypeVar("U")
+class Label: ...
+class Box(Generic[T]):
+    def __init__(self, item: T) -> None: ...
+class Pair(Generic[T, U]):
+    def __init__(self, left: T, right: U) -> None: ...
+class Named(Pair[str, U]): ...
+class Empty(Generic[T]): ...
+"""
+        for calls in (
+            "Box[int](1)",
+            "Box[int]()\nBox[str]('a', 'b')",
+            "Box[str](1)\nBox[int]('x')",
+            "Pair[str, int](1, 'x')",
+            "Named[int]('x', 1)\nNamed[int]('x', 'y')",
+            "item = Empty[Label]()\nreveal_type(item)",
+            "box = Box[str]('x')\nreveal_type(box)",
+        ):
+            with self.subTest(calls=calls):
+                src = prefix + calls + "\n"
+                expected = self.oracle(src, typing)
+                self.check(src, "".join(line + "\n" for line in expected))
+        for expr in (
+            "Box[int]('wrong', 2)", "Named[int](1)", "Pair[str, int](False)",
+            "Box[int, str](1)", "Pair[int](1, 2)", "Box[T](1)", "Box[Box](1)",
+            "Box[Missing](1)", "Box[Later](1)\nclass Later: ...",
+            "Box[int]", "Box[int](1)[0]", "Box[int]([1][0])", "Box[int](1 + 2)",
+            "Box[int](item=1)", "Box[int](*xs)", "Box[int](1).item",
+            "Label[int]()", "x = Box[int](1)\nx[0]", "Box[int](1) or False",
+            "def f(Box: int) -> None:\n    Box[int](1)",
+        ):
+            with self.subTest(expr=expr):
+                self.check(prefix + "Box[int]('bad')\n" + expr + "\n", unknown=True)
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_specialized_field_defaults(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
@@ -1382,6 +1449,107 @@ reveal_type(Row())
         opts.python_version = (3, 9)
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_abstract_providers(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("abc", "builtins", "typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        program = """from typing import final
+from abc import ABC, abstractmethod
+class Base(ABC):
+    @abstractmethod
+    def run(self) -> None: ...
+@final
+class Pending(Base): pass
+class Ready(Base):
+    def run(self) -> None: pass
+Pending()
+Ready()
+"""
+        self.check(program, 'main:7: error: Final class __main__.Pending has abstract attributes "run"\n'
+                            'main:10: error: Cannot instantiate abstract class "Pending" with abstract attribute "run"\n')
+        for name, old, new in (
+            ("abc", "abstractmethod = object()", "abstractmethod = 0"),
+            ("abc", "abstractmethod = object()", "abstractmethod = TypeVar('abstractmethod')"),
+            ("abc", "ABCMeta(type)", "ABCMeta(object)"),
+            ("abc", "bound=Type[Any]", "bound=int"),
+            ("abc", "from typing", "from elsewhere"),
+            ("typing", "Type = 0", "Type = 1"),
+            ("typing", "def final(meth: T) -> T", "def final(meth: T) -> int"),
+            ("builtins", "class type:", "class other:"),
+        ):
+            with self.subTest(name=name, old=old):
+                original = (lib / f"{name}.pyi").read_text()
+                self.assertIn(old, original)
+                self.write(f"stubs/{name}.pyi", original.replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"stubs/{name}.pyi", original)
+        (self.cwd / "stubs/abc.pyi").unlink()
+        self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_sequence_annotation_contracts(self):
+        unit = Path(SOURCE, "test-data/unit")
+        providers = {
+            "typing": (unit / "lib-stub/typing.pyi").read_text(),
+            "_typeshed": (unit / "lib-stub/_typeshed.pyi").read_text(),
+            "builtins": (unit / "fixtures/tuple.pyi").read_text(),
+        }
+        (self.cwd / "stubs/typing.pyi").unlink()
+        for name, source in providers.items():
+            self.write(f"tmp/{name}.pyi", source)
+        src = """from typing import Generic, TypeVar, Literal as L, Union as U
+T = TypeVar('T')
+class Parent(Generic[T]):
+    value: T
+class Child(Parent[T]): pass
+class A: pass
+class B(A): pass
+item: Child[B]
+a: A
+item.value = a
+tag: L[1, 2]
+def echo(v: T) -> T: return v
+good: U[int, L['yes']] = echo('yes')
+bad: U[int, L['yes']] = echo('no')
+"""
+        clean = src.replace("a: A", "a: B").replace("echo('no')", "echo('yes')")
+        self.assertEqual(self.oracle(clean, providers["typing"]), [])
+        self.check(clean)
+        for arms in ("True, False", "False, True", "1, 1", "None, 1", "1, None"):
+            for assignment in ("echo('a')", "True", "1\nx = 2"):
+                with self.subTest(arms=arms, assignment=assignment):
+                    case = clean + f"x: L[{arms}]\nx = {assignment}\nreveal_type(x)\n"
+                    expected = self.oracle(case, providers["typing"])
+                    self.check(case, "".join(line + "\n" for line in expected))
+        output = "".join(line + "\n" for line in self.oracle(src, providers["typing"]))
+        self.assertIn('variable has type "B"', output)
+        self.assertIn('Argument 1 to "echo"', output)
+        self.check(src, output)
+        for tail in ("item[0]", "other: Child[A, B]", "other: Child[Missing]",
+                     "x: L[None, None]", "x: L[1, 2, 1]\nx = echo('a')",
+                     "x: L[True, False, 1]\nx = echo('a')",
+                     "other: Child[B] = Child[B]()", "x: U[int, str] = A()",
+                     "x: U[int, str] = echo('a')[0]", "x: U[int, str] = echo",
+                     "x: U[int, str] = echo('a', 'b')",
+                     "other: Child[A]\nother.value = B()\nreveal_type(other.value)"):
+            with self.subTest(tail=tail):
+                self.check(src + tail + "\n", unknown=True)
+        for name, old, new in (
+            ("typing", "Literal = 0", "Literal = 1"),
+            ("typing", "Generic = 0", "Generic = 1"),
+            ("typing", "Union = 0", ""),
+            ("typing", "Self = 0", ""),
+            ("_typeshed", "SupportsKeysAndGetItem", "Other"),
+            ("builtins", "bool(int)", "bool(str)"),
+            ("builtins", "tuple(Sequence[_Tco]", "tuple(Sequence[_T]"),
+        ):
+            with self.subTest(name=name, old=old):
+                self.assertIn(old, providers[name])
+                self.write(f"tmp/{name}.pyi", providers[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", providers[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_newtype_provider(self):

@@ -277,6 +277,14 @@ keys and unpacking `data.items()` yield dynamic elements. Assigning a bare
 dictionary to a typed dictionary variable preserves its declared key and
 value checks. Shadowing the builtin in the annotation scope is unsupported.
 
+In closed source modules, `from typing import NamedTuple` can introduce
+class declarations or factories like `Stop = NamedTuple("Stop", [("zone", int), ("name", str)])`.
+The first import may also bind `Tuple`, `Optional`, `Union` or `Any`; these
+do not expand the allowed field types (`int`, `str`, `bool`). Declare all
+records before using them. Literal constructor arguments, field reads and
+flat unpacking share the same field order. Defaults, field writes, indexing,
+subclassing and exporting records remain unsupported.
+
 `typing.TypedDict` records keep their fields through imports,
 including aliases, re-exports and function signatures. A contextual dict
 literal or keyword constructor checks missing and extra keys and item types.

@@ -831,8 +831,10 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
     if kind == "Generator" {
         require(l.accept("["))?
         let item = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
-        require(l.accept(",") && l.accept("None") && l.accept(",") && l.accept("None") && l.accept("]"))?
-        return "Generator[$item, None, None]"
+        require(l.accept(",") && l.accept("None") && l.accept(","))?
+        let result = if l.accept("bytes") { "bytes" } else { scalar_parameter(mut l)? }
+        require(l.accept("]"))?
+        return "Generator[$item, None, $result]"
     }
     if kind == "IO" {
         require(l.accept("["))?

@@ -1387,13 +1387,13 @@ priv fn Project.validate_mapping(p: Project, mut m: Module, body: Vec<Statement>
     true
 }
 
-priv fn Project.validate_sequence(p: Project, named: bool = false) needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_sequence(p: Project, records: Set<str> = Set.new<str>()) needs { std.sys.Fs } fails { Unsupported } {
     if p.cli || p.interface_path("builtins")?.is_empty() {
         p.require_intrinsic("typing")?
         p.require_intrinsic("builtins")?
     } else {
         validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
-            p.interface_dependency("_typeshed")?, named)?
+            p.interface_dependency("_typeshed")?, records)?
     }
 }
 
@@ -1706,10 +1706,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         m.supplied_mapping = true
     } else if m.uses_abc { p.require_intrinsic("abc")? }
-    if m.named_records { require(p.single_entry && p.root_failure.reason.is_empty())? }
-    if !m.layouts.is_empty() || m.named_records {
+    if !m.record_imports.is_empty() { require(p.single_entry && p.root_failure.reason.is_empty())? }
+    if !m.layouts.is_empty() || !m.record_imports.is_empty() {
         require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
-        p.validate_sequence(m.named_records)?
+        p.validate_sequence(m.record_imports)?
     }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
@@ -1756,7 +1756,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
-            (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol")))
+            (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native
@@ -1844,7 +1844,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         require(!c.needs_closed_scalars || !classes.is_empty())?
     }
     if c.diagnostics.has_errors { p.has_errors = true }
-    if !id.is_empty() && !c.module.named_records {
+    if !id.is_empty() && c.module.record_imports.is_empty() {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
         p.verify_identities(exports)?
         p.done.insert(id.clone(), move exports)

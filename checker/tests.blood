@@ -408,6 +408,25 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert stacked.is_err()
 }
 
+test "NamedTuple factories bind scalar fields in declaration order" {
+    let src = "from typing import Tuple, NamedTuple\nRoute = NamedTuple('Route', [('stop', str), ('zone', int)])\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:6: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:6: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["Tuple = trip", "Route = trip", "trip.stop = 'River'", "trip[0]", "alias = Route"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+    for fields in ["('x', str), ('x', bool)", "('_x', int)", "('for', bool)", "('x', Tuple)", "('x', 'str')", "('x', int, 1)"] {
+        let result = try check_source("from typing import NamedTuple\nP = NamedTuple('P', [$fields])\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "NamedTuple constructor and unpacking share ordered fields" {
     let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
     src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
@@ -876,6 +895,17 @@ test "method guards check inherited signatures and every returning arm" {
     let want = "m.py:7:22: error: Argument 1 to \"ready\" of \"Base\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
     want.push("m.py:8:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
     assert render_source(src, "m.py", true, false)? == want
+}
+
+test "generator completion is distinct from the yielded item and call result" {
+    let header = "from typing import Generator\ndef done() -> Generator[int, None, str]:\n"
+    assert render_source("${header}    yield True\n    return 'done'\n", "m.py", true, false)? == ""
+    let bad = "${header}    yield 'bad'\n    return 1\n"
+    let want = "m.py:3:5: error: Incompatible types in \"yield\" (actual type \"str\", expected type \"int\")  [misc]\n"
+    want.push("m.py:4:12: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(bad, "m.py", true, false)? == want
+    let unsupported = try render_source("${header}    yield 'bad'\n    x = yield 1\n", "m.py", true, false)
+    assert unsupported.is_err()
 }
 
 test "list guards and flag writes join before the next iteration" {

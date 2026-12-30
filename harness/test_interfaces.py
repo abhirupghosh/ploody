@@ -1228,6 +1228,33 @@ reveal_type(Row())
             self.write("tmp/builtins.pyi", builtins.replace("class staticmethod: pass", change))
             self.check(bad, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_generator_producer(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        for name in ("builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        header = "from typing import Generator\ndef produce(x: int) -> Generator[int, None, str]:\n"
+        clean = header + "    yield x\n    return 'done'\n"
+        bad = header + "    yield 'wrong'\n    return x\n"
+        for program in (clean, bad, header + "    yield x\n", header + "    yield x\n    return\n",
+                        header.replace("int, None, str", "None, None, None") + "    yield\n    return x\n"):
+            with self.subTest(program=program):
+                expected = self.oracle(program, typing)
+                self.assertEqual(bool(expected), program != clean)
+                self.check(program, "".join(line + "\n" for line in expected))
+        self.check(bad.replace("return x", "yield from produce(x)"), unknown=True)
+        self.check(bad.replace("yield 'wrong'", "x = yield 1"), unknown=True)
+        for old, new in (("contravariant=True", "covariant=True"),
+                         ("Generator(Iterator[T_co]", "Generator(Iterator[R_co]"),
+                         ("-> Generator[T_co, S_contra, R_co]", "-> Generator[R_co, S_contra, T_co]")):
+            self.assertIn(old, typing)
+            self.write("tmp/typing.pyi", typing.replace(old, new))
+            self.check(bad, unknown=True)
+        self.write("tmp/typing.pyi", typing)
+        self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
+        self.check(clean, unknown=True)
+
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         program = """from typing import ClassVar as Shared
@@ -1271,7 +1298,30 @@ class Ticket(NamedTuple):
         for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
                         "    def run(self) -> None: pass", "    nested: Ticket"):
             self.check(header + invalid + "\n", unknown=True)
+        factory = """from typing import Tuple, NamedTuple
+Ticket = NamedTuple('Ticket', [('code', int), ('label', str), ('valid', bool)])
+"""
+        for program in (
+            factory + "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            factory + "Ticket('bad')\nt: Ticket\nx: int = t.label\na, b = t\n",
+            factory + "Unit = NamedTuple('Unit', [])\nUnit()\nUnit(1)\n",
+            header.replace("import NamedTuple", "import NamedTuple, Tuple") + "Ticket(1)\n",
+        ):
+            with self.subTest(program=program):
+                self.check(program, self.list_oracle(program))
+        for invalid in (
+            factory.replace("'Ticket'", "'Other'"),
+            factory.replace("Tuple, ", "Tuple, Tuple, "),
+            factory.replace("Tuple, ", "Tuple as T, "),
+            factory.replace("Ticket", "int"),
+            factory.replace("Ticket", "Optional") + "x: int = Optional(1, 'x', True)\n",
+            factory + "Ticket('bad')\nTuple = Ticket(1, 'ok', True)\n",
+        ):
+            self.check(invalid, unknown=True)
         for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = TypeVar('NamedTuple')"),
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = 0\nNamedTuple = 0"),
+            ("tmp/typing.pyi", typing, "\nTuple = 0", "\nTuple = TypeVar('Tuple')"),
             ("tmp/typing.pyi", typing, "NamedTuple = 0", "Other = 0"),
             ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = object()"),
             ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
@@ -1281,6 +1331,7 @@ class Ticket(NamedTuple):
                 self.assertIn(old, source)
                 self.write(path, source.replace(old, new))
                 self.check(header + "Ticket('bad')\n", unknown=True)
+                self.check(factory + "Ticket('bad')\n", unknown=True)
                 self.write(path, source)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")

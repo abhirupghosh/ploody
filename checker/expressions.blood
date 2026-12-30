@@ -3390,6 +3390,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             continue
         }
         require(!left.void_call && !right.void_call)?
+        if a == "int" || a == "bool" { let _ = c.integer_hooks.insert("int:__mul__") }
         let text = a == "str" || b == "str"
         let count = if a == "str" { b } else { a }
         let typ = if text { "str" } else { numeric_result(a, b) }
@@ -3476,6 +3477,9 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
+        if left.typ == "int" || left.typ == "bool" {
+            let _ = c.integer_hooks.insert(if op == "+" { "int:__add__" } else { "int:__sub__" })
+        }
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
@@ -3984,6 +3988,10 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                 if !field.member.is_empty() { value = attribute_type(c, value, field.member)? }
             }
             if field.indexed {
+                if value == "str" {
+                    c.needs_string_index = true
+                    c.uses_str_format = true
+                }
                 if !field.index_name.is_empty() {
                     let index = field_name(mut c, field.index_name, field.row, field.index_col, mut seen)?
                     if value == "str" && " str float bytes object None ".contains(" $index ") {
@@ -4010,6 +4018,7 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
 }
 
 priv fn invalid_string_index(mut c: Context, row: u64, col: u64, end_row: u64, actual: str) {
+    c.needs_intrinsic_builtins = true
     let bound = "SupportsIndex | None"
     let expected = "SupportsIndex | slice[$bound, $bound, $bound]"
     c.diagnostics.range_error(row, col, end_row, "Invalid index type \"$actual\" for \"str\"; expected type \"$expected\"", "index", true)
@@ -4029,6 +4038,7 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
                 require(" int bool str float bytes object None <error> ".contains(" $arm ") || container_type(arm))?
             }
             if i == 0 && l.accept("]") {
+                c.needs_string_index = true
                 if !c.module.subtype(part.typ, "int") {
                     invalid_string_index(mut c, part.row, part.col, part.end_row, part.typ)
                 }
@@ -4045,6 +4055,8 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
     }
     let end_row = l.tokens[l.pos - 1].end_row
     require(l.accept("]"))?
+    // An integer-only provider proves neither slices nor typeshed diagnostics.
+    c.needs_intrinsic_builtins = true
     if invalid {
         invalid_string_index(mut c, row, col, end_row, "slice[${types[0]}, ${types[1]}, ${types[2]}]")
     }
@@ -4413,6 +4425,12 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let operand = primary(mut l, mut c, depth + 1, revealing)?
         require(!operand.void_call)?
         let end_row = operand.end_row
+        if operand.typ == "int" || operand.typ == "bool" {
+            let hook = if op == "-" { "__neg__" } else { "__pos__" }
+            // Mypy refines the result of signs on known integer literals.
+            let literal = operand.typ == "int" && !operand.literal.is_empty()
+            let _ = c.integer_hooks.insert(if literal { hook.clone() } else { "int:$hook" })
+        }
         let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
         let literal = ""
         if operand.typ == "int" && !operand.literal.is_empty() {

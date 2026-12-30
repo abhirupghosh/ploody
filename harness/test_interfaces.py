@@ -584,6 +584,41 @@ bad: int = Settings.title
         expected = self.oracle(program, files["typing"])
         self.assertEqual(len(expected), 2)
         self.check(program, "".join(line + "\n" for line in expected))
+        fields = """from typing import ClassVar as Shared
+class State: pass
+class Record:
+    state = State()  # type: Shared[State]
+    limit: Shared[int] = 6
+class Derived(Record): pass
+def make() -> Record:
+    return Record()
+"""
+        for tail in (
+            "Derived.limit = 3\nreveal_type(Record().limit)\nreveal_type(Derived.state)",
+            "Record.limit = True\ny: bool = Record.limit",
+            "Record.limit = True\nreveal_type(Record.limit)\nreveal_type(Record().limit)\n"
+            "reveal_type(Derived.limit)\ndef read() -> None:\n    reveal_type(Record.limit)\n"
+            "Record.limit = 2\nreveal_type(Record.limit)",
+            "class Next(State): pass\nDerived.state = Next()\n"
+            "reveal_type(Record.state)\nreveal_type(Derived.state)\nreveal_type(Derived().state)",
+            "Record.limit = 'bad'\nDerived().limit = 'bad'\nmake().state = State()",
+            "class Other:\n    label = 0  # type: Shared[str]\n    weight: Shared[int] = 'bad'",
+            "class Owner:\n    rate: Shared[int]\n    def __init__(self) -> None:\n        self.rate = 5",
+        ):
+            with self.subTest(tail=tail):
+                sample = fields + tail
+                lines = self.oracle(sample, files["typing"])
+                self.check(sample, "".join(line + "\n" for line in lines))
+        for tail in (
+            "Record.unknown = 4",
+            "class Other:\n    count = 3  # type: Shared[int, str]",
+            "class Other:\n    Shared: int\n    value = 1  # type: Shared[int]",
+            "class Other:\n    State: int\n    value = State()  # type: Shared[State]",
+            "class Other:\n    value = make()  # type: Shared[Record]",
+            "class Other:\n    count: Shared[int] = 1  # type: Shared[int]",
+        ):
+            with self.subTest(tail=tail):
+                self.check(fields + "Record().limit = 9\n" + tail, unknown=True)
         self.write("stubs/typing.pyi", files["typing"])
         for name, old, new in (
             ("typing", "ClassVar = 0", ""),
@@ -596,6 +631,7 @@ bad: int = Settings.title
             with self.subTest(name=name, new=new):
                 self.assertIn(old, files[name])
                 self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(fields + "Record.limit = 3", unknown=True)
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 

@@ -1549,6 +1549,15 @@ variant bodies, overload overrides and uncertain overlaps are unsupported.
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
 after building and setting up the pinned harness.
 
+In source classes, a directly imported `ClassVar[T]` (including aliases)
+can annotate a field inline or in a type comment. Initializers can be
+literals or zero-argument calls to earlier, unshadowed local classes.
+Simple module-level writes through a local class check the declared
+concrete field type and narrow subsequent module-level reads on that
+class only. Writes through instances, including zero-argument
+constructor or function results, are errors. Bare ClassVar inference,
+field overrides and union-typed class writes remain unsupported.
+
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.

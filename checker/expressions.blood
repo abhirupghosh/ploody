@@ -1171,7 +1171,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             let kw = sig.params[i].name.clone()
             let subject = if anonymous { "Function" } else { "\"$name\"" }
             c.diagnostics.range_error(row, col, end_row, "$subject gets multiple values for keyword argument \"$kw\"", "misc")
-        } else if misplaced.contains(i) && (!generated || !positional_error) {
+        } else if misplaced.contains(i) && !positional_error {
             positional_error = true
             c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
         }

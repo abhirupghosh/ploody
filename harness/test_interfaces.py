@@ -762,6 +762,15 @@ def parse(n: int) -> int: ...
                       'main:9: error: Argument 1 has incompatible type "str"; expected "int"\n')
             self.check(mixed, errors)
             self.assertEqual(self.oracle(mixed, typing, allow_empty_bodies=True), errors.splitlines())
+            named = calls.replace("parse(n: int)", "parse(*, x: int, y: str)")
+            for args in ('"s", 1', '"s", 1, 1', '1, 1, 1', '1, 2, z=1', '"s", 1, 1, z=1',
+                         '1, "s"', '1, 1', '1, 2, 3', '1, "s", "e"'):
+                for target in ("keep(parse)", "saved = keep(parse)\nsaved", "parse"):
+                    with self.subTest(provider=provider, args=args, target=target):
+                        src = named + f"{target}({args})\n"
+                        messages = self.oracle(src, typing, allow_empty_bodies=True)
+                        self.assertEqual(sum("Too many positional arguments" in line for line in messages), 1)
+                        self.check(src, "".join(line + "\n" for line in messages))
             for src, expected in (
                 (relay, 'main:9: error: Argument "text" to "run" has incompatible type "int"; expected "str"\n'),
                 (changed, 'main:6: note: Revealed type is "def (n: builtins.int, *, text: builtins.str) -> builtins.int"\n'),

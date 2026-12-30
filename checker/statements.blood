@@ -1791,6 +1791,19 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     }
 }
 
+// Only a complete annotation can exempt brackets from the subscription guard.
+// The assignment pass still validates each arm in the declaring namespace.
+priv fn bare_union_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
+    if line.tokens.len() < 4 || !identifier(line.tokens[0].value) ||
+        line.tokens[1].value != ":" || line.tokens[3].value != "[" { return false }
+    let binding = m.aliases.get(line.tokens[2].value) ?? ""
+    if binding != "@typing.Optional" && binding != "@typing.Union" { return false }
+    let annotation = line.clone()
+    annotation.pos = 2
+    let typ = annotation.annotation_type(m.aliases)?
+    annotation.peek().is_empty() && !typ.contains("[")
+}
+
 // Mypy skips expression checking after an exit, but syntax and name
 // resolution still matter. Validate named calls without publishing effects.
 priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported } {
@@ -2072,8 +2085,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let tokens = stmt.line.tokens
         // Neither contract proves the full intrinsic operator protocols.
         if m.supplied_mapping || m.supplied_generic {
+            let union_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_union_annotation(m, stmt.line)?
             for token in tokens {
                 if m.supplied_generic {
+                    if union_annotation && token.value == "[" { continue }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
                 }
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?

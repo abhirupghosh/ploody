@@ -2873,12 +2873,15 @@ priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     name
 }
 
-priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64) {
+priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64, annotated: bool = false) {
     let key = ":$name"
     if c.vars.lookup(key) is .Some(prior) {
         if !c.module.subtype(typ, prior.declared) {
             let msg = "Incompatible types in assignment (expression has type \"$typ\", variable has type \"${prior.declared}\")"
             c.diagnostics.range_error(row, col, row, msg, "assignment", true)
+        } else if !annotated {
+            // Only later writes narrow reads; the declared type still governs writes.
+            c.vars.insert(key, Binding { declared: prior.declared.clone(), current: typ.clone() })
         }
     } else {
         c.vars.insert(key, Binding { declared: typ.clone(), current: typ.clone() })
@@ -2914,7 +2917,7 @@ priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
     require(targets.is_empty() || (!typ.is_empty() && !typ.starts_with("tuple[")))?
     if targets.len() == 1 {
         if !annotation.is_empty() { record_bind(mut c, targets[0], annotation, l.row, target_col) }
-        record_bind(mut c, targets[0], typ, l.row, col)
+        record_bind(mut c, targets[0], typ, l.row, col, !annotation.is_empty())
     } else if targets.len() > 1 {
         let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
         let width = sig.params.len() - 1

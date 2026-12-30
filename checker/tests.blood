@@ -533,6 +533,16 @@ test "NamedTuple constructor and unpacking share ordered fields" {
     }
 }
 
+test "record reassignments narrow reads without changing the write type" {
+    let header = "from typing import NamedTuple\nclass R(NamedTuple):\n    flag: bool\n    n: int\nr: R\n"
+    let body = "x: int = r.flag\nreveal_type(x)\nx = r[0]\ny: bool = x\nx = r\nreveal_type(x)\nx = r.n\nreveal_type(x)\n"
+    let expected = "main.py:7:13: note: Revealed type is \"int\"\n"
+    expected.push("main.py:10:5: error: Incompatible types in assignment (expression has type \"R\", variable has type \"int\")  [assignment]\n")
+    expected.push("main.py:11:13: note: Revealed type is \"bool\"\n")
+    expected.push("main.py:13:13: note: Revealed type is \"int\"\n")
+    assert render_source("$header$body", "main.py", true, false)? == expected
+}
+
 test "record fields shadow later annotations but not their own types" {
     let header = "from typing import NamedTuple\nclass R(NamedTuple):\n    int: int\n"
     let src = "$header    mro: str\nr = R(int=1, mro='ok')\nn: int = r.int\ns: str = r.mro\n"

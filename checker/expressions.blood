@@ -2947,7 +2947,7 @@ priv fn record_expression(mut l: Line, mut c: Context) -> Value fails { Unsuppor
         } else { class_read = true }
     } else {
         let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
-        typ = binding.declared.clone()
+        typ = binding.current.clone()
     }
     if l.accept(".") {
         typ = record_member(mut l, mut c, typ, class_read, col)?

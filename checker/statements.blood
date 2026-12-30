@@ -169,7 +169,7 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
     if !container_type(typ) { return }
     if c.module.supplied_builtins {
-        require(typ.starts_with("list[") || (c.module.uses_dict_call && typ.starts_with("dict[")))?
+        require(typ.starts_with("list[") || ((c.module.uses_dict_call || c.module.dict_writes_only) && typ.starts_with("dict[")))?
     }
     if typ.starts_with("Mapping[") {
         require((c.module.aliases.get("Mapping") ?? "") == "@Mapping")?
@@ -766,6 +766,11 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         }
     }
     if !declared.is_empty() {
+        if c.module.dict_writes_only {
+            require(declared.starts_with("dict[") && !declared.contains(" | ") && l.peek() == "=" &&
+                l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "{")?
+            for arg in container_args(declared) { require(" int str bool float object ".contains(" $arg "))? }
+        }
         source_annotation(c.module, declared, "", l.row, c.scope)?
         let original = c.module.resolve_name(declared)
         if c.module.private_members.contains(declared) {
@@ -3334,6 +3339,20 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             for name in names {
                 c.diagnostics.missing_import(l.row, name)
             }
+            continue
+        }
+        if c.module.dict_writes_only {
+            // Only a direct annotation or a write to its bound dictionary.
+            require(l.indent == 0 && l.annotation.is_empty() && l.tokens.len() >= 3 &&
+                identifier(l.peek()) && !builtin_name(l.peek()) && !c.module.aliases.contains(l.peek()))?
+            if l.tokens[1].value == ":" {
+                require((c.module.aliases.get(l.tokens[2].value) ?? "") == "@typing.Dict")?
+            } else {
+                let binding = c.vars.get(":${l.peek()}") ?? { fail Unsupported {} }
+                require(l.tokens[1].value == "[" && binding.current.starts_with("dict["))?
+            }
+            assignment(mut l, mut c, false, false)?
+            require(l.peek().is_empty())?
             continue
         }
         if !stmt.guard && l.peek() == "try" {

@@ -885,6 +885,40 @@ def send(x: Contra) -> Contra: return x
         for dest, name in files.items():
             self.write(dest, (unit / name).read_text())
         stub = (self.cwd / "tmp/typing.pyi").read_text()
+        construction = """from typing import TypedDict
+class Part(TypedDict):
+    count: int
+class Parcel(TypedDict, total=False):
+    part: Part
+def send(parcel: Parcel) -> None: pass
+"""
+        for body in (
+            "p: Parcel = dict()\np = dict(part={'count': 3})\nsend(dict(part=Part(count=2)))",
+            "p = Parcel(dict(part=dict(count='bad')))\nreveal_type(p)",
+            "send(parcel=dict(part={'count': 'bad'}))\np: Part = dict(extra=0)",
+            "label = 'count'\np = Part({'other': 2, label: 1})\nreveal_type(p)",
+            "def read(label: str) -> Part:\n    return {label: 1}",
+        ):
+            with self.subTest(body=body):
+                program = construction + body + "\n"
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+        for shadow, diagnostic in (
+            ("def dict() -> int: return 1\np: Parcel = dict()", "Incompatible types in assignment"),
+            ("def send_local(dict: int) -> Parcel: return dict()", "not callable"),
+        ):
+            with self.subTest(shadow=shadow):
+                program = construction + shadow + "\n"
+                self.assertIn(diagnostic, "\n".join(self.oracle(program, stub)))
+                self.check(program, unknown=True)
+        for tail in (
+            "p: Parcel = dict(**{})", "p = Parcel(dict(*()))",
+            "p: Parcel = dict({'part': {'count': 1}})",
+            "p: Parcel = dict(part=dict(count=1)).copy()",
+            "p = Part({missing: 1})", "p = Part({**{}})",
+        ):
+            with self.subTest(tail=tail):
+                self.check(construction + "prior: Part = dict()\n" + tail + "\n", unknown=True)
         self.write("tmp/rows.py", "from typing import TypedDict\nclass Payload(TypedDict):\n    id: int\n")
         self.write("tmp/events.py", """from typing import TypedDict
 Event = TypedDict("Event", {"event-id": int, "label": str}, total=False)

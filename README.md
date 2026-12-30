@@ -1546,6 +1546,15 @@ variant bodies, overload overrides and uncertain overlaps are unsupported.
 Run `VERIFY_MYPY=1 harness/.venv/bin/python harness/test_overloads.py`
 after building and setting up the pinned harness.
 
+In source classes, a directly imported `ClassVar[T]` (including aliases)
+can annotate a field inline or in a type comment. Initializers can be
+literals or zero-argument calls to earlier, unshadowed local classes.
+Simple module-level writes through a local class check the declared
+concrete field type and narrow subsequent module-level reads on that
+class only. Writes through instances, including zero-argument
+constructor or function results, are errors. Bare ClassVar inference,
+field overrides and union-typed class writes remain unsupported.
+
 In stubs, direct imports of `ClassVar` (including aliases) support class-body
 annotations like `limit: ClassVar[int]`. Reads through the class or an
 instance preserve the declared type across inheritance and re-exports.
@@ -1597,6 +1606,16 @@ compatible pairs. Intersections requiring a shared
 subclass, wholly unreachable tests, and uses of the invalid class still
 decline. This does not infer markers from slots or support the full
 `datetime` dependency.
+
+Local single-inheritance classes can declare `__slots__` as a string
+or tuple of literal names, including the empty tuple. A slot permits
+storage, but only a field definition makes an attribute known. The
+checker distinguishes writes to undefined members from writes to known
+fields outside a closed layout. An unslotted class or `__dict__` opens
+the layout for descendants. This subset covers constructor fields and
+direct instance writes, not dynamic layouts, descriptors, multiple
+inheritance or imported layouts. Supplied tuple providers must prove the
+covariant sequence contract.
 
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The

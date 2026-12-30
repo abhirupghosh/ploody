@@ -2616,6 +2616,37 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     }
 }
 
+// Exempt only the type application in a complete module-level constructor
+// call. The expression pass resolves the specialization and checks __init__.
+priv fn provider_constructor(m: Module, stmt: Statement) fails { Unsupported } {
+    require(stmt.scope.is_empty() && !stmt.conditional && !stmt.guard && stmt.line.annotation.is_empty())?
+    let call = stmt.line.clone()
+    call.pos = 0
+    let owner = call.name()?
+    if call.accept("=") { owner = call.name()? }
+    let row = m.class_rows.get(owner) ?? { fail Unsupported {} }
+    require(row < call.row && !m.pack_class(owner) && !m.aliases.contains(owner))?
+    let args = call.class_arguments()?
+    require(args.len() == m.parameters(owner).len() && call.accept("("))?
+    for arg in args {
+        require(!m.aliases.contains(arg) && !m.excluded.contains(arg) && !m.classes.contains(arg))?
+        if m.class_rows.lookup(arg) is .Some(declared) {
+            require(declared < call.row)?
+        } else {
+            require(" int str bool ".contains(" $arg ") && m.bases.contains(arg))?
+        }
+    }
+    if !call.accept(")") {
+        loop {
+            let value = call.take()?
+            require(quoted(value) || digit(value.byte(0)) || value == "True" || value == "False" || value == "None")?
+            if call.accept(")") { break }
+            require(call.accept(","))?
+        }
+    }
+    require(call.peek().is_empty())?
+}
+
 // Only a complete annotation can exempt brackets from the subscription guard.
 // The assignment pass still validates each arm in the declaring namespace.
 priv fn bare_provider_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
@@ -3246,7 +3277,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if pack_header && (token.value == "[" || token.value == "*") { continue }
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
-                    if (provider_annotation || class_header) && token.value == "[" { continue }
+                    if token.value == "[" {
+                        if !provider_annotation && !class_header { provider_constructor(m, stmt)? }
+                        continue
+                    }
                     if token.value == "yield" && tokens[0].value == "yield" && needs_yield.contains(stmt.scope) {
                         require(tokens.len() == 1 || tokens[1].value != "from")?
                         continue

@@ -3446,7 +3446,7 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
         return if name == "list" { "list[Any]" } else { "tuple[Any, ...]" }
     }
     if " bool int float str bytes ".contains(" $name ") {
-        require(!c.module.aliases.contains(name))?
+        require(c.module.bases.contains(name) && !c.module.aliases.contains(name))?
         return name
     }
     let key = c.module.aliases.get(name) ?? { fail Unsupported {} }

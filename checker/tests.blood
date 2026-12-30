@@ -603,6 +603,33 @@ test "the target selects a single declaration, independent of the host" {
     }
 }
 
+test "guarded scalar copies use the current arm and restore the unmatched path" {
+    let src = "def check(x: object, n: int) -> None:\n    if int():\n        if isinstance(x, int):\n            n = x\n        elif isinstance(x, str):\n            n = x\n        n = x\n"
+    let errors = "m.py:6:17: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    errors.push("m.py:7:13: error: Incompatible types in assignment (expression has type \"object\", variable has type \"int\")  [assignment]\n")
+    assert render_source(src, "m.py", true, false)? == errors
+    let late = try render_source("${src}        unknown()\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "distinct arm locals do not escape an exhaustive instance chain" {
+    let src = "def split(x: int | str) -> None:\n    if isinstance(x, int):\n        count = 0\n        count = x\n    elif isinstance(x, str):\n        text = ''\n        text = x\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let escape = try render_source("${src}    reveal_type(count)\n", "m.py", true, false)
+    assert escape.is_err()
+    let rebinding = try render_source("${src}    text = 1\n", "m.py", true, false)
+    assert rebinding.is_err()
+    let total = "def pick(x: int | str) -> int:\n    if isinstance(x, int):\n        return x\n    elif isinstance(x, str):\n        return 0\n"
+    assert render_source(total, "m.py", true, false)? == ""
+}
+
+test "compound guards preserve only facts shared by all continuing paths" {
+    let src = "def split(x: int | str, flag: bool) -> None:\n    if flag and isinstance(x, int):\n        count = 0\n        count = x\n    else:\n        other = 0\n        other = x\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:7:17: error: Incompatible types in assignment (expression has type \"int | str\", variable has type \"int\")  [assignment]\n"
+    let nested = "def split(x: int | str, flag: bool) -> None:\n    if isinstance(x, str):\n        n = 0\n        if flag:\n            n = x\n"
+    assert render_source(nested, "m.py", true, false)? == "m.py:5:17: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+}
+
 test "alternate initializers share a declaration but not a value" {
     let src = "def pick(flag: bool) -> str:\n    if flag:\n        x = 'left'\n    else:\n"
     assert render_source("${src}        x = 'right'\n    return x\n", "m.py", true, false)? == ""

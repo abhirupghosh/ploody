@@ -1125,6 +1125,40 @@ reveal_type(flag.data)
                 self.write(f"tmp/{name}.pyi", files[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_guarded_scalar_copies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/isinstance.pyi").read_text()
+        self.list_interfaces(typing, builtin)
+        source = """from typing import Any, Union
+def select(value: Union[str, int], enabled: bool) -> None:
+    if enabled and isinstance(value, int):
+        count = 0
+        count = value
+    else:
+        text = ''
+        text = value
+    reveal_type(value)
+"""
+        dynamic = """from typing import Any
+def copy(value: Any, text: str) -> None:
+    if int():
+        text = value
+        reveal_type(text)
+        if isinstance(value, int):
+            text = value
+        reveal_type(text)
+    reveal_type(text)
+"""
+        for src in (source, source.replace("enabled and", "not enabled or"), dynamic):
+            self.check(src, self.list_oracle(src))
+        self.check(source.replace("value, int", "value, bytes"), unknown=True)
+        for old, new in (("def isinstance", "def missing"), ("x: object, t:", "x: str, t:"),
+                         ("bool(int)", "bool(str)")):
+            self.list_interfaces(typing, builtin.replace(old, new))
+            self.check(source, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_nominal_overload_implementations(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "lib-stub/typing.pyi").read_text()

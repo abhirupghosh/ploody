@@ -1821,6 +1821,13 @@ Only floor and ceil fall back to `__float__` or `__index__`. A supplied
 math module takes precedence. Unsupported precision unions, overlapping
 method shapes and failed trunc inference decline the whole check.
 
+Source classes can define plain `__pos__` and `__neg__` instance methods
+with only an implicit receiver and a concrete scalar or named class result.
+Signs use the inherited signature when present. Missing signs report an
+operator error; assignments check the declared result. Decorated methods,
+generic owners, protocols, `Self`, dynamic and void results, and source
+`__abs__` remain unsupported.
+
 Stub classes can define `__abs__`, `__pos__` and `__neg__` with just
 an implicit receiver and an annotated, non-dynamic, non-None result.
 `abs(x)`, `+x`, `-x` and explicit calls on typed variables use the nearest

@@ -910,6 +910,7 @@ fn Line.qualified(mut l: Line, first: str) -> str fails { Unsupported } {
 }
 
 struct Statement {
+    handlers: Vec<Line> = [],
     definition_guard: bool = false, class_call: str = "",
     container_field: str = "",
     line: Line, scope: str, conditional: bool, guard: bool = false, ordered: bool = false,

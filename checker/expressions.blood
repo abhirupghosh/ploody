@@ -1818,7 +1818,7 @@ fn unpacked_item(mut l: Line, mut c: Context, depth: u64, end: u64) -> Vec<str> 
     fields
 }
 
-priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str, extension: bool) -> Value fails { Unsupported } {
+priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorClause, expected: str, extension: bool, close_token: str = ")") -> Value fails { Unsupported } {
     require(depth < 64)?
     let start = l.pos
     l.pos = clause.index + 1
@@ -1836,10 +1836,14 @@ priv fn scoped_item(mut l: Line, mut c: Context, depth: u64, clause: GeneratorCl
     // Evaluate the iterable before shadowing either enclosing binding.
     let items: Vec<str> = if names.len() == 1 { [iteration_item(mut l, mut c, depth + 1)?] }
     else {
-        let stop = argument_marker(l, l.pos, ")")
+        let stop = argument_marker(l, l.pos, close_token)
         unpacked_item(mut l, mut c, depth + 1, stop)?
     }
-    require(items.len() == names.len() && l.peek() == ")")?
+    require(items.len() == names.len() && l.peek() == close_token)?
+    if close_token == "]" {
+        for name in names { require(!builtin_name(name) && name != "reveal_type")? }
+        for item in items { require(c.module.bases.contains(item))? }
+    }
     let end = l.pos
     let outer = Map.new<str, Binding>()
     for i in 0..names.len() {
@@ -2800,6 +2804,31 @@ priv fn conditional_literal(mut l: Line, mut c: Context, depth: u64, expected: s
     Value { typ, row: yes.row, col: yes.col, end_row: no.end_row }
 }
 
+priv fn list_comprehension(mut l: Line, mut c: Context, depth: u64, expected: str, index: u64) -> Value fails { Unsupported } {
+    let row = l.tokens[l.pos].row
+    let col = l.column()?
+    require(expected.is_empty() || (expected.starts_with("list[") && container_type(expected)))?
+    require(!c.scope.is_empty() || l.indent == 0)?
+    let before = c.diagnostics.entries.len()
+    let body = scoped_item(mut l, mut c, depth, GeneratorClause { index, wrapped: true }, "", false, "]")?
+    require(c.module.bases.contains(body.typ) && !c.terminating_call)?
+    let typ = "list[${body.typ}]"
+    if !expected.is_empty() {
+        let item = container_args(expected)[0]
+        require(c.module.bases.contains(item))?
+        if !c.module.subtype(body.typ, item) {
+            // Nested diagnostics may need to follow the contextual error.
+            require(before == c.diagnostics.entries.len())?
+            let got = c.diagnostics.display(body.typ)
+            let want = c.diagnostics.display(item)
+            c.diagnostics.range_error(body.row, body.col, body.end_row,
+                "List comprehension has incompatible type List[$got]; expected List[$want]", "misc")
+        }
+        typ = expected.clone()
+    }
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     if c.module.dict_writes_only {
         if expected.starts_with("dict[") {
@@ -2809,6 +2838,10 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
         return scalar_operand(mut l, mut c, depth)?
     }
     try {
+        if l.peek() == "[" {
+            let index = argument_marker(l, l.pos + 1, "for")
+            if index < l.tokens.len() { return list_comprehension(mut l, mut c, depth, expected, index)? }
+        }
         if l.peek() == "[" || l.peek() == "{" {
             let at = conditional_at(l)
             if at < l.tokens.len() { return conditional_literal(mut l, mut c, depth, expected, at)? }
@@ -5126,14 +5159,15 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             if target == "@reveal" || (name == "reveal_type" && target == name && !c.module.functions.contains(atom) && !c.module.bases.contains(atom)) {
                 require(!c.assignments.contains("${c.scope}:$atom") && !c.assignments.contains(":$atom"))?
-                let v = if l.peek() == "{" || (l.peek() == "dict" && whole_call(l)) {
+                let comprehension = l.peek() == "[" && argument_marker(l, l.pos + 1, "for") < l.tokens.len()
+                let v = if comprehension || l.peek() == "{" || (l.peek() == "dict" && whole_call(l)) {
                     expression(mut l, mut c, depth + 1)?
                 } else { parse_value(mut l, mut c, depth + 1, true)? }
                 let _ = l.accept(",")
                 require(l.accept(")"))?
                 if v.typ == "#forwarded" { require(!revealing && !v.projected.is_empty() && l.peek().is_empty())? }
                 let shown = c.revealed(v)?
-                c.diagnostics.add(Diagnostic { row: v.row, col: v.col, msg: "Revealed type is \"$shown\"" })
+                c.diagnostics.reveal(v.row, v.col, v.end_row, shown)
                 return Value { typ: v.typ.clone(), projected: v.projected.clone(), row, col, end_row: l.tokens[l.pos - 1].row, literal: v.literal.clone(), alternatives: v.alternatives.clone() }
             }
             if c.module.functions.lookup(target) is .Some(sig) && !sig.callback_spec.is_empty() {

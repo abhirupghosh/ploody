@@ -337,6 +337,19 @@ test "contextual lambda slots shadow only the body and invoke as positional call
     assert refused.is_err()
 }
 
+test "class callbacks distinguish a bound constructor from a Type variable" {
+    let src = "from typing import Callable, Type\nclass Root: pass\nclass Leaf(Root):\n"
+    src.push("    def __init__(self, n: int) -> None: pass\ncls: Type[Leaf]\n")
+    src.push("make: Callable[[bool], Root] = Leaf\nother: Callable[[], Root] = cls\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("bad: Callable[[], Root] = Leaf\nreverse: Type[Root] = make\n")
+    let expected = "m.py:8:27: error: Incompatible types in assignment (expression has type \"type[Leaf]\", variable has type \"Callable[[], Root]\")  [assignment]\n"
+    expected.push("m.py:9:23: error: Incompatible types in assignment (expression has type \"Callable[[bool], Root]\", variable has type \"type[Root]\")  [assignment]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}later: Callable[[], Root] = Future\nclass Future(Root): pass\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "lambda result is checked inside the body and at the callback boundary" {
     let src = "from typing import Callable\nf: Callable[[str], str] = lambda x: 1\n"
     let expected = "m.py:2:27: error: Incompatible types in assignment (expression has type \"Callable[[str], int]\", variable has type \"Callable[[str], str]\")  [assignment]\n"

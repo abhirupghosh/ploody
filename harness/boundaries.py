@@ -33,7 +33,7 @@ API = {
     ),
     "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
     "declarations": "declarations",
-    "expressions": "Context.type_error spelling_hint descriptor_type class_body_call dict_statement expression lambda_value iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
+    "expressions": "Context.type_error spelling_hint descriptor_type class_body_call dict_statement expression lambda_value callback_assignment class_callback iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",
     "project": "Project check_project",
     "main": "",

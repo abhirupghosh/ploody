@@ -443,6 +443,105 @@ main.py:10:28: error: Incompatible default for parameter "x" (default has type "
 main.py:11:24: error: Incompatible default for parameter "x" (default has type "type[A]", parameter has type "type[B]")  [assignment]
 """)
 
+    def test_class_callbacks(self):
+        prefix = """from typing import Callable, Type
+class Base: pass
+class Build(Base):
+    def __init__(self, n: int, label: str = '') -> None: pass
+class Child(Build): pass
+ctor: Type[Child]
+ok: Callable[[bool], Base] = Child
+also: Callable[[str], Base] = ctor
+"""
+        self.check(prefix)
+        self.check(prefix + """wrong: Callable[[str], Base] = Child
+short: Callable[[], Base] = Child
+result: Callable[..., Child] = Base
+other: Type[Base]
+bad: Callable[..., Child] = other
+reverse: Type[Base] = ok
+""", """main.py:9:32: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Callable[[str], Base]")  [assignment]
+main.py:10:29: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Callable[[], Base]")  [assignment]
+main.py:11:32: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "Callable[..., Child]")  [assignment]
+main.py:13:29: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "Callable[..., Child]")  [assignment]
+main.py:14:23: error: Incompatible types in assignment (expression has type "Callable[[bool], Base]", variable has type "type[Base]")  [assignment]
+""")
+        self.check(prefix + """factory: Callable[..., Base]
+factory = Child
+reveal_type(factory)
+exact: Type[Child] = factory
+""", 'main.py:11:13: note: Revealed type is "def (n: int, label: str =) -> main.Child"\n')
+        for tail in (
+            "later: Callable[[], Base] = Future\nclass Future(Base): pass",
+            "class K:\n    def __init__(self, *, key: int) -> None: pass\nf: Callable[[], K] = K",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + "bad: int = 'x'\n" + tail + "\n", None)
+
+    def test_reassigned_constructor_calls(self):
+        for params in ("...", "[bool]"):
+            for cls in ("B", "Child"):
+                with self.subTest(params=params, cls=cls):
+                    self.check(f"""from typing import Callable
+class A: pass
+class B(A):
+    def __init__(self, x: int) -> None: pass
+class Child(B): pass
+make: Callable[{params}, A]
+make = {cls}
+make()
+make(1, 2)
+make(z=1)
+make("bad")
+ok: {cls} = make(x=1)
+other: Callable[{params}, A]
+other = make
+other("bad")
+alias = make
+alias()
+alias(1, 2)
+alias(z=1)
+alias("bad")
+""", f'''main.py:8:1: error: Missing positional argument "x" in call to "{cls}"  [call-arg]
+main.py:9:1: error: Too many arguments for "{cls}"  [call-arg]
+main.py:10:1: error: Unexpected keyword argument "z" for "{cls}"  [call-arg]
+main.py:11:6: error: Argument 1 to "{cls}" has incompatible type "str"; expected "int"  [arg-type]
+main.py:15:7: error: Argument 1 to "{cls}" has incompatible type "str"; expected "int"  [arg-type]
+main.py:17:1: error: Too few arguments  [call-arg]
+main.py:18:1: error: Too many arguments  [call-arg]
+main.py:19:1: error: Unexpected keyword argument "z"  [call-arg]
+main.py:20:7: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+''')
+
+    def test_captured_constructor_uses_declared_callback(self):
+        for cls in ("B", "Child"):
+            for params in ("...", "[bool]"):
+                errors = "" if params == "..." else '''main.py:9:10: error: Argument 1 has incompatible type "int"; expected "bool"  [arg-type]
+main.py:10:10: error: Argument 1 has incompatible type "str"; expected "bool"  [arg-type]
+main.py:11:5: error: Too few arguments  [call-arg]
+main.py:12:5: error: Unexpected keyword argument "x"  [call-arg]
+'''
+                with self.subTest(cls=cls, params=params):
+                    self.check(f"""from typing import Callable
+class A: pass
+class B(A):
+    def __init__(self, x: int) -> None: pass
+class Child(B): pass
+make: Callable[{params}, A]
+make = {cls}
+def run() -> None:
+    make(1)
+    make("bad")
+    make()
+    make(x=1)
+    b: B = make(True)
+    alias = make
+    c: B = alias(True)
+ok: {cls} = make(x=1)
+""", errors + '''main.py:13:12: error: Incompatible types in assignment (expression has type "A", variable has type "B")  [assignment]
+main.py:15:12: error: Incompatible types in assignment (expression has type "A", variable has type "B")  [assignment]
+''')
+
     def test_class_defaults_fail_atomically(self):
         prefix = """from __future__ import annotations
 class A: pass

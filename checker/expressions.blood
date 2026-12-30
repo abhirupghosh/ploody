@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    projected: str = "", bound_receiver: str = "",
+    projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
@@ -2477,6 +2477,37 @@ priv fn bare_class(mut l: Line, c: Context, close: str) -> str fails { Unsupport
     ""
 }
 
+fn callback_assignment(mut l: Line, mut c: Context, expected: str) -> Value fails { Unsupported } {
+    let start = l.pos
+    let typ = bare_class(mut l, c, "")?
+    if typ.is_empty() { return expression(mut l, mut c, 0, expected)? }
+    let token = l.tokens[start].clone()
+    let projected = typ[5..typ.len() - 1].clone()
+    require((c.module.class_rows.get(projected) ?? { fail Unsupported {} }) < token.row)?
+    Value { typ, projected, named_constructor: true, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
+}
+
+// Type[T] promises only the result in mypy's ordinary subtype relation.
+// A concrete class expression also exposes its bound constructor parameters.
+fn class_callback(m: Module, v: Value) -> str fails { Unsupported } {
+    require(!v.typ.contains(" | ") && m.known(v.typ))?
+    let cls = v.typ[5..v.typ.len() - 1].clone()
+    if v.projected.is_empty() { return "Callable[..., $cls]" }
+    require(v.projected == cls)?
+    let order = m.bases.get(cls) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || (m.class_rows.contains(base) && m.parameters(base).is_empty()))?
+    }
+    let owner = constructor_key(m, cls)?
+    let sig = m.functions.get(owner) ?? { fail Unsupported {} }
+    require(!sig.allocator && sig.variants.is_empty() && sig.variables.is_empty() && !sig.conditional)?
+    for p in sig.params {
+        require(!p.keyword_only && !p.variadic && !p.index_input && liftable_slot(m, p.typ))?
+    }
+    sig.result = cls
+    sig.callback_type(owner != "object")
+}
+
 priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
     if expected.starts_with("type[") {
         let start = l.pos
@@ -2759,6 +2790,13 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
     }
 }
 
+// A deferred function body cannot rely on the module's flow narrowing.
+priv fn Context.captured_callback(c: Context, name: str) -> bool {
+    if c.scope.is_empty() || c.vars.contains("${c.scope}:$name") { return false }
+    let binding = c.vars.get(":$name") ?? { return false }
+    binding.declared.starts_with("Callable[") && binding.current.starts_with("type[")
+}
+
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
     // Reading a tested flag can expose Literal[True/False] or an unreachable path.
     for flag in c.truth_guards { require(name != flag)? }
@@ -2796,6 +2834,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         return "<error>"
     }
     require(!binding.class_receiver && binding.current != "<unbound>" && binding.current != "<deleted>")?
+    if c.captured_callback(name) { return binding.declared.clone() }
     binding.current.clone()
 }
 
@@ -4279,8 +4318,17 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
 }
 
 priv fn Context.stored_target(c: Context, name: str) -> str {
+    if c.captured_callback(name) { return "" }
     let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return "" }
     binding.projected.clone()
+}
+
+// Inference into a fresh alias erases the constructor's diagnostic name,
+// while narrowing a declared callable preserves it.
+priv fn Context.named_constructor(c: Context, name: str) -> bool {
+    if c.captured_callback(name) { return false }
+    let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return false }
+    binding.named_constructor
 }
 
 // A bound limits inference; it does not erase a constructor or the
@@ -4683,10 +4731,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         }
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
+            // Closed scalar providers share the nullary constructor, not conversions.
+            let nullary = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == ")"
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
                 callee == "@typing.no_type_check_decorator" || !c.stored_target(name).is_empty() ||
+                (c.module.supplied_generic && c.captured_callback(name)) ||
                 (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
-                (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
+                (c.module.supplied_generic && c.module.bases.contains(callee) &&
+                    (nullary || !" int float bool str bytes ".contains(" $callee "))))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
         if c.scope.is_empty() && local.current == "<deleted>" && name == atom && (l.peek() == "+" || l.peek() == "-") {
@@ -4988,7 +5040,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             }
             if !stored.is_empty() {
                 callback_call = true
-                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", true)?
+                typ = c.call(stored, args, row, col, l.tokens[l.pos - 1].row, false, "", "", !c.named_constructor(name))?
             } else if target.starts_with("Callable[") {
                 callback_call = true
                 typ = invoke_callback(mut c, target, args, row, col, l.tokens[l.pos - 1].row)?
@@ -5036,7 +5088,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {
                 projected = c.stored_target(name)
                 if typ == "#forwarded" { require(!projected.is_empty() && projection_context(l, start, revealing))? }
-                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, name, projected }
+                return Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, named_constructor: c.named_constructor(name), name, projected }
             }
         }
     } else { fail Unsupported { reason: "unsupported expression", row, col } }

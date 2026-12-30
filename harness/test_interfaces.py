@@ -1453,6 +1453,44 @@ bad: str = choose("x")
                     f"reveal_type(1 {op} 's')\n",
                 ):
                     self.check(source, self.list_oracle(source))
+        product = stub.replace("__sub__", "__mul__")
+        self.write("tmp/builtins.pyi", product.replace("Union[int, complex]", "int"))
+        source = "reveal_type(1 * None)\n"
+        self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", product)
+        for source in (
+            "reveal_type((1 * None) + 1)\n",
+            "def f(a: int) -> None:\n    reveal_type(a * None)\n",
+            "x = 1 * None\nx = 'a'\nreveal_type(x)\n",
+            "def f() -> str:\n    return 1 * None\n",
+            "x = 1 * 's'\nreveal_type(x)\n",
+        ):
+            self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", stub.replace("int, complex", "str, bool"))
+        source = "reveal_type((1 + 2) + 1)\n"
+        self.check(source, self.list_oracle(source))
+        overlap = product.replace("int, complex", "str, bool").replace(
+            "class str: pass", "class str:\n    def __rmul__(self, x: int) -> str: pass")
+        self.write("tmp/builtins.pyi", overlap)
+        self.check("x = 1 * None\n", unknown=True)
+        minimal = (unit / "lib-stub/builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", minimal.replace("__add__", "__mul__"))
+        for expr in ("(1 * None) + 1", "((1 * None)) - 2", "(1 * 2) + 1"):
+            source = f"reveal_type({expr})\n"
+            self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", minimal.replace("__add__", "__sub__"))
+        for left in ("1", "True"):
+            source = f"reveal_type(({left} - 's') - 1)\n"
+            self.check(source, self.list_oracle(source))
+        changed = minimal.replace("class int:", "class int:\n    def __mul__(self, other: int) -> str: pass")
+        self.write("tmp/builtins.pyi", changed)
+        for source in ("x = 1 * None\n", "x = 1 * None\nreveal_type(x)\n", "reveal_type(1 * None)\n"):
+            self.check(source, self.list_oracle(source))
+        own = minimal.replace("class bool(int): pass",
+                              "class bool(int):\n    def __sub__(self, other: bool) -> bool: pass")
+        self.write("tmp/builtins.pyi", own)
+        for source in ("x = True - 's'\nreveal_type(x)\n", "x = True - True\nreveal_type(x)\n"):
+            self.check(source, self.list_oracle(source))
         for invalid in (
             stub.replace("Union[int, complex]", "Union[int, T]"),
             stub.replace("Optional, Union,", "Optional,"),

@@ -3436,14 +3436,19 @@ priv fn provider_binary(mut c: Context, left: Value, right: Value, op: str) -> s
     if !forward.is_empty() {
         let parts = forward.split("->")
         let accepts = c.module.subtype(b, parts[0])
-        // With no reflected candidate, mypy recovers the declared return
-        // even when the supplied union rejects the right operand.
-        if accepts || (reverse.is_empty() && orderable(b) && parts[0].contains(" | ")) {
-            require(parts[1] == if a == "bool" { "int" } else { a })?
-            if !accepts {
-                c.diagnostics.range_error(right.row, right.col, right.end_row,
-                    "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator")
-            }
+        let own_bool = a == "bool" && c.arithmetic.methods.contains("bool.__${stem}__") &&
+            !c.arithmetic.methods.contains("int.__${stem}__")
+        let scalar = if a == "bool" && !own_bool { "int" } else { a }
+        if accepts {
+            require(parts[1] == scalar)?
+            return parts[1].clone()
+        }
+        // With no reflected candidate mypy reports the rejected argument
+        // but still uses the sole declaration's return type for recovery.
+        if reverse.is_empty() && (b == "None" || orderable(b)) {
+            require(parts[0] == scalar || parts[0].contains(" | "))?
+            c.diagnostics.range_error(right.row, right.col, right.end_row,
+                "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator", true)
             return parts[1].clone()
         }
     }
@@ -3621,7 +3626,10 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             }
             numeric_result(left.typ, right.typ)
         }
-        left = Value { typ, folded, provider_result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+        // Keep provider diagnostics and reveals anchored to the same left operand.
+        let row = if provider_result { left.row } else { l.tokens[start].row }
+        let col = if provider_result { left.col } else { l.tokens[start].col }
+        left = Value { typ, folded, provider_result, row, col, end_row: right.end_row }
     }
     left
 }

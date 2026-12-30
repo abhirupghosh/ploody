@@ -1309,6 +1309,25 @@ priv fn Project.scalar_arithmetic(p: Project, move lines: Vec<Line>, ids: Map<st
         methods.insert(key, signature)
     }
     if uses_union {
+        // Overlapping reflected declarations can invalidate the provider
+        // itself. Compare nominal arms, not numeric call-site promotions.
+        for stem in ["add", "sub", "mul"] {
+            let forward = methods.get("int.__${stem}__") ?? ""
+            if !forward.contains(" | ") { continue }
+            let parts = forward.split("->")
+            let arms = parts[0].split(" | ")
+            for owner in ["bool", "str", "float"] {
+                let reverse = methods.get("$owner.__r${stem}__") ?? ""
+                if reverse.is_empty() { continue }
+                let reflected = reverse.split("->")
+                if owner == "bool" && methods.lookup("int.__r${stem}__") is .Some(base) {
+                    require(base.split("->")[1] == reflected[1])?
+                }
+                if arms.contains(owner) || (owner == "bool" && arms.contains("int")) {
+                    require(reflected[0] == "int" && reflected[1] == parts[1])?
+                }
+            }
+        }
         let names = Set.new<str>()
         let _ = names.insert("Union")
         let _ = p.validate_typing(names, false, false)?

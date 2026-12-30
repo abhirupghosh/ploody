@@ -1942,6 +1942,25 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "supplied generic constructors bind explicit slots without permitting indexing" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\n"
+    src.push("class Box(Generic[T]):\n    def __init__(self, value: T) -> None: ...\n")
+    src.push("Box[int](1)\nBox[str](1)\n")
+    for suffix in ["", "Box[int](1)[0]\n", "Box[str](1, 2)\n", "Box[int, str](1)\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m", "m", false)
+        let body = declarations("$src$suffix", mut m, mut d)?
+        m.supplied_generic = true
+        if suffix.is_empty() {
+            let c = check_body(m, body, d, false)?
+            assert c.diagnostics.render() == "m:6: error: Argument 1 to \"Box\" has incompatible type \"int\"; expected \"str\"\n"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "literal inference simplifies call contexts but preserves declared reveal order" {
     let src = "from typing import Literal, TypeVar\nT = TypeVar('T')\ndef echo(x: T) -> T: return x\n"
     src.push("a: Literal[True, False]\na = echo('x')\nreveal_type(a)\n")
@@ -2319,6 +2338,30 @@ test "unproven descriptor binding and narrowing refuse the whole report" {
     }
     for alternative in ["*, owner: object", "owner: object = None"] {
         let result = try render_source(src.replace("owner: object", alternative), "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "source signs bind inherited methods independently" {
+    let src = "class Root:\n    def __neg__(self) -> str: return 'ok'\nclass Leaf(Root): pass\n"
+    let use = "bad: int = -Leaf()\nmissing = +Leaf()\nreveal_type(-Leaf())\n"
+    let assignment = "m.py:4:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    let missing = "m.py:5:11: error: Unsupported operand type for unary + (\"Leaf\")  [operator]\n"
+    let reveal = "m.py:6:13: note: Revealed type is \"str\"\n"
+    assert render_source("$src$use", "m.py", true, false)? == "$assignment$missing$reveal"
+    let positive = "class A:\n    def __pos__(self) -> 'B': return B()\nclass B: pass\nx: B = +A()\n"
+    assert render_source(positive, "m.py", true, false)? == ""
+}
+
+test "unproven source sign methods discard earlier diagnostics" {
+    let prefix = "bad: int = 'wrong'\nclass A:\n    "
+    for declaration in ["def __neg__(self, extra: int) -> int: return extra",
+        "def __pos__(self, *, flag: bool = True) -> int: return 1",
+        "def __neg__(self) -> None: pass", "def __pos__(self): pass",
+        "@staticmethod\n    def __neg__(x) -> int: return 1",
+        "@property\n    def __pos__(self) -> int: return 1",
+        "def __abs__(self) -> int: return 1"] {
+        let result = try render_source("$prefix$declaration\n", "m.py", true, false)
         assert result.is_err()
     }
 }

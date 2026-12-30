@@ -282,6 +282,59 @@ else:
                     '(expression has type "int", variable has type "str")  [assignment]\n'
                 ))
 
+    def test_constrained_text_subtypes(self):
+        self.check("""from typing import TypeVar
+V = TypeVar("V", int, str)
+class Word(str): pass
+class Label(str):
+    pass
+def choose(a: V, b: V) -> V: return a
+def echo(x: V) -> V: return x
+def narrow(x: Word) -> None: pass
+reveal_type(choose(Word(), Label()))
+reveal_type(choose("x", Word()))
+reveal_type(echo(x=Word()))
+reveal_type(echo(True))
+narrow(echo(Word()))
+reveal_type(choose(Word(), 1))
+reveal_type(echo(Word()))
+""", """main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "str"
+main.py:11:13: note: Revealed type is "str"
+main.py:12:13: note: Revealed type is "int"
+main.py:13:8: error: Argument 1 to "narrow" has incompatible type "str"; expected "Word"  [arg-type]
+main.py:14:13: error: Value of type variable "V" of "choose" cannot be "object"  [type-var]
+main.py:14:13: note: Revealed type is "object"
+main.py:15:13: note: Revealed type is "str"
+""")
+        self.check("""from typing import TypeVar
+V = TypeVar("V", str, bytes)
+class Blob(bytes): pass
+def echo(x: V) -> V: pass
+def consume(x: bytes) -> None: pass
+consume(echo(Blob()))
+consume(echo("x"))
+""", """main.py:4:1: error: Missing return statement  [empty-body]
+main.py:7:9: error: Argument 1 to "consume" has incompatible type "str"; expected "bytes"  [arg-type]
+""")
+
+    def test_constrained_text_refusal_is_atomic(self):
+        prefix = """from typing import TypeVar
+V = TypeVar("V", str, bytes)
+class Word(str): pass
+class Raw(bytes): pass
+def choose(a: V, b: V) -> V: return a
+reveal_type(choose(Word(), Word()))
+"""
+        note = 'main.py:6:13: note: Revealed type is "str"\n'
+        self.check(prefix + "reveal_type(choose(Word(), Raw()))\n", None,
+                   reference=note + """main.py:7:13: error: Value of type variable "V" of "choose" cannot be "Sequence[object]"  [type-var]
+main.py:7:13: note: Revealed type is "typing.Sequence[object]"
+""")
+        for tail in ('Word("value")', 'class Child(Word): pass', 'class Rich(str):\n    field: int'):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None, reference=note)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

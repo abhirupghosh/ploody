@@ -684,6 +684,20 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
+// Before MRO resolution only a local single-base chain proves ownership.
+priv fn final_target(m: Module, owner: str, member: str) -> str {
+    let current = owner.clone()
+    for _ in 0..m.class_order.len() {
+        let key = "$current@$member"
+        if m.final_fields.contains(key) { return key }
+        if m.attributes.contains(key) || m.functions.contains(key) { break }
+        let bases = m.bases.get(current) ?? { break }
+        if bases.len() != 1 { break }
+        current = bases[0].clone()
+    }
+    ""
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -695,6 +709,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let imported_sys = false
     let candidates = Map.new<str, str>()
     let qualified_names = Map.new<str, Set<str>>()
+    let delayed = Map.new<str, u64>()
     let pending_final = false
     let pending_disjoint = false
     let pending_type_only = false
@@ -1352,20 +1367,45 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
-                require(!m.attributes.contains(key) && l.annotation.is_empty())?
+                require(l.annotation.is_empty())?
+                if !m.stub && l.peek() == "=" && !m.final_fields.is_empty() {
+                    let field_key = final_target(m, context.owner, member)
+                    // A class binding takes precedence over a method declaration,
+                    // even when the method appeared first in the source.
+                    require(m.class_binding_rows.contains(field_key))?
+                    let _ = l.take()?
+                    let value = l.literal_value()?
+                    require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
+                    require((m.attributes.get(field_key) ?? "") == literal_fallback(literal_type(value)))?
+                    d.error(row, l.tokens[0].col, "Cannot assign to final name \"$member\"", "misc")
+                    continue
+                }
+                require(!m.attributes.contains(key))?
                 let disabled = member == "__hash__" && m.stub
                 require(!member.starts_with("__") || disabled)?
                 let annotated = l.accept(":")
                 require(annotated || (disabled && l.peek() == "="))?
                 let shared = (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar"
-                if shared {
+                let immutable = annotated && (m.aliases.get(l.peek()) ?? "") == "@Final"
+                if immutable {
+                    require(!m.stub && !m.protocols.contains(context.owner) && !m.classes.contains(context.owner))?
+                    require(!m.functions.contains("${context.owner}@${l.peek()}"))?
+                }
+                if shared || immutable {
                     let form = l.take()?
                     require(!m.attributes.contains("${context.owner}@$form"))?
                     require(l.accept("["))?
-                    let _ = m.class_vars.insert(key.clone())
+                    if shared { let _ = m.class_vars.insert(key.clone()) }
+                    else { let _ = m.final_fields.insert(key.clone()) }
                 }
                 let typ = if annotated { l.annotation_type(m.aliases)? } else { "None" }
-                require(!shared || l.accept("]"))?
+                require(!(shared || immutable) || l.accept("]"))?
+                if immutable {
+                    require(" int str bool float ".contains(" $typ "))?
+                    if l.peek().is_empty() {
+                        delayed.insert(key.clone(), l.tokens[0].col)
+                    }
+                }
                 if disabled {
                     require(typ == "None" && !m.protocols.contains(context.owner))?
                     let col = l.tokens[0].col
@@ -1394,7 +1434,16 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!member.starts_with("__"))?
-                let reassign_final = m.final_fields.contains(key)
+                let reassign_final = false
+                if l.peek() == "=" && !m.final_fields.is_empty() {
+                    let field_key = final_target(m, context.owner, member)
+                    if !field_key.is_empty() {
+                        // Only the declaring constructor consumes a deferred initializer.
+                        reassign_final = field_key != key || !delayed.contains(key)
+                        if !reassign_final { let _ = delayed.remove(key) }
+                        key = field_key.clone()
+                    }
+                }
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
                     if (m.aliases.get(l.peek()) ?? "") == "@Final" {
@@ -1453,6 +1502,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             require(m.unshadowed_typing_name(alias))?
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
+    }
+    for key in delayed.keys_view() {
+        let col = delayed.get(key) ?? { fail Unsupported {} }
+        let row = m.class_binding_rows.get(key) ?? { fail Unsupported {} }
+        d.error(row, col, "Final name must be initialized with a value", "misc")
     }
     for alias in m.extension_factories.items_view() {
         require((m.aliases.remove(alias) ?? "") == "@typing.TypedDict")?

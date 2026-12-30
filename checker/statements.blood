@@ -196,13 +196,16 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         }
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
-    require(!c.module.final_fields.contains("$owner@$member"))?
+    let immutable = c.module.final_fields.contains("$owner@$member")
     let generic = type_variable(expected)
     if generic {
         expected = c.module.specialize(receiver, owner, expected)
         require(!expected.is_empty())?
     }
-    if c.module.class_vars.contains("$owner@$member") {
+    if immutable {
+        require(expected != "<pending>")?
+        c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$member\"", "misc")
+    } else if c.module.class_vars.contains("$owner@$member") {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)

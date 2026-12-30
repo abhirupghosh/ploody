@@ -123,7 +123,7 @@ struct Module {
     dict_writes_only: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
-    uses_abc: bool = false,
+    uses_abc: bool = false, uses_instance_guard: bool = false,
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,

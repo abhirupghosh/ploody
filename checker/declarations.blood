@@ -1381,10 +1381,19 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     let module_exit = false
+    // A simple constructor guard normally needs no flow frame. Preserve
+    // its unmatched edge if a nested test can refine or exit.
+    let nested_guards = Set.new<u64>()
+    let parent_if = lines.len()
     let definition_guards = Set.new<u64>()
     let plain_chains = Set.new<str>()
     let placeholders = Set.new<u64>()
     for i in 1..lines.len() {
+        if lines[i - 1].peek() == "if" { parent_if = i - 1 }
+        if parent_if < lines.len() && lines[i].indent <= lines[parent_if].indent { parent_if = lines.len() }
+        if parent_if < lines.len() && lines[i].peek() == "if" {
+            let _ = nested_guards.insert(lines[parent_if].row)
+        }
         if lines[i - 1].peek() == "if" && lines[i].peek() == "def" {
             let _ = definition_guards.insert(lines[i - 1].row)
         }
@@ -1995,7 +2004,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             continue
                         }
                         let builtin = callee == "int" || callee == "bool" || callee == "str" || callee == "float"
-                        if handler_arm || context.iteration || context.ordered || !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
+                        if handler_arm || context.iteration || context.ordered || (!root && nested_guards.contains(row)) ||
+                            !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
                             require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
                             if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
@@ -2011,6 +2021,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         }
                     } else { require(l.accept("1"))? }
                     let guard = Line { row, indent: l.indent, tokens: l.tokens.slice(start, l.pos) }
+                    if child.ordered {
+                        for token in guard.tokens {
+                            if token.value == "isinstance" { m.uses_instance_guard = true }
+                        }
+                    }
                     body.push(Statement { line: guard, scope: context.scope.clone(), conditional: context.conditional, guard: true,
                                           ordered: child.ordered, elif_arm })
                     child.conditional = true

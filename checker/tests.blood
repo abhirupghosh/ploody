@@ -126,6 +126,32 @@ test "unknown length stars stop at keyword-only parameters" {
     assert render_source(src, "m.py", true, false)? == expected
 }
 
+test "missing module members use the hook without overriding declared bindings" {
+    let m = new_module()
+    m.aliases.insert("api", "@module")
+    m.aliases.insert("api.count", "provider:count")
+    m.values.insert("api.count", Binding { declared: "int", current: "int" })
+    m.module_fallbacks.insert("api", "str")
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations("n: int = api.count\ns: str = api.text\napi.label = 4\nreveal_type(api.label)\n", mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    let expected = "m.py:3:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+    expected.push("m.py:4:13: note: Revealed type is \"str\"\n")
+    assert c.diagnostics.render() == expected
+}
+
+test "dynamic module writes do not authorize special or nested reads" {
+    for suffix in ["", "reveal_type(api.__name__)\n", "reveal_type(api.unknown.field)\n"] {
+        let m = new_module()
+        m.aliases.insert("api", "@module")
+        m.module_fallbacks.insert("api", "*")
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("api.unknown.field = 42\n$suffix", mut m, mut d)?
+        let result = try check_body(m, body, d, false)
+        assert result.is_err() == !suffix.is_empty()
+    }
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")

@@ -1037,11 +1037,13 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
             imports(mut l, "", mut edges)?
         } else if l.peek() == "def" || l.peek() == "class" {
             let cls = l.take()? == "class"
-            let _ = l.name()?
+            require(l.name()? != "__debug__")?
             if cls {
                 require(!member)?
                 if l.accept("(") {
+                    let bases = Set.new<str>()
                     loop {
+                        require(identifier(l.peek()) && bases.insert(l.peek().clone()))?
                         builtin_stub_type(mut l)?
                         if !l.accept(",") { break }
                     }

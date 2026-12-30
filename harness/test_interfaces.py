@@ -18,6 +18,12 @@ class Store:
 s = Store()
 s.x = 1
 """
+BLOCKING_ENCODINGS = (
+    "# coding=doesnotexist", "# coding=ascii\n# café",
+    "# coding=unicode_escape\n# \\xZZ", "# coding=unknown_encoding",
+    "#!/usr/bin/python\n# -*- coding: unknown -*-",
+    "# comment\n# coding:\tASCII\n# café",
+)
 BLOCKING_COMMENTS = (
     "def bad(x: int) -> int: ... # type: (int) -> int",
     "def bad(x): ... # type: (",
@@ -139,6 +145,25 @@ class Interfaces(unittest.TestCase):
         self.write("builtins.pyi", "broken =\n")
         self.check(SCALAR_CALL, cli=True, unknown=True)
 
+    def test_implicit_builtin_encoding(self):
+        programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
+                    SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"))
+        for root in ("stubs", "tmp"):
+            self.write(f"{root}/typing.pyi", SEQUENCES)
+            path = f"{root}/builtins.pyi"
+            for header in ("# coding: UTF-8\n# café", "#!/usr/bin/python\n# -*- coding=utf_8 -*-",
+                           "# coding=ascii", "# comment\n# coding:\tUS-ASCII",
+                           "# first\n# second\n# coding=unknown"):
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program)
+            for header in BLOCKING_ENCODINGS:
+                self.write(path, header + "\n" + BUILTINS)
+                for program in programs:
+                    with self.subTest(root=root, header=header, program=program):
+                        self.check(program, unknown=True)
+
     def test_implicit_builtin_comments(self):
         programs = (SCALAR_CALL, "def empty() -> None: pass\nempty(*())\n",
                     SCALAR_CALL.replace("1, y='x'", "y='x', *(1,)"), DESCRIPTOR_WRITE,
@@ -150,7 +175,8 @@ class Interfaces(unittest.TestCase):
             self.check(SCALAR_CALL)
             for suffix in (*BLOCKING_COMMENTS, "# \x00", "pass # type: ignore[",
                            "def bad(x, # type: (\n        y): ...", 'def bad(x: "int["): ...',
-                           "class Bad:\n    from typing import *"):
+                           "class Bad:\n    from typing import *", "class Bad(int, int): ...",
+                           "def __debug__(): ...", "class __debug__: ..."):
                 self.write(path, BUILTINS + suffix + "\n")
                 for program in programs:
                     with self.subTest(root=root, suffix=suffix, program=program):
@@ -187,6 +213,11 @@ if sys.version_info >= (9, 0):
         self.assertEqual(self.list_oracle(SCALAR_CALL), "")
         self.assertEqual(self.list_oracle(DESCRIPTOR_WRITE), "")
         self.check(SCALAR_CALL)
+        for header in BLOCKING_ENCODINGS:
+            with self.subTest(header=header):
+                self.write("tmp/builtins.pyi", header + "\n" + valid)
+                with self.assertRaisesRegex(CompileError, "cannot decode file"):
+                    self.list_oracle(SCALAR_CALL)
         for suffix in BLOCKING_COMMENTS:
             with self.subTest(suffix=suffix):
                 self.write("tmp/builtins.pyi", valid + "\n" + suffix + "\n")

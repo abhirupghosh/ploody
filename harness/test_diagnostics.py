@@ -121,6 +121,24 @@ z = 999
             None,
         )
 
+    def test_inline_config_with_unreachable_warnings(self):
+        flags = ["--fixture", "--warn-unreachable"]
+        prefix = "# mypy: warn-unused-ignores, unknown-setting\nx = 1 # type: ignore\n"
+        self.check_modes(
+            {"main.py": prefix + "assert False\ny = 2 # type: ignore\nz = 3 # type: ignore\n"},
+            flags, ["main.py"],
+            (1, b"SUPPORTED\n",
+             b"main:1: error: Unrecognized option: unknown_setting = True\n"
+             b'main:2: error: Unused "type: ignore" comment\n'
+             b'main:5: error: Unused "type: ignore" comment\n'),
+            None,
+        )
+        self.check_modes(
+            {"main.py": prefix + "if False:\n    x = 2\n"},
+            flags, ["main.py"], (3, b"UNSUPPORTED\n", b""),
+            "main.py:4:5: unsupported declaration",
+        )
+
     def test_unreachable_boundaries(self):
         flags = ["--fixture", "--warn-unreachable"]
         refusal = (3, b"UNSUPPORTED\n", b"")

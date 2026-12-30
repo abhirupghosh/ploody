@@ -306,6 +306,22 @@ priv fn local_chain(mut l: Line, mut c: Context) fails { Unsupported } {
     }
 }
 
+priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(!c.module.stub && c.scope.is_empty() && l.indent == 0 && l.annotation.is_empty())?
+    let closer = if l.accept("[") { "]" } else if l.accept("(") { ")" } else { "" }
+    loop {
+        let name = l.name()?
+        let key = ":$name"
+        let binding = c.vars.get(key) ?? { fail Unsupported {} }
+        require(c.assignments.contains(key) && !c.module.aliases.contains(name) && binding.final_name.is_empty())?
+        require(!binding.optional && !binding.discard && equality_scalar(binding.current))?
+        binding.current = "<deleted>"
+        c.vars.insert(key, move binding)
+        if !l.accept(",") || l.peek() == closer { break }
+    }
+    if !closer.is_empty() { require(l.accept(closer))? }
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
     if chain_target(l, 0) && chain_target(l, 2) {
         require(!conditional && !stable_writes)?
@@ -320,6 +336,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         return
     }
     if parens { require(l.accept(")"))? }
+    if name.contains(".") && c.scope.is_empty() && (c.module.aliases.get(first) ?? "") == "*" {
+        require(!parens && !c.vars.contains(":$first") && !c.assignments.contains(":$first"))?
+        require(l.annotation.is_empty() && l.accept("="))?
+        let rhs = expression(mut l, mut c, 0)?
+        require(!rhs.void_call)?
+        return
+    }
     if name.contains(".") && c.vars.contains("${c.scope}:$first") {
         let parts = name.split(".")
         require(!parens && parts.len() == 2)?
@@ -343,7 +366,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         require(rhs == "True" || rhs == "False" || rhs == "None" || digit(rhs.byte(0)))?
     }
     let binding = c.vars.get(key) ?? Binding { declared: "", current: "" }
-    require(binding.current != "<unbound>")?
+    require(binding.current != "<unbound>" && binding.current != "<deleted>")?
     if name.contains(".") || c.module.aliases.contains(name) { require(!binding.current.is_empty())? }
     if !conditional && !stable_writes && !parens && l.annotation.is_empty() && binding.current.is_empty() &&
         !builtin_name(name) && name != "_" {
@@ -429,6 +452,23 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
     if l.accept("=") {
         if c.module.stub && !declared.is_empty() && l.accept("...") {
             c.vars.insert(key.clone(), move binding)
+            return
+        }
+        if l.scalar_tuple_assignment() && binding.declared.is_empty() && binding.current.is_empty() {
+            require(l.pos == 2 && !c.partials.contains(key))?
+            require(c.module.tuple_literals && !conditional && !stable_writes && !c.module.stub && name != "__all__")?
+            let wrapped = l.accept("(")
+            let fields = Vec.new<str>()
+            loop {
+                require(l.peek() != "-" && l.peek() != "+")?
+                let literal = l.literal_value()?
+                require(literal != "None")?
+                fields.push(literal_fallback(literal_type(literal)))
+                if !l.accept(",") || l.peek().is_empty() || (wrapped && l.peek() == ")") { break }
+            }
+            require(!wrapped || l.accept(")"))?
+            let typ = applied("tuple", fields)
+            c.vars.insert(key, Binding { declared: typ.clone(), current: typ })
             return
         }
         let v = expression(mut l, mut c, 0, binding.declared)?
@@ -2408,6 +2448,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             try { for_header(mut l, mut c, stmt, mut iterations)? } catch {
                 e => fail l.problem(e, "unsupported iteration")
             }
+        } else if l.accept("del") {
+            require(!stmt.conditional && !attempt.handler && !attempt.protected && iterations.is_empty())?
+            delete_names(mut l, mut c)?
         } else if l.accept("assert") {
             if warn_unreachable {
                 require(l.accept("False") && l.annotation.is_empty())?
@@ -2505,6 +2548,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let read = expression(mut l, mut c, 0)?
                 require(read.typ == "str")?
             }
+        } else if l.percent_statement() {
+            try { check_percent(mut l, mut c)? } catch {
+                e => fail l.problem(e, "unsupported percent formatting")
+            }
         } else if augmented {
             require(l.annotation.is_empty())?
             if stmt.ordered || !list_mutation(mut l, mut c)? {
@@ -2512,6 +2559,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     e => fail l.problem(e, "unsupported augmented addition")
                 }
             }
+        } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
+            (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
+            (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {
+            require(l.annotation.is_empty() && l.peek() != "reveal_type" && l.peek() != "reveal_locals")?
+            let _ = expression(mut l, mut c, 0, "", true)?
         } else if is_call(l) {
             if !l.annotation.is_empty() { fail l.problem(Unsupported {}, "type comment on call") }
             try {
@@ -2585,6 +2637,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     continue
                 }
                 fail Unsupported { reason: "no supported return found", row: sig.row, col: sig.col }
+            }
+        }
+    }
+    if c.diagnostics.warn_ignores {
+        for row in c.diagnostics.ignores.keys() {
+            if !c.diagnostics.used_ignores.contains(row) {
+                c.diagnostics.has_errors = true
+                c.diagnostics.add(Diagnostic { row, col: 0, msg: "Unused \"type: ignore\" comment", code: "unused-ignore" })
             }
         }
     }
@@ -2781,5 +2841,250 @@ fn is_call(l: Line) -> bool {
         }
         if l.tokens[i].value != "." { return l.tokens[i].value == "(" }
         i = i + 2
+    }
+}
+
+struct PercentSlot { code: str, key: str = "", keyed: bool = false, star: bool = false }
+struct PercentPattern {
+    slots: Vec<PercentSlot> = [], keyed: bool = false, plain: bool = false, stars: bool = false
+}
+
+priv fn percent_pattern(text: str) -> PercentPattern fails { Unsupported } {
+    let pattern = PercentPattern {}
+    for i in 0..text.len() { require(text.byte(i) >= 32 && text.byte(i) < 127)? }
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        i = i + 1
+        if text.byte(start) != '%' { continue }
+        require(pattern.slots.len() < 256)?
+        let keyed = i < text.len() && text.byte(i) == '('
+        let key = ""
+        if keyed {
+            pattern.keyed = true
+            i = i + 1
+            let begin = i
+            while i < text.len() && text.byte(i) != ')' { i = i + 1 }
+            require(i < text.len())?
+            key = text[begin..i].clone()
+            i = i + 1
+        }
+        while i < text.len() && "#0-+ ".contains(text[i..i + 1]) { i = i + 1 }
+        for field in 0..2 {
+            if field == 1 {
+                if i == text.len() || text.byte(i) != '.' { break }
+                i = i + 1
+            }
+            if i < text.len() && text.byte(i) == '*' {
+                pattern.stars = true
+                pattern.slots.push(PercentSlot { code: "", star: true })
+                i = i + 1
+            } else {
+                while i < text.len() && digit(text.byte(i)) { i = i + 1 }
+            }
+        }
+        if i < text.len() && "hlL".contains(text[i..i + 1]) { i = i + 1 }
+        let code = ""
+        if i < text.len() {
+            code = text[i..i + 1].clone()
+            i = i + 1
+        }
+        if code != "%" {
+            if !keyed { pattern.plain = true }
+            pattern.slots.push(PercentSlot { code, key, keyed })
+        }
+    }
+    pattern
+}
+
+struct Replacement { typ: str, bad_length: bool = false }
+struct Replacements {
+    col: u64, items: Vec<Replacement> = [], mapping: bool = false, tuple: bool = false,
+    keys: Map<str, Replacement> = Map.new<str, Replacement>(), text_key: bool = false
+}
+
+priv fn byte_prefix(mut l: Line) -> bool fails { Unsupported } {
+    if l.peek() != "b" && l.peek() != "B" { return false }
+    if l.pos + 1 >= l.tokens.len() || !quoted(l.tokens[l.pos + 1].value) { return false }
+    let t = l.tokens[l.pos + 1].clone()
+    require(t.col == l.column()? + 1 && t.row == l.tokens[l.pos].row)?
+    for i in 0..t.value.len() { require(t.value.byte(i) < 128 && t.value.byte(i) != 92)? }
+    l.pos = l.pos + 1
+    true
+}
+
+priv fn replacement_value(mut l: Line, mut c: Context) -> Replacement fails { Unsupported } {
+    let binary = byte_prefix(mut l)?
+    if quoted(l.peek()) {
+        let s = l.tokens[l.pos].decoded.clone()
+        for i in 0..s.len() { require(s.byte(i) < 128)? }
+        l.pos = l.pos + 1
+        return Replacement { typ: if binary { "bytes" } else { "str" }, bad_length: s.len() != 1 }
+    }
+    let start = l.pos
+    let v = expression(mut l, mut c, 0)?
+    require(l.pos == start + 1 && !v.void_call)?
+    Replacement { typ: v.typ.clone() }
+}
+
+priv fn scalar_replacement(typ: str) -> bool {
+    typ == "str" || typ == "bytes" || typ == "int" || typ == "float" || typ == "bool"
+}
+
+priv fn replacements(mut l: Line, mut c: Context) -> Replacements fails { Unsupported } {
+    let args = Replacements { col: l.column()? }
+    if l.accept("{") {
+        args.mapping = true
+        while l.peek() != "}" {
+            if !byte_prefix(mut l)? { args.text_key = true }
+            require(quoted(l.peek()))?
+            let key = l.tokens[l.pos].decoded.clone()
+            l.pos = l.pos + 1
+            require(l.accept(":") && !args.keys.contains(key))?
+            let value = replacement_value(mut l, mut c)?
+            require(scalar_replacement(value.typ))?
+            args.keys.insert(key, move value)
+            if !l.accept(",") { break }
+        }
+        require(!args.keys.is_empty() && l.accept("}"))?
+    } else {
+        let wrapped = l.accept("(")
+        let expanded = false
+        let inner = l.column()?
+        loop {
+            let star = wrapped && l.accept("*")
+            let v = replacement_value(mut l, mut c)?
+            if v.typ.starts_with("tuple[") {
+                require(!repeated_tuple(v.typ) && !v.typ.contains(" | "))?
+                if star { require(args.tuple || l.peek() == ",")? }
+                else { require(args.items.is_empty() && l.peek() != ",")? }
+                for field in tuple_fields(v.typ) {
+                    require(args.items.len() < 256 && scalar_replacement(field))?
+                    args.items.push(Replacement { typ: field.clone() })
+                }
+                expanded = true
+                if !star {
+                    args.tuple = true
+                    args.col = inner
+                }
+            } else {
+                require(!star && scalar_replacement(v.typ))?
+                args.items.push(move v)
+            }
+            if !wrapped || !l.accept(",") { break }
+            args.tuple = true
+            if l.peek() == ")" { break }
+        }
+        require(!wrapped || l.accept(")"))?
+        if !args.tuple { args.col = inner }
+        if expanded || (args.tuple && args.items.len() == 1) {
+            for item in mut args.items { item.bad_length = false }
+        }
+    }
+    require(l.peek().is_empty())?
+    args
+}
+
+priv fn percent_error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str = "str-format") {
+    d.range_error(row, col, row, msg, code, true)
+}
+
+priv fn conversion_error(slot: PercentSlot, binary: bool, numeric: bool) -> str fails { Unsupported } {
+    let code = slot.code
+    if slot.star { return "" }
+    if code == "b" && !binary { return "Format character \"b\" is only supported on bytes patterns" }
+    if code.is_empty() || !"diouxXeEfFgGcsrab".contains(code) { return "Unsupported format character \"$code\"" }
+    if "diueEfFgG".contains(code) { require(numeric)? }
+    ""
+}
+
+priv fn check_replacement(mut d: Diagnostics, slot: PercentSlot, value: Replacement, binary: bool, row: u64, col: u64, left: u64) fails { Unsupported } {
+    let typ = value.typ
+    let integer = typ == "int" || typ == "bool"
+    let code = slot.code
+    let expected = ""
+    if slot.star {
+        if !integer { percent_error(mut d, row, col, "* wants int") }
+    } else if code == "s" {
+        let at = if slot.keyed { left } else { col }
+        if binary && typ == "str" {
+            percent_error(mut d, row, at, "On Python 3 b'%s' requires bytes, not string")
+        } else if !binary && typ == "bytes" {
+            percent_error(mut d, row, at, "If x = b'abc' then \"%s\" % x produces \"b'abc'\", not \"abc\". If this is desired behavior use \"%r\" % x. Otherwise, decode the bytes", "str-bytes-safe")
+        }
+    } else if code == "c" {
+        require(!slot.keyed)?
+        let msg = if binary { "\"%c\" requires an integer in range(256) or a single byte" } else { "\"%c\" requires int or char" }
+        if !integer {
+            if typ != (if binary { "bytes" } else { "str" }) {
+                percent_error(mut d, row, col, "$msg (expression has type \"$typ\")")
+            } else if value.bad_length { percent_error(mut d, row, col, msg) }
+        }
+    } else if code == "b" && typ != "bytes" { expected = "bytes" }
+    else if "oxX".contains(code) && !integer { expected = "int" }
+    else if "diueEfFgG".contains(code) && !integer && typ != "float" {
+        expected = if "diu".contains(code) { "int | float | SupportsInt" } else { "int | float | SupportsFloat" }
+    }
+    if !expected.is_empty() {
+        let key = if slot.keyed { " with key '${slot.key}'" } else { "" }
+        percent_error(mut d, row, col, "Incompatible types in string interpolation (expression has type \"$typ\", placeholder${key} has type \"$expected\")")
+    }
+}
+
+priv fn check_percent(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(l.annotation.is_empty() && !c.module.stub)?
+    for token in l.tokens { require(token.row == l.row && token.end_row == l.row)? }
+    let left = l.column()?
+    let binary = byte_prefix(mut l)?
+    require(quoted(l.peek()))?
+    let pattern = percent_pattern(l.tokens[l.pos].decoded)?
+    l.pos = l.pos + 1
+    require(l.accept("%"))?
+    let args = replacements(mut l, mut c)?
+    let col = args.col
+    require(!args.tuple || c.module.tuple_literals)?
+    if pattern.keyed && (pattern.stars || pattern.plain) {
+        let msg = if pattern.stars { "String interpolation contains both stars and mapping keys" }
+            else { "String interpolation mixes specifier with and without mapping keys" }
+        percent_error(mut c.diagnostics, l.row, left, msg)
+        return
+    }
+    require(pattern.keyed == args.mapping)?
+    if args.mapping {
+        if binary && args.text_key {
+            percent_error(mut c.diagnostics, l.row, left, "Dictionary keys in bytes formatting must be bytes, not strings")
+        }
+        for slot in pattern.slots {
+            let value = args.keys.get(slot.key) ?? {
+                percent_error(mut c.diagnostics, l.row, col, "Key \"${slot.key}\" not found in mapping")
+                return
+            }
+            let error = conversion_error(slot, binary, c.module.numeric_formats)?
+            if !error.is_empty() {
+                percent_error(mut c.diagnostics, l.row, col, error)
+                return
+            }
+            check_replacement(mut c.diagnostics, slot, value, binary, l.row, col, left)?
+        }
+        return
+    }
+    for slot in pattern.slots {
+        let error = conversion_error(slot, binary, c.module.numeric_formats)?
+        if !error.is_empty() {
+            percent_error(mut c.diagnostics, l.row, col, error)
+            return
+        }
+    }
+    let count = pattern.slots.len()
+    if count > args.items.len() {
+        // A non-tuple iterable can suppress the arity check.
+        require(args.tuple || (args.items[0].typ != "str" && args.items[0].typ != "bytes"))?
+        percent_error(mut c.diagnostics, l.row, col, "Not enough arguments for format string")
+    } else if count < args.items.len() {
+        percent_error(mut c.diagnostics, l.row, col, "Not all arguments converted during string formatting")
+    } else {
+        for i in 0..count {
+            check_replacement(mut c.diagnostics, pattern.slots[i], args.items[i], binary, l.row, col, left)?
+        }
     }
 }

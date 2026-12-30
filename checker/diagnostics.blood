@@ -4,6 +4,8 @@ struct Diagnostic { row: u64, col: u64, msg: str, code: str = "" }
 struct Diagnostics {
     path: str, module_name: str, cli: bool,
     ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
+    warn_ignores: bool = false, used_ignores: Set<u64> = Set.new<u64>(),
+    disable_names: bool = false, enable_names: bool = false, requires_empty_body: bool = false,
     entries: Vec<Diagnostic>, has_errors: bool = false
 }
 fn Diagnostics.add(mut d: Diagnostics, move item: Diagnostic, once_per_line: bool = false) {
@@ -37,9 +39,13 @@ fn Diagnostics.error(mut d: Diagnostics, row: u64, col: u64, msg: str, code: str
     d.range_error(row, col, row, msg, code)
 }
 fn Diagnostics.range_error(mut d: Diagnostics, row: u64, col: u64, end_row: u64, msg: str, code: str, once_per_line: bool = false) {
+    if code == "name-defined" && d.disable_names && !d.enable_names { return }
     if code != "syntax" {
         for i in row..end_row + 1 {
-            if d.ignored(i, code) { return }
+            if d.ignored(i, code) {
+                if d.warn_ignores { let _ = d.used_ignores.insert(i) }
+                return
+            }
         }
     }
     d.has_errors = true

@@ -2004,6 +2004,47 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "supplied nominal bounds check applications independently of the initializer" {
+    let src = "from typing import TypeVar, Generic\nclass Root: pass\nclass Leaf(Root): pass\n"
+    src.push("V = TypeVar('V', bound=Root)\nU = TypeVar('U')\nclass Box(Generic[V]): pass\n")
+    src.push("class Good(Box[V]): pass\nclass Bad(Box[U]): pass\nclass Wrong(Box[str]): pass\n")
+    src.push("ok: Box[Leaf]\nbad: Box[str]\nBox[str]()\n")
+    let m = new_module()
+    let d = new_diagnostics("m", "m", false)
+    let body = declarations(src, mut m, mut d)?
+    m.supplied_generic = true
+    let c = check_body(m, body, d, false)?
+    let want = "m:8: error: Type argument \"U\" of \"Box\" must be a subtype of \"Root\"\n"
+    want.push("m:9: error: Type argument \"str\" of \"Box\" must be a subtype of \"Root\"\n")
+    want.push("m:11: error: Type argument \"str\" of \"Box\" must be a subtype of \"Root\"\n")
+    want.push("m:12: error: Value of type variable \"V\" of \"Box\" cannot be \"str\"\n")
+    assert c.diagnostics.render() == want
+}
+
+test "supplied bounds infer user slots and project inherited calls" {
+    let src = "from typing import TypeVar, Generic\nclass Root: pass\nclass Leaf(Root): pass\n"
+    src.push("V = TypeVar('V', bound=Root)\nclass Box(Generic[V]):\n")
+    src.push("    def __init__(self, value: V) -> None: pass\n    def put(self, value: V) -> None: pass\n")
+    src.push("class Child(Box[Leaf]): pass\nx = Box('bad')\ny = Box(Root())\ny = Box(Leaf())\n")
+    src.push("Child(Root())\nc: Child\nc.put(Leaf())\nc.put(Root())\n")
+    for tail in ["", "Box()\n", "c.put(1, 2)\n", "Box[str]('bad')[0]\n", "z: Box[Box[str]]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m", "m", false)
+        let body = declarations("$src$tail", mut m, mut d)?
+        m.supplied_generic = true
+        if tail.is_empty() {
+            let c = check_body(m, body, d, false)?
+            let want = "m:9: error: Value of type variable \"V\" of \"Box\" cannot be \"str\"\n"
+            want.push("m:12: error: Argument 1 to \"Child\" has incompatible type \"Root\"; expected \"Leaf\"\n")
+            want.push("m:15: error: Argument 1 to \"put\" of \"Box\" has incompatible type \"Root\"; expected \"Leaf\"\n")
+            assert c.diagnostics.render() == want
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "supplied generic constructors bind explicit slots without permitting indexing" {
     let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\n"
     src.push("class Box(Generic[T]):\n    def __init__(self, value: T) -> None: ...\n")

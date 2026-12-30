@@ -1451,6 +1451,37 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_nominal_class_bounds(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        prefix = """from typing import TypeVar, Generic
+class Animal: pass
+class Dog(Animal): pass
+T = TypeVar("T", bound=Animal)
+class Cage(Generic[T]):
+    def __init__(self, item: T) -> None: pass
+    def put(self, item: T) -> None: pass
+class Kennel(Cage[Dog]): pass
+k: Kennel
+"""
+        for tail in ("x: Cage[str]", "class Bad(Cage[str]): pass", "Cage('bad')",
+                     "Cage[str](1)", "k.put(Animal())", "Kennel(Dog())", "Kennel(Animal())",
+                     "x = Cage(Animal())\nx = Cage(Dog())\nreveal_type(x)"):
+            with self.subTest(tail=tail):
+                source = prefix + tail + "\n"
+                self.check(source, self.list_oracle(source))
+        bad = prefix + "x: Cage[str]\n"
+        for tail in ("k.put(1, 2)", "Cage()", "abs(1)", "x = 1-2",
+                     "def f(i: int = -1) -> None: pass"):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", unknown=True)
+        typing = (lib / "typing.pyi").read_text()
+        for marker in ("TypeVar", "Generic"):
+            self.write("tmp/typing.pyi", typing.replace(marker + " = 0", ""))
+            self.check(bad, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_abstract_providers(self):
         lib = Path(SOURCE, "test-data/unit/lib-stub")
         for name in ("abc", "builtins", "typing", "_typeshed"):

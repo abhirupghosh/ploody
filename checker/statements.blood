@@ -2429,6 +2429,16 @@ priv fn clear_imports(mut c: Context, mut active: Vec<str>) {
     active = []
 }
 
+priv fn check_class_bound(m: Module, owner: str, slot: str, arg: str, line: Line, mut d: Diagnostics) fails { Unsupported } {
+    let upper = m.upper_bounds.get(slot) ?? { return }
+    let actual = if type_variable(arg) { m.upper_bounds.get(arg) ?? "object" } else { arg.clone() }
+    require(m.class_argument(actual) && !m.protocols.contains(actual))?
+    if !m.subtype(actual, upper) {
+        let label = d.display(arg)
+        d.error(line.row, line.tokens[0].col, "Type argument \"$label\" of \"$owner\" must be a subtype of \"$upper\"", "type-var")
+    }
+}
+
 // Resolve in declaration order, after imports but before any signatures.
 // A parameterized base binds free variables by first occurrence unless
 // an explicit Generic list supplies the order.
@@ -2455,7 +2465,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
                 continue
             }
             let key = m.resolve_name(name)
-            require(type_variable(key) && !m.constraints.contains(key) && !m.upper_bounds.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
+            require(type_variable(key) && !m.constraints.contains(key) && (m.supplied_generic || !m.upper_bounds.contains(key)) && !m.private_members.contains(name) && !params.contains(key))?
             params.push(key.clone())
         }
         for i in 0..spec.arguments.len() {
@@ -2463,7 +2473,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
             let arg = m.resolve_name(name)
             require(!m.private_members.contains(name))?
             if type_variable(arg) {
-                require(!m.constraints.contains(arg) && !m.upper_bounds.contains(arg))?
+                require(!m.constraints.contains(arg) && (m.supplied_generic || !m.upper_bounds.contains(arg)))?
                 if !params.contains(arg) {
                     require(!explicit)?
                     params.push(arg.clone())
@@ -2475,6 +2485,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
                     d.error(l.row, l.tokens[0].col, "Variance of TypeVar \"$label\" incompatible with variance in parent type", "type-var")
                 }
             } else { require(m.class_argument(arg))? }
+            check_class_bound(m, base, parent[i], arg, l, mut d)?
             spec.arguments[i] = arg.clone()
         }
         for key in params { let _ = bound.insert(key.clone()) }
@@ -2644,7 +2655,7 @@ priv fn stub_aliases(mut m: Module, body: Vec<Statement>, indexing: bool = false
 priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     for key in m.pending_bounds.keys_view() {
         let raw = m.pending_bounds.get(key) ?? { fail Unsupported {} }
-        require(!m.supplied_generic)?
+        if m.supplied_generic { require(m.class_rows.contains(raw) && m.class_argument(raw))? }
         if raw.ends_with("[..., Any]") {
             let head = class_head(raw)
             require(!m.private_members.contains(head) && !m.excluded.contains(head))?
@@ -3138,6 +3149,24 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let bound_variables = Set.new<str>()
     bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
+    // Prove the entire supplied module: only unary nominal applications
+    // and empty methods taking the class slot, never free generic calls.
+    if m.supplied_generic && !m.pending_bounds.is_empty() {
+        require(!diagnostics.cli && diagnostics.ignores.is_empty() && m.attributes.is_empty() && m.variance.is_empty())?
+        for name in m.typing_names.items_view() { require(name == "Generic" || name == "TypeVar")? }
+        for key in m.pending_bounds.keys_view() { require(bound_variables.contains(key))? }
+        for owner in m.classes.keys_view() { require(m.parameters(owner).len() <= 1)? }
+        for key in m.functions.keys_view() {
+            let f = m.functions.get(key) ?? { fail Unsupported {} }
+            if f.row == 0 { continue }
+            let parts = key.split("@")
+            require(parts.len() == 1 || (parts.len() == 2 && !parts[1].starts_with("__")))?
+            let slots = m.parameters(parts[0])
+            require(slots.len() == 1 && m.upper_bounds.contains(slots[0]) && f.params.len() == 2)?
+            require(f.empty_body && f.result == "None" && !f.variadic() && !f.params[1].has_default)?
+            require(m.resolve_name(f.params[1].typ) == slots[0] && !f.params[1].keyword_only)?
+        }
+    }
     let scopes = m.functions.keys()
     for scope in scopes {
         if m.newtypes.contains(scope) {
@@ -3320,7 +3349,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     let _ = text_functions.insert(scope.clone())
                 }
                 if m.upper_bounds.lookup(key) is .Some(upper) {
-                    require(!sig.variadic() && sig.variants.is_empty() && !scope.contains("@"))?
+                    require(!sig.variadic() && sig.variants.is_empty() && (!scope.contains("@") || (m.supplied_generic && class_params.contains(key))))?
                     m.upper_bounds.insert(p.typ.clone(), upper.clone())
                     let _ = restricted.insert(scope.clone())
                 }
@@ -3437,6 +3466,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if m.supplied_mapping || m.supplied_generic {
             let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
             let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && provider_annotation_allowed(m, stmt.line)?
+            if m.supplied_generic && !m.pending_bounds.is_empty() {
+                require(stmt.line.annotation.is_empty() && tokens[0].row == tokens[tokens.len() - 1].end_row)?
+            }
+            if m.supplied_generic && !m.pending_bounds.is_empty() && provider_annotation {
+                require(tokens.len() == 6 && tokens[5].value == "]")?
+                let head = tokens[2].value.clone()
+                let params = m.parameters(head)
+                let arg = tokens[4].value.clone()
+                require(params.len() == 1 && m.class_argument(arg) && !m.aliases.contains(arg))?
+                check_class_bound(m, head, params[0], arg, stmt.line, mut diagnostics)?
+            }
             let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
                 (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This

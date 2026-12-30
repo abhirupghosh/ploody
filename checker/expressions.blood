@@ -4084,6 +4084,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return method_call(mut l, mut c, depth, class_receiver, method, row, col)?
             }
             typ = attribute_type(c, class_receiver, class_member, true)?
+            if c.scope.is_empty() {
+                typ = c.class_refinements.get("$class_receiver@$class_member") ?? typ.clone()
+            }
         } else if target == "@argv" {
             typ = "list[str]"
             if l.accept("[") {

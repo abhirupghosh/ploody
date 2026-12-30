@@ -208,8 +208,8 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     let shared = c.module.class_vars.contains("$owner@$member")
     require(!access.temporary || shared)?
     if access.via_class {
-        // Union writes would narrow subsequent reads on the class object.
-        require(shared && concrete_member_type(c.module, expected))?
+        // Only track straight-line writes to concrete fields.
+        require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
     } else if shared {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
@@ -223,6 +223,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+    } else if access.via_class {
+        // Narrow the written class expression, not the inherited declaration.
+        require(concrete_member_type(c.module, v.typ))?
+        c.class_refinements.insert("$receiver@$member", v.typ.clone())
     }
 }
 

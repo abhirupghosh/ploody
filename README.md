@@ -1550,7 +1550,8 @@ In source classes, a directly imported `ClassVar[T]` (including aliases)
 can annotate a field inline or in a type comment. Initializers can be
 literals or zero-argument calls to earlier, unshadowed local classes.
 Simple module-level writes through a local class check the declared
-concrete field type. Writes through instances, including zero-argument
+concrete field type and narrow subsequent module-level reads on that
+class only. Writes through instances, including zero-argument
 constructor or function results, are errors. Bare ClassVar inference,
 field overrides and union-typed class writes remain unsupported.
 

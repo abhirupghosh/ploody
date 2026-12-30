@@ -558,6 +558,12 @@ def make() -> Record:
 """
         for tail in (
             "Derived.limit = 3\nreveal_type(Record().limit)\nreveal_type(Derived.state)",
+            "Record.limit = True\ny: bool = Record.limit",
+            "Record.limit = True\nreveal_type(Record.limit)\nreveal_type(Record().limit)\n"
+            "reveal_type(Derived.limit)\ndef read() -> None:\n    reveal_type(Record.limit)\n"
+            "Record.limit = 2\nreveal_type(Record.limit)",
+            "class Next(State): pass\nDerived.state = Next()\n"
+            "reveal_type(Record.state)\nreveal_type(Derived.state)\nreveal_type(Derived().state)",
             "Record.limit = 'bad'\nDerived().limit = 'bad'\nmake().state = State()",
             "class Other:\n    label = 0  # type: Shared[str]\n    weight: Shared[int] = 'bad'",
             "class Owner:\n    rate: Shared[int]\n    def __init__(self) -> None:\n        self.rate = 5",

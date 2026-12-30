@@ -31,6 +31,42 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_starred_arguments(self):
+        self.check("""def emit(head: int, *tail: str) -> None: pass
+emit(*(1, 'a'), *('b',))
+emit(*(1, 2, 3))
+emit(*(1, 'x'), 4)
+emit(*())
+items: list[str] = []
+emit(*items)
+""", """main.py:3:7: error: Argument 1 to "emit" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+main.py:4:17: error: Argument 2 to "emit" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:1: error: Too few arguments for "emit"  [call-arg]
+main.py:7:7: error: Argument 1 to "emit" has incompatible type "*list[str]"; expected "int"  [arg-type]
+""")
+        self.check("""def pair(x: int, y: str) -> None: pass
+pair(y='ok', *[2])
+pair(*('x', 2))
+pair(*())
+pair(y='ok', *(2,))
+""", """main.py:2:1: error: "pair" gets multiple values for keyword argument "y"  [misc]
+main.py:2:15: error: Argument 1 to "pair" has incompatible type "*list[int]"; expected "str"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "str"  [arg-type]
+main.py:4:1: error: Missing positional argument "y" in call to "pair"  [call-arg]
+""")
+        self.check("""from typing import Any
+def log(x: int, *, mode: str) -> None: pass
+def post(data: Any) -> None:
+    log(mode='info', *data)
+log(mode='info', *[1])
+""")
+        prefix = "def take(x: int) -> None: pass\ntake('oops')\n"
+        for tail in ("take(*3)", "take(**{'x': 1})", "take(*(1,), **{})",
+                     "def forward(*xs: int) -> None: take(*xs)"):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

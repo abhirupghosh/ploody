@@ -1932,8 +1932,13 @@ match the item type; inside a checked body these names
 have types `tuple[int, ...]` and `dict[str, str]`. For example,
 `def send(x: int, /, *xs: int, flag: bool, **kw: str) -> None: pass`
 accepts `send(1, 2, flag=True, x="label")`: the keyword `x` goes to
-`kw`, and `flag` is still required. Caller unpacking (`send(*args)`,
-`send(**opts)`) remains unsupported even for literals. Variadic overloads,
+`kw`, and `flag` is still required. Direct calls to ordinary local functions
+can unpack fixed tuples, lists and dynamic values. Tuple fields bind
+individually; a list or dynamic value can fill all remaining positional
+parameters up to a keyword-only boundary, including a variadic tail.
+Diagnostics retain the source argument number and starred container.
+Repeated tuples, general iterables, `**opts`, and unpacking into signatures
+with positional-only parameters or keyword packs remain unsupported. Variadic overloads,
 conversion to a fixed callback, and union or type-variable item annotations
 in source bodies also stop the check.
 

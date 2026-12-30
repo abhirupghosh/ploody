@@ -140,6 +140,16 @@ class Interfaces(unittest.TestCase):
                 if os.getenv("VERIFY_MYPY") == "1":
                     self.assertEqual(self.list_oracle(source), expected)
 
+    def test_starred_list_requires_iterator_proof(self):
+        source = "def save(x: str) -> None: pass\nsave(*[1])\n"
+        expected = 'main:2: error: Argument 1 to "save" has incompatible type "*list[int]"; expected "str"\n'
+        self.list_interfaces()
+        self.check(source, expected)
+        if os.getenv("VERIFY_MYPY") == "1":
+            self.assertEqual(self.list_oracle(source), expected)
+        self.list_interfaces(builtins=BUILTINS.replace("-> Iterator[Item]", "-> Iterator[str]"))
+        self.check("bad: int = 'x'\n" + source, unknown=True)
+
     def test_reject_altered_interfaces_atomically(self):
         source = "bad: int = 's'\nfrom typing import List\nx: List[int] = [1]\n"
         for old, new in (

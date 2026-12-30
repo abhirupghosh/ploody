@@ -1,5 +1,38 @@
 namespace checker
 
+test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
+    let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
+    src.push("send(1, 'ok', flag='yes', key='a')\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("send(1, flag='ok')\nsend(1, 2, 3, 'oops', flag='ok', other=4)\n")
+    let expected = "m.py:3:1: error: Missing positional argument \"payload\" in call to \"send\"  [call-arg]\n"
+    expected.push("m.py:4:15: error: Argument 4 to \"send\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:4:40: error: Argument \"other\" to \"send\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let spread = try render_source("${src}send(*(1, 2), flag='ok')\n", "m.py", true, false)
+    assert spread.is_err()
+}
+
+test "dynamic defaults do not hide missing or duplicate arguments" {
+    let src = "def store(first, second, third, opt=None, *, mode=1) -> None: pass\n"
+    src.push("store(1, 2, 3, 'ok', mode='fast')\nstore(1, opt=3)\nstore(1, 2, first=4, third=5)\n")
+    let expected = "m.py:3:1: error: Missing positional arguments \"second\", \"third\" in call to \"store\"  [call-arg]\n"
+    expected.push("m.py:4:1: error: \"store\" gets multiple values for keyword argument \"first\"  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let computed = try render_source("def f(x=unknown()) -> None: pass\n", "m.py", true, false)
+    assert computed.is_err()
+}
+
+test "ellipsis functions still validate defaults and positional names" {
+    let src = "def accept(n: int = 'oops', /, *values: int) -> None: ...\naccept(n=2)\naccept(values=3)\n"
+    let expected = "m.py:1:21: error: Incompatible default for parameter \"n\" (default has type \"str\", parameter has type \"int\")  [assignment]\n"
+    expected.push("m.py:2:1: error: Unexpected keyword argument \"n\" for \"accept\"  [call-arg]\n")
+    expected.push("m.py:3:1: error: Unexpected keyword argument \"values\" for \"accept\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let nonvoid = try render_source("def f(x: int) -> int: ...\n", "m.py", true, false)
+    assert nonvoid.is_err()
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")
@@ -921,4 +954,48 @@ test "scalar augmented addition checks both operands and preserves the target" {
     assert render_source(src, "m.py", true, false)? == "m.py:5:6: error: Unsupported operand types for + (\"str\" and \"int\")  [operator]\nm.py:6:13: note: Revealed type is \"str\"\n"
     let attempt = try check_source("s = 'a'\ns += 1\ns += int(1)", "m.py", true, false)
     assert attempt.is_err()
+}
+
+test "override errors use the argument position and skip inherited duplicates" {
+    let src = "class Base:\n    def take(self, x: object) -> None: pass\nclass Mid(Base): pass\n"
+    src.push("class Leaf(Mid):\n    def take(\n        self,\n        x: str,\n    ) -> None: pass\nclass More(Leaf): pass\n")
+    let want = "m.py:7:9: error: Argument 1 of \"take\" is incompatible with supertype \"Base\"; supertype defines the argument type as \"object\"  [override]\n"
+    want.push("m.py:7:9: note: This violates the Liskov substitution principle\n")
+    want.push("m.py:7:9: note: See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for part in ["def take(\n", "x: str,\n"] {
+        let ignored = src.replace(part, part.replace("\n", "  # type: ignore[override]\n"))
+        assert render_source(ignored, "m.py", true, false)?.is_empty()
+    }
+    let late = try render_source("${src}int(1)\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "overrides check every declaring ancestor and preserve method body diagnostics" {
+    let src = "class A:\n    def read(self) -> object: return 1\nclass B(A):\n    def read(self) -> int: return 2\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    src.push("class C(B):\n    def read(self) -> str:\n        return 0\n")
+    let want = "m.py:6:5: error: Return type \"str\" of \"read\" incompatible with return type \"int\" in supertype \"B\"  [override]\n"
+    want.push("m.py:7:16: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
+test "required keyword overrides match by name and print both signatures on shape changes" {
+    let src = "class Base:\n    def send(self, *, a: int, b: str) -> None: pass\nclass Sub(Base):\n"
+    let good = "    def send(self, *, b: object, a: int) -> None: pass\n"
+    assert render_source("$src$good", "m.py", true, false)?.is_empty()
+    let bad = "    def send(self, *, a: int) -> None: pass\n"
+    let want = "main:4: error: Signature of \"send\" incompatible with supertype \"Base\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def send(self, *, a: int, b: str) -> None\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def send(self, *, a: int) -> None\n")
+    assert render_source("$src$bad", "m.py", false, false)? == want
+    let optional = try render_source("${src}    def send(self, *, a: str = 'a') -> None: pass\n", "m.py", true, false)
+    assert optional.is_err()
+}
+
+test "method placeholders are checked for missing returns in CLI mode" {
+    let src = "class A:\n    def f(self) -> int: pass\nclass B(A):\n    def f(self) -> bool:\n        ...\n"
+    assert render_source(src, "m.py", false, false)?.is_empty()
+    let want = "m.py:2:5: error: Missing return statement  [empty-body]\nm.py:4:5: error: Missing return statement  [empty-body]\n"
+    assert render_source(src, "m.py", true, false)? == want
 }

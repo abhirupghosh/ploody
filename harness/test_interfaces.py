@@ -296,6 +296,101 @@ reveal_type(box.size)
                 self.check("import api\nimport first", unknown=True)
                 self.check(PROGRAM, unknown=True)
 
+    def test_supplied_overloads(self):
+        typing = """overload = 0
+TypeVar = 0
+Any = object()
+Protocol = 0
+Generic = 0
+K = TypeVar('K')
+Out = TypeVar('Out', covariant=True)
+In = TypeVar('In', contravariant=True)
+Result = TypeVar('Result', covariant=True)
+class Iterable(Protocol[Out]):
+    def __iter__(self) -> Iterator[Out]: ...
+class Iterator(Iterable[Out], Protocol):
+    def __next__(self) -> Out: ...
+class Sequence(Iterable[Out]):
+    def __len__(self) -> int: ...
+    def __getitem__(self, n: Any) -> Out: ...
+class Mapping(Iterable[K], Generic[K, Out]):
+    def keys(self) -> Iterable[K]: ...
+    def __getitem__(self, key: K) -> Out: ...
+class Generator(Iterator[Out], Generic[Out, In, Result]):
+    def __iter__(self) -> Generator[Out, In, Result]: ...
+class Awaitable(Protocol[Result]):
+    def __await__(self) -> Generator[Any, Any, Result]: ...
+class Coroutine(Awaitable[Result], Generic[Out, In, Result]): ...
+def final(meth: K) -> K: ...
+def reveal_type(__obj: K) -> K: ...
+"""
+        builtins = """import _typeshed
+from typing import Sequence, Iterator, Generic, TypeVar
+class object:
+    def __init__(self) -> None: ...
+class type:
+    def __init__(self, x: object) -> None: ...
+class int:
+    def __add__(self, other: int) -> int: ...
+class bool(int): ...
+class str: ...
+class bytes: ...
+class float: ...
+class dict: ...
+class ellipsis: ...
+class function:
+    __name__: str
+Entry = TypeVar('Entry')
+class list(Generic[Entry], Sequence[Entry]):
+    def __getitem__(self, key: int) -> Entry: ...
+    def __iter__(self) -> Iterator[Entry]: ...
+    def __contains__(self, item: object) -> bool: ...
+"""
+        protocols = """from typing import Iterable, Protocol, TypeVar
+Key = TypeVar("Key")
+Value = TypeVar("Value", covariant=True)
+class SupportsKeysAndGetItem(Protocol[Key, Value]):
+    def keys(self) -> Iterable[Key]: ...
+    def __getitem__(self, __key: Key) -> Value: ...
+"""
+        source = """from typing import overload as variant
+@variant
+def choose(x: str) -> int: ...
+@variant
+def choose(x: int) -> str: ...
+def choose(x: object) -> object: return x
+reveal_type(choose(True))
+bad: str = choose("x")
+"""
+        expected = ('main:7: note: Revealed type is "builtins.str"\n'
+                    'main:8: error: Incompatible types in assignment (expression has type '
+                    '"int", variable has type "str")\n')
+        self.write("stubs/typing.pyi", typing)
+        self.write("stubs/builtins.pyi", builtins)
+        self.check(source, unknown=True)
+        self.write("stubs/_typeshed.pyi", protocols)
+        self.check(source.split("reveal_type")[0] + "ok: int = choose('x')\n")
+        self.check(source, expected)
+        self.check(source.replace("from typing import overload as variant", "import typing as t")
+                   .replace("@variant", "@t.overload"), expected)
+        for path, change in (
+            ("typing.pyi", typing.replace("overload = 0", "")),
+            ("typing.pyi", typing.replace("overload = 0", "overload = 1")),
+            ("typing.pyi", typing + "overload = 0"),
+            ("typing.pyi", typing.replace("overload = 0", "") + "overload = TypeVar('overload')"),
+            ("typing.py", typing),
+            ("typing/__init__.pyi", typing),
+            ("builtins/__init__.pyi", builtins),
+            ("builtins.pyi", builtins.replace("bool(int)", "bool(str)")),
+            ("_typeshed.pyi", protocols.replace("-> Value", "-> Key")),
+        ):
+            with self.subTest(path=path, change=change):
+                self.write("tmp/" + path, change)
+                self.check(source, unknown=True)
+                (self.cwd / "tmp" / path).unlink()
+        self.check(source.replace("@variant", "variant = 1\n@variant", 1), unknown=True)
+        self.check(source + "unknown_call()\n", unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):

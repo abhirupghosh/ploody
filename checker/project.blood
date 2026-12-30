@@ -1051,8 +1051,7 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     true
 }
 
-priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
-    let generic = names.contains("TypeVar") || names.contains("ClassVar")
+priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, generic: bool) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
     let backing = uses_list || names.contains("List") || generic
     if p.cli {
         if backing { p.require_intrinsic("builtins")? }
@@ -1061,6 +1060,7 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
     }
     let path = p.interface_path("typing")?
     let builtin = if backing { p.interface_path("builtins")? } else { "" }
+    if generic && !path.is_empty() { require(path.ends_with("/typing.pyi") && builtin.ends_with("/builtins.pyi"))? }
     if path.is_empty() && builtin.is_empty() { return Set.new<str>() }
     let definitions = ""
     if backing {
@@ -1071,7 +1071,7 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool) ->
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
     try {
         let protocols = if generic { p.interface_dependency("_typeshed")? } else { "" }
-        validate_interface(src, names, definitions, protocols)?
+        validate_interface(src, names, definitions, protocols, generic)?
     } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }
     }
@@ -1335,7 +1335,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if m.supplied_mapping {
         require(!m.uses_list)?
     } else if !m.typing_names.is_empty() || m.uses_list {
-        let classes = p.validate_typing(m.typing_names, m.uses_list)?
+        // Supplied overloads rely on the same scalar hierarchy for overlap,
+        // implementation compatibility and call selection as generic signatures.
+        let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+            (!p.cli && m.typing_names.contains("overload"))
+        let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native
             // scalar declarations. Retain user classes from this module.
@@ -1343,7 +1347,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
                 if !classes.contains(name) { let _ = m.bases.remove(name) }
             }
             m.supplied_builtins = true
-            m.supplied_generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar")
+            m.supplied_generic = generic
             require(!m.supplied_generic || !m.uses_list)?
         }
     }

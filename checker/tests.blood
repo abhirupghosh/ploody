@@ -431,6 +431,25 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert stacked.is_err()
 }
 
+test "NamedTuple factories bind scalar fields in declaration order" {
+    let src = "from typing import Tuple, NamedTuple\nRoute = NamedTuple('Route', [('stop', str), ('zone', int)])\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:6: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:6: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["Tuple = trip", "Route = trip", "trip.stop = 'River'", "trip[0]", "alias = Route"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+    for fields in ["('x', str), ('x', bool)", "('_x', int)", "('for', bool)", "('x', Tuple)", "('x', 'str')", "('x', int, 1)"] {
+        let result = try check_source("from typing import NamedTuple\nP = NamedTuple('P', [$fields])\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "NamedTuple constructor and unpacking share ordered fields" {
     let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
     src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")

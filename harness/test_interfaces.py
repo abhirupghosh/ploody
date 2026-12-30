@@ -1250,7 +1250,30 @@ class Ticket(NamedTuple):
         for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
                         "    def run(self) -> None: pass", "    nested: Ticket"):
             self.check(header + invalid + "\n", unknown=True)
+        factory = """from typing import Tuple, NamedTuple
+Ticket = NamedTuple('Ticket', [('code', int), ('label', str), ('valid', bool)])
+"""
+        for program in (
+            factory + "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            factory + "Ticket('bad')\nt: Ticket\nx: int = t.label\na, b = t\n",
+            factory + "Unit = NamedTuple('Unit', [])\nUnit()\nUnit(1)\n",
+            header.replace("import NamedTuple", "import NamedTuple, Tuple") + "Ticket(1)\n",
+        ):
+            with self.subTest(program=program):
+                self.check(program, self.list_oracle(program))
+        for invalid in (
+            factory.replace("'Ticket'", "'Other'"),
+            factory.replace("Tuple, ", "Tuple, Tuple, "),
+            factory.replace("Tuple, ", "Tuple as T, "),
+            factory.replace("Ticket", "int"),
+            factory.replace("Ticket", "Optional") + "x: int = Optional(1, 'x', True)\n",
+            factory + "Ticket('bad')\nTuple = Ticket(1, 'ok', True)\n",
+        ):
+            self.check(invalid, unknown=True)
         for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = TypeVar('NamedTuple')"),
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = 0\nNamedTuple = 0"),
+            ("tmp/typing.pyi", typing, "\nTuple = 0", "\nTuple = TypeVar('Tuple')"),
             ("tmp/typing.pyi", typing, "NamedTuple = 0", "Other = 0"),
             ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = object()"),
             ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
@@ -1260,6 +1283,7 @@ class Ticket(NamedTuple):
                 self.assertIn(old, source)
                 self.write(path, source.replace(old, new))
                 self.check(header + "Ticket('bad')\n", unknown=True)
+                self.check(factory + "Ticket('bad')\n", unknown=True)
                 self.write(path, source)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")

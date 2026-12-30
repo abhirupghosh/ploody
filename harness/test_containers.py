@@ -122,6 +122,19 @@ main.py:12:13: note: Revealed type is "str | int"
             with self.subTest(tail=tail):
                 self.check(prefix + "result = " + tail + "\n", None)
 
+    def test_named_tuple_factory(self):
+        src = """from typing import (NamedTuple, Tuple, Optional, Union, Any)
+Parcel = NamedTuple('Parcel', [('number', int), ('town', str),])
+p = Parcel(town='Bern', number=3)
+n, city = p
+"""
+        self.check(src)
+        self.check(src + "dest: int = p.town\nParcel('bad', city)\n", None)
+        self.check(src + "dest: int = p.town\nParcel('bad', 'Bern')\n", (
+            'main.py:5:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+            'main.py:6:8: error: Argument 1 to "Parcel" has incompatible type "str"; expected "int"  [arg-type]\n'
+        ))
+
     def test_named_tuple_fields_and_binding(self):
         header = """from typing import NamedTuple
 class Parcel(NamedTuple):

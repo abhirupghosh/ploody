@@ -2382,8 +2382,9 @@ test "a terminal constructor write does not narrow the field for other methods" 
     let src = "class A:\n    x: object\n    def __init__(me) -> None:\n        me.x = 1\n"
     let other = "    def show(self) -> None:\n        reveal_type(self.x)\n"
     assert render_source("$src$other", "m.py", true, false)? == "m.py:6:21: note: Revealed type is \"object\"\n"
-    let refused = try render_source("${src}        reveal_type(me.x)\n", "m.py", true, false)
-    assert refused.is_err()
+    let flow = "        me.x = me.x\n        reveal_type(me.x)\n"
+    assert render_source("$src$flow", "m.py", true, false)? ==
+        "m.py:6:21: note: Revealed type is \"int\"\n"
 }
 
 test "shared field writes check the receiver and the value independently" {

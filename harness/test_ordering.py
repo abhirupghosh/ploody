@@ -56,15 +56,33 @@ class Ordering(unittest.TestCase):
                 if error:
                     self.check(src + "        reveal_type(A.x)\n",
                                error + 'main.py:6:21: note: Revealed type is "object"\n')
-                self.check(src + "        reveal_type(peer.x)\n        reveal_type(self.x)\n", None)
-                self.check(src + "        self.x = self.x\n        reveal_type(self.x)\n", None)
+                self.check(src + "        peer = A(self)\n        return self.x\n",
+                           error + "main.py:7:9: error: No return value expected  [return-value]\n")
+                rebound = src + "        self = self\n        reveal_type(self.x)\n"
+                declared = error + f'main.py:7:21: note: Revealed type is "{peer}"\n'
+                if error:
+                    self.check(rebound, declared)
+                else:
+                    self.check(rebound, None, reference=declared)
+                self.check(src + "        reveal_type(peer.x)\n        reveal_type(self.x)\n",
+                           error + f'main.py:6:21: note: Revealed type is "{peer}"\n'
+                           'main.py:7:21: note: Revealed type is "int"\n')
+                self.check(src + "        self.x = self.x\n        reveal_type(self.x)\n",
+                           error + error.replace(":5:", ":6:") +
+                           'main.py:7:21: note: Revealed type is "int"\n')
                 self.check(src + '        print(f"{self.x}")\n', error)
                 self.check(src + '        print(f"{self.x[0]}")\n', None)
                 self.check(src + "        other = self\n        reveal_type(other.x)\n",
                            error + f'main.py:7:21: note: Revealed type is "{peer}"\n')
-                self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n", None,
-                           reference=error + 'main.py:6:21: note: Revealed type is "int"\n'
+                self.check(src + "        reveal_type(self.x)\n        reveal_type(peer.x)\n",
+                           error + 'main.py:6:21: note: Revealed type is "int"\n'
                            f'main.py:7:21: note: Revealed type is "{peer}"\n')
+
+    def test_scalar_field_union(self):
+        src = ("class A:\n    x: int | bool\n    def __init__(me, peer: A) -> None:\n"
+               "        me.x = True\n        reveal_type(me.x)\n        reveal_type(peer.x)\n")
+        self.check(src, 'main.py:5:21: note: Revealed type is "bool"\n'
+                   'main.py:6:21: note: Revealed type is "int"\n')
 
     def test_restricted_field_flow(self):
         for decl in ("ClassVar[int]", "Final[int]", "Final[int] = 1"):
@@ -80,9 +98,19 @@ class Ordering(unittest.TestCase):
                             if value != "1" else "")
                 self.check(start + f"b.x = {value}\nreveal_type(b.x)\n",
                            errors + mismatch + 'main.py:8:13: note: Revealed type is "int"\n')
-            self.check(start + "b.x = True\nreveal_type(b.x)\n", None,
-                       reference=errors + 'main.py:8:13: note: Revealed type is "bool"\n')
-            self.check(start + "b.x = b.x\nreveal_type(b.x)\n", None)
+            self.check(start + "b.x = True\nreveal_type(b.x)\n",
+                       errors + 'main.py:8:13: note: Revealed type is "bool"\n')
+            self.check(start + "b.x = b.x\nreveal_type(b.x)\n",
+                       errors + 'main.py:8:13: note: Revealed type is "bool"\n')
+            self.check(start + "b = b\nreveal_type(b.x)\n",
+                       missing + f"main.py:6:1: error: {reason}  [misc]\n"
+                       'main.py:8:13: note: Revealed type is "int"\n')
+            if not missing:
+                init = prefix + "    def __init__(me) -> None:\n        me.x = True\n"
+                self.check(init + "        n: int = me.x\n", f"main.py:5:9: error: {reason}  [misc]\n")
+                self.check(init + "        n: str = me.x\n", f"main.py:5:9: error: {reason}  [misc]\n"
+                           'main.py:6:18: error: Incompatible types in assignment '
+                           '(expression has type "bool", variable has type "str")  [assignment]\n')
             self.check(start + "b = B()\nreveal_type(b.x)\n",
                        missing + f"main.py:6:1: error: {reason}  [misc]\n"
                        'main.py:8:13: note: Revealed type is "int"\n')

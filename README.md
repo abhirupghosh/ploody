@@ -206,10 +206,10 @@ Class access requires a class binding. Bare missing-member diagnostics require
 a closed hierarchy and no spelling suggestion.
 
 Private names, unresolved providers, descriptor collisions and instance
-writes that need subtype narrowing are refused rather than guessing the
-next read. A constructor can write a narrower value to its own plain
-class-body field without changing peer or class reads. A straight-line
-overwrite clears the previous refinement. Only the declaring constructor
+writes that require untracked narrowing are refused. A constructor can
+narrow one plain class-body field on its receiver without changing peer
+or class reads. Straight-line scalar reads use that path until a field
+overwrite or receiver rebinding, after evaluating the right-hand side. Only the declaring constructor
 can initialize a deferred `Final`.
 This does not check definite initialization.
 

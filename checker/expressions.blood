@@ -5094,6 +5094,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return Value { typ: "<error>", row, col, end_row: row }
             }
             typ = instance_read(mut c, receiver, parts[1], row, col)?
+            if c.narrowed_fields.lookup(c.scope) is .Some(path) && path.root == atom && path.member == parts[1] {
+                require(" bool int str float bytes ".contains(" ${path.actual} ") && c.module.subtype(path.actual, typ))?
+                typ = path.actual.clone()
+            }
             if local.parameter && c.vars.lookup("${c.scope}:$name") is .Some(field) {
                 require(field.declared == typ)?
                 typ = field.current.clone()

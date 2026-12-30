@@ -229,45 +229,46 @@ priv fn narrow_field(mut c: Context, l: Line, key: str, expected: str, actual: s
     c.narrowed_fields.insert(c.scope.clone(), NarrowedField { root, member: l.tokens[2].value.clone(), actual: actual.clone() })
 }
 
-priv fn check_narrowed_field(mut c: Context, stmt: Statement) fails { Unsupported } {
+// Stay on straight-line paths. A bare receiver can be passed or copied
+// without reading its field. Only direct member syntax uses instance_read.
+priv fn check_narrowed_field(c: Context, stmt: Statement) fails { Unsupported } {
     let path = c.narrowed_fields.get(stmt.scope) ?? { return }
     let tokens = stmt.line.tokens
     require(!stmt.conditional && !stmt.ordered && !stmt.guard && stmt.handlers.is_empty())?
-    for token in tokens {
-        for field in token.fields {
+    for i in 0..tokens.len() {
+        for field in tokens[i].fields {
             if field.name == path.root && field.member == path.member {
-                // Simple interpolation only distinguishes bytes from non-bytes.
                 require(!field.call && !field.indexed && field.length.is_empty() &&
                     " bool int str float ".contains(" ${path.actual} "))?
             }
         }
-    }
-    // A constructor returning a non-None scalar is an error under either
-    // type. The diagnostic observes neither the declared nor narrowed type.
-    if !stmt.scope.is_empty() && tokens.len() == 4 && tokens[0].value == "return" &&
-        tokens[1].value == path.root && tokens[2].value == "." && tokens[3].value == path.member {
-        let sig = c.module.functions.get(stmt.scope) ?? { fail Unsupported {} }
-        require(sig.result == "None" && !c.module.implicit_generators.contains(stmt.scope) &&
-            " bool int str float bytes ".contains(" ${path.actual} "))?
-        return
-    }
-    // Assigning the same path to itself preserves its refinement. The
-    // ordinary assignment pass still checks storage and Final restrictions.
-    let field_write = tokens.len() >= 5 && tokens[0].value == path.root && tokens[1].value == "." &&
-        tokens[2].value == path.member && tokens[3].value == "="
-    if field_write && tokens.len() == 7 && tokens[4].value == path.root &&
-        tokens[5].value == "." && tokens[6].value == path.member { return }
-    // A direct overwrite or rebinding kills the old refinement, but its
-    // RHS still sees it. Copying just the root does not copy its narrowing.
-    let rebind = tokens.len() >= 3 && tokens[0].value == path.root && tokens[1].value == "="
-    for i in 0..tokens.len() {
         if tokens[i].value != path.root { continue }
-        if i == 0 { require(field_write || rebind)? }
-        else { require(i + 1 == tokens.len() && tokens[i - 1].value == "=" && !rebind)? }
+        if i + 1 == tokens.len() { continue }
+        let next = tokens[i + 1].value
+        if next == "=" {
+            require(i == 0 && (!stmt.scope.is_empty() || stmt.line.indent == 0))?
+        } else if next == "." {
+            require(i + 2 < tokens.len() && tokens[i + 2].value == path.member)?
+            if i + 3 < tokens.len() {
+                let op = tokens[i + 3].value
+                require(op == ")" || op == "," || op == "+" ||
+                    (i == 0 && op == "=" && (!stmt.scope.is_empty() || stmt.line.indent == 0)))?
+            }
+        } else {
+            require(next == "," || next == ")")?
+            // Parenthesized access can bypass the direct-name lookup.
+            let j = i + 1
+            while j < tokens.len() && tokens[j].value == ")" { j = j + 1 }
+            require(j == tokens.len() || tokens[j].value != ".")?
+        }
     }
-    if field_write || rebind {
-        require(!stmt.scope.is_empty() || stmt.line.indent == 0)?
-        let _ = c.narrowed_fields.remove(stmt.scope)
+}
+
+// Keep the previous refinement visible throughout evaluation of the RHS.
+priv fn forget_field(mut c: Context, root: str, member: str = "") {
+    let path = c.narrowed_fields.get(c.scope) ?? { return }
+    if path.root == root && (member.is_empty() || path.member == member) {
+        let _ = c.narrowed_fields.remove(c.scope)
     }
 }
 
@@ -325,6 +326,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     else { require(plain || generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
+    if !access.via_class && !access.temporary { forget_field(mut c, l.tokens[0].value, member) }
     if descriptor && !access.temporary {
         // Mypy can narrow future reads only when RHS <: getter <: setter.
         let key = c.module.descriptor_hook(stored, "__get__")
@@ -1016,6 +1018,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.diagnostics.error(l.row, l.tokens[0].col, "Type of __all__ must be \"Sequence[str]\", not \"$got\"", "misc")
         }
     }
+    forget_field(mut c, name)
     c.vars.insert(key.clone(), move binding)
 }
 
@@ -1783,6 +1786,19 @@ priv fn field_overrides(mut m: Module, mut d: Diagnostics) -> Set<str> fails { U
     for key in m.field_sites.keys_view() {
         if !m.class_binding_rows.contains(key) { continue }
         let owner = key.split("@")[0].clone()
+        // Member access simplifies redundant scalar union arms, but
+        // numeric promotion (int to float) is not nominal inheritance.
+        let declared = m.attributes.get(key) ?? { fail Unsupported {} }
+        if declared.contains(" | ") && plain_field_type(m, declared) {
+            let arms = declared.split(" | ")
+            let kept = Vec.new<str>()
+            for arm in arms {
+                if arms.contains("object") && arm != "object" { continue }
+                if arms.contains("int") && arm == "bool" { continue }
+                if !kept.contains(arm) { kept.push(arm.clone()) }
+            }
+            m.attributes.insert(key.clone(), std.text.join(kept, " | "))
+        }
         let names = members.get(owner) ?? Vec.new<str>()
         names.push(key.clone())
         members.insert(owner.clone(), move names)
@@ -3748,7 +3764,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let previous_pass = false
     let confined = if has_arm_writes { confined_writes(body) } else { Set.new<u64>() }
     for stmt in move body {
-        check_narrowed_field(mut c, stmt)?
+        check_narrowed_field(c, stmt)?
         // A pass beside another statement is real fallthrough, not an empty body.
         let pass_stmt = stmt.line.peek() == "pass"
         if c.scope == stmt.scope && (previous_pass || pass_stmt) && required.contains(stmt.scope) {
@@ -3934,6 +3950,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
+            if !c.scope.is_empty() { forget_field(mut c, l.tokens[0].value, stmt.attribute.split("@")[1]) }
             if stmt.inferred && c.scope.is_empty() {
                 require(v.typ == expected)?
                 continue

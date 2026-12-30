@@ -705,6 +705,60 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.check(source, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_extension_paramspec(self):
+        unit = Path(SOURCE, "test-data/unit")
+        self.write("stubs/typing_extensions.pyi", (unit / "lib-stub/typing_extensions.pyi").read_text())
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        prefix = """from typing import Callable, TypeVar
+from typing_extensions import ParamSpec
+Pack = ParamSpec("Pack")
+"""
+        relay = prefix + """R = TypeVar("R")
+def run(fn: Callable[Pack, R], *a: Pack.args, **k: Pack.kwargs) -> R:
+    return fn(*a, **k)
+def parse(n: int = ..., text: str = ...) -> str: ...
+run(parse, text="ok")
+run(parse, text=1)
+"""
+        changed = prefix + """def convert(cb: Callable[Pack, str]) -> Callable[Pack, int]: ...
+def parse(n: int, *, text: str) -> str: ...
+reveal_type(convert(parse))
+"""
+        paired = prefix + """def keep(cb: Callable[Pack, None]) -> Callable[Pack, None]: ...
+@keep
+def run(fn: Callable[Pack, None], *a: Pack.args, **k: Pack.kwargs) -> None: ...
+"""
+        for provider in ("paramspec", "dict"):
+            self.write("tmp/builtins.pyi", (unit / f"fixtures/{provider}.pyi").read_text())
+            for src, expected in (
+                (relay, 'main:9: error: Argument "text" to "run" has incompatible type "int"; expected "str"\n'),
+                (changed, 'main:6: note: Revealed type is "def (n: builtins.int, *, text: builtins.str) -> builtins.int"\n'),
+                (paired, ""),
+            ):
+                with self.subTest(provider=provider, src=src):
+                    self.check(src, expected)
+                    self.assertEqual(self.oracle(src, typing, allow_empty_bodies=True), expected.splitlines())
+        for src in (relay.replace("Pack.kwargs", "Pack.args"),
+                    relay + "run(parse, 1, n=2)\n", relay + "run(parse, fn=2)\n",
+                    changed.replace("-> str: ...", "-> int: ..."),
+                    changed.replace("reveal_type(convert(parse))", "leak = convert(parse)"),
+                    changed.replace("reveal_type(convert(parse))", "leak = reveal_type(convert(parse))"),
+                    paired.replace("Pack.args", "Pack.kwargs"),
+                    paired.replace("@keep", "keep = 1\n@keep")):
+            with self.subTest(src=src):
+                self.check(src, unknown=True)
+        provider = (unit / "lib-stub/typing_extensions.pyi").read_text()
+        for broken in ("ParamSpec = 1", "_SpecialForm = int", "from typing import *",
+                       "class Broken:", "def bad(a: int = 0, b: int) -> None: ...",
+                       "def bad(**k: int, x: int) -> None: ...", "def bad(a, a) -> None: ...",
+                       "if True:\n    del ParamSpec", "from typing import Any as ParamSpec"):
+            with self.subTest(broken=broken):
+                self.write("stubs/typing_extensions.pyi", provider + "\n" + broken + "\n")
+                self.check(relay, unknown=True)
+
     def test_list_iteration_contract(self):
         provider = BUILTINS.split("class list")[0] + (
             "class list(Iterable[Item], Generic[Item]):\n"

@@ -658,6 +658,29 @@ def work(timer: int) -> float:
             with self.subTest(call=call):
                 self.check(f'import timeit\nx: int = "bad"\ntimeit.{call}\n', None)
 
+    def test_extension_forwarding(self):
+        prefix = """from typing import Callable, TypeVar
+from typing_extensions import ParamSpec
+P = ParamSpec("P")
+R = TypeVar("R")
+"""
+        relay = """def apply(fn: Callable[P, R], *a: P.args, **kw: P.kwargs) -> R:
+    return fn(*a, **kw)
+"""
+        target = 'def parse(n: int, /, *, key: str = "") -> str: return key\n'
+        self.check(prefix + relay + target + 'apply(parse, 1)\napply(parse, 1, key=2)\n',
+                   'main.py:9:21: error: Argument "key" to "apply" has incompatible type "int"; expected "str"  [arg-type]\n')
+        self.check(prefix + 'def use(cb: Callable[P, int]) -> None: pass\nreveal_type(use)\n',
+                   'main.py:6:13: note: Revealed type is "def [P] (cb: def (*P.args, **P.kwargs) -> int)"\n')
+        keep = 'def keep(fn: Callable[P, R]) -> Callable[P, R]: return fn\n'
+        call = 'reveal_type(keep(parse))\n'
+        for src in (target + call + keep, keep + call + target,
+                    relay + target + "apply(parse, n=1)\n",
+                    relay + target + "apply(parse, 1, fn=1)\n",
+                    'Q = ParamSpec("Q")\n' + relay.replace("P.kwargs", "Q.kwargs")):
+            with self.subTest(src=src):
+                self.check(prefix + src, None)
+
     def test_forwarding(self):
         source = """from typing import Callable as Fn, ParamSpec as Params, TypeVar
 P = Params("P")

@@ -770,7 +770,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 }
                 keyword_only = true
             } else if has_default {
-                default_value(mut l, mut param, m.stub || variant, m, owner)?
+                let placeholder = !d.cli && m.extension_paramspec && l.peek() == "..." &&
+                    l.tokens[l.tokens.len() - 2].value == ":" && l.tokens[l.tokens.len() - 1].value == "..."
+                default_value(mut l, mut param, m.stub || variant || placeholder, m, owner)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(move param)
@@ -1800,7 +1802,11 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!in_class || !m.class_binding_rows.contains("${context.owner}@$form"))?
                     let sig = m.functions.get(form) ?? { fail Unsupported {} }
                     let variable = m.resolve_name(sig.result)
-                    require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
+                    if sig.result.starts_with("#forward[") {
+                        require(root && m.extension_paramspec && !d.cli && !sig.conditional && d.ignores.is_empty())?
+                    } else {
+                        require(variable.starts_with("%${d.module_name}:") && !m.variance.contains(variable))?
+                    }
                     require(!m.pending_bounds.contains(variable) && !m.constraints.contains(variable))?
                     require(sig.params.len() == 1 && sig.params[0].typ == sig.result && !sig.params[0].keyword_only)?
                     require(!sig.variadic() && !sig.params[0].has_default && sig.variants.is_empty())?
@@ -2221,6 +2227,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 if root && l.tokens.len() > 1 && l.tokens[1].value == "abc" {
                     abc_import(mut l, mut m)?
+                } else if root && !m.stub && l.tokens.len() == 4 && head == "from" && l.tokens[1].value == "typing_extensions" &&
+                    l.tokens[2].value == "import" && l.tokens[3].value == "ParamSpec" {
+                    require(!m.aliases.contains("ParamSpec"))?
+                    m.aliases.insert("ParamSpec", "@typing.ParamSpec")
+                    let _ = m.typing_names.insert("ParamSpec")
+                    m.extension_paramspec = true
                 } else if l.tokens.len() > 1 && l.tokens[1].value == "typing" {
                     try { typing_import(mut l, mut m)? } catch {
                         e => fail l.problem(e, "unsupported typing import")

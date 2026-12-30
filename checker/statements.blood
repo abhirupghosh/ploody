@@ -2781,7 +2781,7 @@ priv fn dead_statement(move l: Line, mut c: Context) -> bool fails { Unsupported
 // A scoped callable binds P even if the function does not expose its tail.
 // Keep the projections out of ordinary tuple/dict subtyping.
 priv fn bind_callback(m: Module, scope: str, mut sig: Signature, mut d: Diagnostics) fails { Unsupported } {
-    require(!m.stub && identifier(scope) && !m.bases.contains(scope) && sig.identity_decorator.is_empty())?
+    require(!m.stub && identifier(scope) && !m.bases.contains(scope))?
     require(!sig.conditional && sig.variants.is_empty() && d.ignores.is_empty())?
     let first = sig.params[0].clone()
     require(!first.variadic && !first.keyword_only && !first.has_default && first.comment_row == 0)?
@@ -3126,10 +3126,26 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let head = class_head(sig.result)
         if head == "#forward" || (head.starts_with("!") && m.resolve_name(head[1..head.len()].clone()) == "@typing.Callable") {
             require(!scope.contains("@") && !m.bases.contains(scope) && sig.variants.is_empty())?
-            require(sig.params.len() == 1 && sig.params[0].typ == sig.result && !sig.variadic() && !sig.params[0].has_default)?
+            require(sig.params.len() == 1 && !sig.variadic() && !sig.params[0].has_default)?
             require(!diagnostics.ignores.contains(sig.row))?
             let pair = tuple_fields(sig.result, head.len() + 1)
-            require(pair.len() == 2 && identifier(pair[0]) && identifier(pair[1]))?
+            require(pair.len() == 2 && identifier(pair[0]))?
+            // A declaration may preserve P while changing only a concrete return.
+            // Keep both callable annotations intact, including their shared owner.
+            if head == "#forward" && m.extension_paramspec && !diagnostics.cli && !type_variable(m.resolve_name(pair[1])) {
+                require(sig.empty_body && !sig.conditional && sig.params[0].typ.starts_with("#forward["))?
+                let input = tuple_fields(sig.params[0].typ, 9)
+                require(input.len() == 2 && input[0] == pair[0] && m.resolve_name(pair[0]).starts_with("&${diagnostics.module_name}:"))?
+                for t in [input[1].clone(), pair[1].clone()] {
+                    require(" int bool str float bytes None ".contains(" $t ") && m.known(t) && m.resolve_name(t) == t)?
+                }
+                let _ = bound_variables.insert(m.resolve_name(pair[0]))
+                sig.forwards_parameters = true
+                sig.forward_result = pair[1].clone()
+                m.functions.insert(scope.clone(), move sig)
+                continue
+            }
+            require(identifier(pair[1]) && sig.params[0].typ == sig.result)?
             let params = m.resolve_name(pair[0])
             let result = m.resolve_name(pair[1])
             require(params.starts_with("&${diagnostics.module_name}:") && result.starts_with("%${diagnostics.module_name}:"))?
@@ -3473,8 +3489,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let name = sig.identity_decorator
             let dec = c.module.functions.get(name) ?? { fail Unsupported {} }
             require(!builtin_name(name) && !c.assignments.contains(":$name") && !c.module.aliases.contains(name))?
-            require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
-            require(sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && sig.result != "*")?
+            require(sig.variables.is_empty() && sig.variants.is_empty() && sig.result != "*")?
+            if dec.forwards_parameters {
+                require(!dec.forward_result.is_empty() && dec.params[0].typ == dec.result && dec.forward_result == sig.result)?
+                require(dec.row < sig.row && !sig.conditional && sig.paired && sig.empty_body)?
+            } else {
+                require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
+                require(!sig.variadic() && sig.callback_spec.is_empty())?
+            }
             for p in sig.params { require(p.typ != "*")? }
         }
         if sig.class_method {
@@ -3486,8 +3508,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             validate_annotation(c, v.result, owner, v.row)?
             for p in v.params { validate_annotation(c, p.typ, owner, v.row)? }
         }
-        if !sig.callback_spec.is_empty() {
+        if !sig.callback_spec.is_empty() || !sig.forward_result.is_empty() {
             let fields = tuple_fields(sig.params[0].typ, 9)
+            if !sig.forward_result.is_empty() { validate_annotation(c, sig.forward_result, owner, sig.row)? }
             for field in fields { require(!c.assignments.contains(":$field"))? }
             validate_annotation(c, fields[1], owner, sig.row)?
         }

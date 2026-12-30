@@ -2,6 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
+    projected_result: str = "",
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
@@ -51,6 +52,19 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if constructor { require(v.projected.contains(":") || c.module.class_order.contains(v.projected))? }
         let key = if constructor { constructor_key(c.module, v.projected)? } else { v.projected.clone() }
         let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
+        if !sig.callback_spec.is_empty() {
+            let spec = sig.callback_spec
+            let result = tuple_fields(sig.params[0].typ, 9)[1].clone()
+            require(" int str bool float bytes None ".contains(" $result "))?
+            let suffix = ""
+            if result != "None" {
+                suffix.push(" -> ")
+                suffix.push(c.revealed(Value { typ: result, row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?)
+            }
+            let tail = if sig.result == "None" { "" } else { suffix.clone() }
+            return "def [$spec] (${sig.params[0].name}: def (*$spec.args, **$spec.kwargs)$suffix)$tail"
+        }
+        if !v.projected_result.is_empty() { sig.result = v.projected_result.clone() }
         let bound = !v.bound_receiver.is_empty()
         if bound { require(c.module.specialize_signature(v.bound_receiver, class_head(v.bound_receiver), mut sig))? }
         require(sig.variants.is_empty() && sig.variables.is_empty() && (bound || !sig.variadic()))?
@@ -4598,13 +4612,14 @@ priv fn apply_callback(mut l: Line, mut c: Context, depth: u64, wrapper: str, si
 
 // A ParamSpec projection retains the checked declaration as its call target.
 // Never feed a keyword-only signature to the positional callback encoder.
-priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Unsupported } {
+priv fn forwarded_target(mut l: Line, c: Context, target: str, row: u64) -> str fails { Unsupported } {
     let param = Param { name: "decorator", typ: "" }
     if target == "@typing.no_type_check_decorator" {
         require(c.module.supplied_mapping && c.module.decorators.contains("no_type_check_decorator"))?
     } else {
         if c.module.functions.lookup(target) is .Some(sig) {
             if !sig.forwards_parameters { return "" }
+            require(!sig.conditional && (!c.scope.is_empty() || target.contains(":") || sig.row < row))?
             param = sig.params[0].clone()
         } else { return "" }
     }
@@ -4628,7 +4643,8 @@ priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Un
     let origin = c.module.resolve_name(name)
     require(!c.module.bases.contains(origin) && !origin.contains("@"))?
     let sig = c.module.functions.get(origin) ?? { fail Unsupported {} }
-    require(sig.callback_spec.is_empty() && sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
+    require(!sig.conditional && (!c.scope.is_empty() || origin.contains(":") || sig.row < row))?
+    require(!sig.forwards_parameters && sig.callback_spec.is_empty() && sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic() && !sig.ellipsis)?
     require(sig.result != "*" && !sig.result.contains(" | ") && !sig.result.contains("Literal["))?
     for p in sig.params { require(p.typ != "*" && !p.typ.contains("Literal[") && !p.typ.contains(" | "))? }
     origin
@@ -5214,8 +5230,18 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 require(target == name && atom == name && stored.is_empty() && !dynamic_member)?
                 return apply_callback(mut l, mut c, depth, name, sig, row, col)?
             }
-            let forwarded = forwarded_target(mut l, c, target)?
+            let forwarded = forwarded_target(mut l, c, target, row)?
             if !forwarded.is_empty() {
+                if c.module.functions.lookup(target) is .Some(dec) && !dec.forward_result.is_empty() {
+                    // Only a standalone reveal consumes the changed signature.
+                    // Storing it as a plain projection would lose the substitution.
+                    require(revealing && start == 2 && l.peek() == ")" && c.scope.is_empty() && dec.row < row)?
+                    require(atom == target && name == atom && !c.assignments.contains(":$atom") && !c.vars.contains(":$atom"))?
+                    let orig = c.module.functions.get(forwarded) ?? { fail Unsupported {} }
+                    require(orig.result == tuple_fields(dec.params[0].typ, 9)[1] && !orig.conditional && orig.row < row)?
+                    return Value { typ: "#forwarded", projected: forwarded, projected_result: dec.forward_result.clone(),
+                        row, col, end_row: l.tokens[l.pos - 1].row }
+                }
                 if !l.accept("(") {
                     require(projection_context(l, start, revealing))?
                     return Value { typ: "#forwarded", projected: forwarded, row, col, end_row: l.tokens[l.pos - 1].row }
@@ -5283,6 +5309,14 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             if revealing && atom == target && c.module.data_signatures.contains(target) && l.peek() == ")" {
                 require(!c.assignments.contains(":$atom") && !c.vars.contains(":$atom"))?
                 return Value { typ: "type[$target]", projected: target, row, col, end_row: row }
+            }
+            if revealing && start == 2 && c.scope.is_empty() && atom == target && name == atom && l.peek() == ")" &&
+                c.module.functions.lookup(target) is .Some(fn_sig) {
+                if !fn_sig.callback_spec.is_empty() {
+                    require(!c.assignments.contains(":$atom") && !c.vars.contains(":$atom") && fn_sig.row < row && !builtin_name(atom))?
+                    require(fn_sig.params.len() == 1 && !fn_sig.params[0].positional_only && !fn_sig.conditional)?
+                    return Value { typ: "#forwarded", projected: target, row, col, end_row: row }
+                }
             }
             typ = c.variable(atom, name, target, row, col, revealing)?
             if typ == "<error>" || (l.peek() != "(" && l.peek() != "[") {

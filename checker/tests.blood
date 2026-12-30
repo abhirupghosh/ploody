@@ -857,6 +857,18 @@ test "forwarding binds each call" {
     }
 }
 
+test "a callback reveal keeps its own ParamSpec and cannot escape as a concrete projection" {
+    let src = "from typing import Callable\nfrom typing_extensions import ParamSpec\n"
+    src.push("Shape = ParamSpec('Shape')\n")
+    src.push("def accept(cb: Callable[Shape, int]) -> None: pass\n")
+    let want = "m.py:5:13: note: Revealed type is \"def [Shape] (cb: def (*Shape.args, **Shape.kwargs) -> int)\"\n"
+    assert render_source("${src}reveal_type(accept)\n", "m.py", true, false)? == want
+    for tail in ["saved = reveal_type(accept)", "accept = 1", "Shape = 1", "ParamSpec = 1"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "invalid parameter pairs" {
     let src = "from typing import Callable, ParamSpec\n"
     src.push("Shape = ParamSpec(\"Shape\")\n")

@@ -127,6 +127,76 @@ else:
                     '(expression has type "int", variable has type "str")  [assignment]\n'
                 ))
 
+    def test_starred_argument_error_order(self):
+        self.check("""def zero() -> None: pass
+zero(*(1,), x=2)
+zero(x=2, *(1, 3), z=4)
+zero(1, 2, x=3)
+zero(x=1, *[2])
+def one(x: int) -> None: pass
+one(x=2, *("bad", 1), typo=3)
+one(*(1, 2), x=3)
+one(*(), typo=4)
+def two(a: int, b: str) -> None: pass
+two(*(1, 2, 3), b="x", a=3, oops=1)
+""", """main.py:2:1: error: Too many arguments for "zero"  [call-arg]
+main.py:2:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Too many arguments for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:3:1: error: Unexpected keyword argument "z" for "zero"  [call-arg]
+main.py:4:1: error: Too many arguments for "zero"  [call-arg]
+main.py:4:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:5:1: error: Unexpected keyword argument "x" for "zero"  [call-arg]
+main.py:7:1: error: Too many arguments for "one"  [call-arg]
+main.py:7:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:7:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:7:11: error: Argument 1 to "one" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:8:1: error: Too many arguments for "one"  [call-arg]
+main.py:8:1: error: "one" gets multiple values for keyword argument "x"  [misc]
+main.py:9:1: error: Unexpected keyword argument "typo" for "one"  [call-arg]
+main.py:11:1: error: Too many arguments for "two"  [call-arg]
+main.py:11:1: error: Unexpected keyword argument "oops" for "two"  [call-arg]
+main.py:11:1: error: "two" gets multiple values for keyword argument "a"  [misc]
+main.py:11:1: error: "two" gets multiple values for keyword argument "b"  [misc]
+main.py:11:6: error: Argument 1 to "two" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+""")
+
+    def test_starred_arguments(self):
+        self.check("""def emit(head: int, *tail: str) -> None: pass
+emit(*(1, 'a'), *('b',))
+emit(*(1, 2, 3))
+emit(*(1, 'x'), 4)
+emit(*())
+items: list[str] = []
+emit(*items)
+""", """main.py:3:7: error: Argument 1 to "emit" has incompatible type "*tuple[int, int, int]"; expected "str"  [arg-type]
+main.py:4:17: error: Argument 2 to "emit" has incompatible type "int"; expected "str"  [arg-type]
+main.py:5:1: error: Too few arguments for "emit"  [call-arg]
+main.py:7:7: error: Argument 1 to "emit" has incompatible type "*list[str]"; expected "int"  [arg-type]
+""")
+        self.check("""def pair(x: int, y: str) -> None: pass
+pair(y='ok', *[2])
+pair(*('x', 2))
+pair(*())
+pair(y='ok', *(2,))
+""", """main.py:2:1: error: "pair" gets multiple values for keyword argument "y"  [misc]
+main.py:2:15: error: Argument 1 to "pair" has incompatible type "*list[int]"; expected "str"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "int"  [arg-type]
+main.py:3:7: error: Argument 1 to "pair" has incompatible type "*tuple[str, int]"; expected "str"  [arg-type]
+main.py:4:1: error: Missing positional argument "y" in call to "pair"  [call-arg]
+""")
+        self.check("""from typing import Any
+def log(x: int, *, mode: str) -> None: pass
+def post(data: Any) -> None:
+    log(mode='info', *data)
+log(mode='info', *[1])
+""")
+        prefix = "def take(x: int) -> None: pass\ntake('oops')\n"
+        for tail in ("take(*3)", "take(**{'x': 1})", "take(*(1,), **{})",
+                     "def forward(*xs: int) -> None: take(*xs)"):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

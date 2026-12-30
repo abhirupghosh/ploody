@@ -516,7 +516,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let truth = method && m.stub && name == "__bool__"
     let hook = method && m.stub && iteration_method(name)
     if hook { require(!m.protocols.contains(owner) && !abstract_method && !getter)? }
-    let instance = method && (hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
+    let descriptor = method && !m.stub && (name == "__get__" || name == "__set__")
+    if descriptor { require(decorator.is_empty() && !m.protocols.contains(owner) && m.parameters(owner).is_empty())? }
+    let instance = method && (descriptor || hook || truth || getter || !name.starts_with("__") || (m.stub && (comparison_method(name) || numeric_method(name) || copy_method(name) || name == "__format__" || name == "__reduce__")))
     let allocator = method && m.stub && name == "__new__"
     require(!abstract_method || instance)?
     require(!class_method || (instance && !name.starts_with("__")))?
@@ -639,6 +641,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if instance && result == "*" && (conditional || prior_conditional) {
         require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "pass")?
         for i in 1..params.len() { require(params[i].typ == "*")? }
+    } else if descriptor {
+        for i in 1..params.len() {
+            let p = params[i].clone()
+            require(!p.keyword_only && !p.has_default && !p.variadic && (p.typ == "*") == (result == "*"))?
+        }
+        if result == "*" { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "pass")? }
+        else { require(params.len() == 3)? }
     } else if instance || allocator {
         require(result != "*")?
         if allocator { require(identifier(result) && result != "None")? }
@@ -1535,6 +1544,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 if l.pos == l.tokens.len() {
                     stack.push(move child)
                     pending = true
+                } else if head == "def" && !m.stub && child.scope == context.owner && l.pos + 4 < l.tokens.len() &&
+                    m.descriptor_fields.contains("${context.owner}@${l.tokens[l.pos + 2].value}") {
+                    let sig = m.functions.get(child.scope) ?? { fail Unsupported {} }
+                    l = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
+                    require(l.accept(sig.params[0].name) && l.accept("."))?
+                    let member = l.name()?
+                    require(l.accept("="))?
+                    body.push(Statement { line: l, scope: child.scope.clone(), conditional: false, attribute: "${context.owner}@$member" })
                 } else if head == "def" && (l.peek() == "return" || l.peek() == "raise" || l.peek() == "yield") {
                     let inline = Line { row, indent: l.indent, tokens: l.tokens.slice(l.pos, l.tokens.len()) }
                     body.push(Statement { line: inline, scope: child.scope.clone(), conditional: false })
@@ -1571,6 +1588,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
+            } else if in_class && head == "__slots__" {
+                require(!m.stub && !context.conflict && !context.conditional && l.annotation.is_empty() &&
+                    !m.layouts.contains(context.owner) && l.accept("__slots__"))?
+                m.layouts.insert(context.owner.clone(), literal_slots(mut l)?)
             } else if in_class && identifier(head) && l.tokens.len() >= 3 && l.tokens[1].value == "(" {
                 let key = "${context.owner}@$head"
                 let sig = m.functions.get(key) ?? { fail Unsupported {} }
@@ -1579,14 +1600,30 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.class_binding_rows.contains("${context.owner}@${token.value}"))?
                 }
                 body.push(Statement { line: l, scope: "", conditional: context.conditional, class_call: key })
-            } else if in_class && head == "__slots__" {
-                require(!m.stub && !context.conflict && !context.conditional && l.annotation.is_empty() &&
-                    !m.layouts.contains(context.owner) && l.accept("__slots__"))?
-                m.layouts.insert(context.owner.clone(), literal_slots(mut l)?)
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!m.attributes.contains(key))?
+                if l.annotation.is_empty() && !m.stub && l.peek() == "=" && (member == "__get__" || member == "__set__") {
+                    require(!m.protocols.contains(context.owner) && l.accept("="))?
+                    let value = l.literal_value()?
+                    require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
+                    let typ = if value == "None" { "None" } else { literal_fallback(literal_type(value)) }
+                    m.class_binding_rows.insert(key.clone(), row)
+                    m.attributes.insert(key, typ)
+                    continue
+                }
+                if l.annotation.is_empty() && !m.stub && l.tokens.len() == 5 && l.peek() == "=" && l.tokens[3].value == "(" && l.tokens[4].value == ")" {
+                    let cls = l.tokens[2].value.clone()
+                    require(!member.starts_with("__") && !m.protocols.contains(context.owner))?
+                    require(cls != context.owner && m.class_order.contains(cls) && !m.class_binding_rows.contains("${context.owner}@$cls"))?
+                    let rhs = Line { row, indent: l.indent, tokens: l.tokens.slice(2, 5) }
+                    body.push(Statement { line: rhs, scope: "", conditional: false, attribute: key.clone() })
+                    let _ = m.descriptor_fields.insert(key.clone())
+                    m.class_binding_rows.insert(key.clone(), row)
+                    m.attributes.insert(key, cls)
+                    continue
+                }
                 let disabled = member == "__hash__" && m.stub
                 require(!member.starts_with("__") || disabled)?
                 let typ = "None"

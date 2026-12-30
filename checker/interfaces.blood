@@ -1767,11 +1767,6 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
     }
 }
 
-priv fn numeric_builtins(builtins: str) -> Set<str> fails { Unsupported } {
-    contract_module("builtins", builtins,
-        "_typeshed TypeVar Generic Iterator Sequence Mapping Iterable Tuple Union object type int bool float str bytes function ellipsis list dict tuple", true, true)?
-}
-
 priv fn sequence_builtins(builtins: str) fails { Unsupported } {
     let _ = contract_module("builtins", builtins,
         "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
@@ -1784,6 +1779,11 @@ fn validate_sequence_interface(typing: str, builtins: str, protocols: str) fails
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     sequence_builtins(builtins)?
+}
+
+priv fn numeric_builtins(builtins: str) -> Set<str> fails { Unsupported } {
+    contract_module("builtins", builtins,
+        "_typeshed TypeVar Generic Iterator Sequence Mapping Iterable Tuple Union object type int bool float str bytes function ellipsis list dict tuple", true, true)?
 }
 
 // Numeric interpolation needs real SupportsInt/SupportsFloat protocols,

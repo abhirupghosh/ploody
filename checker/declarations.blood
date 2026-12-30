@@ -827,7 +827,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         implicit_method = result == "*"
         for p in params { if p.typ == "*" { implicit_method = true } }
         if implicit_method {
-            // Only ordinary source methods; check_methods must prove an override pair.
+            // Only ordinary source methods; check_methods validates their shape and inheritance.
             require(!conditional && !prior_conditional && !m.stub && !name.starts_with("__") && decorator.is_empty() && !variant && !continuing)?
         }
         if allocator { require(identifier(result) && result != "None")? }

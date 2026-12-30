@@ -2191,6 +2191,18 @@ test "implicit override slots use Any and the receiver does not make a method ty
     }
 }
 
+test "unchecked return forms preserve method scope and refusal boundaries" {
+    let prefix = "def stop(): return\nclass Worker:\n    def run(this, item): "
+    for body in ["return", "return None", "return -1", "return 'done'"] {
+        assert render_source("$prefix$body\n", "m.py", true, false)?.is_empty()
+    }
+    for body in ["return unknown", "return unknown()", "return item", "return 1 + unknown",
+                "return\nWorker().run(1)"] {
+        let refused = try render_source("$prefix$body\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "implicit overrides cannot feed call checking or overload selection" {
     let src = "class Base:\n    def run(self, n: int) -> None: pass\nclass Job(Base):\n"
     src.push("    def run(self, n: int, extra): pass\njob = Job()\n")

@@ -384,14 +384,62 @@ def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
-    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
-    def test_dict_overload_contract(self):
+    def dict_interfaces(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/dict.pyi").read_text()}
         for name in ("typing", "_typeshed"):
             files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
         for name, stub in files.items():
             self.write(f"tmp/{name}.pyi", stub)
+        return files
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_literal_writes(self):
+        files = self.dict_interfaces()
+        clean = """from typing import Dict as Table
+counts: Table[str, int] = {'a': 1, 'b': True}
+counts['c'] = 3
+labels: Table[int, str] = {}
+labels[4] = 'd'
+"""
+        bad = clean + """counts[2] = 'many'
+labels[1] = 2
+wrong: Table[int, str] = {0: 'ok', 'one': 1}
+"""
+        self.check(clean)
+        self.assertEqual(self.list_oracle(clean), "")
+        expected = ('main:6: error: Invalid index type "int" for "dict[str, int]"; expected type "str"\n'
+                    'main:6: error: Incompatible types in assignment (expression has type "str", target has type "int")\n'
+                    'main:7: error: Incompatible types in assignment (expression has type "int", target has type "str")\n'
+                    'main:8: error: Dict entry 1 has incompatible type "str": "int"; expected "int": "str"\n')
+        self.assertEqual(self.list_oracle(bad), expected)
+        self.check(bad, expected)
+        for tail in (
+            "alias = counts", "Table = counts", "counts.clear()", "counts['x']",
+            "counts['x'] = counts['y']", "counts['x'] = -1", "labels[1] = 'a' + 'b'",
+            "labels[1] = unknown", "other: Table[str, int] = counts",
+            "other: Table[str, int] = {'x': -1}", "del counts['a']",
+        ):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", unknown=True)
+        for name, old, new in (
+            ("builtins", "Mapping[KT, VT]", "Mapping[VT, KT]"),
+            ("builtins", "__setitem__", "store"),
+            ("builtins", "k: KT, v: VT", "k: VT, v: KT"),
+            ("builtins", "v: VT) -> None", "v: VT) -> int"),
+            ("typing", "Generic[T, T_co]", "Generic[T_co, T]"),
+            ("typing", "key: T) -> T_co", "key: T) -> T"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, old=old):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(bad, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_overload_contract(self):
+        files = self.dict_interfaces()
         src = """from typing import Dict as Lookup
 labels = [('pear', 4), ('kiwi', 3)]
 counts = dict(labels, plum='many')  # type: Lookup[str, int]

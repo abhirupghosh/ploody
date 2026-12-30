@@ -784,6 +784,11 @@ key reads and writes, calls and verbose reveals. This does not enable
 general mapping methods, recursive shapes or arbitrary builtin operations.
 A smaller builtins contract with only a plain `dict` supports scalar record
 fields and keyword construction, not `dict(...)` or indexing.
+For module-level `typing.Dict` literals and indexed assignments without a
+constructor call, the fixture checker instead verifies the Mapping-backed
+`dict` contract, including invariant key/value slots and `__setitem__`.
+This path accepts scalar literal operands only. Reads, aliases of dictionary
+values, method calls and unary operators discard the entire result.
 A missing dependency or unverified declaration discards the whole result.
 CLI roots use the separate, restricted component contract under Import roots below.
 

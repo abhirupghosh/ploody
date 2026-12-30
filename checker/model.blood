@@ -104,6 +104,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     record_imports: Set<str> = Set.new<str>(),
@@ -116,6 +117,7 @@ struct Module {
     descriptor_fields: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    newtypes: Set<str> = Set.new<str>(),
     invalid_factories: Vec<u64> = [],
     constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     nominal_pairs: Set<str> = Set.new<str>(),
@@ -131,7 +133,7 @@ struct Module {
     dict_writes_only: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,
     nullable_exit: bool = false,
-    uses_abc: bool = false,
+    uses_abc: bool = false, uses_instance_guard: bool = false,
     obligations: Map<str, Vec<str>>,
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>, uses_property: bool = false,
@@ -212,7 +214,7 @@ fn scalar_iterable_item(t: str) -> str {
 }
 
 fn typing_key(name: str, stub: bool) -> str {
-    if !stub && (name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
+    if !stub && (name == "NewType" || name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
     if " ClassVar cast Any AnyStr Iterable Sequence Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ReadOnly ".contains(" $name ") ||
         (stub && " TypeAlias NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
@@ -1045,6 +1047,7 @@ struct Context {
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,
     needs_tuple_ops: bool = false,
+    needs_literal_mapping: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

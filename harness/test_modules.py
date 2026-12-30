@@ -2153,6 +2153,34 @@ def format_literal(obj: object, ctx: Context, *, nest_level: int = 0) -> str:
             oracle=True,
         )
 
+    def test_checked_source_star_order(self):
+        files = {"north.py": "tag = 'abc'\n_private = 9", "south.py": "tag = 2"}
+        prefix = "from north import *\nfrom south import *\n"
+        self.project({**files, "main.py": prefix + "tag = 3\nreveal_type(tag)\n"},
+                     'main.py:2:1: error: Incompatible import of "tag" (imported name has type "int", local name has type "str")  [assignment]\n'
+                     'main.py:3:7: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]\n'
+                     'main.py:4:13: note: Revealed type is "str"\n',
+                     oracle=True)
+        self.project({"api.py": "x = 1", "main.py": "from api import *"}, oracle=True)
+        self.project({**files, "south.py": "tag = 'xyz'", "main.py": prefix}, oracle=True)
+        for source in ["tag = 2\n" + prefix, prefix + "unknown()", prefix + "reveal_type(tag)\ntag = 3"]:
+            self.project({**files, "main.py": source}, unsupported=True)
+        self.project({"north.py": "a = 1\nb = 2", "south.py": "a = ''\nb = ''",
+                      "main.py": prefix}, unsupported=True)
+
+    def test_checked_forwarding_identity(self):
+        files = {"leaf.py": "count = 1\ndef read() -> int: return 1\nclass Record: pass",
+                 "left.py": "from leaf import count as size, read, Record",
+                 "right.py": "from leaf import count as size, read, Record"}
+        for names in ["*", "size, read, Record"]:
+            source = f"from left import {names}\nfrom right import {names}\nreveal_type(size)\n"
+            self.project({**files, "main.py": source},
+                         'main.py:3:13: note: Revealed type is "int"\n', oracle=True)
+            self.project({**files, "main.py": source, "leaf.py": files["leaf.py"] + "\nunknown()"},
+                         unsupported=True)
+        self.project({**files, "main.py": source, "right.py": files["right.py"] + "\nsize = 2"},
+                     unsupported=True)
+
     def test_unsupported_exports_abort_project(self):
         for body in (
             "names = 'x'\n__all__ = names", "__all__ = ('x')", "__all__ = [1]",
@@ -2165,7 +2193,7 @@ def format_literal(obj: object, ctx: Context, *, nest_level: int = 0) -> str:
                     {"main.py": "import api\n", "api.py": "x: int = 'bad'\n" + body},
                     unsupported=True,
                 )
-        self.project({"api.py": "x = 1", "main.py": "from api import *"}, unsupported=True)
+        self.project({"api.py": "x = 1\nif bool():\n    y = 2", "main.py": "from api import *"}, unsupported=True)
         self.project(
             {"api.py": "count = 1\n__all__ = ['count']", "main.py": "from api import counts"},
             unsupported=True,

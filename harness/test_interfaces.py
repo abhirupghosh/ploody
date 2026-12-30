@@ -1100,6 +1100,40 @@ reveal_type(flag.data)
                 self.write(f"tmp/{name}.pyi", files[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_guarded_scalar_copies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/isinstance.pyi").read_text()
+        self.list_interfaces(typing, builtin)
+        source = """from typing import Any, Union
+def select(value: Union[str, int], enabled: bool) -> None:
+    if enabled and isinstance(value, int):
+        count = 0
+        count = value
+    else:
+        text = ''
+        text = value
+    reveal_type(value)
+"""
+        dynamic = """from typing import Any
+def copy(value: Any, text: str) -> None:
+    if int():
+        text = value
+        reveal_type(text)
+        if isinstance(value, int):
+            text = value
+        reveal_type(text)
+    reveal_type(text)
+"""
+        for src in (source, source.replace("enabled and", "not enabled or"), dynamic):
+            self.check(src, self.list_oracle(src))
+        self.check(source.replace("value, int", "value, bytes"), unknown=True)
+        for old, new in (("def isinstance", "def missing"), ("x: object, t:", "x: str, t:"),
+                         ("bool(int)", "bool(str)")):
+            self.list_interfaces(typing, builtin.replace(old, new))
+            self.check(source, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_nominal_overload_implementations(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "lib-stub/typing.pyi").read_text()
@@ -1283,6 +1317,41 @@ reveal_type(Row())
         opts.python_version = (3, 9)
         return build(sources=[BuildSource("main", "__main__", program)], options=opts,
                      alt_lib_path=str(self.cwd / "tmp")).errors
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_newtype_provider(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (lib / "typing.pyi").read_text()
+        builtins = (lib / "builtins.pyi").read_text()
+        protocols = (lib / "_typeshed.pyi").read_text()
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.write("tmp/builtins.pyi", builtins)
+        self.write("tmp/_typeshed.pyi", protocols)
+        src = """import typing as t
+Token = t.NewType("Token", str)
+Secret = t.NewType("Secret", Token)
+def unwrap(x: Token) -> str: return x
+unwrap(Secret(Token("ok")))
+Secret("bad")
+reveal_type(Token("ok"))
+"""
+        output = "".join(line + "\n" for line in self.oracle(src, typing))
+        self.assertIn('expected "Token"', output)
+        self.assertIn('Revealed type is "__main__.Token"', output)
+        self.check(src, output)
+        for name, original, old, new in (
+            ("typing", typing, "NewType = 0", ""),
+            ("typing", typing, "NewType = 0", "NewType = 1"),
+            ("typing", typing, "NewType = 0", "NewType = 0\nNewType = 0"),
+            ("typing", typing, "NewType = 0", "class NewType: pass"),
+            ("builtins", builtins, "class str: pass", "class str(int): pass"),
+            ("_typeshed", protocols, "SupportsKeysAndGetItem", "Other"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, original)
+                self.write(f"tmp/{name}.pyi", original.replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", original)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_decorated_overrides(self):

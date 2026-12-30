@@ -385,7 +385,30 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
     }
 }
 
+// A nominal mismatch is inconclusive if a callback slot could be supplied
+// by an instance. Inspect nested results (including type[T]) and parameters.
+priv fn exclude_callable_instances(m: Module, typ: str, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 16)?
+    for arm in typ.split(" | ") {
+        let head = class_head(arm)
+        if m.bases.contains(head) { require(method_target(m, arm, "__call__")?.is_empty())? }
+        if arm.contains("[") {
+            require(arm.ends_with("]"))?
+            if head == "Callable" {
+                let sig = callback(arm)
+                exclude_callable_instances(m, sig.result, depth + 1)?
+                for p in sig.params { exclude_callable_instances(m, p.typ, depth + 1)? }
+            } else {
+                for field in tuple_fields(arm, head.len() + 1) { exclude_callable_instances(m, field, depth + 1)? }
+            }
+        }
+    }
+}
+
 fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: str) fails { Unsupported } {
+    if expected.contains("Callable[") { exclude_callable_instances(c.module, v.typ)? }
+    // Parameters compare in the opposite direction.
+    if v.typ.contains("Callable[") { exclude_callable_instances(c.module, expected)? }
     if c.module.protocols.contains(expected) {
         // Builtins and container surfaces aren't in the user's member table.
         require(c.module.bases.contains(v.typ) && !c.module.typed_dicts.contains(v.typ))?
@@ -920,6 +943,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     // Implicit methods are validated for overrides only. An invalid call
     // can change both the diagnostic target and enclosing overload selection.
     require(!sig.implicit_method)?
+    if c.module.newtypes.contains(key) { require(row > sig.row)? }
     if sig.conditional {
         require(!c.scope.is_empty() || key.contains(":") || row > sig.row)?
         require(!bound_method || sig.result != "*")?
@@ -961,7 +985,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let generated = c.module.data_signatures.contains(target)
-    let check_types = generated || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
@@ -1207,8 +1231,8 @@ priv fn literal_join(m: Module, a: str, b: str) -> str fails { Unsupported } {
     "object"
 }
 
-// The mapping provider proves scalar types, not operators such as int.__neg__.
-priv fn dict_operand(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+// Literal-only contexts cannot assume operators such as int.__neg__.
+priv fn scalar_operand(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
     let start = l.pos
     let atom = l.peek()
     require(!atom.is_empty() && (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None"))?
@@ -1217,10 +1241,14 @@ priv fn dict_operand(mut l: Line, mut c: Context, depth: u64) -> Value fails { U
     value
 }
 
-priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
-    if c.module.dict_writes_only { return dict_operand(mut l, mut c, depth)? }
+priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str, branch: bool = false) -> Value fails { Unsupported } {
+    if c.module.dict_writes_only { return scalar_operand(mut l, mut c, depth)? }
     if l.peek() == "{" || l.peek() == "[" {
-        return container_literal(mut l, mut c, depth, expected)?
+        return container_literal(mut l, mut c, depth, expected, branch)?
+    }
+    if branch {
+        require(l.peek() != "None")?
+        return scalar_operand(mut l, mut c, depth)?
     }
     let start = l.pos
     let atom = l.peek()
@@ -1270,12 +1298,16 @@ priv fn pair_item(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsu
     Value { typ, row, col, end_row: l.tokens[l.pos - 1].row }
 }
 
-priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str, branch: bool = false) -> Value fails { Unsupported } {
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
     let mapping = l.accept("{")
     if !mapping { require(l.accept("["))? }
+    if branch {
+        require(expected.is_empty() || container_type(expected))?
+        if mapping { c.needs_literal_mapping = true }
+    }
     let close = if mapping { "}" } else { "]" }
     let key = ""
     let value = ""
@@ -1296,14 +1328,16 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
     while !l.accept(close) {
         if mapping {
             require(l.peek() != "{" && l.peek() != "[")?
-            let item = mapping_key(mut l, mut c, depth + 1, if infer { "" } else { key }, ":")?
+            let item = if branch { literal_item(mut l, mut c, depth + 1, "", true)? }
+                else { mapping_key(mut l, mut c, depth + 1, if infer { "" } else { key }, ":")? }
             require(!container_type(item.typ) && l.accept(":"))?
             // A contextual object key can hide implicit hashing and equality.
             for owner in c.module.bases.get(item.typ) ?? Vec.new<str>() {
                 require(!c.module.functions.contains("$owner@__hash__") && !c.module.functions.contains("$owner@__eq__"))?
             }
-            let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })?
+            let v = literal_item(mut l, mut c, depth + 1, if infer { "" } else { value }, branch)?
             if infer {
+                if branch { require(key.is_empty() || (key == item.typ && value == v.typ))? }
                 key = literal_join(c.module, key, item.typ)?
                 value = literal_join(c.module, value, v.typ)?
             } else if (key != "Any" && !c.module.subtype(item.typ, key)) ||
@@ -1312,15 +1346,15 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
                 let wanted_key = c.diagnostics.display(key)
                 let got_value = if v.typ == "*" { "Any" } else { c.diagnostics.display(v.typ) }
                 let msg = "Dict entry $index has incompatible type \"$got_key\": \"$got_value\"; expected \"$wanted_key\": \"$value\""
-                c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item")
+                c.diagnostics.range_error(item.row, item.col, v.end_row, msg, "dict-item", branch)
             }
         } else {
-            let item = if value.starts_with("type[") { mapping_key(mut l, mut c, depth + 1, value, ",")? }
-                else if tuple_literal(l) && (infer || value.starts_with("tuple[")) && c.module.pair_lists() {
+            let item = if !branch && value.starts_with("type[") { mapping_key(mut l, mut c, depth + 1, value, ",")? }
+                else if !branch && tuple_literal(l) && (infer || value.starts_with("tuple[")) && c.module.pair_lists() {
                     pair_item(mut l, mut c, depth)?
-                } else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value })? }
+                } else { literal_item(mut l, mut c, depth + 1, if infer { "" } else { value }, branch)? }
             if infer {
-                if item.typ.starts_with("tuple[") || value.starts_with("tuple[") {
+                if branch || item.typ.starts_with("tuple[") || value.starts_with("tuple[") {
                     require(value.is_empty() || value == item.typ)?
                 }
                 value = literal_join(c.module, value, item.typ)?
@@ -1328,12 +1362,16 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
                 let got = c.diagnostics.contrast(item.typ, value)
                 let want = c.diagnostics.contrast(value, item.typ)
                 let msg = "List item $index has incompatible type \"$got\"; expected \"$want\""
-                c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item")
+                c.diagnostics.range_error(item.row, item.col, item.end_row, msg, "list-item", branch)
             }
         }
         if l.accept(close) { break }
         require(l.accept(","))?
         index = index + 1
+    }
+    if branch && infer && value.is_empty() {
+        key = "?"
+        value = "?"
     }
     require(!value.is_empty())?
     let typ = if mapping { "dict[$key, $value]" } else { "list[$value]" }
@@ -2726,15 +2764,55 @@ priv fn liftable_slot(m: Module, typ: str) -> bool {
     arms.len() == 2 && arms[1] == "None" && m.class_argument(arms[0]) && !m.protocols.contains(arms[0])
 }
 
+// Only empty literals introduce holes. A disagreement between concrete
+// mutable types needs a union, not a join of their element types.
+priv fn unify_literal(left: str, right: str) -> str fails { Unsupported } {
+    if left == "?" || left == right { return right.clone() }
+    if right == "?" { return left.clone() }
+    require(container_type(left) && container_type(right) && class_head(left) == class_head(right))?
+    let a = container_args(left)
+    let b = container_args(right)
+    let args = Vec.new<str>()
+    for i in 0..a.len() { args.push(unify_literal(a[i], b[i])?) }
+    applied(class_head(left), args)
+}
+
+priv fn conditional_literal(mut l: Line, mut c: Context, depth: u64, expected: str, at: u64) -> Value fails { Unsupported } {
+    require(depth < 64 && (expected.is_empty() || (container_type(expected) && !expected.starts_with("Mapping["))))?
+    require(l.peek() != "[" || c.module.uses_list)?
+    let start = l.pos
+    l.pos = at + 1
+    let guard = l.pos
+    let condition = boolean_value(mut l, mut c, depth + 1, false)?
+    let call = l.pos == guard + 3 && l.tokens[guard + 1].value == "(" && l.tokens[guard + 2].value == ")"
+    require(identifier(l.tokens[guard].value) && (call || l.pos == guard + 1))?
+    require(!condition.void_call && condition.literal.is_empty() &&
+        (condition.typ == "bool" || c.module.is_dynamic(condition.typ)))?
+    require(l.accept("else"))?
+    let alternate = l.pos
+    l.pos = start
+    let yes = container_literal(mut l, mut c, depth + 1, expected, true)?
+    require(l.pos == at)?
+    l.pos = alternate
+    let no = container_literal(mut l, mut c, depth + 1, expected, true)?
+    let typ = unify_literal(yes.typ, no.typ)?
+    require(!typ.contains("?"))?
+    Value { typ, row: yes.row, col: yes.col, end_row: no.end_row }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
     if c.module.dict_writes_only {
         if expected.starts_with("dict[") {
             require(l.peek() == "{")?
             return container_literal(mut l, mut c, depth, expected)?
         }
-        return dict_operand(mut l, mut c, depth)?
+        return scalar_operand(mut l, mut c, depth)?
     }
     try {
+        if l.peek() == "[" || l.peek() == "{" {
+            let at = conditional_at(l)
+            if at < l.tokens.len() { return conditional_literal(mut l, mut c, depth, expected, at)? }
+        }
         if !c.module.typed_dicts.contains(expected) && l.peek() == "dict" && whole_call(l) && l.tokens[l.pos + 1].value == "(" {
             return dict_constructor(mut l, mut c, depth, expected)?
         }
@@ -3382,7 +3460,7 @@ priv fn instance_target(mut l: Line, c: Context, root: str) -> str fails { Unsup
         return if name == "list" { "list[Any]" } else { "tuple[Any, ...]" }
     }
     if " bool int float str bytes ".contains(" $name ") {
-        require(!c.module.aliases.contains(name))?
+        require(c.module.bases.contains(name) && !c.module.aliases.contains(name))?
         return name
     }
     let key = c.module.aliases.get(name) ?? { fail Unsupported {} }
@@ -4175,6 +4253,8 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
 }
 
 priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    // A nominal wrapper can inherit scalar hooks absent from the method table.
+    require(!c.module.newtypes.contains(operand))?
     if operand == "int" || operand == "bool" { return "int" }
     if operand == "complex" { return if op == "abs" { "float" } else { "complex" } }
     if operand == "float" { return "float" }

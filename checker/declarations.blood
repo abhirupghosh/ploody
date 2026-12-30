@@ -227,7 +227,7 @@ priv fn merge_dict_item(mut shape: DictShape, item: DictItem, mut d: Diagnostics
         if field.name != item.name { continue }
         require(!stub && field.inherited)?
         let action = if item.inherited { "merging" } else { "extending" }
-        d.error(row, col, "Overwriting TypedDict field \"${item.name}\" while $action", "misc")
+        d.range_error(row, col, row, "Overwriting TypedDict field \"${item.name}\" while $action", "misc", true)
         field.typ = item.typ.clone()
         field.required = field.required || item.required
         field.inherited = item.inherited
@@ -247,7 +247,7 @@ priv fn dict_bases(mut l: Line, mut m: Module, mut d: Diagnostics, first: str) -
         if (factory && marker) || parents.contains(base) {
             require(!m.stub && !base.contains("."))?
             let label = if factory { "TypedDict" } else { base.clone() }
-            d.error(site.row, site.col, "Duplicate base class \"$label\"", "misc")
+            d.range_error(site.row, site.col, site.row, "Duplicate base class \"$label\"", "misc", true)
         } else if factory { marker = true }
         else {
             require(m.typed_dicts.contains(base))?

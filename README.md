@@ -295,8 +295,12 @@ entry["count"] = 2
 reveal_type(entry["name"])  # str
 ```
 
-`total=False`, `Required`, nested records and a single earlier local record
-base are supported. Module-level functional definitions such as
+A class can combine earlier local records, including functional definitions,
+with an optional `TypedDict` marker. Each base keeps its required keys;
+`total=False`, `Required` and `NotRequired` on the child apply to new fields.
+Duplicate bases and overwritten fields are errors. After a conflict, reveals
+use the leftmost base's type unless the child redeclares the field.
+Nested records are supported. Module-level functional definitions such as
 `Row = TypedDict("Row", {"row-id": int}, total=False)` use the same field
 checks. The literal name must match the binding, keys must be unique string
 literals without quotes or escapes that need rendering, and fields take
@@ -769,6 +773,8 @@ For both forms of TypedDict, the fixture checker also resolves the closed
 method signatures and overloads before using the shape for constructors,
 key reads and writes, calls and verbose reveals. This does not enable
 general mapping methods, recursive shapes or arbitrary builtin operations.
+A smaller builtins contract with only a plain `dict` supports scalar record
+fields and keyword construction, not `dict(...)` or indexing.
 A missing dependency or unverified declaration discards the whole result.
 CLI roots use the separate, restricted component contract under Import roots below.
 
@@ -1628,7 +1634,7 @@ The first method must be compatible with every later declaration. Duplicate
 identities, inconsistent orders, disjoint or final base conflicts, competing
 fields and mixed allocator/initializer chains stop the whole check without
 publishing partial diagnostics. This does not implement metaclasses,
-parameterized bases or multiple TypedDict inheritance.
+parameterized bases or imported TypedDict bases.
 
 A direct stub import of `typing_extensions.disjoint_base` (also under an
 alias) marks a class, not its spelling. Ordinary subclasses inherit the

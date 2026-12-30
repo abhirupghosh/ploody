@@ -1885,6 +1885,8 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                 let key = "$current@$name"
                 if selected.lookup(name) is .Some(first) {
                     if (defaults.get(first) ?? "") == key { continue }
+                    // Dataclass lowering proved these are the same scalar field.
+                    if m.data_signatures.contains(owner) && m.attributes.contains(first) && m.attributes.contains(key) { continue }
                     // A shared ancestor occurs only once. Distinct fields or
                     // field/method collisions need descriptor semantics.
                     require(!m.attributes.contains(first) && !m.attributes.contains(key))?

@@ -1444,6 +1444,24 @@ test "generated constructors preserve defaults and move keyword-only fields last
     assert render_source(src, "m.py", true, false)? == expected
 }
 
+test "inherited dataclass fields keep their slots before keyword-only partitioning" {
+    let src = "from dataclasses import dataclass, field\n@dataclass\nclass Root:\n"
+    src.push("    flag: bool = field(kw_only=True)\n    n: int\n@dataclass\nclass Leaf(Root):\n")
+    src.push("    s: str\n    n: int\n    count: int = 0\n")
+    assert render_source("${src}Leaf(1, 'ok', flag=True)\n", "m.py", true, false)? == ""
+    let calls = "reveal_type(Leaf)\nLeaf(1, 'ok', flag=True)\nLeaf('bad', 2, flag=True)\nLeaf(1, 'x')\n"
+    let expected = "m.py:11:13: note: Revealed type is \"def (n: int, s: str, count: int =, *, flag: bool) -> m.Leaf\"\n"
+    expected.push("m.py:13:6: error: Argument 1 to \"Leaf\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:13:13: error: Argument 2 to \"Leaf\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:14:1: error: Missing named argument \"flag\" for \"Leaf\"  [call-arg]\n")
+    assert render_source("$src$calls", "m.py", true, false)? == expected
+    for tail in ["Other(Leaf):\n    n: str", "Other(Leaf):\n    n: int = 1", "Other(Leaf):\n    count: int",
+                 "Other(Root, Leaf):\n    x: int", "Other(Unknown):\n    x: int", "Other(Leaf):\n    x: int"] {
+        let rejected = try render_source("$src@dataclass\nclass $tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
 test "dataclass defaults report at the declaration or field call" {
     let src = "from dataclasses import dataclass, field\n@dataclass()\nclass Data:\n    x: int = field(default='x')\n    y: str\n"
     let expected = "m.py:4:14: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"

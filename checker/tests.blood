@@ -270,6 +270,64 @@ test "ellipsis functions still validate defaults and positional names" {
     assert nonvoid.is_err()
 }
 
+test "immediate lambda arguments use the outer scope before parameter binding" {
+    let src = "n: str = 'hello'\ns: str = (lambda n: n)(n)\ni: int = (lambda n, m: n + m)(2, 3)\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let refused = try render_source("${src}z = (lambda x: x)(1, 2)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "contextual lambda slots shadow only the body and invoke as positional callbacks" {
+    let src = "from typing import Callable\nx: str = 'outer'\n"
+    src.push("f: Callable[[int], int] = lambda x: x + 1\ns: str = x\ni: int = f(2)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("f('bad')\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:3: error: Argument 1 has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let refused = try render_source("${src}g: Callable[[int], int] = lambda y=0: y\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "lambda result is checked inside the body and at the callback boundary" {
+    let src = "from typing import Callable\nf: Callable[[str], str] = lambda x: 1\n"
+    let expected = "m.py:2:27: error: Incompatible types in assignment (expression has type \"Callable[[str], int]\", variable has type \"Callable[[str], str]\")  [assignment]\n"
+    expected.push("m.py:2:37: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "inferred nullary lambdas retain their scalar result and check operators" {
+    let src = "make = lambda: 7\nn: int = make()\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("bad = lambda: 2 + 'x'\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:3:19: error: Unsupported operand types for + (\"int\" and \"str\")  [operator]\n"
+}
+
+test "closed type aliases expand before annotation and assignment checking" {
+    let src = "from typing import Union as Either\nEmpty = type(None)\nText = Either[str]\nLabel = Text\n"
+    src.push("value: Either[Label, Empty]\nreveal_type(value)\n")
+    assert render_source(src, "a.py", true, false)? == "a.py:6:13: note: Revealed type is \"str | None\"\n"
+    assert render_source("${src}ok: Label = 'yes'\n", "a.py", true, false)?.contains("str | None")
+    let bad = render_source("${src}bad: Label = False\n", "a.py", true, false)?
+    assert bad.ends_with("a.py:7:14: error: Incompatible types in assignment (expression has type \"bool\", variable has type \"str\")  [assignment]\n")
+}
+
+test "arity recovery distinguishes application statements from annotations" {
+    let src = "from typing import Optional\nCell = Optional[bytes]\nx: Cell[int, str]\nCell[bool]\n"
+    let error = "error: Bad number of arguments for type alias, expected 0, given "
+    let expected = "a.py:3:4: ${error}2  [type-arg]\na.py:4:1: ${error}1  [type-arg]\n"
+    expected.push("a.py:4:1: error: Type application is only supported for generic classes  [misc]\n")
+    assert render_source(src, "a.py", true, false)? == expected
+}
+
+test "unproven alias declarations or uses refuse the entire unit" {
+    let prefix = "from typing import Union, Optional\nn: str = 1\n"
+    for tail in ["A = Union[A]", "A = Union[B]\nB = Union[A]", "A = Optional['A']",
+        "A = Optional[int, str]", "A = Optional[int]\nA[Unknown]", "class type: pass\nN = type(None)\nx: N",
+        "A = Optional[int]\nA = {}", "A = Union[int]\nreveal_type(A)", "a = 1\nA = type(a)\nx: A"] {
+        let result = try check_source("$prefix$tail\n", "a.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "nullable callback slots preserve argument and return variance" {
     let src = "from typing import Callable, Optional\n"
     src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")
@@ -282,6 +340,36 @@ test "nullable callback slots preserve argument and return variance" {
     assert unknown.is_err()
 }
 
+test "a constructor binds its own pack and bound calls reuse positional slots" {
+    let src = "from typing import Generic, TypeVarTuple as Pack, Unpack\nP = Pack('P')\n"
+    src.push("class Channel(Generic[*P]):\n    def __init__(self, *items: *P) -> None: ...\n")
+    src.push("    def send(self, *data: Unpack[P]) -> None: ...\n")
+    src.push("a = Channel(1, 'text', False)\nb = Channel()\n")
+    assert render_source("${src}a.send(True, 's', False)\nb.send()\n", "m.py", true, false)? == ""
+    src.push("reveal_type(a)\nreveal_type(b.send)\na.send(1)\nb.send(1)\na.send(True, 't', 1)\n")
+    let expected = "m.py:8:13: note: Revealed type is \"m.Channel[int, str, bool]\"\n"
+    expected.push("m.py:9:13: note: Revealed type is \"def ()\"\n")
+    expected.push("m.py:10:1: error: Too few arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:11:1: error: Too many arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:12:19: error: Argument 3 to \"send\" of \"Channel\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["x: Channel[P]", "x: Channel[*P]", "x: Channel[Unpack[int]]", "x: Channel[*tuple[Missing, ...]]", "a.send(data=2)", "class D(Channel[int]): pass"] {
+        let refused = try render_source("$src$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "unpacking a repeated tuple does not replace fixed or empty packs" {
+    let src = "from typing import Generic, TypeVarTuple, Unpack as U\nP = TypeVarTuple('P')\n"
+    src.push("class Port(Generic[U[P]]):\n    def emit(self, *xs: U[P]) -> None: pass\n")
+    src.push("a: Port[U[tuple[bytes, ...]]]\nb: Port[*tuple[int, str]]\nc: Port[()]\n")
+    src.push("reveal_type(b.emit)\nreveal_type(a.emit)\nreveal_type(c.emit)\n")
+    let expected = "main:8: note: Revealed type is \"def (builtins.int, builtins.str)\"\n"
+    expected.push("main:9: note: Revealed type is \"def (*xs: builtins.bytes)\"\n")
+    expected.push("main:10: note: Revealed type is \"def ()\"\n")
+    assert render_source(src, "m.py", false, false)? == expected
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")
@@ -291,6 +379,21 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert bad == "m.py:9:11: error: Argument \"word\" to \"size\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nm.py:10:16: error: Argument 1 to \"send\" of \"Service\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
     let stacked = try render_source("${src}@keep\n@keep\ndef other() -> None: pass\n", "m.py", true, false)
     assert stacked.is_err()
+}
+
+test "NamedTuple constructor and unpacking share ordered fields" {
+    let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:7: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:8: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:8: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(zone=1)", "trip[0]", "class Child(Route): pass", "q: Route = q"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
 }
 
 test "bare tuple parameters keep the container constraint" {
@@ -1314,6 +1417,22 @@ test "C3 preserves local precedence without duplicating the common ancestor" {
     assert c.module.subtype("Z", "C")
     assert !c.module.subtype("X", "C")
     assert !c.module.subtype("Y", "X")
+}
+
+test "protocol requirements distinguish missing members from scalar method conflicts" {
+    let src = "from typing import Protocol\nclass Port(Protocol):\n    tag: int\n    def emit(self, n: int) -> str:\n        pass\n"
+    src.push("class Device:\n    emit: int\nport: Port = Device()\n")
+    let expected = "m.py:8:14: error: Incompatible types in assignment (expression has type \"Device\", variable has type \"Port\")  [assignment]\n"
+    expected.push("m.py:8:14: note: \"Device\" is missing following \"Port\" protocol member:\n")
+    expected.push("m.py:8:14: note:     tag\nm.py:8:14: note: Following member(s) of \"Device\" have conflicts:\n")
+    expected.push("m.py:8:14: note:     emit: expected \"Callable[[int], str]\", got \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let good = src.replace("emit: int", "tag: int\n    def emit(self, size: object) -> str: return ''")
+    assert render_source(good, "m.py", true, false)?.is_empty()
+    for body in ["return 'x'", "pass\n        pass", "pass\n        return 'x'"] {
+        let invalid = try check_source(src.replace("        pass", "        $body"), "m.py", true, false)
+        assert invalid.is_err()
+    }
 }
 
 test "abstract obligations follow the nearest method declaration" {

@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    single_entry: bool = false,
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     local_forms: Set<str> = Set.new<str>(),
@@ -1362,13 +1363,13 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     true
 }
 
-priv fn Project.validate_sequence(p: Project) needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_sequence(p: Project, named: bool = false) needs { std.sys.Fs } fails { Unsupported } {
     if p.cli || p.interface_path("builtins")?.is_empty() {
         p.require_intrinsic("typing")?
         p.require_intrinsic("builtins")?
     } else {
         validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
-            p.interface_dependency("_typeshed")?)?
+            p.interface_dependency("_typeshed")?, named)?
     }
 }
 
@@ -1642,16 +1643,18 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         m.supplied_mapping = true
     } else if m.uses_abc { p.require_intrinsic("abc")? }
-    if !m.layouts.is_empty() {
+    if m.named_records { require(p.single_entry && p.root_failure.reason.is_empty())? }
+    if !m.layouts.is_empty() || m.named_records {
         require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
-        p.validate_sequence()?
+        p.validate_sequence(m.named_records)?
     }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?
     }
-    let supplied_tuple = m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
+    let packs = m.typing_names.contains("TypeVarTuple")
+    let supplied_tuple = !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
     if supplied_tuple {
         require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
         p.validate_sequence()?
@@ -1659,7 +1662,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         let _ = m.bases.remove("complex")
     }
     if (m.typing_names.contains("Type") && !p.special.contains("@typing.Type")) || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple) ||
+        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
@@ -1679,10 +1682,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if m.supplied_mapping {
         require(!m.uses_list)?
     } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
-        // Supplied overloads rely on the same scalar hierarchy for overlap,
+        // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ParamSpec") || m.typing_names.contains("ClassVar") ||
-            (!p.cli && m.typing_names.contains("overload"))
+        let generic = packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+            (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol")))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native
@@ -1740,6 +1743,18 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
         if !supplied_tuple { p.validate_sequence()? }
     }
+    if !c.alias_scalars.is_empty() {
+        if p.cli { p.require_intrinsic("builtins")? }
+        else if !p.interface_path("builtins")?.is_empty() {
+            // A scalar-only provider may lack sequence operations. This proof
+            // does not replace the checks for lists, generic calls or operators.
+            let classes = try { p.validate_typing(Set.new<str>(), false, true)? } catch {
+                _ => validate_interface(p.interface_dependency("typing")?, c.module.typing_names,
+                    p.interface_dependency("builtins")?, "", InterfaceNeeds { generic: false, scalar_only: true })?
+            }
+            for name in c.alias_scalars.items_view() { require(classes.contains(name))? }
+        }
+    }
     if c.uses_star_args { p.validate_star_args()? }
     if c.uses_str_format {
         if p.cli || p.interface_path("builtins")?.is_empty() {
@@ -1758,7 +1773,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         require(!c.needs_closed_scalars || !classes.is_empty())?
     }
     if c.diagnostics.has_errors { p.has_errors = true }
-    if !id.is_empty() {
+    if !id.is_empty() && !c.module.named_records {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
         p.verify_identities(exports)?
         p.done.insert(id.clone(), move exports)
@@ -2008,6 +2023,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
     let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, warn_unreachable, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    p.single_entry = paths.len() == 1
     // Apply the same restrictions to every consumer, independent of DFS
     // order. Preserve the first explicit dependency error for callers that
     // never reach a supplied binding.

@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    projected: str = "",
+    projected: str = "", bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
     callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
@@ -51,14 +51,17 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         if constructor { require(v.projected.contains(":") || c.module.class_order.contains(v.projected))? }
         let key = if constructor { constructor_key(c.module, v.projected)? } else { v.projected.clone() }
         let sig = c.module.functions.get(key) ?? { fail Unsupported {} }
-        require(sig.variants.is_empty() && sig.variables.is_empty() && !sig.variadic())?
+        let bound = !v.bound_receiver.is_empty()
+        if bound { require(c.module.specialize_signature(v.bound_receiver, class_head(v.bound_receiver), mut sig))? }
+        require(sig.variants.is_empty() && sig.variables.is_empty() && (bound || !sig.variadic()))?
         let fields = Vec.new<str>()
         for i in 0..sig.params.len() {
-            if constructor && i == 0 { continue }
+            if (constructor || bound) && i == 0 { continue }
             let p = sig.params[i].clone()
             if p.keyword_only && (i == 0 || !sig.params[i - 1].keyword_only) { fields.push("*") }
             let field = c.revealed(Value { typ: p.typ.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
             if !p.positional_only { field = "${p.name}: $field" }
+            if p.variadic { field = "*$field" }
             if p.has_default { field.push(" =") }
             fields.push(move field)
         }
@@ -106,6 +109,14 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
     if t.contains("[") && !c.module.parameters(head).is_empty() {
         let args = tuple_fields(t, head.len() + 1)
         for arg in mut args {
+            if c.module.pack_class(head) {
+                if arg == "()" { continue }
+                if arg.starts_with("*tuple[") {
+                    let item = repeated_item(arg[1..arg.len()].clone())
+                    if !c.diagnostics.cli { arg = "Unpack[builtins.tuple[builtins.$item, ...]]" }
+                    continue
+                }
+            }
             arg = c.revealed(Value { typ: arg.clone(), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
         }
         let root = if head.contains(":") { head.replace(":", ".") } else { "${c.diagnostics.module_name}.$head" }
@@ -301,6 +312,10 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
             missing.push(name.clone())
             continue
         }
+        if m.functions.contains("$expected@$name") {
+            conflicts.push(key.clone())
+            continue
+        }
         if m.class_vars.contains(key) {
             flags.push("Protocol member $target.$name expected instance variable, got class variable")
         } else if m.properties.contains(key) || m.final_fields.contains(key) {
@@ -341,7 +356,8 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
             d.add(Diagnostic { row, col, msg: method_text(d, name, got) })
         } else {
             let field = m.attributes.get(key) ?? { return }
-            let typ = m.attributes.get(want) ?? { return }
+            let typ = if m.functions.lookup(want) is .Some(sig) { sig.callback_type(true) }
+                else { m.attributes.get(want) ?? { return } }
             let a = d.contrast(typ, field)
             let b = d.contrast(field, typ)
             d.add(Diagnostic { row, col, msg: "    $name: expected \"$a\", got \"$b\"" })
@@ -882,9 +898,22 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
+    let constructed = target.clone()
+    if infer_class && c.module.pack_class(target) {
+        require(owner == target && !named && sig.params.len() >= 2 && args.len() + 2 >= sig.params.len())?
+        let fields = Vec.new<str>()
+        for i in sig.params.len() - 2..args.len() {
+            require(args[i].spread.is_empty() && args[i].keyword.is_empty())?
+            fields.push(literal_fallback(args[i].value.typ))
+        }
+        require(c.module.pack_items(fields))?
+        constructed = pack_instance(target, fields)
+        infer_class = false
+    }
     if specialized {
+        if c.module.pack_class(owner) { require(!named && !unbound && unpacked_sources == 0)? }
         let instance = if infer_class { applied(target, c.module.parameters(target)) }
-            else if constructor { target.clone() } else { receiver.clone() }
+            else if constructor { constructed.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
@@ -903,7 +932,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if !wrapper.is_empty() { name = wrapper.clone() }
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
-    let check_types = unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = c.module.named_records || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
@@ -1093,7 +1122,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     if !specialized && type_variable(sig.result) {
         return solutions.get(sig.result) ?? { fail Unsupported {} }
     }
-    if constructor { target.clone() } else { sig.result.clone() }
+    if constructor { constructed } else { sig.result.clone() }
 }
 
 priv fn sequence_element(t: str) -> str {
@@ -1608,6 +1637,7 @@ priv fn argument_marker(l: Line, start: u64, marker: str) -> u64 {
 
 priv fn tuple_literal(l: Line) -> bool {
     if l.peek() != "(" || l.pos + 1 >= l.tokens.len() { return false }
+    if l.tokens[l.pos + 1].value == "lambda" { return false }
     return l.tokens[l.pos + 1].value == ")" || argument_marker(l, l.pos + 1, ",") < l.tokens.len()
 }
 
@@ -1866,6 +1896,13 @@ priv fn argument(mut l: Line, mut c: Context, depth: u64, target: str, dynamic_m
     require(depth < 64)?
     let col = l.column()?
     let row = l.tokens[l.pos].row
+    if l.peek() == "lambda" {
+        let sig = c.module.functions.get(target) ?? { fail Unsupported {} }
+        require(!dynamic_member && sig.variables.is_empty() && sig.variants.is_empty() && !sig.variadic())?
+        let expected = parameter_type(c.module, target, position, keyword)?
+        require(!expected.is_empty())?
+        return lambda_value(mut l, mut c, depth, expected)?
+    }
     if c.module.classes.lookup(target) is .Some(spec) && spec.partial && !spec.scalar_inputs.is_empty() {
         return expression(mut l, mut c, depth + 1)?
     }
@@ -2483,6 +2520,95 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str, deleting: 
         let subject = if literal_key { "Value of \"$key\"" } else { "Argument 2 to \"__setitem__\"" }
         c.type_error(v, expected, "$subject has incompatible type \"$got\"; expected \"$want\"", "typeddict-item")?
     }
+}
+
+priv fn lambda_slot(t: str) -> bool {
+    orderable(t) || t == "None" || t == "object"
+}
+
+priv fn lambda_body(mut l: Line, mut c: Context, depth: u64, params: Vec<Param>, args: Vec<Argument>) -> Value fails { Unsupported } {
+    require(depth < 64 && l.accept("lambda"))?
+    let outer = Map.new<str, Binding>()
+    let keys = Vec.new<str>()
+    for i in 0..params.len() {
+        if i != 0 { require(l.accept(","))? }
+        let name = l.name()?
+        let p = params[i].clone()
+        require(!p.has_default && lambda_slot(p.typ))?
+        require(!c.module.known(name) && !c.module.functions.contains(name) && !c.module.aliases.contains(name))?
+        let key = "${c.scope}:$name"
+        require(!keys.contains(key) && !c.partials.contains(key))?
+        keys.push(key.clone())
+        if c.vars.remove(key) is .Some(saved) { outer.insert(key.clone(), saved) }
+        c.vars.insert(key, Binding { declared: p.typ.clone(), current: p.typ.clone(), parameter: true })
+    }
+    require(l.accept(":"))?
+    let start = l.pos
+    let body = parse_value(mut l, mut c, depth + 1, false)?
+    require(lambda_slot(body.typ))?
+    // Deferred reads cannot rely on a flow narrowing from the outer scope.
+    for i in start..l.pos {
+        let token = l.tokens[i].value
+        if quoted(token) || digit(token.byte(0)) || token == "None" || token == "True" || token == "False" ||
+            token == "+" || token == "-" || token == "*" { continue }
+        require(identifier(token))?
+        let binding = c.vars.get("${c.scope}:$token") ?? c.vars.get(":$token") ?? { fail Unsupported {} }
+        require(!binding.optional && binding.current == binding.declared && !binding.discard)?
+        require(lambda_slot(binding.current))?
+    }
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if !args.is_empty() && !body.name.is_empty() && key == "${c.scope}:${body.name}" {
+            body.literal = args[i].value.literal.clone()
+        }
+        let _ = c.vars.remove(key)
+        if outer.remove(key) is .Some(saved) { c.vars.insert(key, saved) }
+    }
+    body
+}
+
+// Infer positional inputs before introducing the lambda's local names.
+priv fn immediate_lambda(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+    let start = l.pos
+    let site = l.tokens[start - 1].clone()
+    while !l.accept(")") { require(l.take()? != "(")? }
+    let close = l.pos - 1
+    require(l.accept("("))?
+    let args = call_arguments(mut l, mut c, depth + 1, "")?
+    let end = l.pos
+    let params = Vec.new<Param>()
+    for arg in args {
+        require(arg.keyword.is_empty() && lambda_slot(arg.value.typ))?
+        params.push(Param { name: "", typ: arg.value.typ.clone() })
+    }
+    l.pos = start
+    let body = lambda_body(mut l, mut c, depth, params, args)?
+    require(l.pos == close)?
+    l.pos = end
+    Value { typ: body.typ.clone(), literal: body.literal.clone(), row: site.row, col: site.col, end_row: l.tokens[end - 1].end_row }
+}
+
+// A fixed Callable supplies the parameter types. Without one, only a
+// nullary assignment can be inferred without inventing dynamic slots.
+fn lambda_value(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    let site = l.tokens[l.pos].clone()
+    require(expected.is_empty() || (expected.starts_with("Callable[[") && !expected.contains(" | ")))?
+    let sig = if expected.is_empty() { Signature { params: [], result: "" } } else { callback(expected) }
+    require(sig.result.is_empty() || lambda_slot(sig.result))?
+    let before = c.diagnostics.entries.len()
+    let body = lambda_body(mut l, mut c, depth, sig.params, [])?
+    if expected.is_empty() {
+        // An inferred None return has different invocation semantics from
+        // an explicitly void callback.
+        require(orderable(body.typ))?
+    } else if !c.module.subtype(body.typ, sig.result) {
+        require(before == c.diagnostics.entries.len() && sig.result != "None" && body.typ != "None")?
+        let got = c.diagnostics.display(body.typ)
+        let want = c.diagnostics.display(sig.result)
+        c.type_error(body, sig.result, "Incompatible return value type (got \"$got\", expected \"$want\")", "return-value")?
+    }
+    sig.result = body.typ.clone()
+    Value { typ: sig.callback_type(), row: site.row, col: site.col, end_row: body.end_row }
 }
 
 priv fn liftable_slot(m: Module, typ: str) -> bool {
@@ -4428,6 +4554,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     }
     let atom = l.take()?
     if atom == "(" {
+        if l.peek() == "lambda" { return immediate_lambda(mut l, mut c, depth)? }
         let inner = if context.is_empty() { parse_value(mut l, mut c, depth + 1, revealing)? }
             else { expression(mut l, mut c, depth + 1, context, revealing)? }
         require(l.accept(")"))?
@@ -4467,7 +4594,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let name = l.qualified(atom)?
         if name != atom && l.peek() == "(" {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if binding.current.starts_with("typing:_") {
+            if binding.current.starts_with("typing:_") || c.module.pack_class(class_head(binding.current)) ||
+                (c.module.supplied_generic && c.module.protocols.contains(binding.current)) {
                 let parts = name.split(".")
                 require(parts.len() == 2)?
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
@@ -4535,6 +4663,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let parts = name.split(".")
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            if revealing && l.peek() == ")" && c.module.pack_class(class_head(receiver)) {
+                let method = method_target(c.module, receiver, parts[1])?
+                require(method.starts_with("${class_head(receiver)}@"))?
+                return Value { typ: "#bound", projected: method, bound_receiver: receiver, row, col, end_row: l.tokens[l.pos - 1].row }
+            }
             if l.accept("(") {
                 if readonly_mapping(receiver) && " clear update pop popitem setdefault ".contains(" ${parts[1]} ") {
                     let _ = call_arguments(mut l, mut c, depth, "")?

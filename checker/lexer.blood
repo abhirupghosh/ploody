@@ -346,6 +346,10 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
                     if i == s.len() || !digit(s.byte(i)) { break }
                     i = i + 1
                 }
+            } else if i == s.len() || (s.byte(i) != 106 && s.byte(i) != 74) {
+                // CPython's default decimal integer limit. Signs are separate;
+                // separators are outside the supported numeric grammar.
+                require(i - start <= 4300 && (i == s.len() || s.byte(i) != 95))?
             }
         } else if b == 39 || b == 34 || ((b == 102 || b == 70) && i < s.len() && (s.byte(i) == 39 || s.byte(i) == 34)) {
             // Retain the prefix so formatted expressions cannot become static literals.
@@ -611,14 +615,11 @@ fn string_repr(content: str) -> str {
     result
 }
 
-fn Line.literal_value(mut l: Line, bounded_decimal: bool = false) -> str fails { Unsupported } {
+fn Line.literal_value(mut l: Line) -> str fails { Unsupported } {
     let negative = l.accept("-")
     let signed = negative || l.accept("+")
     let value = l.take()?
     if digit(value.byte(0)) {
-        // CPython's default decimal conversion limit excludes signs. Numeric
-        // separators are separate tokens and not part of this literal grammar.
-        require(!bounded_decimal || value.len() <= 4300)?
         require(!value.contains(".") && (value.len() == 1 || !value.starts_with("0")))?
         if negative && value != "0" { value = "-$value" }
     } else {

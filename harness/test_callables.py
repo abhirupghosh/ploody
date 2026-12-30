@@ -136,7 +136,14 @@ def use(cb: C[[A(int, 'x')], int]) -> None:
             ):
                 number = ("_" if separated else "").join("1" * digits)
                 expected = error if accepted else None
-                run(source + f"    cb(x={number})\n", expected)
+                ordinary = "from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n"
+                run(ordinary + f"    cb({number})\n", "" if accepted else None)
+                for kind in ("Arg", "DefaultArg", "VarArg", "KwArg"):
+                    prefix = source.split("    cb(")[0].replace("Arg as A", f"{kind} as A")
+                    if kind in ("VarArg", "KwArg"):
+                        prefix = prefix.replace("A(int, 'x')", "A(int)")
+                    keyword = "" if kind == "VarArg" else "x="
+                    run(prefix + f"    cb({keyword}{number})\n", "" if accepted else None)
                 stub.write_text(provider + f"def unused(x: int = {number}) -> int: ...\n")
                 run(source, expected)
                 stub.write_text(provider)

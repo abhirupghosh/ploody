@@ -2034,7 +2034,10 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
         if !c.module.supplied_tuple { p.validate_sequence()? }
     }
-    if !c.alias_scalars.is_empty() {
+    // Super dispatch needs the nominal builtin hierarchy, including implicit
+    // module attributes. A verified sequence provider already proves it.
+    let needs_scalars = c.uses_super && (try p.validate_sequence()).is_err()
+    if needs_scalars || !c.alias_scalars.is_empty() {
         if p.cli { p.require_intrinsic("builtins")? }
         else if !p.interface_path("builtins")?.is_empty() {
             // A scalar-only provider may lack sequence operations. This proof
@@ -2043,6 +2046,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
                 _ => validate_interface(p.interface_dependency("typing")?, c.module.typing_names,
                     p.interface_dependency("builtins")?, "", InterfaceNeeds { generic: false, scalar_only: true })?
             }
+            require(!needs_scalars || (classes.contains("int") && classes.contains("str")))?
             for name in c.alias_scalars.items_view() { require(classes.contains(name))? }
         }
     }

@@ -276,7 +276,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
-    } else if generic && c.module.supplied_generic {
+    } else if !access.via_class && !descriptor && !access.temporary {
         // A strict subtype would narrow later reads of this particular instance.
         require(v.typ == expected)?
     } else if access.via_class {
@@ -3835,6 +3835,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let got = c.diagnostics.contrast(v.typ, expected)
                 let want = c.diagnostics.contrast(expected, v.typ)
                 c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+            } else if !c.scope.is_empty() {
+                // An instance write can narrow subsequent reads on this receiver.
+                require(v.typ == expected)?
             }
             continue
         }

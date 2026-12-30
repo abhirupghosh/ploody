@@ -136,7 +136,9 @@ class Interfaces(unittest.TestCase):
                          (int(": error:" in output), "SUPPORTED\n", output))
 
     def test_signed_super_operands_need_operator_contracts(self):
-        self.write("stubs/builtins.pyi", "class object: ...\nclass int: ...\n")
+        self.write("stubs/typing.pyi", SEQUENCES)
+        scalars = BUILTINS.split("class list")[0] + "class list(Generic[Item]): ...\n"
+        self.write("stubs/builtins.pyi", scalars)
         head = """class B:
     def f(self, n: int) -> None: pass
 class C(B):
@@ -150,6 +152,8 @@ class C(B):
                          f"super().f({sign}1)", f"super().f = {sign}1"):
                 with self.subTest(call=call):
                     self.check(head + "super().missing()\n        " + call + "\n", unknown=True)
+        self.write("stubs/builtins.pyi", scalars.replace("class str: ...", ""))
+        self.check(head + "super().f(1)\n", unknown=True)
 
     def test_alias_providers(self):
         src = "from typing import Optional\nBlank = type(None)\nCode = Optional[int]\nbad: Blank = 1\n"

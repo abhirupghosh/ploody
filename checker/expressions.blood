@@ -4942,6 +4942,7 @@ priv fn super_target(m: Module, lookup: SuperLookup, member: str) -> str fails {
 
 fn super_access(mut l: Line, mut c: Context, depth: u64, statement: bool) -> Value fails { Unsupported } {
     check_builtin(c, "super")?
+    c.uses_super = true
     let col = l.column()?
     let row = l.tokens[l.pos].row
     require(!c.module.stub && !c.module.excluded.contains("super") && l.accept("super") && l.accept("("))?

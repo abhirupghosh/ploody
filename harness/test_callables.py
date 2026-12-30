@@ -31,6 +31,35 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_super_after_instance_write(self):
+        for annotation in ("object", "int | str", "ClassVar[object]"):
+            source = f"""from typing import ClassVar
+class B:
+    def f(self, n: int) -> int: return n
+class C(B):
+    x: {annotation}
+    def __init__(self, peer: C) -> None:
+        self.x = 1
+        """
+            error = ('main.py:7:9: error: Cannot assign to class variable "x" via instance  [misc]\n'
+                     if annotation.startswith("ClassVar") else "")
+            for tail, note in (
+                ("super().f(self.x)", ""),
+                ("super().f(1)\n        y: int = self.x", ""),
+                ("super().f(1)\n        reveal_type(self.x)",
+                 'main.py:9:21: note: Revealed type is "int"\n'),
+            ):
+                with self.subTest(annotation=annotation, tail=tail):
+                    self.check(source + tail + "\n", None, reference=error + note)
+
+    def test_super_decimal_limit(self):
+        source = """class C:
+    def f(self) -> None:
+        super().missing()
+        """
+        for args in ("C, {}", "{}, self", "C, x={}", "{}"):
+            self.check(source + "super(" + args.format("9" * 4301) + ").f()\n", None)
+
     def test_super(self):
         source = """class B:
     def f(self, n: int) -> int: return n

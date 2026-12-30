@@ -698,7 +698,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     if variant || continuing {
         if name.starts_with("__") {
             let op = binary_operator(name)
-            require(m.stub && method && variant && (name == "__getitem__" || name == "__call__" || name == "__round__" || op == "-" || op == "/" || op == "//"))?
+            require(m.stub && method && variant && (name == "__init__" || name == "__getitem__" || name == "__call__" || name == "__round__" || op == "-" || op == "/" || op == "//"))?
         }
         require(!abstract_method && !class_method && !static_method && l.annotation.is_empty())?
     }
@@ -732,7 +732,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 else { variadic = true }
             }
             if variadic {
-                require(l.annotation.is_empty() && ((!variant && !continuing) || (variant && m.stub && !method)))?
+                require(l.annotation.is_empty() && ((!variant && (!continuing || (!method && !m.stub))) || (variant && m.stub && !method)))?
                 require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
@@ -826,6 +826,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     } else if instance || allocator {
         implicit_method = result == "*"
         for p in params { if p.typ == "*" { implicit_method = true } }
+        if implicit_method && (variant || continuing) {
+            require(!m.stub && !name.starts_with("__") && result == "*")?
+            for i in 1..params.len() { require((params[i].typ == "*") == !variant)? }
+            implicit_method = false
+        }
         if implicit_method {
             // Only ordinary source methods; check_methods must prove an override pair.
             require(!conditional && !prior_conditional && !m.stub && !name.starts_with("__") && decorator.is_empty() && !variant && !continuing)?
@@ -889,13 +894,32 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     }
     if !method && (name == "__getattribute__" || name == "__getattr__") { require(key == name)? }
     if variant {
-        for p in params { require(p.typ != "*" && p.comment_row == 0)? }
+        for p in params { require(p.typ != "*" && p.comment_row == 0 && !(p.keyword_only && p.positional_only))? }
+        if name == "__init__" {
+            require(!protocol && params.len() > 1)?
+            result = "None"
+        }
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
         let empty_body = l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
+        if continuing && !m.stub {
+            // An unannotated catch-all is not an implementation signature
+            // to check for coverage. Never treat a typed tail as a fixed slot.
+            for p in params {
+                if p.variadic {
+                    require(empty_body && result == "*" && !params[0].keyword_only)?
+                    for q in params { require(q.variadic && q.typ == "*")? }
+                }
+            }
+            if method {
+                for v in variants {
+                    if v.result == "*" { require(result == "*" && empty_body)? }
+                }
+            }
+        }
         m.functions.insert(key.clone(), Signature { conditional, implicit_method, params, result, result_row, result_col, identity_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key

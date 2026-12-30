@@ -1366,6 +1366,20 @@ priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupport
     }
 }
 
+// Mypy screens pairs by positional counts before comparing parameter names.
+priv fn positional_fit(required: Vec<Param>, available: Vec<Param>) -> bool {
+    let minimum: u64 = 0
+    let maximum: u64 = 0
+    for p in required {
+        if !p.keyword_only && !p.variadic && !p.has_default { minimum += 1 }
+    }
+    for p in available {
+        if p.variadic { return true }
+        if !p.keyword_only { maximum += 1 }
+    }
+    minimum <= maximum
+}
+
 priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool, binary: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
@@ -1424,6 +1438,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
         for j in n..sig.variants.len() {
             let b = sig.variants[j].clone()
             let k = j + 1
+            if !positional_fit(a.params, b.params) || !positional_fit(b.params, a.params) { continue }
             if covers(m, a.params, b.params, offset)? {
                 d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
             } else if !m.subtype(a.result, b.result, true) && widens_on_overlap(m, a.params, b.params, offset)? {
@@ -3330,7 +3345,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped, binary)? }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, method, untyped, binary)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Only a validated upper bound can travel without a local signature.

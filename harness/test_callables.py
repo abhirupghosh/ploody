@@ -31,6 +31,39 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_repeated_nominal_bounds(self):
+        source = """from typing import TypeVar
+T = TypeVar('T')
+class Left: pass
+class Right: pass
+class Mid(Right): pass
+class One(Mid, Left): pass
+class Two(Left, Right): pass
+class Three(Left, Mid): pass
+def pick(a: T, b: T) -> T: return a
+"""
+        self.check(source + """def take(x: Left) -> None: pass
+take(pick(Two(), One()))
+""")
+        self.check(source.replace("return a", "pass") + """reveal_type(pick(One(), Two()))
+reveal_type(pick(Two(), One()))
+reveal_type(pick(One(), Three()))
+reveal_type(pick(Three(), One()))
+def take(x: Left) -> None: pass
+take(pick(One(), Two()))
+""", '''main.py:9:1: error: Missing return statement  [empty-body]
+main.py:10:13: note: Revealed type is "main.Right"
+main.py:11:13: note: Revealed type is "main.Left"
+main.py:12:13: note: Revealed type is "main.Mid"
+main.py:13:13: note: Revealed type is "main.Mid"
+main.py:15:6: error: Argument 1 to "take" has incompatible type "Right"; expected "Left"  [arg-type]
+''')
+        self.check(source + """reveal_type(pick(One(), Two()))
+reveal_type(pick(b=One(), a=Two()))
+""", None, reference='''main.py:10:13: note: Revealed type is "main.Right"
+main.py:11:13: note: Revealed type is "main.Left"
+''')
+
     def test_contextual_lambdas(self):
         self.check("""from typing import Callable
 x: str = "outer"

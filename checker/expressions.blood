@@ -430,8 +430,9 @@ priv fn abstract_attributes(names: Vec<str>) -> str {
 }
 
 // Each occurrence contributes a lower bound, not an equality constraint.
-// An ambiguous common ancestor is not a unique bound.
-priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupported } {
+// For two pass-only chains per class, C3 visits incomparable common
+// ancestors in direct base order. Prefer the longer MRO, as mypy does.
+priv fn infer_bound(m: Module, prior: str, actual: str, ordered: bool = false) -> str fails { Unsupported } {
     require(actual != "<error>" && !actual.contains(" | ") && !actual.starts_with("Literal["))?
     if prior.is_empty() || prior == actual { return actual.clone() }
     require(!m.is_dynamic(prior) && !m.is_dynamic(actual))?
@@ -446,7 +447,14 @@ priv fn infer_bound(m: Module, prior: str, actual: str) -> str fails { Unsupport
     for base in order {
         if !m.subtype(actual, base) { continue }
         if bound.is_empty() { bound = base.clone() }
-        else { require(m.subtype(bound, base))? }
+        else if !m.subtype(bound, base) {
+            // Ties keep the first formal's earlier base. Keyword arguments
+            // need not arrive in formal order, so don't guess for those.
+            require(ordered && m.nominal_pairs.contains(prior) && m.nominal_pairs.contains(actual))?
+            let best = m.bases.get(bound) ?? { fail Unsupported {} }
+            let candidate = m.bases.get(base) ?? { fail Unsupported {} }
+            if candidate.len() > best.len() { bound = base.clone() }
+        }
     }
     require(!bound.is_empty())?
     bound
@@ -977,7 +985,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         }
         if (!specialized || infer_class) && type_variable(expected) {
             let prior = solutions.get(expected) ?? ""
-            solutions.insert(expected.clone(), infer_bound(c.module, prior, args[i].value.typ)?)
+            let ordered = !named && unpacked_sources == 0 && args.len() == 2 && sig.params.len() == 2
+            solutions.insert(expected.clone(), infer_bound(c.module, prior, args[i].value.typ, ordered)?)
             continue
         }
         if !check_types || !op.is_empty() { continue }

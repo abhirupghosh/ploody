@@ -2726,9 +2726,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Fixture defaults allow trivial bodies; CLI checks the constrained
-                // signature once, even when several specializations fall through.
-                let placeholder = scope.contains("@") || m.constraints.contains(result_key) || !sig.callback_spec.is_empty()
+                // Fixture defaults allow trivial method and generic bodies.
+                let placeholder = scope.contains("@") || type_variable(result_key) || !sig.callback_spec.is_empty()
                 if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }

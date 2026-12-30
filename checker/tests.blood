@@ -671,6 +671,23 @@ test "upper bounds check each call without promoting a subtype" {
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "repeated variable joins prefer deeper ancestors and break ties by first argument" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\nclass L: pass\nclass R: pass\nclass Mid(R): pass\n"
+    src.push("class X(Mid, L): pass\nclass Y(L, R): pass\nclass Z(L, Mid): pass\n")
+    src.push("def pick(a: T, b: T) -> T: pass\ndef take(x: L) -> None: pass\n")
+    let calls = "take(pick(X(), Y()))\ntake(pick(Y(), X()))\ntake(pick(Z(), X()))\n"
+    let first = "Argument 1 to \"take\" has incompatible type \"R\"; expected \"L\""
+    let last = "Argument 1 to \"take\" has incompatible type \"Mid\"; expected \"L\""
+    assert render_source("$src$calls", "m.py", false, false)? == "main:11: error: $first\nmain:13: error: $last\n"
+    let want = "m.py:9:1: error: Missing return statement  [empty-body]\n"
+    want.push("m.py:11:6: error: $first  [arg-type]\nm.py:13:6: error: $last  [arg-type]\n")
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["pick(b=X(), a=Y())", "class Bad(L, L): pass", "class Deep(X, Y): pass", "class Rich(L, R):\n    field: int"] {
+        let result = try render_source("$src$calls$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "generic solutions belong to calls, not declarations" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef pick(a: T, b: T) -> T: return a\ndef wrap(x: T) -> T: return pick(x, x)\n"
     let values = ["True", "1", "2.5", "'s'"]

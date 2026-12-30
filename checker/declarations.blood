@@ -733,8 +733,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
         let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
-        let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained || spec || m.pack_class(owner))
+        let slot = m.resolve_name(result)
+        let generic = !method && !continuing && decorator.is_empty() && (m.constraints.contains(slot) ||
+            (type_variable(slot) && params.len() == 2 && params[0].typ == result && params[1].typ == result &&
+             !m.pending_bounds.contains(slot) && !m.variance.contains(slot)))
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || generic || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1196,6 +1199,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
     let module_exit = false
     let definition_guards = Set.new<u64>()
+    let plain_chains = Set.new<str>()
     let placeholders = Set.new<u64>()
     for i in 1..lines.len() {
         if lines[i - 1].peek() == "if" && lines[i].peek() == "def" {
@@ -1666,6 +1670,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.bases.contains(name) && !m.functions.contains(name))?
                     if disjoint { let _ = m.disjoint_classes.insert(name.clone()) }
                     if sealed { let _ = m.final_classes.insert(name.clone()) }
+                    let plain = !m.stub && !sealed && !type_only && !disjoint && l.tokens[l.tokens.len() - 1].value == "pass"
                     let direct = Vec.new<str>()
                     let base = "object"
                     if l.accept("(") && !l.accept(")") {
@@ -1736,17 +1741,27 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         header.pos = 0
                         let pair = Vec.new<str>()
                         if !m.stub && direct.len() > 1 {
-                            // Source classes remain diagnostic-only for incompatible pairs.
                             require(direct.len() == 2 && !m.aliases.contains(name))?
-                            child.conflict = true
-                            m.aliases.insert(name.clone(), "@invalid_class")
-                            pair = direct.clone()
+                            if plain_chains.contains(direct[0]) && plain_chains.contains(direct[1]) {
+                                require(plain)?
+                                let _ = m.nominal_pairs.insert(name.clone())
+                            } else {
+                                child.conflict = true
+                                m.aliases.insert(name.clone(), "@invalid_class")
+                                pair = direct.clone()
+                            }
                         }
                         body.push(Statement { line: header, scope: "", conditional: false, conflicting_bases: pair })
                     }
                     if !child.conflict {
                         if direct.is_empty() { direct.push("object") }
                         require(m.stub || !m.bound_references.contains(name))?
+                        // A pair of pass-only single-inheritance chains has no member or layout conflicts.
+                        if plain && !m.classes.contains(name) && !m.typed_dicts.contains(name) &&
+                            !m.protocols.contains(name) && direct.len() == 1 &&
+                            (direct[0] == "object" || plain_chains.contains(direct[0])) {
+                            let _ = plain_chains.insert(name.clone())
+                        }
                         m.class_order.push(name.clone())
                         m.bases.insert(name.clone(), move direct)
                     }

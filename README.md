@@ -1086,7 +1086,12 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. A return-only variable or an unbound
+distinct variables infer independently. For two positional arguments whose
+classes each combine two local single-inheritance chains (all with inline
+`pass` bodies), incomparable shared bases are ranked by MRO length. Ties
+use the earlier base of the first argument. Ambiguous keyword calls and
+more complex multiple inheritance remain unsupported.
+A return-only variable or an unbound
 bare variable annotation gets a diagnostic, not an inferred argument.
 A value constraint such as `TypeVar("T", int, str)` promotes a matching
 subtype to the declared choice. This path accepts two to eight unrelated

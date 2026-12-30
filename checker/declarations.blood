@@ -1250,9 +1250,11 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module) 
     body
 }
 
-// Lower a closed, flat dataclass declaration to ordinary annotated attributes
+priv struct DataField { param: Param, init: bool }
+
+// Lower a closed dataclass declaration to ordinary annotated attributes
 // and a constructor. The expression pass still checks defaults and calls.
-priv fn data_field(mut line: Line, has_field: bool, mut params: Vec<Param>) fails { Unsupported } {
+priv fn data_field(mut line: Line, has_field: bool) -> DataField fails { Unsupported } {
     let l = line.clone()
     let col = l.column()?
     let name = l.name()?
@@ -1299,7 +1301,7 @@ priv fn data_field(mut line: Line, has_field: bool, mut params: Vec<Param>) fail
         line.tokens = move tokens
     } else if has_default { let _ = l.literal_value()? }
     require(l.peek().is_empty())?
-    if init { params.push(Param { name, typ, has_default, keyword_only, row: l.row, col }) }
+    DataField { param: Param { name, typ, has_default, keyword_only, row: l.row, col }, init }
 }
 
 priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -> Vec<Line> fails { Unsupported } {
@@ -1314,6 +1316,7 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
     }
     require(imp.peek().is_empty() && imports.contains("dataclass"))?
     let result = Vec.new<Line>()
+    let layouts = Map.new<str, Vec<DataField>>()
     let i: u64 = 1
     while i < lines.len() && lines[i].peek() == "@" {
         let deco = lines[i].clone()
@@ -1325,22 +1328,40 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
         require(header.indent == 0 && header.accept("class"))?
         let owner = header.name()?
         require(owner != "reveal_type" && owner != "__debug__")?
+        let fields = Vec.new<DataField>()
+        if header.accept("(") {
+            let base = header.name()?
+            require(header.accept(")") && base != owner)?
+            fields = layouts.get(base) ?? { fail Unsupported {} }
+        }
         require(header.accept(":") && header.peek().is_empty() && !imports.contains(owner) && !m.bases.contains(owner))?
         result.push(lines[i].clone())
         i = i + 1
-        let fields = Vec.new<Param>()
+        // Merge before partitioning keyword-only fields. Overriding an
+        // inherited declaration keeps its original position.
+        let inherited = Map.new<str, u64>()
+        for j in 0..fields.len() { inherited.insert(fields[j].param.name.clone(), j) }
+        let local = Set.new<str>()
         while i < lines.len() && lines[i].indent != 0 {
             let line = lines[i].clone()
-            data_field(mut line, imports.contains("field"), mut fields)?
+            let field = data_field(mut line, imports.contains("field"))?
+            let name = field.param.name.clone()
+            require(local.insert(name.clone()))?
+            if inherited.lookup(name) is .Some(slot) {
+                require(fields[slot].param.typ == field.param.typ && !fields[slot].param.has_default && !field.param.has_default)?
+                fields[slot] = move field
+            } else { fields.push(move field) }
             result.push(move line)
             i = i + 1
         }
         let params: Vec<Param> = [Param { name: "self", typ: owner.clone() }]
         let optional = false
         for kw in [false, true] {
-            for param in fields {
-                if param.keyword_only != kw { continue }
+            for field in fields {
+                let param = field.param
+                if !field.init || param.keyword_only != kw { continue }
                 if !kw && optional && !param.has_default {
+                    require(inherited.is_empty())?
                     d.error(param.row, param.col, "Attributes without a default cannot follow attributes with one", "misc")
                 }
                 optional = optional || param.has_default
@@ -1348,6 +1369,15 @@ priv fn data_classes(move lines: Vec<Line>, mut m: Module, mut d: Diagnostics) -
             }
         }
         require(!m.data_signatures.contains(owner))?
+        // Mypy visits ancestors oldest first, each with keyword-only fields
+        // last. Only newly introduced names get slots on this pass.
+        let layout = fields.slice(0, inherited.len())
+        for kw in [false, true] {
+            for j in inherited.len()..fields.len() {
+                if fields[j].param.keyword_only == kw { layout.push(fields[j].clone()) }
+            }
+        }
+        layouts.insert(owner.clone(), move layout)
         m.data_signatures.insert(owner, Signature { params, result: "None", row: header.row })
     }
     require(!m.data_signatures.is_empty())?

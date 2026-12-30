@@ -1657,6 +1657,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
                     require(edge.member != "*" && !idx.locals.contains(edge.alias) && aliases.insert(edge.alias.clone()))?
                 }
             }
+            // The supplied scalar hierarchy does not prove arithmetic, even
+            // inside a field default or a neighboring constructor call.
+            require(annotation_body(m, body, false))?
             validate_dataclasses(p.interface_dependency("dataclasses")?, DataProviders { typing, builtins, extensions })?
             p.verified_override = true
         }
@@ -2013,6 +2016,7 @@ priv fn annotation_body(m: Module, body: Vec<Statement>, tuples: bool) -> bool {
                     if i + 1 >= l.tokens.len() || l.tokens[i + 1].value != ")" { return false }
                 } else if name != "reveal_type" && !m.functions.contains(name) { return false }
             }
+            if token == "." && !m.data_signatures.is_empty() { continue }
             if !tuples && token == "return" { continue }
             if token == "[" && (!tuples || i == 0 || (m.aliases.get(l.tokens[i - 1].value) ?? "") != "@typing.Tuple") { return false }
             if !identifier(token) && !quoted(token) && !digit(token.byte(0)) &&

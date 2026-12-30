@@ -593,6 +593,48 @@ Product(1, price='bad')
                 self.assertIn("Revealed type", expected)
                 self.assertIn("incompatible type", expected)
                 self.check(program, expected)
+        inherited = """from dataclasses import dataclass, field
+@dataclass
+class Base:
+    n: int
+    hidden: bool = field(init=False)
+@dataclass
+class Mid(Base):
+    title: str
+    n: int
+@dataclass
+class Leaf(Mid):
+    active: bool = field(kw_only=True)
+reveal_type(Leaf)
+item = Leaf(1, 'ok', active=True)
+reveal_type(item.hidden)
+Leaf('bad', 1, active=False)
+Leaf(1, 'ok')
+Leaf(1, 'ok', active=True, n=2)
+Leaf(1, 'ok', active=True, extra=2)
+"""
+        self.check(inherited, self.list_oracle(inherited))
+        base = """from dataclasses import dataclass, field
+@dataclass
+class A:
+    x: int
+"""
+        for program in (base + "A(int())\n", inherited + "Base(int())\n"):
+            self.check(program, self.list_oracle(program))
+        mixed = base.rstrip() + " = field(kw_only=True)\n    y: str\n"
+        for tail in (
+            "@dataclass\nclass B(A):\n    x: int\nB(1, 's')\nB('s', 1)\nB('s')\nB(1)\n",
+            "@dataclass\nclass B(A):\n    y: str = field(kw_only=True)\nreveal_type(B)\nB()\n",
+            "@dataclass\nclass B(A):\n    z: bool\n@dataclass\nclass C(B):\n    x: int\n"
+            "reveal_type(C)\nC(1, 's', True)\n",
+        ):
+            self.check(mixed + tail, self.list_oracle(mixed + tail))
+        for expression in ("1 + 2", "-1", "+1", "1 * 2", "int(1)"):
+            with self.subTest(expression=expression):
+                self.check(inherited + f"Base({expression})\n", unknown=True)
+        for default in ("-1", "+1", "field(default=-1)", "field(default=+1)"):
+            adjacent = f"@dataclass\nclass Extra:\n    x: int = {default}\n"
+            self.check(inherited.replace("reveal_type(Leaf)", adjacent + "reveal_type(Leaf)"), unknown=True)
         fields = ("", " = 1", " = field(kw_only=True)", " = field(init=False)",
                   " = field(default=1, kw_only=True)")
         calls = ("", "1", "1,2", "'x'", "a=1", "b=1", "c=1", "a=1,b='x'", "1,a=2", "1,b=2", "1,2,3")

@@ -1,5 +1,50 @@
 namespace checker
 
+priv fn literal_slots(mut l: Line) -> Vec<str> fails { Unsupported } {
+    require(l.accept("="))?
+    let grouped = l.accept("(")
+    let names = Vec.new<str>()
+    if !grouped || l.peek() != ")" {
+        loop {
+            require(quoted(l.peek()) && l.tokens[l.pos].fields.is_empty())?
+            let name = l.tokens[l.pos].decoded.clone()
+            require(names.len() < 256 && identifier(name) && (!name.starts_with("__") || name == "__dict__"))?
+            names.push(name)
+            let _ = l.take()?
+            if !grouped || !l.accept(",") || l.peek() == ")" { break }
+        }
+    }
+    require((!grouped || l.accept(")")) && l.peek().is_empty())?
+    names
+}
+
+// A class without its own declaration opens the layout, as does any
+// non-object ancestor with an instance dictionary.
+priv fn link_layouts(mut m: Module) fails { Unsupported } {
+    let seen = Set.new<str>()
+    for owner in m.class_order {
+        let direct = m.bases.get(owner) ?? { fail Unsupported {} }
+        require(direct.len() == 1)?
+        let parent = direct[0]
+        require(parent == "object" || seen.contains(parent))?
+        let _ = seen.insert(owner.clone())
+        if !m.layouts.contains(owner) && !m.layouts.contains(parent) { continue }
+        require(!m.classes.contains(owner) && !m.protocols.contains(owner) && !m.typed_dicts.contains(owner))?
+        let names = m.layouts.get(owner) ?? ["__dict__"]
+        if parent != "object" {
+            for name in m.layouts.get(parent) ?? ["__dict__"] {
+                if !names.contains(name) { names.push(name.clone()) }
+            }
+        }
+        require(names.len() <= 256)?
+        m.layouts.insert(owner.clone(), move names)
+    }
+    // Class variables, descriptors and custom setters change write semantics.
+    for key in m.class_binding_rows.keys_view() {
+        require(!m.layouts.contains(key.split("@")[0]) || key.ends_with("@__init__"))?
+    }
+}
+
 struct Block {
     dead_arm: u64 = 0, conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
@@ -1349,6 +1394,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     body.push(Statement { line: l, scope: "", conditional: false })
                 }
+            } else if in_class && head == "__slots__" {
+                require(!m.stub && !context.conflict && !context.conditional && l.annotation.is_empty() &&
+                    !m.layouts.contains(context.owner) && l.accept("__slots__"))?
+                m.layouts.insert(context.owner.clone(), literal_slots(mut l)?)
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
@@ -1408,7 +1457,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 }
                 require(l.accept("="))?
                 let inferred = !m.attributes.contains(key)
-                if inferred && l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*" {
+                let scalar = l.pos + 1 == l.tokens.len() && (digit(l.peek().byte(0)) || quoted(l.peek()) ||
+                    l.peek() == "True" || l.peek() == "False")
+                let layout = scalar && (m.layouts.contains(context.owner) || m.layouts.contains((m.bases.get(context.owner) ?? [""])[0]))
+                if inferred && (layout || (l.pos + 3 == l.tokens.len() && l.tokens[l.pos + 1].value == "*")) {
                     // Reserve the field; only the expression pass determines its type.
                     m.attributes.insert(key.clone(), "<pending>")
                 } else if inferred {
@@ -1425,6 +1477,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
         } catch { e => fail l.problem(e, "unsupported declaration") }
     }
+    if !m.layouts.is_empty() { link_layouts(mut m)? }
     require(!pending && !variant_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }

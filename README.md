@@ -1598,6 +1598,16 @@ subclass, wholly unreachable tests, and uses of the invalid class still
 decline. This does not infer markers from slots or support the full
 `datetime` dependency.
 
+Local single-inheritance classes can declare `__slots__` as a string
+or tuple of literal names, including the empty tuple. A slot permits
+storage, but only a field definition makes an attribute known. The
+checker distinguishes writes to undefined members from writes to known
+fields outside a closed layout. An unslotted class or `__dict__` opens
+the layout for descendants. This subset covers constructor fields and
+direct instance writes, not dynamic layouts, descriptors, multiple
+inheritance or imported layouts. Supplied tuple providers must prove the
+covariant sequence contract.
+
 A direct stub import of `typing.type_check_only` (including an alias) can
 decorate a class alone or together with `@final` in either order. The
 marker preserves static class behavior; it makes no runtime guarantee.

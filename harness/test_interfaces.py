@@ -506,6 +506,45 @@ reveal_type(Inventory.count)
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_literal_slot_layouts(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        protocol = (unit / "lib-stub/_typeshed.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", protocol)
+        self.list_interfaces(typing, builtin)
+        source = """class Record:
+    __slots__ = "code"
+class Parcel(Record):
+    __slots__ = ("size", "reserve")
+    def __init__(this, count: int) -> None:
+        this.code = count
+        this.size = 2
+        this.weight = 3
+p = Parcel(7)
+p.size = 4
+p.weight = 1
+p.reserve = 6
+"""
+        for program in (source, source.replace('"size"', '"__dict__"'),
+                        source.replace('    __slots__ = "code"', "    pass"),
+                        source.replace('("size", "reserve")', "()")):
+            with self.subTest(program=program):
+                self.check(program, self.list_oracle(program))
+        for old, new in (("Sequence[_Tco]", "Sequence[int]"),
+                         ("covariant=True", "covariant=False"),
+                         ("Iterator[_Tco]", "Iterator[int]"),
+                         ("class str:", "class Text:")):
+            self.assertIn(old, builtin)
+            self.list_interfaces(typing, builtin.replace(old, new))
+            self.check(source, unknown=True)
+        self.list_interfaces(typing.replace("class Iterable", "class Other"), builtin)
+        self.check(source, unknown=True)
+        self.list_interfaces(typing, builtin)
+        self.write("tmp/_typeshed.pyi", "class SupportsKeysAndGetItem: pass\n")
+        self.check(source, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_percent_providers(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "fixtures/typing-medium.pyi").read_text()

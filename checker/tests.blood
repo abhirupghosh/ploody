@@ -1,5 +1,61 @@
 namespace checker
 
+test "slot storage and instance field definitions are independent" {
+    let src = "class Base:\n    __slots__ = 'key'\nclass Item(Base):\n    __slots__ = ('key', 'spare')\n"
+    src.push("    def __init__(this, k: int) -> None:\n        this.key = k\n        this.cost = 2\n")
+    src.push("item = Item(9)\nitem.cost = 5\nitem.spare = 4\n")
+    let msg = "Trying to assign name \"cost\" that is not in \"__slots__\" of type \"store.Item\"  [misc]\n"
+    let missing = "store.py:10:1: error: \"Item\" has no attribute \"spare\"  [attr-defined]\n"
+    assert render_source(src, "store.py", true, false)? == "store.py:7:9: error: ${msg}store.py:9:1: error: $msg$missing"
+    assert render_source(src.replace("'key', 'spare'", "'__dict__',"), "store.py", true, false)? == missing
+    assert render_source(src.replace("__slots__ = 'key'", "pass"), "store.py", true, false)? == missing
+}
+
+test "constructor reassignment reports Final before slot storage" {
+    let src = "from typing import Final\nclass Label:\n    __slots__ = ()\n    def __init__(self) -> None:\n"
+    src.push("        self.code: Final[int] = 1\n        self.code = 2\n")
+    let storage = "Trying to assign name \"code\" that is not in \"__slots__\" of type \"tags.Label\"  [misc]\n"
+    let frozen = "tags.py:6:9: error: Cannot assign to final attribute \"code\"  [misc]\n"
+    let expected = "tags.py:5:9: error: $storage${frozen}tags.py:6:9: error: $storage"
+    assert render_source(src, "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('other',)"), "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('code',)"), "tags.py", true, false)? == frozen
+}
+
+test "slot restrictions survive empty tuples and refuse dynamic layouts" {
+    let src = "class Box:\n    __slots__ = ()\n    def __init__(self) -> None:\n        self.id = 3\n"
+    assert render_source(src, "main.py", false, false)?.contains("of type \"__main__.Box\"")
+    for rhs in ["names", "(name,)", "('id', 4)", "('id', *other)", "('id',) + ()"] {
+        let result = try check_source(src.replace(" = ()", " = $rhs"), "main.py", false, false)
+        assert result.is_err()
+    }
+    let later = try check_source("$src    __slots__ = ('id',)\n", "main.py", false, false)
+    assert later.is_err()
+}
+
+test "unpacking matches nested slots before checking each RHS name" {
+    let src = "class Left: pass\nclass Right: pass\nx: Left\ny: Right\n"
+    assert render_source("${src}((x), (y, x)) = x, (y, x)\n", "m.py", true, false)? == ""
+    src.push("[x, (y, x)] = x, (x, y)\nx, x = y, y\n")
+    let expected = "m.py:5:19: error: Incompatible types in assignment (expression has type \"Left\", variable has type \"Right\")  [assignment]\n"
+    expected.push("m.py:5:22: error: Incompatible types in assignment (expression has type \"Right\", variable has type \"Left\")  [assignment]\n")
+    expected.push("m.py:6:8: error: Incompatible types in assignment (expression has type \"Right\", variable has type \"Left\")  [assignment]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["x, (y, x) = (x, y), x", "x, *y = x, y", "x, z = y, x", "x, y = x,"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
+test "fixed tuple spreads preserve field order and require a stable shape" {
+    let src = "pair = (2, 'z')\nmore = (True, *pair, *pair)\nreveal_type(more)\nmore = (False, *pair, 7, 'b')\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:3:13: note: Revealed type is \"tuple[bool, int, str, int, str]\"\n"
+    for tail in ["more = (*pair, 1)", "bad = (*more)", "bad = (*unknown,)", "bad = (*pair, *[1])"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
+    }
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"
@@ -11,6 +67,16 @@ test "functional TypedDict errors use the call, field or type position" {
     assert render_source(src, "m.py", true, false)? == expected
     let invalid = try render_source("${src}Bad()\n", "m.py", true, false)
     assert invalid.is_err()
+}
+
+test "conditional variants keep separate locals but expose the first signature" {
+    let src = "from typing import Any\nflag: Any = None\nif flag:\n    def use(n: int) -> None: pass\n"
+    src.push("else:\n    def use(n: str) -> None: pass  # type: ignore[misc]\nuse(1)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("use('bad')\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:8:5: error: Argument 1 to \"use\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let refused = try render_source("${src}if flag:\n    def extra(*args: int) -> None: pass\n", "m.py", true, false)
+    assert refused.is_err()
 }
 
 test "literal guards isolate dead diagnostics from reachable calls" {
@@ -28,6 +94,62 @@ test "literal guards isolate dead diagnostics from reachable calls" {
     let errors = new_diagnostics("m.py", "m", true)
     let refused = try declarations("if flag:\n    pass\n", mut unknown, mut errors, Target {}, Set.new<u64>(), true)
     assert refused.is_err()
+}
+
+test "excess positional arguments precede unexpected keywords" {
+    let src = "def f() -> None: pass\nf(*(1,), x=2)\nf(x=2, *(1, 3))\n"
+    let expected = ""
+    for row in 2..4 {
+        expected.push("m.py:$row:1: error: Too many arguments for \"f\"  [call-arg]\n")
+        expected.push("m.py:$row:1: error: Unexpected keyword argument \"x\" for \"f\"  [call-arg]\n")
+    }
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "starred arguments keep their source number and container" {
+    let src = "def emit(head: int, *tail: str) -> None: pass\n"
+    src.push("emit(*(1, 'a'), *('b',))\nemit(*(1, 2, 3))\nemit(*(1, 'x'), 4)\nemit(*())\n")
+    let expected = "m.py:3:7: error: Argument 1 to \"emit\" has incompatible type \"*tuple[int, int, int]\"; expected \"str\"  [arg-type]\n"
+    expected.push("m.py:4:17: error: Argument 2 to \"emit\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:5:1: error: Too few arguments for \"emit\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}emit(*4)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "unknown length stars stop at keyword-only parameters" {
+    let src = "def pair(x: int, *, y: str) -> None: pass\npair(y='ok', *[2])\npair(y='ok', *(2,))\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("def both(x: int, y: str) -> None: pass\nboth(y='ok', *[2])\n")
+    let expected = "m.py:5:1: error: \"both\" gets multiple values for keyword argument \"y\"  [misc]\n"
+    expected.push("m.py:5:15: error: Argument 1 to \"both\" has incompatible type \"*list[int]\"; expected \"str\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "missing module members use the hook without overriding declared bindings" {
+    let m = new_module()
+    m.aliases.insert("api", "@module")
+    m.aliases.insert("api.count", "provider:count")
+    m.values.insert("api.count", Binding { declared: "int", current: "int" })
+    m.module_fallbacks.insert("api", "str")
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations("n: int = api.count\ns: str = api.text\napi.label = 4\nreveal_type(api.label)\n", mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    let expected = "m.py:3:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+    expected.push("m.py:4:13: note: Revealed type is \"str\"\n")
+    assert c.diagnostics.render() == expected
+}
+
+test "dynamic module writes do not authorize special or nested reads" {
+    for suffix in ["", "reveal_type(api.__name__)\n", "reveal_type(api.unknown.field)\n"] {
+        let m = new_module()
+        m.aliases.insert("api", "@module")
+        m.module_fallbacks.insert("api", "*")
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("api.unknown.field = 42\n$suffix", mut m, mut d)?
+        let result = try check_body(m, body, d, false)
+        assert result.is_err() == !suffix.is_empty()
+    }
 }
 
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
@@ -315,6 +437,53 @@ test "generic solutions belong to calls, not declarations" {
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
+test "parallel empty literals have independent partial types" {
+    let src = "xs, ys = [], []\nys.append('a')\nxs.append(1)\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let errors = "m.py:4:1: error: \"list[int]\" not callable  [operator]\nm.py:5:1: error: \"list[str]\" not callable  [operator]\n"
+    assert render_source("${src}xs()\nys()\n", "m.py", true, false)? == errors
+    let late = try render_source("${src}xs()\na, a = [], {}\n", "m.py", true, false)
+    assert late.is_err()
+}
+
+test "partial field assignments enforce slots but mutations do not rebind" {
+    let body = "    def __init__(self) -> None:\n        self.items = []\n        self.items.append(1)\n        self.values = {}\n        self.values[1] = 'x'\n"
+    let expected = "main.py:4:9: error: Trying to assign name \"items\" that is not in \"__slots__\" of type \"main.Box\"  [misc]\n"
+    expected.push("main.py:6:9: error: Trying to assign name \"values\" that is not in \"__slots__\" of type \"main.Box\"  [misc]\n")
+    assert render_source("class Box:\n    __slots__ = ()\n$body", "main.py", true, false)? == expected
+    assert render_source("class Box:\n    __slots__ = ('items', 'values')\n$body", "main.py", true, false)? == ""
+}
+
+test "empty fields infer only from direct writes in the declaring scope" {
+    let src = "class Bucket:\n    shared = []\n    def __init__(this) -> None:\n        this.labels = {}\n        this.names = []\n        this.items = []\n"
+    src.push("        if bool():\n            this.names = [1]\n            this.labels[2] = 'ok'\n")
+    src.push("    def add(this) -> None:\n        this.items.append(1)\n        this.shared.append('a')\n")
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partials.len() == 0
+    assert (c.module.attributes.get("Bucket@shared") ?? "") == "list[Any]"
+    assert (c.module.attributes.get("Bucket@items") ?? "") == "list[Any]"
+    assert (c.module.attributes.get("Bucket@names") ?? "") == "list[int]"
+    assert (c.module.attributes.get("Bucket@labels") ?? "") == "dict[int, str]"
+    let expected = "m.py:2:5: error: Need type annotation for \"shared\" (hint: \"shared: list[<type>] = ...\")  [var-annotated]\n"
+    expected.push("m.py:6:9: error: Need type annotation for \"items\" (hint: \"items: list[<type>] = ...\")  [var-annotated]\n")
+    assert c.diagnostics.render() == expected
+}
+
+test "field append checks the first inferred element and refuses early reads" {
+    let src = "class Bag:\n    items = []\n    items.append(1)\n    def fill(me) -> None:\n        me.data = []\n"
+    assert render_source("${src}        me.data.append('ok')\n", "m.py", true, false)? == ""
+    let bad = "        me.data.append('ok')\n        me.data.append(1)\n"
+    let error = "m.py:7:24: error: Argument 1 to \"append\" of \"list\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+    assert render_source("$src$bad", "m.py", true, false)? == error
+    for tail in ["        reveal_type(me.data)\n", "        me.data.append(None)\n", "        other = me\n        other.data = [1]\n"] {
+        let result = try render_source("$src$tail", "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "partial lists keep independent bindings and report the original declaration" {
@@ -1149,6 +1318,45 @@ test "shared field writes check the receiver and the value independently" {
     assert render_source(src, "m.py", true, false)? == expected
     let refused = try render_source("${src}Meter.missing = 2\n", "m.py", true, false)
     assert refused.is_err()
+}
+
+test "inherited descriptors bind the actual receiver and keep read and write types distinct" {
+    let src = "class Slot:\n    def __get__(self, obj: object, owner: object) -> str: return 'ready'\n"
+    src.push("    def __set__(self, obj: object, item: int) -> None: pass\n")
+    src.push("class SubSlot(Slot): pass\nclass Store:\n    name = SubSlot()\nclass Shop(Store): pass\ns = Shop()\n")
+    assert render_source("${src}s.name = 123\nword: str = s.name\n", "m.py", true, false)? == ""
+    let bad = render_source("${src}s.name = 123\nreveal_type(s.name)\ns.name = 'bad'\n", "m.py", true, false)?
+    assert bad == "m.py:10:13: note: Revealed type is \"str\"\nm.py:11:10: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    let wrong = src.replace("owner: object", "owner: str")
+    let msg = render_source("${wrong}Shop().name\n", "m.py", true, false)?
+    assert msg == "m.py:9:1: error: Argument 2 to \"__get__\" of \"Slot\" has incompatible type \"type[Shop]\"; expected \"str\"  [arg-type]\n"
+    let readonly = src.replace("__set__", "save")
+    assert render_source("${readonly}s.name = 'text'\n", "m.py", true, false)? == ""
+    let writeonly = src.replace("__get__", "read")
+    assert render_source("${writeonly}s.name = 1\nitem: SubSlot = s.name\n", "m.py", true, false)? == ""
+}
+
+test "descriptor hook failures belong to the access, not the declaration" {
+    let src = "class Slot:\n    def __get__(self, obj): pass\n    def __set__(self, obj, value, extra): pass\nclass Page:\n    title = Slot()\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let use = "Page().title\nPage().title = 2\n"
+    let errors = render_source("$src$use", "m.py", true, false)?
+    assert errors == "m.py:6:1: error: Too many arguments for \"__get__\"  [call-arg]\nm.py:7:1: error: Too few arguments for \"__set__\"  [call-arg]\n"
+    let literal = "class Slot:\n    __get__ = 'no'\n    __set__ = 4\nclass Page:\n    title = Slot()\n"
+    let invalid = render_source("$literal$use", "m.py", true, false)?
+    assert invalid == "m.py:6:1: error: m.Slot.__get__ is not callable  [misc]\nm.py:7:1: error: m.Slot.__set__ is not callable  [misc]\n"
+}
+
+test "unproven descriptor binding and narrowing refuse the whole report" {
+    let src = "class Slot:\n    def __get__(self, obj: object, owner: object) -> object: return 'ok'\nclass Page:\n    title = Slot()\np = Page()\nreveal_type(p.title)\n"
+    for tail in ["p.title = 1\n", "Page.title = 1\n", "reveal_type(Page.title)\n"] {
+        let result = try render_source("$src$tail", "m.py", true, false)
+        assert result.is_err()
+    }
+    for alternative in ["*, owner: object", "owner: object = None"] {
+        let result = try render_source(src.replace("owner: object", alternative), "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "addition selects the defining class independently of reverse overlap" {

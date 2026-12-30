@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
@@ -1091,14 +1092,14 @@ priv fn provider_name(mut ids: Map<str, str>, name: str, identity: str) {
     ids.insert(name.clone(), if stable { identity.clone() } else { "" })
 }
 
-priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>) fails { Unsupported } {
+priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>, verified_override: bool = false) fails { Unsupported } {
     let indent = lines[pos].indent
     let decorated = false
     while pos < lines.len() && lines[pos].indent == indent {
         let l = lines[pos].clone()
         pos = pos + 1
         if l.accept("@") {
-            require(l.accept("overload") && l.peek().is_empty())?
+            require((l.accept("overload") || (member && verified_override && l.accept("override"))) && l.peek().is_empty())?
             decorated = true
             continue
         }
@@ -1110,7 +1111,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             let _ = target_condition(mut l, Target {})?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
             let branch = ids.clone()
-            provider_suite(lines, mut pos, false, mut branch)?
+            provider_suite(lines, mut pos, false, mut branch, verified_override)?
             // A class is usable inside its guard, not unconditionally after it.
             for name in branch.keys_view() {
                 if !ids.contains(name) || (branch.get(name) ?? "") != (ids.get(name) ?? "") { ids.insert(name.clone(), "") }
@@ -1152,7 +1153,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             if l.peek().is_empty() {
                 require(pos < lines.len() && lines[pos].indent > indent)?
                 if cls {
-                    provider_suite(lines, mut pos, true, mut ids)?
+                    provider_suite(lines, mut pos, true, mut ids, verified_override)?
                     continue
                 }
                 l = lines[pos].clone()
@@ -1224,7 +1225,7 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
         }
         let pos: u64 = 0
         let ids = Map.new<str, str>()
-        provider_suite(lines, mut pos, false, mut ids)?
+        provider_suite(lines, mut pos, false, mut ids, p.verified_override)?
         require(pos == lines.len())?
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }
@@ -1513,6 +1514,31 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             e => fail e.context("unsupported declaration")
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
+    }
+    if !m.data_signatures.is_empty() {
+        require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?
+        if p.cli {
+            p.require_intrinsic("dataclasses")?
+            p.require_intrinsic("typing")?
+            p.require_intrinsic("builtins")?
+        } else {
+            for name in ["dataclasses", "typing_extensions"] {
+                for root in p.roots { require(locate(root, name)?.is_empty())? }
+            }
+            let typing = p.interface_dependency("typing")?
+            let builtins = p.interface_dependency("builtins")?
+            let extensions = p.interface_dependency("typing_extensions")?
+            for src in [typing.clone(), builtins.clone(), extensions.clone()] {
+                let idx = index_interface("", src, "", p.target, true)?
+                require(!idx.explicit && idx.guards.is_empty())?
+                let aliases = Set.new<str>()
+                for edge in idx.edges {
+                    require(edge.member != "*" && !idx.locals.contains(edge.alias) && aliases.insert(edge.alias.clone()))?
+                }
+            }
+            validate_dataclasses(p.interface_dependency("dataclasses")?, DataProviders { typing, builtins, extensions })?
+            p.verified_override = true
+        }
     }
     let edges = Vec.new<Import>()
     for stmt in mut body {

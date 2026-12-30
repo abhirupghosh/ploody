@@ -320,7 +320,7 @@ fn scan(s: str, row: u64, mut line: Line, mut d: Diagnostics, headers: bool = fa
             }
             break
         }
-        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 46 && b != 39 && b != 34 && b != 92 {
+        if line.tokens.len() == 1 && quoted(line.tokens[0].value) && b != 37 && b != 46 && b != 39 && b != 34 && b != 92 {
             fail Unsupported { reason: "unexpected token after string", row, col: i + 1 }
         }
         if b == 92 {
@@ -446,6 +446,20 @@ fn Line.accept(mut l: Line, value: str) -> bool {
     l.pos = l.pos + 1
     true
 }
+fn Line.scalar_tuple_assignment(l: Line) -> bool {
+    if l.tokens.len() < 4 || !identifier(l.tokens[0].value) || l.tokens[1].value != "=" { return false }
+    let start: u64 = if l.tokens[2].value == "(" { 3 } else { 2 }
+    let atom = l.tokens[start].value
+    start + 1 < l.tokens.len() && l.tokens[start + 1].value == "," &&
+        (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False")
+}
+
+fn Line.percent_statement(l: Line) -> bool {
+    if l.tokens.len() < 3 { return false }
+    let start: u64 = if l.tokens[0].value == "b" || l.tokens[0].value == "B" { 1 } else { 0 }
+    quoted(l.tokens[start].value) && l.tokens[start + 1].value == "%"
+}
+
 fn Line.take(mut l: Line) -> str fails { Unsupported } {
     let value = l.peek()
     require(!value.is_empty())?

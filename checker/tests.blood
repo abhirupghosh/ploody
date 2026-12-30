@@ -1918,6 +1918,17 @@ test "stub domains distinguish keyword coverage from positional overlap" {
     }
 }
 
+test "overload keyword domains do not erase positional call checks" {
+    let pair = "from typing import overload\n@overload\ndef pick(x: int) -> int: ...\n@overload\ndef pick(y: int, *, x: int) -> str: ...\n"
+    let src = "${pair}def pick(*args, **kwargs): ...\n"
+    assert render_source("${src}n: int = pick(1)\ns: str = pick(1, x=2)\n", "m.py", true, false)? == ""
+    let error = "m.py:7:1: error: No overload variant of \"pick\" matches argument types \"int\", \"int\"  [call-overload]\n"
+    let notes = "m.py:7:1: note: Possible overload variants:\nm.py:7:1: note:     def pick(x: int) -> int\nm.py:7:1: note:     def pick(y: int, *, x: int) -> str\n"
+    assert render_source("${src}pick(1, 2)\n", "m.py", true, false)? == "${error}$notes"
+    let refused = try render_source("${pair}def pick(*args: int): ...\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "overload implementation checks survive an Any fallthrough" {
     let first = "from typing import Any, overload\n@overload\ndef convert(x: int) -> str: ...\n"
     let pair = "${first}@overload\ndef convert(x: str) -> int: ...\n"
@@ -2250,6 +2261,18 @@ test "implicit override slots use Any and the receiver does not make a method ty
     for bad in [typed.replace("callback()", "callback(unknown)"), typed.replace(", item", ", item = 0"),
                 typed.replace(", item", ", *, item"), typed.replace("run(this, callback", "other(this, callback")] {
         let refused = try render_source(bad, "m.py", false, false)
+        assert refused.is_err()
+    }
+}
+
+test "unchecked return forms preserve method scope and refusal boundaries" {
+    let prefix = "def stop(): return\nclass Worker:\n    def run(this, item): "
+    for body in ["return", "return None", "return -1", "return 'done'"] {
+        assert render_source("$prefix$body\n", "m.py", true, false)?.is_empty()
+    }
+    for body in ["return unknown", "return unknown()", "return item", "return 1 + unknown",
+                "return\nWorker().run(1)"] {
+        let refused = try render_source("$prefix$body\n", "m.py", true, false)
         assert refused.is_err()
     }
 }

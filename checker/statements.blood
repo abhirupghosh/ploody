@@ -1374,6 +1374,20 @@ priv fn check_default(m: Module, p: Param, mut d: Diagnostics) fails { Unsupport
     }
 }
 
+// Mypy screens pairs by positional counts before comparing parameter names.
+priv fn positional_fit(required: Vec<Param>, available: Vec<Param>) -> bool {
+    let minimum: u64 = 0
+    let maximum: u64 = 0
+    for p in required {
+        if !p.keyword_only && !p.variadic && !p.has_default { minimum += 1 }
+    }
+    for p in available {
+        if p.variadic { return true }
+        if !p.keyword_only { maximum += 1 }
+    }
+    minimum <= maximum
+}
+
 priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method: bool, untyped: bool, binary: bool) fails { Unsupported } {
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
@@ -1432,6 +1446,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
         for j in n..sig.variants.len() {
             let b = sig.variants[j].clone()
             let k = j + 1
+            if !positional_fit(a.params, b.params) || !positional_fit(b.params, a.params) { continue }
             if covers(m, a.params, b.params, offset)? {
                 d.error(b.row, b.col, "Overloaded function signature $k will never be matched: signature $n's parameter type(s) are the same or broader", "overload-cannot-match")
             } else if !m.subtype(a.result, b.result, true) && widens_on_overlap(m, a.params, b.params, offset)? {
@@ -1958,7 +1973,16 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
             m.obligations.insert(owner.clone(), move missing)
         }
     }
-    require(pending.is_empty())?
+    // Without an override edge, admit only plain unchecked methods on
+    // local root classes. Calls still need a separately proven signature.
+    for key in pending.items_view() {
+        let owner = key.split("@")[0].clone()
+        let bases = m.bases.get(owner) ?? { fail Unsupported {} }
+        require(unchecked.contains(key) && bases.len() == 2 && bases[1] == "object")?
+        require(!m.classes.contains(owner) && !m.overrides.contains(key))?
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        plain_method(m, sig, true)?
+    }
 }
 
 // Each chain owns its current arm, unmatched path and prior continuing arms.
@@ -3295,7 +3319,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 }
             }
         }
-        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, scope.contains("@"), untyped, binary)? }
+        if !sig.variants.is_empty() { check_variants(m, mut sig, mut diagnostics, method, untyped, binary)? }
         m.functions.insert(scope.clone(), move sig)
     }
     // Only a validated upper bound can travel without a local signature.
@@ -3660,9 +3684,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // nor a result to propagate. Still resolve it through the call parser.
         if l.peek() != "pass" && unchecked.contains(c.scope) && !bare_dynamic_call(l, c) {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-            require(!check_untyped && !c.module.stub && !c.scope.contains("@") && !c.module.bases.contains(c.scope))?
+            require(!check_untyped && !c.module.stub && !c.module.bases.contains(c.scope))?
             require(!stmt.conditional && !stmt.ordered && stmt.attribute.is_empty() && stmt.container_field.is_empty())?
             require(sig.variants.is_empty() && sig.identity_decorator.is_empty() && !sig.conditional)?
+            require(!c.scope.contains("@") || sig.implicit_method)?
             try { unchecked_statement(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unchecked function body")
             }
@@ -4377,7 +4402,11 @@ priv fn unchecked_statement(mut l: Line, mut c: Context) fails { Unsupported } {
     for token in l.tokens {
         require(token.end_row == l.row && token.fields.is_empty() && token.annotation.is_empty())?
     }
-    if l.tokens.len() > 1 && (l.tokens[1].value == ":" || l.tokens[1].value == "=") {
+    // Methods cannot reuse free-function lookup for names or calls.
+    if c.scope.contains("@") {
+        require(l.annotation.is_empty() && l.accept("return"))?
+        if !l.peek().is_empty() { let _ = l.literal_value()? }
+    } else if l.tokens.len() > 1 && (l.tokens[1].value == ":" || l.tokens[1].value == "=") {
         let name = l.name()?
         let key = fresh_local(c, name)?
         let annotation = l.annotation.clone()
@@ -4400,7 +4429,7 @@ priv fn unchecked_statement(mut l: Line, mut c: Context) fails { Unsupported } {
     } else {
         require(l.annotation.is_empty())?
         let returned = l.accept("return")
-        unchecked_value(mut l, mut c, !returned)?
+        if !returned || !l.peek().is_empty() { unchecked_value(mut l, mut c, !returned)? }
     }
     require(l.peek().is_empty())?
 }

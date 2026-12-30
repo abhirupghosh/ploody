@@ -723,6 +723,10 @@ use literals or those calls. Local `int`, `str`, `bool` and `float` annotations
 produce an unchecked-annotation note; `reveal_type` on a dynamic local reports
 `Any` and explains why. Unresolved calls, repeated bindings and unsupported
 expressions refuse the whole check, including any earlier notes.
+Bare returns are also supported. Plain unannotated instance methods on local
+root classes can use bare or literal returns by default, as can unchecked
+overrides with proven signatures. This does not enable implicit method calls,
+name lookups in return expressions, or standalone methods in checked mode.
 Constructors without return annotations need an annotated parameter beyond self
 for nontrivial bodies. Their implicit return type is None.
 

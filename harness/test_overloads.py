@@ -428,6 +428,54 @@ def read(key: int, /) -> Item: ...
 def read(key: str, /) -> str: ...
 """})
 
+    def test_constructor_overloads_bind_before_rendering(self):
+        stub = """from typing import overload
+class Box:
+    @overload
+    def __init__(self, value: int, /): ...
+    @overload
+    def __init__(self, *, label: str) -> None: ...
+"""
+        self.compare("""from api import Box
+reveal_type(Box(1))
+reveal_type(Box(label="x"))
+Box(value=1)
+""", """main.py:2:13: note: Revealed type is "api.Box"
+main.py:3:13: note: Revealed type is "api.Box"
+main.py:4:1: error: No overload variant of "Box" matches argument type "int"  [call-overload]
+main.py:4:1: note: Possible overload variants:
+main.py:4:1: note:     def Box(int, /) -> Box
+main.py:4:1: note:     def Box(*, label: str) -> Box
+""", files={"api.pyi": stub})
+
+    def test_implicit_method_results_and_duplicate_notes(self):
+        self.compare("""from typing import overload
+class C:
+    @overload
+    def get(self, __key: int): ...
+    @overload
+    def get(self, key: int, /): ...
+    @overload
+    def get(self, key: str): ...
+    def get(self, key): ...
+C().get(key=1)
+""", """main.py:6:5: error: Overloaded function signature 2 will never be matched: signature 1's parameter type(s) are the same or broader  [overload-cannot-match]
+main.py:10:1: error: No overload variant of "get" of "C" matches argument type "int"  [call-overload]
+main.py:10:1: note: Possible overload variants:
+main.py:10:1: note:     def get(self, int, /) -> Any
+main.py:10:1: note:     def get(self, key: str) -> Any
+""")
+
+    def test_positional_count_screen_and_untyped_tail(self):
+        self.compare("""from typing import overload
+@overload
+def pick(x: int) -> int: ...
+@overload
+def pick(*, x: int) -> str: ...
+def pick(*args, **kwargs): ...
+reveal_type(pick(x=1))
+""", 'main.py:7:13: note: Revealed type is "int"\n')
+
     def test_method(self):
         self.compare("""import typing as t
 class C:

@@ -972,7 +972,10 @@ priv fn provider_parameters(mut l: Line) fails { Unsupported } {
         let args = !rest && l.accept("*")
         if args { require(!starred)? }
         starred = starred || args || rest
-        require(names.insert(l.name()?))?
+        let param = l.name()?
+        // Pinned mypy fails internally on this variadic binding, but accepts
+        // the same spelling for positional and double-star parameters.
+        require(!(args && param == "__debug__") && names.insert(param.clone()))?
         if l.accept(":") { builtin_stub_type(mut l)? }
         if l.accept("=") {
             require(!args && !rest && (l.accept("...") || l.accept("None")))?
@@ -1012,7 +1015,14 @@ priv fn provider_initializer(mut l: Line) fails { Unsupported } {
     require(l.accept(")"))?
 }
 
-priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Unsupported } {
+// Copy class identities at assignment time; rebound names cannot prove
+// that two bases are distinct.
+priv fn provider_name(mut ids: Map<str, str>, name: str, identity: str) {
+    let stable = !ids.contains(name)
+    ids.insert(name.clone(), if stable { identity.clone() } else { "" })
+}
+
+priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>) fails { Unsupported } {
     let indent = lines[pos].indent
     let decorated = false
     while pos < lines.len() && lines[pos].indent == indent {
@@ -1030,21 +1040,40 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
             // Syntax only: even an inactive suite must parse.
             let _ = target_condition(mut l, Target {})?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
-            provider_suite(lines, mut pos, false)?
+            let branch = ids.clone()
+            provider_suite(lines, mut pos, false, mut branch)?
+            // A class is usable inside its guard, not unconditionally after it.
+            for name in branch.keys_view() {
+                if !ids.contains(name) || (branch.get(name) ?? "") != (ids.get(name) ?? "") { ids.insert(name.clone(), "") }
+            }
         } else if l.peek() == "import" || l.peek() == "from" {
             require(!member)?
             let edges = Vec.new<Import>()
             imports(mut l, "", mut edges)?
+            for edge in edges {
+                let name = edge.alias.split(".")[0].clone()
+                require(name != "__debug__" && edge.member != "*")?
+                let identity = if edge.target == "typing" && " Generic Sequence Mapping Iterable ".contains(" ${edge.member} ") {
+                    "typing:${edge.member}"
+                } else { "" }
+                provider_name(mut ids, name, identity)
+            }
         } else if l.peek() == "def" || l.peek() == "class" {
             let cls = l.take()? == "class"
-            require(l.name()? != "__debug__")?
+            let name = l.name()?
+            require(name != "__debug__")?
+            if !member { provider_name(mut ids, name, if cls { "class:$name" } else { "" }) }
             if cls {
                 require(!member)?
                 if l.accept("(") {
                     let bases = Set.new<str>()
                     loop {
-                        require(identifier(l.peek()) && bases.insert(l.peek().clone()))?
+                        require(identifier(l.peek()) && l.peek() != name)?
+                        let identity = ids.get(l.peek()) ?? ""
                         builtin_stub_type(mut l)?
+                        if !bases.is_empty() || l.peek() == "," {
+                            require(!identity.is_empty() && bases.insert(identity.clone()))?
+                        }
                         if !l.accept(",") { break }
                     }
                     require(l.accept(")"))?
@@ -1054,7 +1083,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
             if l.peek().is_empty() {
                 require(pos < lines.len() && lines[pos].indent > indent)?
                 if cls {
-                    provider_suite(lines, mut pos, true)?
+                    provider_suite(lines, mut pos, true, mut ids)?
                     continue
                 }
                 l = lines[pos].clone()
@@ -1062,17 +1091,44 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
             }
             require(l.accept("pass") || l.accept("..."))?
         } else if !l.accept("pass") && !l.accept("...") {
-            let _ = l.name()?
+            let name = l.name()?
+            require(name != "__debug__")?
+            let identity = ""
             if l.accept(":") {
                 builtin_stub_type(mut l)?
             } else {
                 require(l.accept("="))?
+                if l.pos + 1 == l.tokens.len() { identity = ids.get(l.peek()) ?? "" }
                 provider_initializer(mut l)?
             }
+            if !member { provider_name(mut ids, name, identity) }
         }
         require(l.peek().is_empty())?
     }
     require(!decorated)?
+}
+
+test "builtin bases compare identities without leaking conditional or member bindings" {
+    let prefix = "class A: ...\nclass B: ...\nAlias = A\nOther = Alias\n"
+    for suffix in ["class Bad(A, Other): ...", "class Bad(Alias, B, Other): ...",
+        "class Bad(Alias[int], A[str]): ...", "class Bad(A, Unknown): ...",
+        "if sys.version_info >= (3, 9):\n    Alias = B\nclass Bad(Alias, B): ...",
+        "from typing import Sequence as S, Sequence as T\nclass Bad(S, T): ...",
+        "__debug__ = A", "__debug__: A", "import typing as __debug__",
+        "from typing import (Any as __debug__,)", "class Bad:\n    __debug__: A"] {
+        let d = new_diagnostics("", "", false)
+        let lines = logical_lines("$prefix$suffix\n", mut d, LineOptions { contract: true })?
+        let pos: u64 = 0
+        let ids = Map.new<str, str>()
+        let result = try provider_suite(lines, mut pos, false, mut ids)
+        assert result.is_err()
+    }
+    let d = new_diagnostics("", "", false)
+    let lines = logical_lines("${prefix}class C:\n    Alias: B\nclass D(Alias, B): ...\ndef f(__debug__): ...\n", mut d, LineOptions { contract: true })?
+    let pos: u64 = 0
+    let ids = Map.new<str, str>()
+    provider_suite(lines, mut pos, false, mut ids)?
+    assert pos == lines.len()
 }
 
 priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { Unsupported } {
@@ -1093,7 +1149,8 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
             for token in line.tokens { require(token.annotation.is_empty())? }
         }
         let pos: u64 = 0
-        provider_suite(lines, mut pos, false)?
+        let ids = Map.new<str, str>()
+        provider_suite(lines, mut pos, false, mut ids)?
         require(pos == lines.len())?
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }

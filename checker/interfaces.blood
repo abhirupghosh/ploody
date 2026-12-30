@@ -215,10 +215,15 @@ priv fn typing_markers(src: str) -> Set<str> fails { Unsupported } {
     markers
 }
 
-fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, needs_contract: InterfaceNeeds) -> Set<str> fails { Unsupported } {
+fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, needs_contract: InterfaceNeeds, abc: str = "") -> Set<str> fails { Unsupported } {
     if needs_contract.generic {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
+        if !abc.is_empty() {
+            let _ = contract_module("abc", abc, "Type Any TypeVar ABCMeta ABC abstractmethod")?
+            // ABCMeta.register binds its type variable to Type[Any].
+            require(exports.contains("Type") && !protocols.is_empty())?
+        }
         let packs = names.contains("TypeVarTuple")
         for name in names.items_view() {
             if packs && (name == "Generic" || name == "TypeVarTuple" || name == "Unpack") {
@@ -226,7 +231,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Type Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final final TYPE_CHECKING Callable Type Optional Union ".contains(" $name "))?
         }
         // A scalar provider without _typeshed imports can prove nominal
         // signatures independently of sequence operations.

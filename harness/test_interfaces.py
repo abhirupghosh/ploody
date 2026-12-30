@@ -1319,6 +1319,44 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_abstract_providers(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("abc", "builtins", "typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        program = """from typing import final
+from abc import ABC, abstractmethod
+class Base(ABC):
+    @abstractmethod
+    def run(self) -> None: ...
+@final
+class Pending(Base): pass
+class Ready(Base):
+    def run(self) -> None: pass
+Pending()
+Ready()
+"""
+        self.check(program, 'main:7: error: Final class __main__.Pending has abstract attributes "run"\n'
+                            'main:10: error: Cannot instantiate abstract class "Pending" with abstract attribute "run"\n')
+        for name, old, new in (
+            ("abc", "abstractmethod = object()", "abstractmethod = 0"),
+            ("abc", "abstractmethod = object()", "abstractmethod = TypeVar('abstractmethod')"),
+            ("abc", "ABCMeta(type)", "ABCMeta(object)"),
+            ("abc", "bound=Type[Any]", "bound=int"),
+            ("abc", "from typing", "from elsewhere"),
+            ("typing", "Type = 0", "Type = 1"),
+            ("typing", "def final(meth: T) -> T", "def final(meth: T) -> int"),
+            ("builtins", "class type:", "class other:"),
+        ):
+            with self.subTest(name=name, old=old):
+                original = (lib / f"{name}.pyi").read_text()
+                self.assertIn(old, original)
+                self.write(f"stubs/{name}.pyi", original.replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"stubs/{name}.pyi", original)
+        (self.cwd / "stubs/abc.pyi").unlink()
+        self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_decorated_overrides(self):
         unit = Path(SOURCE, "test-data/unit")
         builtins = (unit / "fixtures/classmethod.pyi").read_text()

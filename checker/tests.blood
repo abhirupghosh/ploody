@@ -943,6 +943,18 @@ test "generic solutions belong to calls, not declarations" {
     }
 }
 
+test "list comprehension checks the iterable outside the target scope" {
+    let src = "xs: list[int] = [1]\nys: list[str] = [xs for xs in xs]\nreveal_type(xs)\n"
+    let msg = "m.py:2:18: error: List comprehension has incompatible type List[int]; expected List[str]  [misc]\n"
+    msg.push("m.py:3:13: note: Revealed type is \"list[int]\"\n")
+    assert render_source(src, "m.py", true, false)? == msg
+    assert render_source("xs: list[int]\nys: list[object] = [item for item in xs]\n", "m.py", true, false)?.is_empty()
+    for expr in ["[i for i in xs if i]", "[i for i in xs for j in xs]", "[i async for i in xs]", "[i for i, i in xs]"] {
+        let refused = try render_source("${src}result = $expr\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
@@ -1466,6 +1478,23 @@ test "inline error code sets combine across rows and apply file wide" {
     assert !render_source("$src$off", "m.py", true, false)?.contains("name-defined")
 }
 
+test "checked reveal notes honor misc ignores without swallowing operand errors" {
+    let src = "def f():\n    x: int = 1\n    reveal_type(x)  # type: ignore\n"
+    for tail in ["", "    reveal_type(missing)  # type: ignore[misc]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$tail", mut m, mut d)?
+        let c = check_body(m, body, d, false, true)?
+        assert c.diagnostics.has_errors == !tail.is_empty()
+        if tail.is_empty() { assert c.diagnostics.render() == "" }
+        else {
+            let expected = "m.py:4:17: error: Name \"missing\" is not defined  [name-defined]\n"
+            expected.push("m.py:4:17: note: Error code \"name-defined\" not covered by \"type: ignore\" comment\n")
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "unused ignore checking distinguishes used and unused assignment suppressions" {
     let src = "# mypy: warn-unused-ignores, unfamiliar\nx: int = 'bad' # type: ignore\ny = 2 # type: ignore\n"
     assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Unrecognized option: unfamiliar = True  [misc]\nm.py:3: error: Unused \"type: ignore\" comment  [unused-ignore]\n"
@@ -1805,6 +1834,14 @@ test "protocol requirements distinguish missing members from scalar method confl
     }
 }
 
+test "source classes inherit, discharge and renew abstract obligations" {
+    let src = "from abc import ABC, abstractmethod as required\nclass Reader(ABC):\n    @required\n    def read(self, key: int) -> object: ...\nclass Pending(Reader): pass\nclass Ready(Pending):\n    def read(self, key: object) -> int: return 1\nclass Retry(Ready):\n    @required\n    def read(self, key: object) -> int: ...\n"
+    let calls = render_source("${src}Pending()\nReady()\nRetry()\n", "m.py", true, false)?
+    assert calls == "m.py:11:1: error: Cannot instantiate abstract class \"Pending\" with abstract attribute \"read\"  [abstract]\nm.py:13:1: error: Cannot instantiate abstract class \"Retry\" with abstract attribute \"read\"  [abstract]\n"
+    let bad = try render_source("${src}class Bad(Reader):\n    def read(self, key: str) -> int: return 1\nBad()\n", "m.py", true, false)
+    assert bad.is_err()
+}
+
 test "abstract obligations follow the nearest method declaration" {
     let m = new_module()
     m.stub = true
@@ -1826,6 +1863,17 @@ priv fn check_source(src: str, path: str, cli: bool, warn: bool) -> Diagnostics 
     let body = declarations(src, mut m, mut diagnostics)?
     let c = check_body(m, body, diagnostics, warn)?
     c.diagnostics.clone()
+}
+
+test "fresh handler targets have nominal types and do not escape" {
+    let src = "class Fault(BaseException): pass\ntry: pass\nexcept Fault as caught:\n    caught = BaseException()\n"
+    let d = check_source(src, "main.py", true, false)?
+    assert d.render() == "main.py:4:14: error: Incompatible types in assignment (expression has type \"BaseException\", variable has type \"Fault\")  [assignment]\n"
+    for tail in ["caught = Fault()\n", "    caught = unknown()\n", "except Fault as caught: pass\n",
+        "finally: pass\n", "except (Fault, (Fault,)) as other: pass\n"] {
+        let refused = try check_source("$src$tail", "main.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "stub domains distinguish keyword coverage from positional overlap" {
@@ -2249,6 +2297,30 @@ test "unproven descriptor binding and narrowing refuse the whole report" {
     }
     for alternative in ["*, owner: object", "owner: object = None"] {
         let result = try render_source(src.replace("owner: object", alternative), "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "source signs bind inherited methods independently" {
+    let src = "class Root:\n    def __neg__(self) -> str: return 'ok'\nclass Leaf(Root): pass\n"
+    let use = "bad: int = -Leaf()\nmissing = +Leaf()\nreveal_type(-Leaf())\n"
+    let assignment = "m.py:4:12: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    let missing = "m.py:5:11: error: Unsupported operand type for unary + (\"Leaf\")  [operator]\n"
+    let reveal = "m.py:6:13: note: Revealed type is \"str\"\n"
+    assert render_source("$src$use", "m.py", true, false)? == "$assignment$missing$reveal"
+    let positive = "class A:\n    def __pos__(self) -> 'B': return B()\nclass B: pass\nx: B = +A()\n"
+    assert render_source(positive, "m.py", true, false)? == ""
+}
+
+test "unproven source sign methods discard earlier diagnostics" {
+    let prefix = "bad: int = 'wrong'\nclass A:\n    "
+    for declaration in ["def __neg__(self, extra: int) -> int: return extra",
+        "def __pos__(self, *, flag: bool = True) -> int: return 1",
+        "def __neg__(self) -> None: pass", "def __pos__(self): pass",
+        "@staticmethod\n    def __neg__(x) -> int: return 1",
+        "@property\n    def __pos__(self) -> int: return 1",
+        "def __abs__(self) -> int: return 1"] {
+        let result = try render_source("$prefix$declaration\n", "m.py", true, false)
         assert result.is_err()
     }
 }

@@ -821,6 +821,76 @@ priv fn compatible_override(m: Module, child: Signature, parent: Signature) fail
     }
 }
 
+priv fn plain_method(m: Module, sig: Signature) fails { Unsupported } {
+    require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
+    require(sig.variables.is_empty() && sig.variants.is_empty() && concrete_member_type(m, sig.result))?
+    for p in sig.params {
+        require(!p.variadic && !p.positional_only && !p.has_default && p.comment_row == 0 && concrete_member_type(m, p.typ))?
+    }
+}
+
+priv fn override_text(d: Diagnostics, name: str, sig: Signature) -> str {
+    let args = sig.params[0].name.clone()
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        if p.keyword_only && !sig.params[i - 1].keyword_only { args.push(", *") }
+        args.push(", ${p.name}: ${d.display(p.typ)}")
+    }
+    "def $name($args) -> ${d.display(sig.result)}"
+}
+
+priv fn diagnose_override(m: Module, mut d: Diagnostics, name: str, base: str, child: Signature, parent: Signature) fails { Unsupported } {
+    plain_method(m, child)?
+    plain_method(m, parent)?
+    let row = child.row
+    let col = child.col
+    if d.ignored(row, "override") { return }
+    let target = "supertype \"$base\""
+    let shape = child.params.len() == parent.params.len()
+    let detailed = false
+    if shape {
+        for i in 1..child.params.len() {
+            let p = child.params[i].clone()
+            let original = parent.params[i].clone()
+            require(p.keyword_only == original.keyword_only)?
+            if p.keyword_only {
+                let found = for q in parent.params {
+                    if q.keyword_only && q.name == p.name {
+                        original = q.clone()
+                        break true
+                    }
+                } else { false }
+                if !found { shape = false; continue }
+            } else if p.name != original.name {
+                // Positional renames are fine unless a keyword now selects another slot.
+                for j in 1..parent.params.len() {
+                    if parent.params[j].name == p.name { shape = false }
+                }
+            }
+            if !m.subtype(original.typ, p.typ) {
+                detailed = true
+                if d.ignored(p.row, "override") { continue }
+                let expected = d.display(original.typ)
+                d.error(p.row, p.col, "Argument $i of \"$name\" is incompatible with $target; supertype defines the argument type as \"$expected\"", "override")
+                d.add(Diagnostic { row: p.row, col: p.col, msg: "This violates the Liskov substitution principle" }, true)
+                d.add(Diagnostic { row: p.row, col: p.col, msg: "See https://mypy.readthedocs.io/en/stable/common_issues.html#incompatible-overrides" }, true)
+            }
+        }
+        if !m.subtype(child.result, parent.result) {
+            detailed = true
+            let got = d.display(child.result)
+            let expected = d.display(parent.result)
+            d.error(row, col, "Return type \"$got\" of \"$name\" incompatible with return type \"$expected\" in $target", "override")
+        }
+    }
+    if shape || detailed { return }
+    d.error(row, col, "Signature of \"$name\" incompatible with $target", "override")
+    d.add(Diagnostic { row, col, msg: "     Superclass:" })
+    d.add(Diagnostic { row, col, msg: "         ${override_text(d, name, parent)}" })
+    d.add(Diagnostic { row, col, msg: "     Subclass:" })
+    d.add(Diagnostic { row, col, msg: "         ${override_text(d, name, child)}" })
+}
+
 priv fn concrete_member_type(m: Module, typ: str) -> bool {
     typ == "None" || (m.class_argument(typ) && !m.protocols.contains(typ))
 }
@@ -890,7 +960,7 @@ priv fn check_round_shape(m: Module, params: Vec<Param>, result: str, overloaded
 
 // Resolve after linking: an override in a different module has the same
 // obligation as a local one, and a later subclass may re-abstract it.
-priv fn check_methods(mut m: Module) fails { Unsupported } {
+priv fn check_methods(mut m: Module, mut d: Diagnostics) fails { Unsupported } {
     let members = Map.new<str, Vec<str>>()
     for key in m.functions.keys_view() {
         if !key.contains("@") || key.contains("@#") { continue }
@@ -1031,7 +1101,18 @@ priv fn check_methods(mut m: Module) fails { Unsupported } {
                     let parent = m.functions.get(key) ?? { fail Unsupported {} }
                     let receiver = applied(owner, m.parameters(owner))
                     require(m.specialize_signature(receiver, current, mut parent))?
-                    compatible_override(m, child, parent)?
+                    try { compatible_override(m, child, parent)? } catch {
+                        Unsupported {} => {
+                            // Only the defining class reports the conflict. An unrelated
+                            // pair selected by multiple inheritance is not an override.
+                            let defining = first.split("@")[0].clone()
+                            require(!m.overrides.contains(first) && !m.overrides.contains(key))?
+                            require(!m.stub && !defining.contains(":") && !current.contains(":") && !name.starts_with("__"))?
+                            let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
+                            require(ancestors.contains(current) && !m.classes.contains(current) && !m.classes.contains(defining))?
+                            if defining == owner { diagnose_override(m, mut d, name, current, child, parent)? }
+                        }
+                    }
                     let _ = overridden.insert(name.clone())
                 } else {
                     selected.insert(name.clone(), key.clone())
@@ -1779,7 +1860,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !m.stub { let _ = needs_yield.insert(scope.clone()) }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                if !m.subtype("None", sig.result) { diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body") }
+                // Fixture mode permits placeholder methods; the CLI checks missing returns.
+                if (diagnostics.cli || !scope.contains("@")) && !m.subtype("None", sig.result) {
+                    diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
+                }
             } else { let _ = required.insert(scope.clone()) }
         }
         let declarations_seen = Set.new<str>()
@@ -1899,7 +1983,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if key.starts_with("%${diagnostics.module_name}:") { require(bound_variables.contains(key) || m.upper_bounds.contains(key))? }
         }
     }
-    check_methods(mut m)?
+    check_methods(mut m, mut diagnostics)?
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
     let imports = Map.new<str, u64>()

@@ -217,7 +217,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         // A scalar provider with no _typeshed imports can prove the
         // nominal overload domain independently of the sequence contracts.

@@ -96,7 +96,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     let head = class_head(typ)
     // Check written arguments only, not implicit slots such as Counter's int count.
     if special_map(typ) || (typ != head && !c.module.parameters(head).is_empty()) {
-        for arg in tuple_fields(typ, head.len() + 1) { validate_annotation(c, arg, owner, row)? }
+        for arg in tuple_fields(typ, head.len() + 1) {
+            let item = if arg.starts_with("*tuple[") { arg[1..arg.len()].clone() } else { arg.clone() }
+            validate_annotation(c, item, owner, row)?
+        }
         return
     }
     if typ.starts_with("Callable[") {
@@ -844,6 +847,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             require(!v.literal.is_empty() && v.typ == binding.declared && " int bool str ".contains(" ${v.typ} "))?
         }
         require(binding.projected.is_empty())?
+        if c.module.pack_class(class_head(binding.declared)) { require(binding.declared == v.typ)? }
         if v.typ == "@typing.NoReturn" && binding.declared.is_empty() {
             require(name != "_" && !conditional)?
             c.diagnostics.error(v.row, v.col, "Need type annotation for \"$name\"", "var-annotated")
@@ -2138,6 +2142,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let owner = l.tokens[1].value.clone()
         let order = m.bases.get(owner) ?? { fail Unsupported {} }
         let base = order[1].clone()
+        require(!m.pack_class(base))?
         let parent = m.parameters(base)
         let spec = m.classes.get(owner) ?? ClassSpec {}
         require(parent.len() == spec.arguments.len())?
@@ -2147,6 +2152,11 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
         let explicit = !spec.params.is_empty()
         let params = Vec.new<str>()
         for name in spec.params {
+            if name.starts_with("~") {
+                require(m.pack_class(owner) && base == "object")?
+                params.push(name.clone())
+                continue
+            }
             let key = m.resolve_name(name)
             require(type_variable(key) && !m.constraints.contains(key) && !m.upper_bounds.contains(key) && !m.private_members.contains(name) && !params.contains(key))?
             params.push(key.clone())
@@ -2564,6 +2574,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         let class_params = m.parameters(class_owner)
+        if m.pack_class(class_owner) {
+            require(sig.empty_body && sig.result == "None" && sig.params.len() >= 2)?
+            require(sig.params[sig.params.len() - 1].typ == class_params[0])?
+            for p in sig.params { require(!p.has_default && !p.keyword_only)? }
+        }
         if !class_params.is_empty() {
             require(!sig.class_method && !sig.allocator && sig.variants.is_empty() && !sig.params.is_empty())?
             sig.params[0].typ = applied(class_owner, class_params)
@@ -2652,6 +2667,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             let annotation = sig.params[i].typ.clone()
+            if annotation.starts_with("~") {
+                require(m.pack_class(class_owner) && sig.params[i].variadic)?
+                continue
+            }
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
             if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
                 require(!sig.params[i].variadic && !m.supplied_builtins)?
@@ -2774,10 +2793,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
             let union_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_union_annotation(m, stmt.line)?
+            let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
+                (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This
             // does not authorize subscriptions in executable expressions.
             let class_header = tokens[0].value == "class" && stmt.conflicting_bases.is_empty() && m.classes.contains(tokens[1].value)
             for token in tokens {
+                if pack_header && (token.value == "[" || token.value == "*") { continue }
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
                     if (union_annotation || class_header) && token.value == "[" { continue }

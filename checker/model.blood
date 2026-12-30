@@ -199,6 +199,7 @@ fn scalar_iterable_item(t: str) -> str {
 }
 
 fn typing_key(name: str, stub: bool) -> str {
+    if !stub && (name == "TypeVarTuple" || name == "Unpack") { return "@typing.$name" }
     if " IO Final Mapping Generator TYPE_CHECKING ".contains(" $name ") || (stub && name == "final") { return "@$name" }
     if " ClassVar cast Any AnyStr Iterator ChainMap Counter Deque ForwardRef FrozenSet Set Text Type DefaultDict OrderedDict TextIO BinaryIO AbstractSet Container List Dict Tuple Optional Union Self overload Callable Literal TypeVar ParamSpec Generic Protocol TypedDict Required NotRequired ".contains(" $name ") ||
         (stub && " TypeAlias NamedTuple NoReturn SupportsIndex type_check_only ".contains(" $name ")) {
@@ -370,6 +371,24 @@ fn Module.parameters(m: Module, head: str) -> Vec<str> {
     spec.params.clone()
 }
 
+fn pack_instance(head: str, items: Vec<str>) -> str {
+    if items.is_empty() { return "$head[()]" }
+    applied(head, items)
+}
+
+fn Module.pack_items(m: Module, items: Vec<str>) -> bool {
+    if items.len() > 64 { return false }
+    for item in items {
+        if !" int str bytes float bool object ".contains(" $item ") || !m.class_argument(item) || m.aliases.contains(item) { return false }
+    }
+    true
+}
+
+fn Module.pack_class(m: Module, head: str) -> bool {
+    let spec = m.classes.get(head) ?? { return false }
+    spec.params.len() == 1 && spec.params[0].starts_with("~")
+}
+
 fn class_object_arm(t: str) -> bool {
     t.starts_with("type[") || t.contains(" | type[")
 }
@@ -406,6 +425,26 @@ fn Module.specialize_signature(m: Module, receiver: str, owner: str, mut sig: Si
     let instance = m.project_base(receiver, owner)
     if !instance.contains("[") { return false }
     let args = tuple_fields(instance, owner.len() + 1)
+    if m.pack_class(owner) {
+        if sig.params.is_empty() { return false }
+        let expanded: Vec<Param> = [sig.params[0].clone()]
+        for i in 1..sig.params.len() {
+            let p = sig.params[i].clone()
+            if p.typ != params[0] { expanded.push(p); continue }
+            if !p.variadic || p.keyword_only { return false }
+            for item in args {
+                if item == "()" { continue }
+                if item.starts_with("*tuple[") {
+                    p.typ = repeated_item(item[1..item.len()].clone())
+                    expanded.push(p.clone())
+                } else {
+                    expanded.push(Param { name: "", typ: item.clone(), positional_only: true })
+                }
+            }
+        }
+        sig.params = expanded
+        return true
+    }
     for p in mut sig.params {
         p.typ = substitute(p.typ, params, args)
         if p.typ.is_empty() { return false }
@@ -780,6 +819,17 @@ fn Module.resolve_name(m: Module, name: str) -> str {
             if head == "@typing.FrozenSet" || head == "frozenset" { return "frozenset[$item]" }
             if head == "@typing.Set" || head == "set" { return "set[$item]" }
             return "typing:AbstractSet[$item]"
+        }
+        if m.pack_class(head) {
+            if args.len() == 1 && args[0].starts_with("*tuple[") {
+                let shape = args[0][1..args[0].len()].clone()
+                let fields = tuple_fields(shape)
+                if !m.pack_items(fields) { return "" }
+                if repeated_tuple(shape) { return applied(head, args) }
+                return pack_instance(head, fields)
+            }
+            if !m.pack_items(args) { return "" }
+            return pack_instance(head, args)
         }
         if args.len() != m.parameters(head).len() { return "" }
         for arg in mut args {

@@ -210,11 +210,29 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
     if needs_contract.generic {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
+        let packs = names.contains("TypeVarTuple")
         for name in names.items_view() {
+            if packs && (name == "Generic" || name == "TypeVarTuple" || name == "Unpack") {
+                require(exports.contains(name))?
+                continue
+            }
             if name == "@module" { continue }
             require(exports.contains(name) && " ClassVar Generic TypeVar Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+        if packs {
+            require(!needs_contract.string_addition)?
+            let d = new_diagnostics("", "", false)
+            let markers = Set.new<str>()
+            for line in contract_lines(src, mut d)? {
+                if line.indent == 0 && matches_line(line, "${line.peek()} = 0") { let _ = markers.insert(line.peek().clone()) }
+            }
+            for name in ["Generic", "TypeVarTuple", "Unpack"] {
+                if names.contains(name) { require(markers.contains(name))? }
+            }
+            for name in ["Tuple", "Optional", "overload", "Type", "Self"] { require(exports.contains(name))? }
+            return sequence_builtins(builtins)?
+        }
         if needs_contract.string_addition { return numeric_builtins(builtins)? }
         let minimal = try contract_module("builtins", builtins,
             "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict", true)

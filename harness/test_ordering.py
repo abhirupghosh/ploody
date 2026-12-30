@@ -76,6 +76,25 @@ main.py:7:22: error: Incompatible types in assignment (expression has type "int"
 main.py:6:9: error: Cannot assign to final attribute "token"  [misc]
 """)
 
+    def test_final_field_slot_writes(self):
+        missing = 'error: Trying to assign name "code" that is not in "__slots__" of type "main.Record"  [misc]\n'
+        final = 'main.py:7:1: error: Cannot assign to final attribute "code"  [misc]\n'
+        for slots in ("()", "('other',)", "('code',)", "('__dict__',)"):
+            with self.subTest(slots=slots):
+                src = f"""from typing import Final
+class Record:
+    __slots__ = {slots}
+    def __init__(self) -> None:
+        self.code: Final[int] = 1
+record: Record
+record.code = """
+                expected = final
+                if slots in ("()", "('other',)"):
+                    expected = "main.py:5:9: " + missing + final + "main.py:7:1: " + missing
+                self.check(src + "2\n", expected)
+                self.check(src + "'bad'\n", expected +
+                           'main.py:7:15: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n')
+
     def test_final_field_refusals(self):
         head = "from typing import Final\nclass Record:\n"
         self.check(head + """    tag: Final[int]

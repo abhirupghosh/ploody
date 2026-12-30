@@ -63,6 +63,36 @@ test "literal guards isolate dead diagnostics from reachable calls" {
     assert refused.is_err()
 }
 
+test "excess positional arguments precede unexpected keywords" {
+    let src = "def f() -> None: pass\nf(*(1,), x=2)\nf(x=2, *(1, 3))\n"
+    let expected = ""
+    for row in 2..4 {
+        expected.push("m.py:$row:1: error: Too many arguments for \"f\"  [call-arg]\n")
+        expected.push("m.py:$row:1: error: Unexpected keyword argument \"x\" for \"f\"  [call-arg]\n")
+    }
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "starred arguments keep their source number and container" {
+    let src = "def emit(head: int, *tail: str) -> None: pass\n"
+    src.push("emit(*(1, 'a'), *('b',))\nemit(*(1, 2, 3))\nemit(*(1, 'x'), 4)\nemit(*())\n")
+    let expected = "m.py:3:7: error: Argument 1 to \"emit\" has incompatible type \"*tuple[int, int, int]\"; expected \"str\"  [arg-type]\n"
+    expected.push("m.py:4:17: error: Argument 2 to \"emit\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:5:1: error: Too few arguments for \"emit\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}emit(*4)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "unknown length stars stop at keyword-only parameters" {
+    let src = "def pair(x: int, *, y: str) -> None: pass\npair(y='ok', *[2])\npair(y='ok', *(2,))\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("def both(x: int, y: str) -> None: pass\nboth(y='ok', *[2])\n")
+    let expected = "m.py:5:1: error: \"both\" gets multiple values for keyword argument \"y\"  [misc]\n"
+    expected.push("m.py:5:15: error: Argument 1 to \"both\" has incompatible type \"*list[int]\"; expected \"str\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")

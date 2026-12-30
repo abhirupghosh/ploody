@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    single_entry: bool = false,
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
     local_forms: Set<str> = Set.new<str>(),
@@ -1362,13 +1363,13 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     true
 }
 
-priv fn Project.validate_sequence(p: Project) needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_sequence(p: Project, named: bool = false) needs { std.sys.Fs } fails { Unsupported } {
     if p.cli || p.interface_path("builtins")?.is_empty() {
         p.require_intrinsic("typing")?
         p.require_intrinsic("builtins")?
     } else {
         validate_sequence_interface(p.interface_dependency("typing")?, p.interface_dependency("builtins")?,
-            p.interface_dependency("_typeshed")?)?
+            p.interface_dependency("_typeshed")?, named)?
     }
 }
 
@@ -1642,9 +1643,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         m.supplied_mapping = true
     } else if m.uses_abc { p.require_intrinsic("abc")? }
-    if !m.layouts.is_empty() {
+    if m.named_records { require(p.single_entry && p.root_failure.reason.is_empty())? }
+    if !m.layouts.is_empty() || m.named_records {
         require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
-        p.validate_sequence()?
+        p.validate_sequence(m.named_records)?
     }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {
@@ -1759,7 +1761,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         require(!c.needs_closed_scalars || !classes.is_empty())?
     }
     if c.diagnostics.has_errors { p.has_errors = true }
-    if !id.is_empty() {
+    if !id.is_empty() && !c.module.named_records {
         let exports = c.exports(id, path) ?? { fail Unsupported { reason: "unsupported module exports" } }
         p.verify_identities(exports)?
         p.done.insert(id.clone(), move exports)
@@ -2009,6 +2011,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     }
     let stub_root = std.path.join(entries[0].root, "stubs")
     let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, warn_unreachable, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
+    p.single_entry = paths.len() == 1
     // Apply the same restrictions to every consumer, independent of DFS
     // order. Preserve the first explicit dependency error for callers that
     // never reach a supplied binding.

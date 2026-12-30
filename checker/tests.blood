@@ -323,6 +323,21 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert stacked.is_err()
 }
 
+test "NamedTuple constructor and unpacking share ordered fields" {
+    let src = "from typing import NamedTuple\nclass Route(NamedTuple):\n    stop: str\n    zone: int\n"
+    src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")
+    assert render_source(src, "main.py", false, false)?.is_empty()
+    src.push("s = trip.zone\nRoute(3)\n")
+    let errors = "main:7: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")\n"
+    errors.push("main:8: error: Missing positional argument \"zone\" in call to \"Route\"\n")
+    errors.push("main:8: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
+    assert render_source(src, "main.py", false, false)? == errors
+    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(zone=1)", "trip[0]", "class Child(Route): pass", "q: Route = q"] {
+        let result = try check_source("$src$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "bare tuple parameters keep the container constraint" {
     let src = "def f(x: tuple) -> None: pass\nf(())\nf((1, 'x'))\n"
     assert render_source(src, "m.py", true, false)? == ""
@@ -1361,6 +1376,22 @@ test "overloads require the whole union product, not just paired arms" {
     assert render_source("${complete}reveal_type(pick(x, y))\n", "m.py", true, false)? == "m.py:9:13: note: Revealed type is \"int | str\"\n"
     let refused = try render_source("${src}reveal_type(x)\npick(y=y, x=x)\n", "m.py", true, false)
     assert refused.is_err()
+}
+
+test "scalar overrides specialize the declaring field without changing constructor slots" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Cell(Generic[T]):\n    value: T\n"
+    src.push("    def __init__(self, value: T) -> None:\n        self.value = value\n")
+    src.push("class Count(Cell[int]): pass\nclass Flag(Count):\n    value = True\n")
+    assert render_source("${src}item = Flag(2)\n", "m.py", true, false)? == ""
+    let bad = src.replace("True", "'x'")
+    let expected = "m.py:9:13: error: Incompatible types in assignment (expression has type \"str\", base class \"Cell\" defined the type as \"int\")  [assignment]\n"
+    expected.push("m.py:10:13: error: Argument 1 to \"Flag\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:11:13: note: Revealed type is \"str\"\n")
+    assert render_source("${bad}item = Flag('abc')\nreveal_type(item.value)\n", "m.py", true, false)? == expected
+    for other in [bad.replace("Cell[int]", "Cell[int, str]"), bad.replace("value = 'x'", "other = 'x'"), "${bad}unknown()\n"] {
+        let refused = try check_source(other, "m.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "supplied overloads split optional arguments without admitting subscriptions" {

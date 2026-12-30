@@ -122,6 +122,39 @@ main.py:12:13: note: Revealed type is "str | int"
             with self.subTest(tail=tail):
                 self.check(prefix + "result = " + tail + "\n", None)
 
+    def test_named_tuple_fields_and_binding(self):
+        header = """from typing import NamedTuple
+class Parcel(NamedTuple):
+    number: int
+    town: str
+p = Parcel(town='Bern', number=3)
+"""
+        self.check(header + """p.zone
+dest: int = p.town
+n, city = p
+z: str = n
+a, b, c = p
+Parcel('bad', town=1)
+Parcel(4)
+Parcel(3, 'ok', 1)
+Parcel(number=1, country='CH')
+""", """main.py:6:1: error: "Parcel" has no attribute "zone"  [attr-defined]
+main.py:7:13: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+main.py:9:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+main.py:10:11: error: Need more than 2 values to unpack (3 expected)  [misc]
+main.py:11:8: error: Argument 1 to "Parcel" has incompatible type "str"; expected "int"  [arg-type]
+main.py:11:20: error: Argument "town" to "Parcel" has incompatible type "int"; expected "str"  [arg-type]
+main.py:12:1: error: Missing positional argument "town" in call to "Parcel"  [call-arg]
+main.py:13:1: error: Too many arguments for "Parcel"  [call-arg]
+main.py:14:1: error: Unexpected keyword argument "country" for "Parcel"  [call-arg]
+""")
+        self.check(header + "p.town = 'Basel'\n", None, rejected_oracle=
+                   'main.py:6:1: error: Property "town" defined in "Parcel" is read-only  [misc]\n')
+        for tail in ("p._fields", "p.count", "p.index", "Parcel(*p)", "p[0]",
+                     "v: Parcel = v", "a, b, c = p\nc = p", "p = 7", "Parcel = int"):
+            with self.subTest(tail=tail):
+                self.check(header + "p.zone\n" + tail + "\n", None)
+
     def test_bare_tuple_parameter(self):
         self.check("""from collections.abc import Callable
 def apply(fn: Callable, args: tuple, limit: float | None = None) -> float:

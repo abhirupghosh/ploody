@@ -713,6 +713,53 @@ def choose(*items: int) -> str: ...
                 self.check(main, unknown=True)
                 (self.cwd / "tmp/typing.pyi").unlink()
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_specialized_field_defaults(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {name: (unit / f"{name}.pyi").read_text()
+                 for name in ("typing", "builtins", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        program = """from typing import Generic as G, TypeVar
+K = TypeVar("K")
+V = TypeVar("V")
+class Record(G[K, V]):
+    data: V
+    def __init__(self, key: K, value: V) -> None:
+        self.data = value
+class Flip(Record[V, K], G[K, V]): pass
+class Entry(Flip[int, str]):
+    data = "bad"
+item = Entry(0, "x")
+reveal_type(item.data)
+class Flag(Record[int, int]):
+    data = True
+flag = Flag(2, 1)
+reveal_type(flag.data)
+"""
+        clean = program.replace('"bad"', '3').replace('Entry(0, "x")', 'Entry("x", 0)')
+        for src, errors in ((program, 3), (clean, 0), (clean.replace("Flag(2, 1)", "Flag(2)"), 1)):
+            expected = self.oracle(src, files["typing"])
+            self.assertEqual(sum(": error:" in line for line in expected), errors)
+            self.check(src, "".join(line + "\n" for line in expected))
+        for src in (program + "item[0]\n", program + "unknown()\n",
+                    program.replace("G[K, V]", "G[K, K]"),
+                    program.replace("Flip[int, str]", "Flip[int]"),
+                    program.replace("data = True", "data = None"),
+                    program.replace("data: V", "data: int")):
+            with self.subTest(src=src):
+                self.check(src, unknown=True)
+        for name, old, new in (("typing", "Generic = 0", "Generic = 1"),
+                               ("typing", "Generic = 0", "Generic = TypeVar('Generic')"),
+                               ("typing", "TypeVar = 0", ""),
+                               ("builtins", "bool(int)", "bool(str)"),
+                               ("_typeshed", "def keys", "def other")):
+            with self.subTest(name=name, old=old, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0
@@ -879,6 +926,44 @@ reveal_type(Inventory.count)
         self.check(program.replace("count:", "Shared: int\n    count:"), unknown=True)
         self.write("tmp/typing.pyi", "ClassVar = 0")
         self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_named_tuple_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        protocol = (unit / "lib-stub/_typeshed.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", protocol)
+        self.list_interfaces(typing, builtin)
+        header = """from typing import NamedTuple
+class Ticket(NamedTuple):
+    code: int
+    label: str
+    valid: bool
+"""
+        for body in (
+            "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            "Ticket('bad')\nTicket(1, 'ok', code=3)\nTicket(valid=True, bogus=1)\n",
+            "t: Ticket\na: str\nb: int\na, b, c = t\na, b = t\nt.unknown\n",
+            "class Unit(NamedTuple):\n    n: int\nx, y = Unit(1)\n",
+            "class Empty(NamedTuple):\n    ...\nx, y = Empty()\n",
+        ):
+            with self.subTest(body=body):
+                self.check(header + body, self.list_oracle(header + body))
+        for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
+                        "    def run(self) -> None: pass", "    nested: Ticket"):
+            self.check(header + invalid + "\n", unknown=True)
+        for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "Other = 0"),
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = object()"),
+            ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
+            ("stubs/_typeshed.pyi", protocol, "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(path=path, new=new):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new))
+                self.check(header + "Ticket('bad')\n", unknown=True)
+                self.write(path, source)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_literal_slot_layouts(self):

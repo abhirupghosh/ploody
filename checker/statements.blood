@@ -1208,7 +1208,7 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
     let offset: u64 = if method { 1 } else { 0 }
     let first = sig.variants[0].clone()
     if sig.variants.len() == 1 {
-        require(!sig.declaration_only)?
+        require(!sig.declaration_only || (!method && !m.stub))?
         d.error(first.decorator_row, first.col + 1, "Single overload definition, multiple required", "misc")
     } else if !m.stub && sig.declaration_only {
         d.error(first.decorator_row, first.col + 1, "An overloaded function outside a stub file must have an implementation", "no-overload-impl")
@@ -1232,6 +1232,13 @@ priv fn check_variants(m: Module, mut sig: Signature, mut d: Diagnostics, method
             if m.is_dynamic(p.typ) { gradual = true }
             check_default(m, p, mut d)?
             for arm in p.typ.split(" | ") { require(!arm.contains("[") || arm.starts_with("Literal["))? }
+        }
+    }
+    if sig.declaration_only && sig.variants.len() == 1 {
+        // A lone source variant is checked as a function with a trivial body.
+        let result = sig.variants[0].result.clone()
+        if d.cli && !m.subtype("None", result) {
+            d.error(first.row, first.col, "Missing return statement", "empty-body")
         }
     }
     if open || gradual {
@@ -2641,7 +2648,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
-            } else { let _ = required.insert(scope.clone()) }
+            } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
+                let _ = required.insert(scope.clone())
+            }
         }
         let declarations_seen = Set.new<str>()
         for i in 0..sig.params.len() {

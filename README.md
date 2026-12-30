@@ -1578,7 +1578,13 @@ Source and stub functions and ordinary instance methods can use consecutive
 `@typing.overload` signatures (including direct imports and aliases) with
 `...` or `pass` bodies. A source implementation is checked separately:
 its signature, if annotated, must cover the variants and its body is checked against its
-own annotations. It never serves as a fallback for calls. Only the ordered
+own annotations. An implementation returning `Any` may fall through, but its
+parameters must still cover every variant. A lone source function variant
+without an implementation gets the single-overload diagnostic; the CLI also
+checks whether its trivial body needs a return. Fixture mode can verify a
+self-contained scalar builtins provider without `_typeshed` for nominal
+overloads; this does not authorize list operations.
+The implementation never serves as a fallback for calls. Only the ordered
 variants participate in positional and keyword binding, including defaults,
 scalar literals and nominal types across imports. An `Any` argument causes
 ambiguity only when matches differ in the corresponding parameter type and

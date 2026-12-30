@@ -1408,6 +1408,22 @@ test "stub domains distinguish keyword coverage from positional overlap" {
     }
 }
 
+test "overload implementation checks survive an Any fallthrough" {
+    let first = "from typing import Any, overload\n@overload\ndef convert(x: int) -> str: ...\n"
+    let pair = "${first}@overload\ndef convert(x: str) -> int: ...\n"
+    let good = "${pair}def convert(x: object) -> Any:\n    pass\n"
+    assert render_source(good, "m.py", true, false)? == ""
+    let bad = good.replace("x: object", "x: int")
+    let argument = "m.py:6:1: error: Overloaded function implementation does not accept all possible parameters of signature 2  [misc]\n"
+    assert render_source(bad, "m.py", true, false)? == argument
+    let result = "m.py:6:1: error: Overloaded function implementation cannot produce return type of signature 1  [misc]\n"
+    assert render_source("${pair}def convert(x: Any) -> int: return 0\n", "m.py", true, false)? == result
+    let single = "m.py:2:2: error: Single overload definition, multiple required  [misc]\n"
+    assert render_source(first, "m.py", true, false)? == "${single}m.py:3:1: error: Missing return statement  [empty-body]\n"
+    let refused = try render_source("${bad}unknown_call()\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "overloads require the whole union product, not just paired arms" {
     let src = "from typing import overload\n@overload\ndef pick(x: int, y: int) -> int: ...\n"
     src.push("@overload\ndef pick(x: str, y: str) -> str: ...\ndef pick(x, y): pass\n")

@@ -1392,7 +1392,11 @@ priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, ge
     }
     let src = std.sys.Fs.read_text(path) ?? { fail Unsupported { reason: "cannot read interface", path } }
     try {
-        let protocols = if generic { p.interface_dependency("_typeshed")? } else { "" }
+        let protocols = if generic && (!names.contains("overload") || !p.interface_path("_typeshed")?.is_empty()) {
+            let dependency = p.interface_dependency("_typeshed")?
+            require(!dependency.is_empty())?
+            dependency
+        } else { "" }
         validate_interface(src, names, definitions, protocols, InterfaceNeeds { generic, string_addition })?
     } catch {
         _ => fail Unsupported { reason: "unproven typing interface", path }

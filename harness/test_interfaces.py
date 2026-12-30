@@ -831,6 +831,41 @@ reveal_type(flag.data)
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_nominal_overload_implementations(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/isinstance.pyi").read_text()
+        self.list_interfaces(typing, builtin)
+        first = """from typing import overload as variant, Any
+class Red: pass
+class Blue: pass
+@variant
+def flip(item: Red) -> Blue: ...
+"""
+        pair = first + "@variant\ndef flip(item: Blue) -> Red: ...\n"
+        narrow = pair + "def flip(item: Red) -> Any:\n    pass\n"
+        for program in (
+            first, pair, narrow,
+            narrow.replace("item: Red) -> Any", "item: object) -> Any"),
+            pair + "def flip(item: Any) -> Blue: return Blue()\n",
+            pair + "def flip(item: object) -> Any:\n    bad: int = 'x'\n",
+            pair + "def flip(other: object) -> Any:\n    pass\n",
+        ):
+            with self.subTest(program=program):
+                errors = self.oracle(program, typing, allow_empty_bodies=True)
+                self.check(program, "".join(line + "\n" for line in errors))
+        self.check(narrow + "unknown_call()\n", unknown=True)
+        for old, new in (("bool(int)", "bool(str)"), ("-> 'int'", "-> 'str'"),
+                         ("from typing", "from elsewhere"), ("Generic[T]", "Generic[int]"),
+                         ("cast(Any, None)", "cast(int, None)")):
+            self.assertIn(old, builtin)
+            self.list_interfaces(typing, builtin.replace(old, new))
+            self.check(narrow, unknown=True)
+        for marker in ("overload = 0", "Type = 0", "cast = 0"):
+            self.list_interfaces(typing.replace("\n" + marker + "\n", "\n"), builtin)
+            self.check(narrow, unknown=True)
+
     def test_supplied_overloads(self):
         typing = """overload = 0
 TypeVar = 0

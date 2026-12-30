@@ -1833,6 +1833,25 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "supplied generic constructors bind explicit slots without permitting indexing" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\n"
+    src.push("class Box(Generic[T]):\n    def __init__(self, value: T) -> None: ...\n")
+    src.push("Box[int](1)\nBox[str](1)\n")
+    for suffix in ["", "Box[int](1)[0]\n", "Box[str](1, 2)\n", "Box[int, str](1)\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m", "m", false)
+        let body = declarations("$src$suffix", mut m, mut d)?
+        m.supplied_generic = true
+        if suffix.is_empty() {
+            let c = check_body(m, body, d, false)?
+            assert c.diagnostics.render() == "m:6: error: Argument 1 to \"Box\" has incompatible type \"int\"; expected \"str\"\n"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "supplied overloads split optional arguments without admitting subscriptions" {
     let src = "from typing import overload, Optional as Maybe\n"
     src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")

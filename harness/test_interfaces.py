@@ -1052,6 +1052,48 @@ def choose(*items: int) -> str: ...
                 self.check(main, unknown=True)
                 (self.cwd / "tmp/typing.pyi").unlink()
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_applied_constructors(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        for name in ("builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        prefix = """from typing import Generic, TypeVar
+T = TypeVar("T")
+U = TypeVar("U")
+class Label: ...
+class Box(Generic[T]):
+    def __init__(self, item: T) -> None: ...
+class Pair(Generic[T, U]):
+    def __init__(self, left: T, right: U) -> None: ...
+class Named(Pair[str, U]): ...
+class Empty(Generic[T]): ...
+"""
+        for calls in (
+            "Box[int](1)",
+            "Box[int]()\nBox[str]('a', 'b')",
+            "Box[str](1)\nBox[int]('x')",
+            "Pair[str, int](1, 'x')",
+            "Named[int]('x', 1)\nNamed[int]('x', 'y')",
+            "item = Empty[Label]()\nreveal_type(item)",
+            "box = Box[str]('x')\nreveal_type(box)",
+        ):
+            with self.subTest(calls=calls):
+                src = prefix + calls + "\n"
+                expected = self.oracle(src, typing)
+                self.check(src, "".join(line + "\n" for line in expected))
+        for expr in (
+            "Box[int]('wrong', 2)", "Named[int](1)", "Pair[str, int](False)",
+            "Box[int, str](1)", "Pair[int](1, 2)", "Box[T](1)", "Box[Box](1)",
+            "Box[Missing](1)", "Box[Later](1)\nclass Later: ...",
+            "Box[int]", "Box[int](1)[0]", "Box[int]([1][0])", "Box[int](1 + 2)",
+            "Box[int](item=1)", "Box[int](*xs)", "Box[int](1).item",
+            "Label[int]()", "x = Box[int](1)\nx[0]", "Box[int](1) or False",
+            "def f(Box: int) -> None:\n    Box[int](1)",
+        ):
+            with self.subTest(expr=expr):
+                self.check(prefix + "Box[int]('bad')\n" + expr + "\n", unknown=True)
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_specialized_field_defaults(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")

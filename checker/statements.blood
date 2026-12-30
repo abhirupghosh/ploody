@@ -643,12 +643,12 @@ priv fn manager_hook(mut c: Context, typ: str, name: str, arity: u64, row: u64, 
         if sig.params.len() == arity + 1 { return sig.result.clone() }
         require(!typ.contains(":"))?
         let count = if sig.params.len() > arity + 1 { "few" } else { "many" }
-        c.diagnostics.range_error(row, col, end_row, "Too $count arguments for \"$name\" of \"$typ\"", "call-arg")
+        c.diagnostics.range_error(row, col, end_row, "Too $count arguments for \"$name\" of \"$typ\"", "call-arg", true)
     } else {
         // Only a complete local class directly over object proves absence.
         require(c.module.class_order.contains(typ) && order.len() == 2 && order[1] == "object")?
         require(!c.module.attributes.contains(key) && !c.module.functions.contains("object@$name"))?
-        c.diagnostics.range_error(row, col, end_row, "\"$typ\" has no attribute \"$name\"", "attr-defined")
+        c.diagnostics.range_error(row, col, end_row, "\"$typ\" has no attribute \"$name\"", "attr-defined", true)
     }
     ""
 }

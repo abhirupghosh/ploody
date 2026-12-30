@@ -137,6 +137,28 @@ main.py:5:16: error: "Empty" has no attribute "__exit__"  [attr-defined]
                      .replace("self, token", "self").replace(", Empty()", ""),
                      'main.py:5:6: error: Too few arguments for "__exit__" of "Broken"  [call-arg]\n')
 
+    def test_duplicate_hooks_keep_first_column_per_line(self):
+        source = """class CM:
+    def __enter__(self, n: int) -> str: return 'ok'
+    def __exit__(self, k, v, t) -> None: pass
+with CM(), CM():
+    pass
+class Other: pass
+with CM(), Other(), CM(), Other():
+    pass
+with Other(), CM():
+    pass
+"""
+        self.project(source, """main.py:4:6: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+main.py:7:6: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+main.py:7:12: error: "Other" has no attribute "__enter__"  [attr-defined]
+main.py:7:12: error: "Other" has no attribute "__exit__"  [attr-defined]
+main.py:9:6: error: "Other" has no attribute "__enter__"  [attr-defined]
+main.py:9:6: error: "Other" has no attribute "__exit__"  [attr-defined]
+main.py:9:15: error: Too few arguments for "__enter__" of "CM"  [call-arg]
+""")
+        self.project(source + "with CM(), CM(), missing():\n    pass\n", None)
+
     def test_multiple_fresh_targets(self):
         source = """from api import take
 class Resource:

@@ -1133,7 +1133,7 @@ test "required keyword overrides match by name and print both signatures on shap
 
 test "with checks both implicit calls at each manager expression" {
     let src = "class Reader:\n    def __enter__(self, index) -> None: pass\n    def __exit__(self, t, v) -> None: pass\n"
-    src.push("class Empty: pass\nwith Reader(), Empty():\n    pass\n")
+    src.push("class Empty: pass\nwith Reader(), Empty(), Reader(), Empty():\n    pass\n")
     let expected = "m.py:5:6: error: Too few arguments for \"__enter__\" of \"Reader\"  [call-arg]\n"
     expected.push("m.py:5:6: error: Too many arguments for \"__exit__\" of \"Reader\"  [call-arg]\n")
     expected.push("m.py:5:16: error: \"Empty\" has no attribute \"__enter__\"  [attr-defined]\n")

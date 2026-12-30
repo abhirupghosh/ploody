@@ -101,6 +101,155 @@ log(mode='info', *[1])
             with self.subTest(tail=tail):
                 self.check(prefix + tail + "\n", None)
 
+    def test_conditional_signatures(self):
+        self.check("""from typing import Any
+enabled: Any = None
+if enabled:
+    def save(key: int) -> None: pass
+else:
+    def save(label: str = 'a') -> None: pass
+save("wrong")
+class File:
+    if enabled:
+        def write(self, size: int) -> None: pass
+    else:
+        def write(self, size): pass
+""",
+            'main.py:6:5: error: All conditional function variants must have identical signatures  [misc]\n'
+            'main.py:6:5: note: Original:\n'
+            'main.py:6:5: note:     def save(key: int) -> None\n'
+            'main.py:6:5: note: Redefinition:\n'
+            'main.py:6:5: note:     def save(label: str = ...) -> None\n'
+            'main.py:7:6: error: Argument 1 to "save" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:12:9: error: All conditional function variants must have identical signatures  [misc]\n'
+            'main.py:12:9: note: Original:\n'
+            'main.py:12:9: note:     def write(self: File, size: int) -> None\n'
+            'main.py:12:9: note: Redefinition:\n'
+            'main.py:12:9: note:     def write(self: File, size: Any) -> Any\n'
+        )
+
+    def test_conditional_receivers(self):
+        self.check("""from typing import Any
+enabled: Any = None
+class Box:
+    if enabled:
+        def put(self, count: int) -> None: pass
+        put(enabled, 'bad')
+    put(enabled, 'oops')
+Box().put('no')
+""",
+            'main.py:6:22: error: Argument 2 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:7:18: error: Argument 2 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+            'main.py:8:11: error: Argument 1 to "put" of "Box" has incompatible type "str"; expected "int"  [arg-type]\n'
+        )
+
+    def test_conditional_duplicates(self):
+        self.check("""from typing import Any
+flag: Any = None
+if flag:
+    def choose(): pass
+def choose(): pass
+class Counter:
+    if flag:
+        def count(self): pass
+    def count(self): pass
+""",
+            'main.py:5:1: error: Name "choose" already defined on line 4  [no-redef]\n'
+            'main.py:9:5: error: Name "count" already defined on line 8  [no-redef]\n'
+        )
+
+    def test_conditional_bodies(self):
+        self.check("""from typing import Any
+flag: Any = None
+if flag:
+    def adjust(value: int) -> None:
+        "bad" + value
+else:
+    def adjust(value: int) -> None:
+        value + "bad"
+        if int():
+            value = "bad"
+""",
+            'main.py:5:17: error: Unsupported operand types for + ("str" and "int")  [operator]\n'
+            'main.py:8:17: error: Unsupported operand types for + ("int" and "str")  [operator]\n'
+            'main.py:10:21: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        )
+
+    def test_conditional_scope(self):
+        prefix = "from typing import Any\nflag: Any = None\n"
+        branch = "if flag:\n    def take(x: int) -> None: pass\n"
+        self.check(prefix + branch + "    take(1)\nelse:\n    def take(x: int) -> None: pass\ntake(2)\n")
+        self.check(prefix + "take(3)\n" + branch, None,
+                   reference='main.py:3:1: error: Name "take" is used before definition  [used-before-def]\n')
+        self.check(prefix + "class C:\n    if flag:\n        def go(self): pass\nC().go(1)\n", None,
+                   reference='main.py:6:1: error: Too many arguments for "go"  [call-arg]\n')
+        for suffix in [
+            "if flag:\n    def take(*items: int) -> None: pass\n",
+            "if flag:\n    def take(x: int, /) -> None: pass\n",
+            "if flag:\n    def take(*, n: int) -> None: pass\n",
+            "if flag:\n    def take(x: int) -> None: pass\n    other = 1\n",
+            "flag2 = bool()\nif flag2:\n    def take() -> None: pass\n",
+            "class Box:\n    flag: bool = True\n    if flag:\n        def take(self) -> None: pass\n",
+        ]:
+            with self.subTest(suffix=suffix):
+                self.check(prefix + "bad: str = 1\n" + suffix, None, reference=(
+                    'main.py:3:12: error: Incompatible types in assignment '
+                    '(expression has type "int", variable has type "str")  [assignment]\n'
+                ))
+
+    def test_constrained_text_subtypes(self):
+        self.check("""from typing import TypeVar
+V = TypeVar("V", int, str)
+class Word(str): pass
+class Label(str):
+    pass
+def choose(a: V, b: V) -> V: return a
+def echo(x: V) -> V: return x
+def narrow(x: Word) -> None: pass
+reveal_type(choose(Word(), Label()))
+reveal_type(choose("x", Word()))
+reveal_type(echo(x=Word()))
+reveal_type(echo(True))
+narrow(echo(Word()))
+reveal_type(choose(Word(), 1))
+reveal_type(echo(Word()))
+""", """main.py:9:13: note: Revealed type is "str"
+main.py:10:13: note: Revealed type is "str"
+main.py:11:13: note: Revealed type is "str"
+main.py:12:13: note: Revealed type is "int"
+main.py:13:8: error: Argument 1 to "narrow" has incompatible type "str"; expected "Word"  [arg-type]
+main.py:14:13: error: Value of type variable "V" of "choose" cannot be "object"  [type-var]
+main.py:14:13: note: Revealed type is "object"
+main.py:15:13: note: Revealed type is "str"
+""")
+        self.check("""from typing import TypeVar
+V = TypeVar("V", str, bytes)
+class Blob(bytes): pass
+def echo(x: V) -> V: pass
+def consume(x: bytes) -> None: pass
+consume(echo(Blob()))
+consume(echo("x"))
+""", """main.py:4:1: error: Missing return statement  [empty-body]
+main.py:7:9: error: Argument 1 to "consume" has incompatible type "str"; expected "bytes"  [arg-type]
+""")
+
+    def test_constrained_text_refusal_is_atomic(self):
+        prefix = """from typing import TypeVar
+V = TypeVar("V", str, bytes)
+class Word(str): pass
+class Raw(bytes): pass
+def choose(a: V, b: V) -> V: return a
+reveal_type(choose(Word(), Word()))
+"""
+        note = 'main.py:6:13: note: Revealed type is "str"\n'
+        self.check(prefix + "reveal_type(choose(Word(), Raw()))\n", None,
+                   reference=note + """main.py:7:13: error: Value of type variable "V" of "choose" cannot be "Sequence[object]"  [type-var]
+main.py:7:13: note: Revealed type is "typing.Sequence[object]"
+""")
+        for tail in ('Word("value")', 'class Child(Word): pass', 'class Rich(str):\n    field: int'):
+            with self.subTest(tail=tail):
+                self.check(prefix + tail + "\n", None, reference=note)
+
     def test_identity_decorators(self):
         prefix = """from typing import TypeVar
 T = TypeVar("T")

@@ -299,6 +299,19 @@ test "dynamic module writes do not authorize special or nested reads" {
     }
 }
 
+test "unchecked free functions resolve calls and keep locals in their own scope" {
+    let src = "def emit(n: int) -> None: pass\ndef first():\n    emit()\n    emit(1, 2)\n    x = emit('bad')\n    reveal_type(x)\n"
+    src.push("def second():\n    x = 1  # type: int\n    return emit(2)\n")
+    let expected = "m.py:6:17: note: Revealed type is \"Any\"\n"
+    expected.push("m.py:6:17: note: 'reveal_type' always outputs 'Any' in unchecked functions\n")
+    expected.push("m.py:8:5: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["emit = 1", "x: str", "reveal_type = 1", "emit(missing)", "missing()", "reveal_type(y)"] {
+        let attempt = try render_source("def emit() -> None: pass\ndef f():\n    x: int = 1\n    reveal_type(x)\n    emit()\n    $tail\n", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")

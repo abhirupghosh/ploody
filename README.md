@@ -447,6 +447,14 @@ fresh local instance such as `Service().send("ok")` bind the receiver too.
 This does not implement general decorators, variadic forwarding or overloaded
 function values. Narrowing by reassignment remains unsupported.
 
+A function or ordinary method returning `None` can start with one local
+`def`. Its body is checked separately, without an implicit receiver. The
+parent can call it directly with positional literals or parameters. The
+supported bodies are straight-line scalar operations, fresh assignments,
+simple returns and placeholders. Captures, recursion, rebinding, escapes,
+keyword calls and arity mismatches with partially matched slots are refused
+rather than reporting incomplete diagnostics.
+
 A fixed positional `Callable` can supply lambda parameter types at declaration,
 in a return statement or as an argument to a non-generic function. For example,
 `inc: Callable[[int], int] = lambda x: x + 1` checks both the body and calls

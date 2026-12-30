@@ -2635,7 +2635,7 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
                 let string_sum = op == "+" && left.typ == "str"
                 if string_sum {
                     // A discarded sum needs only the diagnostic, not a recovery type.
-                    require(start == 0 && l.peek().is_empty() && right.typ == "int")?
+                    require(!c.scope.is_empty() && start == 0 && l.peek().is_empty() && right.typ == "int")?
                     c.needs_string_addition = true
                 } else if op == "+" {
                     require(left.typ != "float")?

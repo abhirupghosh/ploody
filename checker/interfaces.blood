@@ -203,6 +203,7 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
     }
 }
 
+@derive(Copy)
 struct InterfaceNeeds { generic: bool, string_addition: bool = false }
 
 fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, needs_contract: InterfaceNeeds) -> Set<str> fails { Unsupported } {

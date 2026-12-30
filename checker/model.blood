@@ -96,6 +96,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     record_imports: Set<str> = Set.new<str>(),
@@ -1009,6 +1010,7 @@ struct Context {
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,
     needs_tuple_ops: bool = false,
+    needs_literal_mapping: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

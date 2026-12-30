@@ -172,11 +172,16 @@ priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails {
         let member = l.name()?
         require(member == "TypeVar" || member == "ParamSpec")?
         factory = "typing.$member"
-    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec")? }
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec" || m.resolve_name(factory) == "@typing.TypeVarTuple")? }
     require(l.accept("("))?
     require(quoted(l.peek()))?
     let label = l.tokens[l.pos].decoded.clone()
     let _ = l.take()?
+    if m.resolve_name(factory) == "@typing.TypeVarTuple" {
+        require(!m.stub && !m.bases.contains(name) && label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
+        m.aliases.insert(name.clone(), "~${d.module_name}:$name")
+        return
+    }
     if factory == "typing.ParamSpec" || m.resolve_name(factory) == "@typing.ParamSpec" {
         require(label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
         let _ = m.typing_names.insert("ParamSpec")
@@ -576,6 +581,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             let position = l.tokens[l.pos - 1].clone()
             require(names.insert(arg.clone()))?
             let typ = if !l.accept(":") { "*" }
+            else if variadic && method && !keyword_only && !m.stub && (l.peek() == "*" || m.resolve_name(l.peek()) == "@typing.Unpack") {
+                require(m.pack_class(owner) && decorator.is_empty() && (instance || name == "__init__"))?
+                require(!arg.starts_with("__") && !variant && !continuing)?
+                let pack = l.unpack_variable(m.aliases)?
+                require(m.parameters(owner).contains(pack) && l.peek() == ")")?
+                pack
+            }
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
                 require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
                 "type[BaseException] | None"
@@ -720,8 +732,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         variants.push(Variant { params, result, row, col, decorator_row })
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
+        let spec = !params.is_empty() && params[0].typ.starts_with("#forward[") && !result.starts_with("#forward[")
         let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained)
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained || spec || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1141,7 +1154,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_indent: u64 = 0
     let group = ""
     let decorator_row: u64 = 0
-    let variant_body = false
+    let placeholder_body = false
     let lines = logical_lines(src, mut d, LineOptions { configure: !m.stub })?
     if !m.stub && !warn_unreachable && !lines.is_empty() {
         let first = lines[0].clone()
@@ -1226,10 +1239,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         }
         let row = l.row
         try {
-            if variant_body {
+            if placeholder_body {
                 require(l.indent > decorator_indent && l.tokens.len() == 1 && l.annotation.is_empty())?
                 require(l.peek() == "..." || l.peek() == "pass")?
-                variant_body = false
+                placeholder_body = false
                 continue
             }
             let suite_start = first_line || pending
@@ -1593,7 +1606,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     functional_dict(mut l, mut m, mut d)?
                     continue
                 }
-                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
+                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing.TypeVarTuple" || factory == "@typing" {
                     declare_variable(mut l, mut m, mut d)?
                     continue
                 }
@@ -1680,7 +1693,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             require(!type_only && !disjoint && !m.private_members.contains(base))?
                             let spec = ClassSpec {}
                             if typing_form(m, base) == "@typing.Generic" {
-                                spec.params = l.class_arguments()?
+                                if l.pack_start(m.aliases) {
+                                    require(!m.stub && !sealed && l.accept("["))?
+                                    let pack = l.unpack_variable(m.aliases)?
+                                    require(l.accept("]") && l.peek() == ")")?
+                                    spec.params = [pack]
+                                } else { spec.params = l.class_arguments()? }
                                 base = "object"
                             } else {
                                 spec.arguments = l.class_arguments()?
@@ -1743,15 +1761,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     }
                     decorator_row = 0
                     group = if variant { child.scope.clone() } else { "" }
-                    if m.protocols.contains(context.owner) {
+                    let contract = m.protocols.contains(context.owner)
+                    if contract {
                         require(!variant && child.scope.contains("@") && !child.scope.contains("@__"))?
-                        require(l.accept(":") && l.accept("...") && l.peek().is_empty())?
-                        continue
+                        decorator_indent = l.indent
                     }
-                    if variant {
+                    if variant || contract {
                         require(l.accept(":"))?
-                        variant_body = l.peek().is_empty()
-                        if !variant_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
+                        placeholder_body = l.peek().is_empty()
+                        if !placeholder_body { require((l.accept("...") || l.accept("pass")) && l.peek().is_empty())? }
                         continue
                     }
                 } else {
@@ -2007,7 +2025,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         m.functions.insert(owner.clone(), m.data_signatures.get(owner) ?? { fail Unsupported {} })
     }
     if !m.layouts.is_empty() { link_layouts(mut m)? }
-    require(!pending && !variant_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
+    require(!pending && !placeholder_body && decorator.is_empty() && !pending_final && !pending_type_only && !pending_disjoint)?
     while !stack.is_empty() {
         let block = stack.pop() ?? { fail Unsupported {} }
         require(!block.protected)?

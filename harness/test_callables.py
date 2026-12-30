@@ -31,6 +31,91 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_contextual_lambdas(self):
+        self.check("""from typing import Callable
+x: str = "outer"
+f: Callable[[int], int] = lambda x: x + 1
+reveal_type(f)
+reveal_type(x)
+f("bad")
+f(x=1)
+f()
+f(1, 2)
+""", """main.py:4:13: note: Revealed type is "def (int) -> int"
+main.py:5:13: note: Revealed type is "str"
+main.py:6:3: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:1: error: Unexpected keyword argument "x"  [call-arg]
+main.py:8:1: error: Too few arguments  [call-arg]
+main.py:9:1: error: Too many arguments  [call-arg]
+""")
+        self.check("""from typing import Callable
+def add(n: int) -> Callable[[int], int]:
+    return lambda x: x + n
+reveal_type(add(1)(2))
+def apply(f: Callable[[int, int], int]) -> int: return f(1, 2)
+reveal_type(apply(lambda a, b: a + b))
+make = lambda: 7
+reveal_type(make)
+reveal_type(make())
+""", """main.py:4:13: note: Revealed type is "int"
+main.py:6:13: note: Revealed type is "int"
+main.py:8:13: note: Revealed type is "def () -> int"
+main.py:9:13: note: Revealed type is "int"
+""")
+        self.check("""from typing import Callable
+def factory() -> Callable[[int], str]:
+    return lambda x: x
+""", """main.py:3:12: error: Incompatible return value type (got "Callable[[int], int]", expected "Callable[[int], str]")  [return-value]
+main.py:3:22: error: Incompatible return value type (got "int", expected "str")  [return-value]
+""")
+
+    def test_immediate_lambda(self):
+        self.check("""x: str = "outer"
+reveal_type((lambda x: x)(1))
+reveal_type((lambda a, b: a + b)(1, 2))
+reveal_type((lambda x: x)(x))
+(lambda x, y: x + y)(1, "")
+f: str = (lambda x: x + 1)(1)
+""", """main.py:2:13: note: Revealed type is "Literal[1]?"
+main.py:3:13: note: Revealed type is "int"
+main.py:4:13: note: Revealed type is "str"
+main.py:5:19: error: Unsupported operand types for + ("int" and "str")  [operator]
+main.py:6:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+""")
+
+    def test_lambda_provider(self):
+        library = """from typing import Callable
+def apply(f: Callable[[str], str]) -> str: return f("Hi")
+"""
+        self.check("""from library import apply
+reveal_type(apply(lambda word: word + "!"))
+""", 'main.py:2:13: note: Revealed type is "str"\n', library=library)
+        self.check("""from library import apply
+apply(lambda word: word)
+""", """main.py:2:7: error: Argument 1 to "apply" has incompatible type "Callable[[str], str]"; expected "Callable[[str], int]"  [arg-type]
+main.py:2:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""", library=library.replace("str]) -> str", "int]) -> int"))
+
+    def test_lambda_atomic_refusal(self):
+        prefix = """from typing import Callable
+n: int = "bad"
+"""
+        error = 'main.py:2:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        for line in ("f = lambda x: x", "f = lambda: None",
+                     "f: Callable[..., int] = lambda *xs: 1",
+                     "f: Callable[[int], int] = lambda y: (lambda: y)()",
+                     "(lambda *, x: x)(x=1)"):
+            with self.subTest(line=line):
+                self.check(prefix + line + "\n", None, reference=error)
+        self.check(prefix + "f: Callable[[int], int] = lambda x=0: x\n", None,
+                   reference=error + "main.py:3:27: error: Cannot infer type of lambda  [misc]\n")
+        self.check(prefix + "f: Callable[[int], int] = lambda a, b: a\n", None)
+        self.check(prefix + "f: Callable[[int, int], int] = lambda a, a: a\n", None)
+        self.check(prefix + "from library import apply\napply(lambda x: x)\n", None,
+                   reference=error, library="""from typing import Callable, Any
+def apply(f: Callable[[Any], Any]) -> Any: return f(0)
+""")
+
     def test_starred_argument_error_order(self):
         self.check("""def zero() -> None: pass
 zero(*(1,), x=2)
@@ -432,6 +517,68 @@ b: str = {call}
             with self.subTest(tail=tail):
                 self.check(source + 'bad: str = 1\n' + tail + '\n', None)
 
+    def test_forwarding_binds_each_call(self):
+        self.check("""from typing import Callable, ParamSpec, TypeVar
+Shape = ParamSpec("Shape")
+R = TypeVar("R")
+def relay(fn: Callable[Shape, R], *a: Shape.args, **kw: Shape.kwargs) -> R:
+    return fn(*a, **kw)
+def parse(count: int, /, *, text: str = "") -> str: return text
+def size(item: str) -> int: return 2
+reveal_type(relay(parse, 2))
+reveal_type(relay(size, "abc"))
+relay(parse, "oops", text=2)
+relay(size)
+""", """main.py:8:13: note: Revealed type is "str"
+main.py:9:13: note: Revealed type is "int"
+main.py:10:14: error: Argument 2 to "relay" has incompatible type "str"; expected "int"  [arg-type]
+main.py:10:27: error: Argument "text" to "relay" has incompatible type "int"; expected "str"  [arg-type]
+main.py:11:1: error: Missing positional argument "item" in call to "relay"  [call-arg]
+""")
+
+    def test_invalid_parameter_pairs(self):
+        self.check("""from typing import Callable, ParamSpec
+Shape = ParamSpec("Shape")
+def partial(fn: Callable[Shape, int], *pos: Shape.args) -> int: ...
+def extra(fn: Callable[Shape, str], *a: Shape.args, x: int, **k: Shape.kwargs) -> None: ...
+def broken(fn: Callable[Shape, int], *args: str, **kw: int) -> int:
+    fn(*args, **kw)
+    return 2
+""", """main.py:3: error: ParamSpec must have "*args" typed as "Shape.args" and "**kwargs" typed as "Shape.kwargs"  [valid-type]
+main.py:3:1: error: Missing return statement  [empty-body]
+main.py:4: error: Arguments not allowed after ParamSpec.args  [valid-type]
+main.py:6:9: error: Argument 1 has incompatible type "*tuple[str, ...]"; expected "Shape.args"  [arg-type]
+main.py:6:17: error: Argument 2 has incompatible type "**dict[str, int]"; expected "Shape.kwargs"  [arg-type]
+""")
+
+    def test_forwarding_refuses_unproved_pairs_atomically(self):
+        source = """from typing import Callable, ParamSpec
+P = ParamSpec("P")
+Q = ParamSpec("Q")
+bad: str = 1
+def relay(fn: Callable[P, int], *a: P.args, **kw: P.kwargs) -> int:
+    return fn(*a, **kw)
+"""
+        prior = ('main.py:4:12: error: Incompatible types in assignment '
+                 '(expression has type "int", variable has type "str")  [assignment]\n')
+        self.check(source, prior)
+        self.check(source + "relay(lambda item: 1, 3)\n", None, reference=prior)
+        self.check(source + "inc: Callable[[int], int] = lambda n: n + 1\n"
+                   "relay(inc, 3)\n", None, reference=prior)
+        for old, new, errors in (
+            ("P.kwargs", "Q.kwargs",
+             'main.py:5: error: ParamSpec must have "*args" typed as "P.args" and "**kwargs" typed as "P.kwargs"  [valid-type]\n'
+             'main.py:5:51: error: ParamSpec "Q" is unbound  [valid-type]\n'),
+            ("P.kwargs", "P.args",
+             'main.py:5:51: error: Use "P.kwargs" for variadic "**" parameter  [valid-type]\n'),
+            ("*a, **kw", "*a", "main.py:6:12: error: Too few arguments  [call-arg]\n"),
+        ):
+            with self.subTest(new=new):
+                self.check(source.replace(old, new), None, reference=prior + errors)
+        for replacement in ("fn(*kw, **a)", "fn(1, *a, **kw)", "fn(*a, x=1, **kw)",
+                            "fn(*a, **other)", "fn(*a, **kw) + 1"):
+            self.check(source.replace("fn(*a, **kw)", replacement), None)
+
     def test_unproved_forwarding(self):
         source = """from typing import Callable, ParamSpec, TypeVar
 P = ParamSpec("P")
@@ -632,8 +779,10 @@ reveal_type(visit(read, echo(row)))
 
     def test_atomic_unsupported(self):
         prefix = 'from typing import Callable\nreveal_type(1)\n'
+        self.check(prefix + 'f: Callable[[int], int] = lambda n: n',
+                   'main.py:2:13: note: Revealed type is "Literal[1]?"\n')
         for source in (
-            'f: Callable[[int], int] = lambda n: n',
+            'f: Callable[[int], int] = lambda n: abs(n)',
             'def f(*, x: int) -> int: return x\ng: Callable[..., int] = f',
             'def f(cb: Callable[[int | str], int]) -> int: return cb(1)',
         ):

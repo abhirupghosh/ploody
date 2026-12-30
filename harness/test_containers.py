@@ -155,6 +155,56 @@ main.py:14:1: error: Unexpected keyword argument "country" for "Parcel"  [call-a
             with self.subTest(tail=tail):
                 self.check(header + "p.zone\n" + tail + "\n", None)
 
+    def test_closed_type_aliases(self):
+        self.check("""from typing import Union as Combine, Optional as Nullable
+Number = Combine[int, float]
+Also = Number
+MaybeNumber = Nullable[Also]
+sample: MaybeNumber
+reveal_type(sample)
+bad: Number = "x"
+wrong: Also[bool, int] = "x"
+MaybeNumber[bytes]
+Flag = Combine[bool]
+Flag[int, str]
+""", """main.py:6:13: note: Revealed type is "int | float | None"
+main.py:7:15: error: Incompatible types in assignment (expression has type "str", variable has type "int | float")  [assignment]
+main.py:8:8: error: Bad number of arguments for type alias, expected 0, given 2  [type-arg]
+main.py:8:26: error: Incompatible types in assignment (expression has type "str", variable has type "int | float")  [assignment]
+main.py:9:1: error: Bad number of arguments for type alias, expected 0, given 1  [type-arg]
+main.py:9:1: error: Type application is only supported for generic classes  [misc]
+main.py:11:1: error: Bad number of arguments for type alias, expected 0, given 2  [type-arg]
+""")
+        self.check("""from typing import Union
+Missing = type(None)
+Label = Union[str, Missing]
+first: Label = None
+second: Label = "ok"
+""")
+        self.check("""from typing import Union
+Missing = type(None)
+text: Union[bytes, Missing]
+reveal_type(text)
+bad: Missing = 3
+Missing[str]
+""", """main.py:4:13: note: Revealed type is "bytes | None"
+main.py:5:16: error: Incompatible types in assignment (expression has type "int", variable has type "None")  [assignment]
+main.py:6:1: error: Bad number of arguments for type alias, expected 0, given 1  [type-arg]
+main.py:6:1: error: Type application is only supported for generic classes  [misc]
+""")
+
+    def test_alias_counterexamples(self):
+        prefix = "from typing import Union, Optional\n"
+        self.check(prefix + "A = Union[A]\n", None, rejected_oracle=(
+            'main.py:2:1: error: Cannot resolve name "A" (possible cyclic definition)  [misc]\n'))
+        self.check(prefix + 'A = Union["B", str]\nB = Union["A", int]\n', None, rejected_oracle=(
+            "main.py:3:5: error: Invalid recursive alias: a union item of itself  [misc]\n"))
+        self.check(prefix + "A = Optional[int]\nA = []\n", None, rejected_oracle=(
+            'main.py:3:1: error: Cannot assign multiple types to name "A" without an explicit "type[...]" annotation  [misc]\n'))
+        for tail in ("A = Optional[Unknown]", "A = Union[A]", "A = Optional[int]\nA[Unknown]",
+                     "x = 1\nA = type(x)\ny: A", "class Optional: pass\nA = Optional[str]"):
+            self.check(prefix + "early: str = 1\n" + tail + "\n", None)
+
     def test_bare_tuple_parameter(self):
         self.check("""from collections.abc import Callable
 def apply(fn: Callable, args: tuple, limit: float | None = None) -> float:

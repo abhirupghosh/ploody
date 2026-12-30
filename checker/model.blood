@@ -95,6 +95,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    named_records: bool = false,
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     module_fallbacks: Map<str, str> = Map.new<str, str>(),
     container_fields: Set<str> = Set.new<str>(),

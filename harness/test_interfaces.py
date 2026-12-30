@@ -928,6 +928,44 @@ reveal_type(Inventory.count)
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_named_tuple_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        protocol = (unit / "lib-stub/_typeshed.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", protocol)
+        self.list_interfaces(typing, builtin)
+        header = """from typing import NamedTuple
+class Ticket(NamedTuple):
+    code: int
+    label: str
+    valid: bool
+"""
+        for body in (
+            "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
+            "Ticket('bad')\nTicket(1, 'ok', code=3)\nTicket(valid=True, bogus=1)\n",
+            "t: Ticket\na: str\nb: int\na, b, c = t\na, b = t\nt.unknown\n",
+            "class Unit(NamedTuple):\n    n: int\nx, y = Unit(1)\n",
+            "class Empty(NamedTuple):\n    ...\nx, y = Empty()\n",
+        ):
+            with self.subTest(body=body):
+                self.check(header + body, self.list_oracle(header + body))
+        for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
+                        "    def run(self) -> None: pass", "    nested: Ticket"):
+            self.check(header + invalid + "\n", unknown=True)
+        for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "Other = 0"),
+            ("tmp/typing.pyi", typing, "NamedTuple = 0", "NamedTuple = object()"),
+            ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
+            ("stubs/_typeshed.pyi", protocol, "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(path=path, new=new):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new))
+                self.check(header + "Ticket('bad')\n", unknown=True)
+                self.write(path, source)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_literal_slot_layouts(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "lib-stub/typing.pyi").read_text()

@@ -203,13 +203,13 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
     }
 }
 
-fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
-    if names.contains("TypeVar") || names.contains("ClassVar") {
+fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, generic: bool) -> Set<str> fails { Unsupported } {
+    if generic {
         let exports = contract_module("typing", src,
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
         for name in names.items_view() {
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar TypeVar Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar TypeVar overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
         return contract_module("builtins", builtins,

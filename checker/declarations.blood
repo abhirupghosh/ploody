@@ -1,7 +1,7 @@
 namespace checker
 
 struct Block {
-    conflict: bool = false, while_header: u64 = 0,
+    dead_arm: u64 = 0, conflict: bool = false, while_header: u64 = 0,
     indent: u64, owner: str, scope: str, conditional: bool, imports_only: bool = false,
     iteration: bool = false, ordered: bool = false, allows_else: bool = false,
     target_arm: bool = false, matched: bool = false, inactive: bool = false,
@@ -682,7 +682,7 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
-fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>()) -> Vec<Statement> fails { Unsupported } {
+fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
     let body = Vec.new<Statement>()
@@ -702,6 +702,20 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let decorator_row: u64 = 0
     let variant_body = false
     let lines = logical_lines(src, mut d)?
+    if warn_unreachable {
+        // Reject implicit branches and unsupported suites before any
+        // declaration shortcuts (including import fallback) can consume them.
+        require(!m.stub)?
+        for line in lines {
+            for i in 0..line.tokens.len() {
+                let token = line.tokens[i].value
+                if " elif while for try with and or yield class import @ ".contains(" $token ") ||
+                    ((token == "if" || token == "else") && i != 0) {
+                    fail line.problem(Unsupported {}, "unsupported control flow for unreachable warnings")
+                }
+            }
+        }
+    }
     if !m.stub && m.resolved && d.ignores.is_empty() {
         for i in 0..lines.len() {
             let head = lines[i].peek()
@@ -715,6 +729,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     }
     // Only the target selector may accompany explicit typing re-exports.
     m.typing_facade = m.stub && !lines.is_empty() && d.ignores.is_empty()
+    let module_exit = false
     for l in move lines {
         if checked.contains(l.row) {
             require(m.stub && !pending && !pending_final && !pending_type_only && !pending_disjoint && decorator.is_empty())?
@@ -817,6 +832,37 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             }
             require(!context.terminated)?
             require(l.indent == context.indent)?
+            if warn_unreachable && l.indent == 0 {
+                // Keep even declaration-like statements visible to the
+                // dead-tail validator; do not install their bindings.
+                if module_exit {
+                    body.push(Statement { line: l, scope: "", conditional: false })
+                    continue
+                }
+                module_exit = head == "raise" || head == "assert"
+            }
+            if warn_unreachable && context.conditional {
+                // Read-only arms need no binding join. Never silently drop
+                // writes, declarations, or exits in an unselected suite.
+                require(head == "pass" || (identifier(head) && l.tokens.len() > 1 && l.tokens[1].value == "("))?
+                body.push(Statement { line: l, scope: context.scope.clone(), conditional: true, dead_arm: context.dead_arm })
+                continue
+            }
+            if warn_unreachable && (head == "if" || head == "else") {
+                let first = head == "if"
+                require(l.annotation.is_empty() && l.tokens[l.tokens.len() - 1].value == ":")?
+                if first {
+                    require(l.tokens.len() == 3 && (l.tokens[1].value == "True" || l.tokens[1].value == "False"))?
+                    matched = l.tokens[1].value == "True"
+                } else { require(allows_else && l.tokens.len() == 2)? }
+                context.conditional = true
+                context.allows_else = first
+                context.matched = matched
+                if first != matched { context.dead_arm = l.row }
+                stack.push(move context)
+                pending = true
+                continue
+            }
             let root = context.scope.is_empty() && context.owner.is_empty() && !context.conditional
             // A static stub export table is metadata, not a list operation.
             let export_table = m.stub && root && l.peek() == "__all__" &&

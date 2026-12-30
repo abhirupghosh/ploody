@@ -517,6 +517,10 @@ Product(1, price='bad')
             ("stubs/dataclasses.pyi", "@overload", "@unknown"),
             ("stubs/dataclasses.pyi", "class KW_ONLY:", "field = 1\nclass KW_ONLY:"),
             ("stubs/typing.pyi", "Type = 0", "Type = 1"),
+            ("stubs/typing.pyi", "Type = 0", "Type = 0\nfrom other import Type"),
+            ("stubs/typing_extensions.pyi", "import typing", "import typing\n__all__ = ['TypeGuard']"),
+            ("tmp/builtins.pyi", "from typing_extensions import override",
+             "from typing_extensions import override\nfrom other import override"),
             ("tmp/builtins.pyi", "class bool(int)", "class bool(str)"),
             ("stubs/typing_extensions.pyi", "override(__arg: _T)", "override(__arg: int)"),
         ):

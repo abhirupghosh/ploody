@@ -130,7 +130,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
     if generator_type(typ) {
         require((c.module.aliases.get("Generator") ?? "") == "@Generator")?
-        annotation_binding(c, generator_item(typ), owner, row)?
+        for slot in [generator_item(typ), generator_result(typ)] {
+            require(c.module.known(slot))?
+            annotation_binding(c, slot, owner, row)?
+        }
         return
     }
     if typ.starts_with("type[") && typ.ends_with("]") {
@@ -2794,7 +2797,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
         if generator_type(sig.result) {
-            if !m.stub { let _ = needs_yield.insert(scope.clone()) }
+            if !m.stub {
+                let _ = needs_yield.insert(scope.clone())
+                if generator_result(sig.result) != "None" { let _ = required.insert(scope.clone()) }
+            }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
                 // Fixture defaults allow trivial method and generic bodies.
@@ -2957,6 +2963,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
                     if (union_annotation || class_header) && token.value == "[" { continue }
+                    if token.value == "yield" && tokens[0].value == "yield" && needs_yield.contains(stmt.scope) {
+                        require(tokens.len() == 1 || tokens[1].value != "from")?
+                        continue
+                    }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
                 }
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?
@@ -3445,7 +3455,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if l.accept("return") {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             // The call returns an iterator, but the producer returns its third argument.
-            if generator_type(sig.result) { sig.result = "None" }
+            if generator_type(sig.result) { sig.result = generator_result(sig.result) }
             if l.peek().is_empty() {
                 if sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
@@ -3627,7 +3637,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         for scope in scopes {
             if required.contains(scope) {
                 let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
-                if may_fall_through.contains(scope) {
+                if may_fall_through.contains(scope) || generator_type(sig.result) {
                     if !c.module.is_dynamic(sig.result) { c.diagnostics.error(sig.row, sig.col, "Missing return statement", "return") }
                     continue
                 }

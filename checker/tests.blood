@@ -1345,6 +1345,26 @@ test "mapping signatures preserve value variance and verbose reveals" {
     assert render_source(src, "main.py", false, false)? == "main:5: note: Revealed type is \"typing.Mapping[builtins.str, Any]\"\n"
 }
 
+test "a supplied writer validates literals and indexed assignments without granting reads" {
+    let src = "from typing import Dict as Table\ncounts: Table[str, int] = {'a': 1}\ncounts['b'] = 'bad'\n"
+    for tail in ["", "counts[1] = 2", "counts['a']", "other = counts", "counts['a'] = -1", "counts.clear()"] {
+        let m = new_module()
+        let d = new_diagnostics("main", "__main__", false)
+        let body = declarations("$src$tail\n", mut m, mut d)?
+        m.supplied_builtins = true
+        m.dict_writes_only = true
+        if tail.is_empty() || tail == "counts[1] = 2" {
+            let c = check_body(m, body, d, false)?
+            let expected = "main:3: error: Incompatible types in assignment (expression has type \"str\", target has type \"int\")\n"
+            if !tail.is_empty() { expected.push("main:4: error: Invalid index type \"int\" for \"dict[str, int]\"; expected type \"str\"\n") }
+            assert c.diagnostics.render() == expected
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "dict joins pair values with keyword values and checks contextual slots" {
     let src = "from typing import Dict as Table\npairs = [('first', 4), ('last', 9)]\na = dict(pairs, more='later')\nreveal_type(a)\nb = dict(pairs, more='later')  # type: Table[str, int]\nc: dict[str, bool] = dict([(2, False)])\n"
     let output = render_source(src, "m.py", true, false)?

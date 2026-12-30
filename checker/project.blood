@@ -1735,7 +1735,9 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         m.supplied_mapping = p.validate_mapping(mut m, body)?
     }
     if m.supplied_mapping && !m.typed_dicts.is_empty() { m.uses_dict_call = false }
-    if m.uses_dict_call {
+    let supplied_dict = !p.cli && !m.supplied_mapping && m.typing_names.contains("Dict") &&
+        !p.interface_path("typing")?.is_empty()
+    if m.uses_dict_call || supplied_dict {
         require(!m.supplied_mapping && p.shared.is_empty())?
         if p.cli || (p.interface_path("typing")?.is_empty() && p.interface_path("builtins")?.is_empty()) {
             p.require_intrinsic("builtins")?
@@ -1744,6 +1746,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             let _ = validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
                 p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
             m.supplied_builtins = true
+            if !m.uses_dict_call {
+                require(!m.stub && !m.uses_list && !m.uses_tuple && p.active.len() == 1 && edges.is_empty() &&
+                    m.class_order.is_empty() && m.functions.len() == 1 && m.functions.contains("object"))?
+                for name in m.typing_names.items_view() { require(name == "Dict" || name == "Any")? }
+                m.dict_writes_only = true
+            }
         }
     } else if m.supplied_mapping {
         require(!m.uses_list)?

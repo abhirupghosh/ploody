@@ -1177,7 +1177,18 @@ priv fn literal_join(m: Module, a: str, b: str) -> str fails { Unsupported } {
     "object"
 }
 
+// The mapping provider proves scalar types, not operators such as int.__neg__.
+priv fn dict_operand(mut l: Line, mut c: Context, depth: u64) -> Value fails { Unsupported } {
+    let start = l.pos
+    let atom = l.peek()
+    require(!atom.is_empty() && (quoted(atom) || digit(atom.byte(0)) || atom == "True" || atom == "False" || atom == "None"))?
+    let value = atom_value(mut l, mut c, depth, false, "")?
+    require(l.pos == start + 1)?
+    value
+}
+
 priv fn literal_item(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    if c.module.dict_writes_only { return dict_operand(mut l, mut c, depth)? }
     if l.peek() == "{" || l.peek() == "[" {
         return container_literal(mut l, mut c, depth, expected)?
     }
@@ -2519,7 +2530,10 @@ fn dict_statement(mut l: Line, mut c: Context, first: str, name: str, deleting: 
     if !c.module.mapping_view(typ).is_empty() || typ.starts_with("dict[") || typ.starts_with("Mapping[") {
         require(typ != "dict[Any, Any]")?
         let item = mapping_index(mut l, mut c, typ, 0, true)?
-        if l.peek().is_empty() { return }
+        if l.peek().is_empty() {
+            require(!c.module.dict_writes_only)?
+            return
+        }
         require(l.accept("="))?
         let value = expression(mut l, mut c, 0, item)?
         require(!value.void_call)?
@@ -2653,6 +2667,13 @@ priv fn liftable_slot(m: Module, typ: str) -> bool {
 }
 
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
+    if c.module.dict_writes_only {
+        if expected.starts_with("dict[") {
+            require(l.peek() == "{")?
+            return container_literal(mut l, mut c, depth, expected)?
+        }
+        return dict_operand(mut l, mut c, depth)?
+    }
     try {
         if !c.module.typed_dicts.contains(expected) && l.peek() == "dict" && whole_call(l) && l.tokens[l.pos + 1].value == "(" {
             return dict_constructor(mut l, mut c, depth, expected)?

@@ -1087,7 +1087,7 @@ priv fn check_round_shape(m: Module, params: Vec<Param>, result: str, overloaded
 priv fn field_overrides(m: Module, body: Vec<Statement>) -> Map<str, str> fails { Unsupported } {
     let result = Map.new<str, str>()
     for stmt in body {
-        if !stmt.inferred || !stmt.scope.is_empty() { continue }
+        if stmt.attribute.is_empty() || !stmt.inferred || !stmt.scope.is_empty() { continue }
         let parts = stmt.attribute.split("@")
         let owner = parts[0].clone()
         require(m.parameters(owner).is_empty())?

@@ -1,5 +1,38 @@
 namespace checker
 
+test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
+    let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
+    src.push("send(1, 'ok', flag='yes', key='a')\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("send(1, flag='ok')\nsend(1, 2, 3, 'oops', flag='ok', other=4)\n")
+    let expected = "m.py:3:1: error: Missing positional argument \"payload\" in call to \"send\"  [call-arg]\n"
+    expected.push("m.py:4:15: error: Argument 4 to \"send\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:4:40: error: Argument \"other\" to \"send\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let spread = try render_source("${src}send(*(1, 2), flag='ok')\n", "m.py", true, false)
+    assert spread.is_err()
+}
+
+test "dynamic defaults do not hide missing or duplicate arguments" {
+    let src = "def store(first, second, third, opt=None, *, mode=1) -> None: pass\n"
+    src.push("store(1, 2, 3, 'ok', mode='fast')\nstore(1, opt=3)\nstore(1, 2, first=4, third=5)\n")
+    let expected = "m.py:3:1: error: Missing positional arguments \"second\", \"third\" in call to \"store\"  [call-arg]\n"
+    expected.push("m.py:4:1: error: \"store\" gets multiple values for keyword argument \"first\"  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let computed = try render_source("def f(x=unknown()) -> None: pass\n", "m.py", true, false)
+    assert computed.is_err()
+}
+
+test "ellipsis functions still validate defaults and positional names" {
+    let src = "def accept(n: int = 'oops', /, *values: int) -> None: ...\naccept(n=2)\naccept(values=3)\n"
+    let expected = "m.py:1:21: error: Incompatible default for parameter \"n\" (default has type \"str\", parameter has type \"int\")  [assignment]\n"
+    expected.push("m.py:2:1: error: Unexpected keyword argument \"n\" for \"accept\"  [call-arg]\n")
+    expected.push("m.py:3:1: error: Unexpected keyword argument \"values\" for \"accept\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let nonvoid = try render_source("def f(x: int) -> int: ...\n", "m.py", true, false)
+    assert nonvoid.is_err()
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")

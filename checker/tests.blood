@@ -1334,6 +1334,25 @@ test "all source arms must match but may use different destinations" {
     assert render_source("x: str | None = None\nreveal_type(x)", "m.py", false, false)? == "main:2: note: Revealed type is \"builtins.str | None\"\n"
 }
 
+test "or preserves fallback literals unless subsumed by the truthy arm" {
+    let src = "def f(x: int | None, n: None) -> int:\n    reveal_type(x or 's')\n    reveal_type(x or 0)\n    reveal_type(n or 1)\n    return x or 0\n"
+    assert render_source(src, "main.py", false, false)? == "main:2: note: Revealed type is \"builtins.int | Literal['s']?\"\nmain:3: note: Revealed type is \"builtins.int\"\nmain:4: note: Revealed type is \"Literal[1]?\"\n"
+}
+
+test "or removes None only on the left and reports the whole expression" {
+    let src = "def f(x: int, y: int | None) -> int:\n    return x or y\ndef g(n: None, s: str) -> int:\n    return n or s\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:12: error: Incompatible return value type (got \"int | None\", expected \"int\")  [return-value]\nm.py:4:12: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+}
+
+test "dead and operands require bound names and complex short circuits fail closed" {
+    let src = "n: None = None\ns = 'ok'\n"
+    assert render_source("${src}reveal_type(n and s)\n", "main.py", false, false)? == "main:3: note: Revealed type is \"None\"\n"
+    for expr in ["n and missing", "n and s()", "n and s or 1", "s or s", "s or -1", "s or missing"] {
+        let result = try render_source("${src}reveal_type($expr)\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "a possible None is neither always None nor always a number" {
     let src = "def number(x: float) -> None: pass\ndef bad(x: float | None) -> None:\n    number(x)\n    return x\n"
     assert render_source(src, "m.py", true, false)? == "m.py:3:12: error: Argument 1 to \"number\" has incompatible type \"float | None\"; expected \"float\"  [arg-type]\nm.py:4:5: error: No return value expected  [return-value]\n"

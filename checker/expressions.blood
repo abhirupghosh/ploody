@@ -3796,12 +3796,52 @@ priv fn instance_truth(mut l: Line, mut c: Context, depth: u64) fails { Unsuppor
     require(l.accept(")"))?
 }
 
+priv fn scalar_fallback(left: Value, right: Value, revealing: bool) -> Value fails { Unsupported } {
+    require(!right.void_call && right.projected.is_empty())?
+    if left.typ == "None" && type_variable(right.typ) {
+        require(!revealing && !right.typ.contains(" | "))?
+    } else {
+        for arm in right.typ.split(" | ") { require(arm == "int" || arm == "str" || arm == "None")? }
+    }
+    if left.typ == "None" {
+        return Value { typ: right.typ.clone(), literal: right.literal.clone(), row: left.row, col: left.col, end_row: right.end_row }
+    }
+    // Only the truthy path contributes the left operand. Both int and str
+    // can also be false, so the fallback always contributes its full type.
+    let arms = Vec.new<str>()
+    for arm in left.typ.split(" | ") {
+        if arm == "None" { continue }
+        require(arm == "int" || arm == "str")?
+        arms.push(arm.clone())
+    }
+    require(!arms.is_empty())?
+    let truth = Value { typ: std.text.join(arms, " | "), row: left.row, col: left.col, end_row: left.end_row }
+    conditional_result(truth, right, left.row, left.col)?
+}
+
 // A top-level bool name narrows on the short-circuit path. Refuse reads
 // of that name until the remaining predicates have been checked.
 priv fn boolean_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let value = comparison(mut l, mut c, depth, revealing)?
     let guarded = depth == 0 && value.typ == "bool" && !value.name.is_empty() && l.pos == start + 1 && l.peek() == "and"
+    if l.pos == start + 1 && !value.name.is_empty() && value.typ != "bool" &&
+            (l.peek() == "or" || (value.typ == "None" && l.peek() == "and")) {
+        require(!value.void_call && value.literal.is_empty() && value.alternatives.is_empty())?
+        if l.accept("and") {
+            // The RHS is dead, but its name must still resolve.
+            let rhs = l.name()?
+            require(c.vars.contains("${c.scope}:$rhs"))?
+            let token = l.tokens[l.pos - 1]
+            let _ = c.variable(rhs, rhs, c.module.resolve_name(rhs), token.row, token.col, false)?
+            return Value { typ: "None", row: value.row, col: value.col, end_row: token.end_row }
+        }
+        let _ = l.take()?
+        let rhs = l.pos
+        let next = comparison(mut l, mut c, depth, revealing)?
+        require(l.pos == rhs + 1 && next.name != value.name && next.alternatives.is_empty())?
+        return scalar_fallback(value, next, revealing)?
+    }
     if guarded { c.truth_guards.push(value.name.clone()) }
     while l.accept("and") || l.accept("or") {
         require(guarded || (value.typ == "bool" && (value.predicate || value.method_result)))?

@@ -447,6 +447,15 @@ fresh local instance such as `Service().send("ok")` bind the receiver too.
 This does not implement general decorators, variadic forwarding or overloaded
 function values. Narrowing by reassignment remains unsupported.
 
+In fixture mode, a module of functions taking a single callback can use
+`Callable[[Arg(int, "x")], int]`, `DefaultArg`, `VarArg` or `KwArg` with
+direct imports from supplied `typing` and `mypy_extensions` stubs. Import
+aliases are allowed. Named slots accept a positional or matching keyword
+argument; defaulted slots also allow omission. Rest slots take only
+positional or only keyword arguments. This checks direct calls with scalar
+literals, not callback assignment or forwarding. Mixed slots, ambiguous
+bindings and unverified providers are unsupported.
+
 A fixed positional `Callable` can supply lambda parameter types at declaration,
 in a return statement or as an argument to a non-generic function. For example,
 `inc: Callable[[int], int] = lambda x: x + 1` checks both the body and calls

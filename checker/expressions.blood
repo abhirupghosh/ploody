@@ -523,6 +523,33 @@ priv fn text_bound(m: Module, prior: str, actual: str) -> str fails { Unsupporte
 
 priv fn invoke_callback(mut c: Context, typ: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
     let sig = callback(typ)
+    if sig.params.len() == 1 && sig.params[0].extended {
+        let param = sig.params[0].clone()
+        let slots = sig.slots(0, true)
+        if args.is_empty() && !param.variadic && !param.has_default {
+            c.diagnostics.range_error(row, col, end_row, "Too few arguments", "call-arg")
+        }
+        for i in 0..args.len() {
+            let arg = args[i].clone()
+            let kw = arg.keyword.clone()
+            require(scalar_field(arg.value.typ))?
+            if slots.index(i, kw) != 0 {
+                require(args.len() == 1)?
+                let msg = if kw.is_empty() { "Too many arguments" } else { "Unexpected keyword argument \"$kw\"" }
+                c.diagnostics.range_error(row, col, end_row, msg, "call-arg")
+                continue
+            }
+            require(param.variadic || args.len() == 1)?
+            let v = arg.value.clone()
+            if !c.module.subtype(v.typ, param.typ) {
+                let actual = c.diagnostics.contrast(v.typ, param.typ)
+                let want = c.diagnostics.contrast(param.typ, v.typ)
+                let label = if kw.is_empty() { "${i + 1}" } else { "\"$kw\"" }
+                c.type_error(v, param.typ, "Argument $label has incompatible type \"$actual\"; expected \"$want\"", "arg-type")?
+            }
+        }
+        return sig.result.clone()
+    }
     if sig.ellipsis { return sig.result.clone() }
     let positional: u64 = 0
     for arg in args {

@@ -31,6 +31,76 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_extended_slots_require_a_direct_provider(self):
+        typing = "Callable = 0\nTypeVar = 0\nOptional = 0\n"
+        provider = """from typing import TypeVar, Optional
+T = TypeVar("T")
+def Arg(type: T = ..., name: Optional[str] = ...) -> T: ...
+def DefaultArg(type: T = ..., name: Optional[str] = ...) -> T: ...
+def VarArg(type: T = ...) -> T: ...
+def KwArg(type: T = ...) -> T: ...
+"""
+        source = """from typing import Callable as C
+from mypy_extensions import Arg as A
+def use(cb: C[[A(int, 'x')], int]) -> None:
+    cb(x=1)
+    cb('bad')
+"""
+        error = 'main:5: error: Argument 1 has incompatible type "str"; expected "int"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "stubs").mkdir()
+            (root / "tmp").mkdir()
+            stub = root / "stubs/mypy_extensions.pyi"
+            (root / "stubs/typing.pyi").write_text(typing)
+
+            def run(text, expected=None):
+                (root / "main.py").write_text(text)
+                p = subprocess.run([ROOT.parent / "check", "--fixture", "main.py"],
+                                   cwd=tmp, env=ENV, text=True, capture_output=True, timeout=5)
+                streams = ((3, "", "UNSUPPORTED\n") if expected is None else
+                           (int(bool(expected)), expected, "SUPPORTED\n"))
+                self.assertEqual((p.returncode, p.stdout, p.stderr), streams, text)
+
+            run(source)
+            for invalid in (
+                "# " + provider.splitlines()[2] + "\n",
+                provider.replace("def Arg", "def Other"),
+                provider.replace("-> T", "-> str"),
+                provider.replace("T = TypeVar", "T = Other"),
+                provider.replace("from typing", "from fake"),
+                provider.replace("def Arg", "@decorator\ndef Arg"),
+                provider + "Arg = 1\n", provider + "other = Arg = 1\n",
+                provider + "T = str\n", provider + provider.splitlines()[2] + "\n",
+            ):
+                stub.write_text(invalid)
+                run(source)
+            stub.write_text(provider)
+            for shadow in ("mypy_extensions.py", "mypy_extensions.pyi", "typing.pyi"):
+                path = root / "tmp" / shadow
+                path.write_text(typing if shadow == "typing.pyi" else provider)
+                run(source)
+                path.unlink()
+            for invalid in (
+                source.replace("Arg as A", "Arg"),
+                source.replace("Arg as A", "Arg as A, KwArg as A"),
+                source.replace("Arg as A", "Arg as C").replace("A(int", "C(int"),
+                source.replace("def use", "A = 1\ndef use"),
+                source.replace("def use", "def A"),
+                source.replace("cb", "A"),
+                source.replace("'x'", "unknown"),
+                source.replace("A(int, 'x')", "A(int, 'x'), int"),
+                source + "    cb(1, x=2)\n", source + "    cb(x=missing)\n",
+                source + "    cb(*args)\n", source + "    reveal_type(cb)\n",
+                source + "    cb = 0\n", source + "A = 1\n",
+            ):
+                run(invalid)
+            run(source, error)
+            run(source.replace("Arg as A", "DefaultArg as A").replace("cb(x=1)", "cb()"), error)
+            rest = source.replace("A(int, 'x')", "A(int)")
+            run(rest.replace("Arg as A", "VarArg as A").replace("cb(x=1)", "cb(1, 2)"), error)
+            run(rest.replace("Arg as A", "KwArg as A").replace("cb('bad')", "cb(y=2, z=3)"), "")
+
     def test_callable_instances(self):
         source = """class A:
     def __call__(self, x: int = 1) -> int: return x

@@ -1433,6 +1433,69 @@ priv fn require_symbols(source: str, required: Vec<str>) fails { Unsupported } {
     }
 }
 
+// Only direct, invariant identity declarations in the selected stub can
+// introduce parameter constructors. Other exports cannot rebind dependencies.
+fn validate_slot_provider(src: str, typing: str, requested: Set<str>) fails { Unsupported } {
+    let markers = typing_markers(typing)?
+    require(markers.contains("TypeVar") && markers.contains("Callable"))?
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let imports = Set.new<str>()
+    let variables = Set.new<str>()
+    let defined = Set.new<str>()
+    let found = Set.new<str>()
+    let in_class = false
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for t in l.tokens { require(t.annotation.is_empty())? }
+        for token in l.tokens { require(token.value != ";" && token.value != ":=")? }
+        if l.indent != 0 {
+            require(in_class && l.peek() == "def")?
+            continue
+        }
+        in_class = false
+        if l.accept("from") {
+            require(l.accept("typing") && l.accept("import"))?
+            let grouped = l.accept("(")
+            loop {
+                let name = l.name()?
+                require(!requested.contains(name) && !defined.contains(name) && name != "str")?
+                if l.accept("as") { require(l.name()? == name)? }
+                let _ = imports.insert(name.clone())
+                if !l.accept(",") || (grouped && l.peek() == ")") { break }
+            }
+            require((!grouped || l.accept(")")) && l.peek().is_empty())?
+            continue
+        }
+        in_class = l.accept("class")
+        let function = !in_class && l.accept("def")
+        let name = l.name()?
+        require(defined.insert(name.clone()) && !imports.contains(name) && name != "str" && name != "__getattr__" && name != "__all__")?
+        if requested.contains(name) {
+            require(function && l.accept("(") && l.accept("type") && l.accept(":"))?
+            let var = l.name()?
+            require(variables.contains(var))?
+            let extra = ""
+            if name == "Arg" || name == "DefaultArg" {
+                require(imports.contains("Optional") && markers.contains("Optional"))?
+                extra = " , name : Optional [ str ] = ..."
+            }
+            require(matches_line(l, "def $name ( type : $var = ...$extra ) -> $var : ..."))?
+            let _ = found.insert(name.clone())
+        } else if !function && !in_class {
+            require(l.accept(":") || l.accept("="))?
+            for i in l.pos..l.tokens.len() { require(l.tokens[i].value != "=")? }
+            if l.peek() == "TypeVar" {
+                require(imports.contains("TypeVar") && l.tokens.len() == 6 && l.tokens[4].decoded == name)?
+                require(matches_line(l, "$name = TypeVar ( ${l.tokens[4].value} )"))?
+                let _ = variables.insert(name.clone())
+            }
+        }
+    }
+    require(found.len() == requested.len())?
+}
+
 struct DataProviders { typing: str, builtins: str, extensions: str }
 
 priv fn data_dependencies(p: DataProviders) fails { Unsupported } {

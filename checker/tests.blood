@@ -270,6 +270,33 @@ test "ellipsis functions still validate defaults and positional names" {
     assert nonvoid.is_err()
 }
 
+test "closed type aliases expand before annotation and assignment checking" {
+    let src = "from typing import Union as Either\nEmpty = type(None)\nText = Either[str]\nLabel = Text\n"
+    src.push("value: Either[Label, Empty]\nreveal_type(value)\n")
+    assert render_source(src, "a.py", true, false)? == "a.py:6:13: note: Revealed type is \"str | None\"\n"
+    assert render_source("${src}ok: Label = 'yes'\n", "a.py", true, false)?.contains("str | None")
+    let bad = render_source("${src}bad: Label = False\n", "a.py", true, false)?
+    assert bad.ends_with("a.py:7:14: error: Incompatible types in assignment (expression has type \"bool\", variable has type \"str\")  [assignment]\n")
+}
+
+test "arity recovery distinguishes application statements from annotations" {
+    let src = "from typing import Optional\nCell = Optional[bytes]\nx: Cell[int, str]\nCell[bool]\n"
+    let error = "error: Bad number of arguments for type alias, expected 0, given "
+    let expected = "a.py:3:4: ${error}2  [type-arg]\na.py:4:1: ${error}1  [type-arg]\n"
+    expected.push("a.py:4:1: error: Type application is only supported for generic classes  [misc]\n")
+    assert render_source(src, "a.py", true, false)? == expected
+}
+
+test "unproven alias declarations or uses refuse the entire unit" {
+    let prefix = "from typing import Union, Optional\nn: str = 1\n"
+    for tail in ["A = Union[A]", "A = Union[B]\nB = Union[A]", "A = Optional['A']",
+        "A = Optional[int, str]", "A = Optional[int]\nA[Unknown]", "class type: pass\nN = type(None)\nx: N",
+        "A = Optional[int]\nA = {}", "A = Union[int]\nreveal_type(A)", "a = 1\nA = type(a)\nx: A"] {
+        let result = try check_source("$prefix$tail\n", "a.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "nullable callback slots preserve argument and return variance" {
     let src = "from typing import Callable, Optional\n"
     src.push("def transform(x: Optional[int]) -> Optional[str]: return None\n")

@@ -1742,6 +1742,18 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
         if !supplied_tuple { p.validate_sequence()? }
     }
+    if !c.alias_scalars.is_empty() {
+        if p.cli { p.require_intrinsic("builtins")? }
+        else if !p.interface_path("builtins")?.is_empty() {
+            // A scalar-only provider may lack sequence operations. This proof
+            // does not replace the checks for lists, generic calls or operators.
+            let classes = try { p.validate_typing(Set.new<str>(), false, true)? } catch {
+                _ => validate_interface(p.interface_dependency("typing")?, c.module.typing_names,
+                    p.interface_dependency("builtins")?, "", InterfaceNeeds { generic: false, scalar_only: true })?
+            }
+            for name in c.alias_scalars.items_view() { require(classes.contains(name))? }
+        }
+    }
     if c.uses_star_args { p.validate_star_args()? }
     if c.uses_str_format {
         if p.cli || p.interface_path("builtins")?.is_empty() {

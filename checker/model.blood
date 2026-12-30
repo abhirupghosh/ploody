@@ -927,6 +927,8 @@ struct Binding {
 struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
+    alias_scalars: Set<str> = Set.new<str>(),
+    type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
     needs_string_addition: bool = false,

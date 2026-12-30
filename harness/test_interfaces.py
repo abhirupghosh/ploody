@@ -135,6 +135,24 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
+    def test_alias_providers(self):
+        src = "from typing import Optional\nBlank = type(None)\nCode = Optional[int]\nbad: Blank = 1\n"
+        api = "Generic = 0\n" + API
+        self.write("stubs/typing.pyi", api)
+        base = BUILTINS.split("class list")[0].replace(BUILTINS.splitlines()[0], "from typing import TypeVar, Generic")
+        base += "class list(Generic[Item]): ...\n"
+        self.write("tmp/builtins.pyi", base)
+        self.check(src, 'main:4: error: Incompatible types in assignment (expression has type "int", variable has type "None")\n')
+        self.check(src + "other: Code[bytes]\n", unknown=True)
+        for old, new in (("class type:", "class other:"), ("bool(int)", "bool(str)"),
+                         ("class int:", "class int(str):"), ("list(Generic[Item])", "list(Generic[str])")):
+            self.write("tmp/builtins.pyi", base.replace(old, new))
+            self.check(src, unknown=True)
+        self.write("tmp/builtins.pyi", base)
+        for marker in ("Optional", "TypeVar", "Generic"):
+            self.write("stubs/typing.pyi", api.replace(marker + " = 0", marker + " = 1"))
+            self.check(src, unknown=True)
+
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)
         for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):

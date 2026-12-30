@@ -204,7 +204,7 @@ fn matching_bytes(a: str, b: str) -> u64 {
 
 struct Suggestion { name: str, matches: u64, total: u64 }
 
-priv fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
+fn spelling_hint(options: Vec<str>, kw: str) -> str fails { Unsupported } {
     let best = Vec.new<Suggestion>()
     for name in options {
         if options.len() >= 50 && (name.len() > kw.len() + 1 || kw.len() > name.len() + 1) { continue }
@@ -2291,17 +2291,16 @@ priv fn instance_read(mut c: Context, receiver: str, member: str, row: u64, col:
             return descriptor_type(mut c, receiver, typ, false, row, col)?
         }
     }
-    require(!temporary)?
-    attribute_type(c, receiver, member)?
+    attribute_type(c, receiver, member, temporary)?
 }
 
-priv fn attribute_type(c: Context, receiver: str, member: str, via_class: bool = false) -> str fails { Unsupported } {
+priv fn attribute_type(c: Context, receiver: str, member: str, shared_only: bool = false) -> str fails { Unsupported } {
     for owner in c.module.bases.get(class_head(receiver)) ?? Vec.new<str>() {
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
             require(!c.module.descriptor_fields.contains("$owner@$member"))?
-            require(!via_class || c.module.class_vars.contains("$owner@$member"))?
+            require(!shared_only || c.module.class_vars.contains("$owner@$member"))?
             let result = c.module.specialize(receiver, owner, typ)
             require(!result.is_empty())?
             return result
@@ -4136,6 +4135,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 return method_call(mut l, mut c, depth, class_receiver, method, row, col)?
             }
             typ = attribute_type(c, class_receiver, class_member, true)?
+            if c.scope.is_empty() {
+                typ = c.class_refinements.get("$class_receiver@$class_member") ?? typ.clone()
+            }
         } else if target == "@argv" {
             typ = "list[str]"
             if l.accept("[") {

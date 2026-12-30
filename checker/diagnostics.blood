@@ -111,7 +111,7 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
             if arm.starts_with("Literal[") { values.push(decode_literals(arm[8..arm.len() - 1].clone())) }
             else { others.push(d.display(arm)) }
         }
-        if values.len() == 1 { return decode_literals(typ) }
+        if values.len() == 1 && !(others.len() == 1 && others[0] == "None") { return decode_literals(typ) }
         let items = std.text.join(values, ", ")
         if others.is_empty() { return "Literal[$items]" }
         let rest = std.text.join(others, " | ")

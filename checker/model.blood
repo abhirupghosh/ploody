@@ -133,7 +133,7 @@ struct Module {
     variance: Map<str, str> = Map.new<str, str>(),
     classes: Map<str, ClassSpec> = Map.new<str, ClassSpec>(),
     typed_dicts: Map<str, DictShape> = Map.new<str, DictShape>(),
-    supplied_mapping: bool = false, supplied_generic: bool = false, supplied_views: bool = false,
+    supplied_mapping: bool = false, supplied_generic: bool = false, supplied_views: bool = false, supplied_tuple: bool = false,
     numeric_formats: bool = true, tuple_literals: bool = true,
     dict_writes_only: bool = false,
     uses_dict_call: bool = false, uses_sets: bool = false, uses_tuple: bool = false, uses_list: bool = false, supplied_builtins: bool = false,

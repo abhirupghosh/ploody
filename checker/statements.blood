@@ -823,6 +823,11 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.vars.insert(key.clone(), move binding)
             return
         }
+        let supplied_tuple = c.module.supplied_tuple && binding.declared.starts_with("tuple[")
+        if supplied_tuple {
+            // A declaration is not proof of contextual tuple initializer inference.
+            require(declared.is_empty())?
+        }
         let fresh = binding.declared.is_empty() && binding.current.is_empty()
         if l.scalar_tuple_assignment() && (fresh || tuple_spread(l)) {
             require(l.pos == 2 && !c.partials.contains(key))?
@@ -864,6 +869,11 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         } else if binding.declared.starts_with("Callable[") {
             callback_assignment(mut l, mut c, binding.declared)?
         } else { expression(mut l, mut c, 0, binding.declared)? }
+        if supplied_tuple && v.typ.starts_with("tuple[") {
+            // Long tuples need itemized diagnostics. Fixed-to-variadic writes also narrow the target.
+            require(tuple_fields(binding.declared).len() <= 10 && tuple_fields(v.typ).len() <= 10)?
+            require(!repeated_tuple(binding.declared) || repeated_tuple(v.typ))?
+        }
         let source_type = if binding.declared.starts_with("Callable[") && v.typ.starts_with("type[") {
             if !c.module.supplied_generic { c.needs_intrinsic_builtins = true }
             class_callback(c.module, v)?
@@ -926,6 +936,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
                     // parameters, not the anonymous Callable used at declaration.
                     if v.typ.starts_with("Callable[") && !v.name.is_empty() {
                         require(!c.module.functions.contains(c.module.resolve_name(v.name)))?
+                    }
+                    if supplied_tuple && v.typ.starts_with("tuple[") && !repeated_tuple(v.typ) {
+                        // Contextual Any fields must not erase a concrete target.
+                        require(v.typ == binding.declared || !tuple_fields(v.typ).contains("Any"))?
                     }
                     binding.current = assigned_type(binding.declared, v.typ)
                 }

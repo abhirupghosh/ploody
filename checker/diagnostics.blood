@@ -124,7 +124,7 @@ fn Diagnostics.display(d: Diagnostics, typ: str) -> str {
                 start = i + 1
             }
         }
-        return shown.replace("=", "").replace("*", "Any")
+        return shown.replace("=", "").replace("*", "Any").replace("|None", " | None")
     }
     if typ.contains(":") && typ.contains(" | ") {
         let names = Vec.new<str>()

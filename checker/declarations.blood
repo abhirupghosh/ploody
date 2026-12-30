@@ -1034,7 +1034,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 for i in 1..l.tokens.len() {
                     if l.tokens[i].value != "[" { continue }
                     let head = l.tokens[i - 1].value
-                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," {
+                    let unpack = head == "*" && i >= 2 && (l.tokens[i - 2].value == "(" || l.tokens[i - 2].value == ",")
+                    if head == "list" || head == "=" || head == "return" || head == "(" || head == "," || unpack {
                         m.uses_list = true
                     }
                 }
@@ -1519,7 +1520,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 let member = l.name()?
                 let key = "${context.owner}@$member"
                 require(!m.attributes.contains(key))?
-                if !m.stub && l.annotation.is_empty() && l.peek() == "=" && (member == "__get__" || member == "__set__") {
+                if l.annotation.is_empty() && !m.stub && l.peek() == "=" && (member == "__get__" || member == "__set__") {
                     require(!m.protocols.contains(context.owner) && l.accept("="))?
                     let value = l.literal_value()?
                     require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
@@ -1528,7 +1529,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     m.attributes.insert(key, typ)
                     continue
                 }
-                if !m.stub && l.annotation.is_empty() && l.tokens.len() == 5 && l.peek() == "=" && l.tokens[3].value == "(" && l.tokens[4].value == ")" {
+                if l.annotation.is_empty() && !m.stub && l.tokens.len() == 5 && l.peek() == "=" && l.tokens[3].value == "(" && l.tokens[4].value == ")" {
                     let cls = l.tokens[2].value.clone()
                     require(!member.starts_with("__") && !m.protocols.contains(context.owner))?
                     require(cls != context.owner && m.class_order.contains(cls) && !m.class_binding_rows.contains("${context.owner}@$cls"))?

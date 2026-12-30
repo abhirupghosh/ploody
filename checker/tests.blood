@@ -63,6 +63,36 @@ test "literal guards isolate dead diagnostics from reachable calls" {
     assert refused.is_err()
 }
 
+test "excess positional arguments precede unexpected keywords" {
+    let src = "def f() -> None: pass\nf(*(1,), x=2)\nf(x=2, *(1, 3))\n"
+    let expected = ""
+    for row in 2..4 {
+        expected.push("m.py:$row:1: error: Too many arguments for \"f\"  [call-arg]\n")
+        expected.push("m.py:$row:1: error: Unexpected keyword argument \"x\" for \"f\"  [call-arg]\n")
+    }
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "starred arguments keep their source number and container" {
+    let src = "def emit(head: int, *tail: str) -> None: pass\n"
+    src.push("emit(*(1, 'a'), *('b',))\nemit(*(1, 2, 3))\nemit(*(1, 'x'), 4)\nemit(*())\n")
+    let expected = "m.py:3:7: error: Argument 1 to \"emit\" has incompatible type \"*tuple[int, int, int]\"; expected \"str\"  [arg-type]\n"
+    expected.push("m.py:4:17: error: Argument 2 to \"emit\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:5:1: error: Too few arguments for \"emit\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}emit(*4)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "unknown length stars stop at keyword-only parameters" {
+    let src = "def pair(x: int, *, y: str) -> None: pass\npair(y='ok', *[2])\npair(y='ok', *(2,))\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("def both(x: int, y: str) -> None: pass\nboth(y='ok', *[2])\n")
+    let expected = "m.py:5:1: error: \"both\" gets multiple values for keyword argument \"y\"  [misc]\n"
+    expected.push("m.py:5:15: error: Argument 1 to \"both\" has incompatible type \"*list[int]\"; expected \"str\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
 test "mixed argument binding keeps dynamic defaults and typed variadics separate" {
     let src = "def send(key: int, /, payload, extra=None, *items: int, flag: str, **attrs: str) -> None: ...\n"
     src.push("send(1, 'ok', flag='yes', key='a')\n")
@@ -348,6 +378,15 @@ test "generic solutions belong to calls, not declarations" {
 test "generator expressions shadow only while checking the item" {
     let src = "xs: list[int] = [1]\n''.join(xs for xs in xs)\nreveal_type(xs)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:2:9: error: Generator has incompatible item type \"int\"; expected \"str\"  [misc]\nm.py:3:13: note: Revealed type is \"list[int]\"\n"
+}
+
+test "parallel empty literals have independent partial types" {
+    let src = "xs, ys = [], []\nys.append('a')\nxs.append(1)\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let errors = "m.py:4:1: error: \"list[int]\" not callable  [operator]\nm.py:5:1: error: \"list[str]\" not callable  [operator]\n"
+    assert render_source("${src}xs()\nys()\n", "m.py", true, false)? == errors
+    let late = try render_source("${src}xs()\na, a = [], {}\n", "m.py", true, false)
+    assert late.is_err()
 }
 
 test "partial lists keep independent bindings and report the original declaration" {
@@ -1171,6 +1210,19 @@ test "method placeholders are checked for missing returns in CLI mode" {
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "shared field writes check the receiver and the value independently" {
+    let src = "from typing import ClassVar as Shared\nclass Meter:\n    level = 1  # type: Shared[int]\n"
+    src.push("Meter.level = 2\nvalue: int = Meter().level\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    assert render_source("${src}Meter.level = True\nflag: bool = Meter.level\n", "m.py", true, false)? == ""
+    src.push("Meter().level = 'high'\n")
+    let expected = "m.py:6:1: error: Cannot assign to class variable \"level\" via instance  [misc]\n"
+    expected.push("m.py:6:17: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let refused = try render_source("${src}Meter.missing = 2\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
 test "inherited descriptors bind the actual receiver and keep read and write types distinct" {
     let src = "class Slot:\n    def __get__(self, obj: object, owner: object) -> str: return 'ready'\n"
     src.push("    def __set__(self, obj: object, item: int) -> None: pass\n")
@@ -1208,17 +1260,4 @@ test "unproven descriptor binding and narrowing refuse the whole report" {
         let result = try render_source(src.replace("owner: object", alternative), "m.py", true, false)
         assert result.is_err()
     }
-}
-
-test "shared field writes check the receiver and the value independently" {
-    let src = "from typing import ClassVar as Shared\nclass Meter:\n    level = 1  # type: Shared[int]\n"
-    src.push("Meter.level = 2\nvalue: int = Meter().level\n")
-    assert render_source(src, "m.py", true, false)? == ""
-    assert render_source("${src}Meter.level = True\nflag: bool = Meter.level\n", "m.py", true, false)? == ""
-    src.push("Meter().level = 'high'\n")
-    let expected = "m.py:6:1: error: Cannot assign to class variable \"level\" via instance  [misc]\n"
-    expected.push("m.py:6:17: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n")
-    assert render_source(src, "m.py", true, false)? == expected
-    let refused = try render_source("${src}Meter.missing = 2\n", "m.py", true, false)
-    assert refused.is_err()
 }

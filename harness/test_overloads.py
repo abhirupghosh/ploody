@@ -181,6 +181,17 @@ main.py:7:1: note:     def f(x: int) -> int
 main.py:7:1: note:     def f(x: str) -> str
 """)
 
+    def test_source_overload_fallthrough(self):
+        single = GROUP.split("@overload\ndef f(x: str)")[0]
+        error = "main.py:2:2: error: Single overload definition, multiple required  [misc]\n"
+        self.compare(single, error + "main.py:3:1: error: Missing return statement  [empty-body]\n")
+        self.compare(single.replace("-> int", "-> Any"), error)
+        self.compare(GROUP + "def f(x: object) -> Any:\n    pass\n")
+        narrow = GROUP + "def f(x: int) -> Any:\n    pass\n"
+        mismatch = "main.py:6:1: error: Overloaded function implementation does not accept all possible parameters of signature 2  [misc]\n"
+        self.compare(narrow, mismatch)
+        self.compare(narrow + "int(1)\n", mismatch, unsupported=True)
+
     def test_contract_and_body(self):
         self.compare(GROUP + 'def f(x: int) -> int: return "bad"\n',
                      """main.py:6:1: error: Overloaded function implementation does not accept all possible parameters of signature 2  [misc]

@@ -31,6 +31,91 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_contextual_lambdas(self):
+        self.check("""from typing import Callable
+x: str = "outer"
+f: Callable[[int], int] = lambda x: x + 1
+reveal_type(f)
+reveal_type(x)
+f("bad")
+f(x=1)
+f()
+f(1, 2)
+""", """main.py:4:13: note: Revealed type is "def (int) -> int"
+main.py:5:13: note: Revealed type is "str"
+main.py:6:3: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
+main.py:7:1: error: Unexpected keyword argument "x"  [call-arg]
+main.py:8:1: error: Too few arguments  [call-arg]
+main.py:9:1: error: Too many arguments  [call-arg]
+""")
+        self.check("""from typing import Callable
+def add(n: int) -> Callable[[int], int]:
+    return lambda x: x + n
+reveal_type(add(1)(2))
+def apply(f: Callable[[int, int], int]) -> int: return f(1, 2)
+reveal_type(apply(lambda a, b: a + b))
+make = lambda: 7
+reveal_type(make)
+reveal_type(make())
+""", """main.py:4:13: note: Revealed type is "int"
+main.py:6:13: note: Revealed type is "int"
+main.py:8:13: note: Revealed type is "def () -> int"
+main.py:9:13: note: Revealed type is "int"
+""")
+        self.check("""from typing import Callable
+def factory() -> Callable[[int], str]:
+    return lambda x: x
+""", """main.py:3:12: error: Incompatible return value type (got "Callable[[int], int]", expected "Callable[[int], str]")  [return-value]
+main.py:3:22: error: Incompatible return value type (got "int", expected "str")  [return-value]
+""")
+
+    def test_immediate_lambda(self):
+        self.check("""x: str = "outer"
+reveal_type((lambda x: x)(1))
+reveal_type((lambda a, b: a + b)(1, 2))
+reveal_type((lambda x: x)(x))
+(lambda x, y: x + y)(1, "")
+f: str = (lambda x: x + 1)(1)
+""", """main.py:2:13: note: Revealed type is "Literal[1]?"
+main.py:3:13: note: Revealed type is "int"
+main.py:4:13: note: Revealed type is "str"
+main.py:5:19: error: Unsupported operand types for + ("int" and "str")  [operator]
+main.py:6:10: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+""")
+
+    def test_lambda_provider(self):
+        library = """from typing import Callable
+def apply(f: Callable[[str], str]) -> str: return f("Hi")
+"""
+        self.check("""from library import apply
+reveal_type(apply(lambda word: word + "!"))
+""", 'main.py:2:13: note: Revealed type is "str"\n', library=library)
+        self.check("""from library import apply
+apply(lambda word: word)
+""", """main.py:2:7: error: Argument 1 to "apply" has incompatible type "Callable[[str], str]"; expected "Callable[[str], int]"  [arg-type]
+main.py:2:20: error: Incompatible return value type (got "str", expected "int")  [return-value]
+""", library=library.replace("str]) -> str", "int]) -> int"))
+
+    def test_lambda_atomic_refusal(self):
+        prefix = """from typing import Callable
+n: int = "bad"
+"""
+        error = 'main.py:2:10: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]\n'
+        for line in ("f = lambda x: x", "f = lambda: None",
+                     "f: Callable[..., int] = lambda *xs: 1",
+                     "f: Callable[[int], int] = lambda y: (lambda: y)()",
+                     "(lambda *, x: x)(x=1)"):
+            with self.subTest(line=line):
+                self.check(prefix + line + "\n", None, reference=error)
+        self.check(prefix + "f: Callable[[int], int] = lambda x=0: x\n", None,
+                   reference=error + "main.py:3:27: error: Cannot infer type of lambda  [misc]\n")
+        self.check(prefix + "f: Callable[[int], int] = lambda a, b: a\n", None)
+        self.check(prefix + "f: Callable[[int, int], int] = lambda a, a: a\n", None)
+        self.check(prefix + "from library import apply\napply(lambda x: x)\n", None,
+                   reference=error, library="""from typing import Callable, Any
+def apply(f: Callable[[Any], Any]) -> Any: return f(0)
+""")
+
     def test_starred_argument_error_order(self):
         self.check("""def zero() -> None: pass
 zero(*(1,), x=2)
@@ -632,8 +717,10 @@ reveal_type(visit(read, echo(row)))
 
     def test_atomic_unsupported(self):
         prefix = 'from typing import Callable\nreveal_type(1)\n'
+        self.check(prefix + 'f: Callable[[int], int] = lambda n: n',
+                   'main.py:2:13: note: Revealed type is "Literal[1]?"\n')
         for source in (
-            'f: Callable[[int], int] = lambda n: n',
+            'f: Callable[[int], int] = lambda n: abs(n)',
             'def f(*, x: int) -> int: return x\ng: Callable[..., int] = f',
             'def f(cb: Callable[[int | str], int]) -> int: return cb(1)',
         ):

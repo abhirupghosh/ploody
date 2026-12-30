@@ -836,7 +836,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.vars.insert(key, Binding { declared: typ.clone(), current: typ })
             return
         }
-        let v = expression(mut l, mut c, 0, binding.declared)?
+        let v = if l.peek() == "lambda" {
+            require((fresh || !declared.is_empty()) && !conditional && !name.contains("."))?
+            lambda_value(mut l, mut c, 0, binding.declared)?
+        } else { expression(mut l, mut c, 0, binding.declared)? }
         if shared_member {
             require(!v.literal.is_empty() && v.typ == binding.declared && " int bool str ".contains(" ${v.typ} "))?
         }
@@ -3253,7 +3256,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")
                 }
             } else {
-                let v = expression(mut l, mut c, 0, sig.result)?
+                let v = if l.peek() == "lambda" {
+                    require(!sig.result.is_empty())?
+                    lambda_value(mut l, mut c, 0, sig.result)?
+                } else { expression(mut l, mut c, 0, sig.result)? }
                 require(!v.void_call || !sig.result.contains(" | "))?
                 if v.callback_call && v.void_call && sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.range_error(v.row, v.col, v.end_row, "Function does not return a value (it only ever returns None)", "func-returns-value")
@@ -3288,6 +3294,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
+        } else if !c.module.stub && l.peek() == "(" && l.tokens.len() > 1 && l.tokens[1].value == "lambda" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if !stmt.conditional && l.annotation.is_empty() && partial_count > 0 &&
             (l.tokens[1].value == "," || !c.vars.contains("${c.scope}:${l.tokens[0].value}")) {
             require(!c.module.stub && !attempt.protected && !attempt.handler)?

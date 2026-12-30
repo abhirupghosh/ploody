@@ -1262,6 +1262,136 @@ priv fn matches_line(l: Line, pattern: str) -> bool {
     true
 }
 
+// Check the direct symbols used in the overloads and the scalar hierarchy.
+// Do not infer an interface from the file name or a re-export.
+priv fn require_symbols(source: str, required: Vec<str>) fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(source, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    for pattern in required {
+        let found = false
+        for line in lines {
+            if line.indent == 0 && matches_line(line, pattern) {
+                require(!found)?
+                found = true
+            }
+        }
+        require(found)?
+    }
+}
+
+struct DataProviders { typing: str, builtins: str, extensions: str }
+
+priv fn data_dependencies(p: DataProviders) fails { Unsupported } {
+    let _ = contract_module("typing", p.typing,
+        "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Callable Literal ClassVar Generator Awaitable Coroutine final reveal_type", true)?
+    require_symbols(p.extensions, ["import typing", "_T = typing . TypeVar ( '_T' )",
+        "def override ( __arg : _T ) -> _T : ...", "TypeGuard : _SpecialForm", "class _SpecialForm :"])?
+    if (try sequence_builtins(p.builtins)).is_err() {
+        require_symbols(p.builtins, ["class object :", "class type : pass", "class int : pass",
+            "class str : pass", "class float : pass", "class bool ( int ) : pass",
+            "from typing_extensions import override"])?
+    }
+}
+
+// Consume only direct, invariant decorator and field overloads. No forwarding,
+// conditional exports, custom decorators or rebinding of signature dependencies.
+fn validate_dataclasses(src: str, providers: DataProviders) fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let names = Set.new<str>()
+    let overload = false
+    let decorators: u64 = 0
+    let fields: u64 = 0
+    let pending = ""
+    let suite = ""
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if !suite.is_empty() {
+            require(l.indent > 0 && matches_line(l, suite))?
+            suite = ""
+            continue
+        }
+        require(l.indent == 0)?
+        if matches_line(l, "@ overload") {
+            require(!overload && names.contains("overload"))?
+            overload = true
+            continue
+        }
+        if !pending.is_empty() { require(l.peek() == "def" && overload)? }
+        if l.accept("def") {
+            let name = l.name()?
+            require(pending.is_empty() || pending == name)?
+            if name == "dataclass" || name == "field" {
+                require(overload && names.contains("_T"))?
+                if name == "dataclass" {
+                    if decorators == 0 {
+                        require(matches_line(l, "def dataclass ( _cls : Type [ _T ] ) -> Type [ _T ] : ..."))?
+                    } else {
+                        let options = ""
+                        for key in ["init", "repr", "eq", "order", "unsafe_hash", "frozen", "match_args", "kw_only", "slots"] {
+                            options.push(" , $key : bool = ...")
+                        }
+                        require(decorators == 1 && matches_line(l, "def dataclass ( *$options ) -> Callable [ [ Type [ _T ] ] , Type [ _T ] ] : ..."))?
+                    }
+                    decorators = decorators + 1
+                    pending = if decorators == 2 { "" } else { name.clone() }
+                } else {
+                    let arg = if fields == 0 { "default : _T , " } else if fields == 1 { "default_factory : Callable [ [ ] , _T ] , " } else { "" }
+                    let result = if fields == 2 { "Any" } else { "_T" }
+                    let options = "init : bool = ... , repr : bool = ... , hash : Optional [ bool ] = ... , compare : bool = ... , metadata : Optional [ Mapping [ str , Any ] ] = ... , kw_only : bool = ..."
+                    require(fields < 3 && matches_line(l, "def field ( * , $arg$options , ) -> $result : ..."))?
+                    fields = fields + 1
+                    pending = if fields == 3 { "" } else { name.clone() }
+                }
+            } else if name == "is_dataclass" {
+                require(overload && (matches_line(l, "def is_dataclass ( obj : DataclassInstance ) -> Literal [ True ] : ...") ||
+                    matches_line(l, "def is_dataclass ( obj : type ) -> TypeGuard [ type [ DataclassInstance ] ] : ...") ||
+                    matches_line(l, "def is_dataclass ( obj : object ) -> TypeGuard [ DataclassInstance | type [ DataclassInstance ] ] : ...")))?
+            } else {
+                require(!overload && names.insert(name) && matches_line(l, "def replace ( __obj : _DataclassT , ** changes : Any ) -> _DataclassT : ..."))?
+            }
+            overload = false
+            continue
+        }
+        require(!overload)?
+        if l.accept("from") {
+            let source = l.name()?
+            require(l.accept("import"))?
+            loop {
+                let name = l.name()?
+                require(names.insert(name.clone()))?
+                if source == "typing_extensions" { require(name == "TypeGuard")? }
+                else { require(source == "typing" && " Any Callable Generic Literal Mapping Optional TypeVar overload Type Protocol ClassVar ".contains(" $name "))? }
+                if !l.accept(",") { break }
+            }
+        } else if l.accept("class") {
+            require(names.insert(l.name()?))?
+            if matches_line(l, "class DataclassInstance ( Protocol ) :") {
+                suite = "__dataclass_fields__ : ClassVar [ dict [ str , Field [ Any ] ] ]"
+            } else if matches_line(l, "class InitVar ( Generic [ _T ] ) :") {
+                suite = "..."
+            } else { require(matches_line(l, "class KW_ONLY : ...") || matches_line(l, "class Field ( Generic [ _T ] ) : pass"))? }
+            continue
+        } else {
+            let name = l.name()?
+            require(names.contains("TypeVar") && names.insert(name.clone()) && l.accept("=") && l.accept("TypeVar") && l.accept("("))?
+            require(quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+            let _ = l.take()?
+            if name != "_T" {
+                require(name == "_DataclassT" && l.accept(",") && l.accept("bound") && l.accept("=") && l.accept("DataclassInstance"))?
+            }
+            require(l.accept(")"))?
+        }
+        require(l.peek().is_empty())?
+    }
+    require(suite.is_empty() && !overload && decorators == 2 && fields == 3)?
+    for key in ["Type", "Callable", "Optional", "Any", "Mapping"] { require(names.contains(key))? }
+    data_dependencies(providers)?
+}
+
 // The private fallback is a declaration contract, not a TypedDict factory.
 // Its fields and overloads may be reordered, but no extra suite is opaque.
 struct MappingFallback {

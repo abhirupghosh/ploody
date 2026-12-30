@@ -2913,6 +2913,10 @@ priv fn record_member(mut l: Line, mut c: Context, typ: str, class_read: bool, c
     let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
     if member == "_fields" { return fixed_shape(record_shape(sig, true))? }
     if member == "_source" { return "str" }
+    if member == "_asdict" {
+        require(c.module.dynamic && !class_read && l.accept("(") && l.accept(")"))?
+        return "dict[str, Any]"
+    }
     if member == "_replace" {
         require(!class_read)?
         record_call(mut l, mut c, typ, true, col)?
@@ -2947,7 +2951,7 @@ priv fn record_expression(mut l: Line, mut c: Context) -> Value fails { Unsuppor
         } else { class_read = true }
     } else {
         let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
-        typ = binding.declared.clone()
+        typ = binding.current.clone()
     }
     if l.accept(".") {
         typ = record_member(mut l, mut c, typ, class_read, col)?

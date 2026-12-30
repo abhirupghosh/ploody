@@ -1168,8 +1168,41 @@ priv fn record_parameter(name: str, typ: str, mut seen: Set<str>, mut params: Ve
     params.push(Param { name: name.clone(), typ: typ.clone() })
 }
 
-priv fn record_factory_line(l: Line) -> bool {
-    l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "NamedTuple"
+priv fn record_factory_line(l: Line, factory_name: str) -> bool {
+    l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == factory_name
+}
+
+priv fn collection_factory(mut l: Line, owner: str, qualified: bool, mut params: Vec<Param>) fails { Unsupported } {
+    require(l.accept("="))?
+    if qualified { require(l.accept("collections") && l.accept("."))? }
+    require(l.accept("namedtuple") && l.accept("(") && record_label(mut l)? == owner && l.accept(","))?
+    let names = Vec.new<str>()
+    if quoted(l.peek()) {
+        let fields = l.tokens[l.pos].decoded.replace(",", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+        let _ = l.take()?
+        for name in fields.split(" ") {
+            if !name.is_empty() { names.push(name.clone()) }
+        }
+    } else {
+        let tuple = l.accept("(")
+        require(tuple || l.accept("["))?
+        let end = if tuple { ")" } else { "]" }
+        while !l.accept(end) {
+            names.push(record_label(mut l)?)
+            if l.accept(end) {
+                require(!tuple || names.len() != 1)?
+                break
+            }
+            require(l.accept(","))?
+        }
+    }
+    let _ = l.accept(",")
+    require(l.accept(")") && l.peek().is_empty() && names.len() <= 256)?
+    let seen = Set.new<str>()
+    for name in move names {
+        require(identifier(name) && !name.starts_with("_") && !" self index count ".contains(" $name ") && seen.insert(name.clone()))?
+        params.push(Param { name, typ: "Any" })
+    }
 }
 
 priv fn record_factory(mut l: Line, owner: str, mut params: Vec<Param>) fails { Unsupported } {
@@ -1194,25 +1227,32 @@ priv fn record_factory(mut l: Line, owner: str, mut params: Vec<Param>) fails { 
 // Keep the generated constructor and the positional field order in one signature.
 // Only closed modules can use this representation: it is not an ordinary class
 // interface and must not escape to general member lookup or inheritance.
-priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
+priv fn record_declarations(lines: Vec<Line>, factory_name: str, mut imports: Line, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let body = Vec.new<Statement>()
-    // Only permit companion imports with a checked sequence-provider contract.
-    let grouped = imports.accept("(")
-    loop {
-        let symbol = imports.name()?
-        require(" NamedTuple Tuple Union Optional Any ".contains(" $symbol ") && m.record_imports.insert(symbol))?
-        if !imports.accept(",") || (grouped && imports.peek() == ")") { break }
+    let untyped = factory_name != "NamedTuple"
+    if untyped {
+        require(imports.peek().is_empty())?
+        let _ = m.record_imports.insert(factory_name.clone())
+        m.dynamic = true
+    } else {
+        // Only permit companion imports with a checked sequence-provider contract.
+        let grouped = imports.accept("(")
+        loop {
+            let symbol = imports.name()?
+            require(" NamedTuple Tuple Union Optional Any ".contains(" $symbol ") && m.record_imports.insert(symbol))?
+            if !imports.accept(",") || (grouped && imports.peek() == ")") { break }
+        }
+        require((!grouped || imports.accept(")")) && imports.peek().is_empty() && m.record_imports.contains("NamedTuple"))?
     }
-    require((!grouped || imports.accept(")")) && imports.peek().is_empty() && m.record_imports.contains("NamedTuple"))?
     for line in lines {
-        let factory = record_factory_line(line)
+        let factory = record_factory_line(line, factory_name)
         for token in line.tokens { require(token.annotation.is_empty() && (factory || token.end_row == line.row))? }
     }
     let i: u64 = 1
     while i < lines.len() {
         let l = lines[i].clone()
         require(l.indent == 0 && l.annotation.is_empty())?
-        let factory = record_factory_line(l)
+        let factory = record_factory_line(l, factory_name)
         if !factory && !l.accept("class") {
             require(!m.class_order.is_empty())?
             body.push(Statement { line: l, scope: "", conditional: false })
@@ -1225,10 +1265,11 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module, 
         require(typing_key(owner, false).is_empty() && !" int str bool float object _ Iterable ".contains(" $owner "))?
         let params: Vec<Param> = [Param { name: "self", typ: owner.clone(), positional_only: true }]
         if factory {
-            record_factory(mut l, owner, mut params)?
+            if untyped { collection_factory(mut l, owner, factory_name == "collections", mut params)? }
+            else { record_factory(mut l, owner, mut params)? }
             i = i + 1
         } else {
-            require(l.accept("(") && l.accept("NamedTuple") && l.accept(")") && l.accept(":") && l.peek().is_empty())?
+            require(!untyped && l.accept("(") && l.accept("NamedTuple") && l.accept(")") && l.accept(":") && l.peek().is_empty())?
             i = i + 1
             require(i < lines.len() && lines[i].indent > 0)?
             let indent = lines[i].indent
@@ -1519,13 +1560,20 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     if d.ignores.is_empty() && !d.has_errors { plain_namespace(lines, mut m) }
     if !m.stub && !warn_unreachable && !lines.is_empty() {
         let first = lines[0].clone()
-        if first.accept("from") && first.accept("typing") && first.accept("import") {
-            let named = false
-            for token in first.tokens { if token.value == "NamedTuple" { named = true } }
-            if named {
-                require(first.indent == 0 && first.annotation.is_empty() && d.ignores.is_empty() && !d.has_errors)?
-                return record_declarations(lines, mut first, mut m, mut d)?
+        let factory = ""
+        if first.accept("from") {
+            if first.accept("typing") && first.accept("import") {
+                for token in first.tokens { if token.value == "NamedTuple" { factory = "NamedTuple" } }
+            } else if first.accept("collections") && first.accept("import") && first.accept("namedtuple") {
+                factory = "namedtuple"
             }
+        } else if first.accept("import") && first.accept("collections") && lines.len() > 1 &&
+            record_factory_line(lines[1], "collections") && lines[1].tokens.len() > 4 && lines[1].tokens[4].value == "namedtuple" {
+            factory = "collections"
+        }
+        if !factory.is_empty() {
+            require(first.indent == 0 && first.annotation.is_empty() && d.ignores.is_empty() && !d.has_errors)?
+            return record_declarations(lines, factory, mut first, mut m, mut d)?
         }
     }
     if !warn_unreachable && lines.len() > 1 && lines[1].peek() == "@" && lines[0].peek() == "from" &&

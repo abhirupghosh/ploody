@@ -2444,7 +2444,28 @@ priv fn clear_imports(mut c: Context, mut active: Vec<str>) {
     active = []
 }
 
-priv fn check_class_bound(m: Module, owner: str, slot: str, arg: str, line: Line, mut d: Diagnostics) fails { Unsupported } {
+priv fn check_class_argument(m: Module, owner: str, slot: str, arg: str, line: Line, mut d: Diagnostics) fails { Unsupported } {
+    if m.constraints.lookup(slot) is .Some(values) {
+        // An annotation or base requires exact membership, not promotion.
+        if m.is_dynamic(arg) || values.contains(arg) { return }
+        if type_variable(arg) {
+            if m.constraints.lookup(arg) is .Some(options) {
+                for value in options {
+                    if !values.contains(value) {
+                        d.error(line.row, line.tokens[0].col, "Invalid type argument value for \"$owner\"", "type-var")
+                        return
+                    }
+                }
+            } else {
+                let label = d.display(arg)
+                d.error(line.row, line.tokens[0].col, "Type variable \"$label\" not valid as type argument value for \"$owner\"", "type-var")
+            }
+        } else {
+            let label = d.display(slot)
+            d.error(line.row, line.tokens[0].col, "Value of type variable \"$label\" of \"$owner\" cannot be \"$arg\"", "type-var")
+        }
+        return
+    }
     let upper = m.upper_bounds.get(slot) ?? { return }
     let actual = if type_variable(arg) { m.upper_bounds.get(arg) ?? "object" } else { arg.clone() }
     require(m.class_argument(actual) && !m.protocols.contains(actual))?
@@ -2480,7 +2501,8 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
                 continue
             }
             let key = m.resolve_name(name)
-            require(type_variable(key) && !m.constraints.contains(key) && (m.supplied_generic || !m.upper_bounds.contains(key)) && !m.private_members.contains(name) && !params.contains(key))?
+            require(type_variable(key) && !m.private_members.contains(name) && !params.contains(key))?
+            require(m.supplied_generic || (!m.constraints.contains(key) && !m.upper_bounds.contains(key)))?
             params.push(key.clone())
         }
         for i in 0..spec.arguments.len() {
@@ -2488,7 +2510,7 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
             let arg = m.resolve_name(name)
             require(!m.private_members.contains(name))?
             if type_variable(arg) {
-                require(!m.constraints.contains(arg) && (m.supplied_generic || !m.upper_bounds.contains(arg)))?
+                require(m.supplied_generic || (!m.constraints.contains(arg) && !m.upper_bounds.contains(arg)))?
                 if !params.contains(arg) {
                     require(!explicit)?
                     params.push(arg.clone())
@@ -2500,10 +2522,13 @@ priv fn bind_classes(mut m: Module, body: Vec<Statement>, mut bound: Set<str>, m
                     d.error(l.row, l.tokens[0].col, "Variance of TypeVar \"$label\" incompatible with variance in parent type", "type-var")
                 }
             } else { require(m.class_argument(arg))? }
-            check_class_bound(m, base, parent[i], arg, l, mut d)?
+            check_class_argument(m, base, parent[i], arg, l, mut d)?
             spec.arguments[i] = arg.clone()
         }
-        for key in params { let _ = bound.insert(key.clone()) }
+        for key in params {
+            require(!m.constraints.contains(key) || m.constrained_classes)?
+            let _ = bound.insert(key.clone())
+        }
         spec.params = params
         m.classes.insert(owner.clone(), move spec)
     }
@@ -3164,20 +3189,34 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let bound_variables = Set.new<str>()
     bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
-    // Prove the entire supplied module: only unary nominal applications
-    // and empty methods taking the class slot, never free generic calls.
-    if m.supplied_generic && !m.pending_bounds.is_empty() {
+    // Validate the entire module before accepting restricted applications.
+    // Constrained classes support multiple slots but only unary initializers.
+    let restricted_classes = m.supplied_generic && (!m.pending_bounds.is_empty() || m.constrained_classes)
+    if restricted_classes {
         require(!diagnostics.cli && diagnostics.ignores.is_empty() && m.attributes.is_empty() && m.variance.is_empty())?
-        for name in m.typing_names.items_view() { require(name == "Generic" || name == "TypeVar")? }
-        for key in m.pending_bounds.keys_view() { require(bound_variables.contains(key))? }
-        for owner in m.classes.keys_view() { require(m.parameters(owner).len() <= 1)? }
+        for name in m.typing_names.items_view() {
+            require(name == "Generic" || name == "TypeVar" || (m.constrained_classes && name == "Any"))?
+        }
+        if m.constrained_classes {
+            require(m.pending_bounds.is_empty())?
+            for key in m.constraints.keys_view() {
+                require(bound_variables.contains(key))?
+                let values = m.constraints.get(key) ?? { fail Unsupported {} }
+                for value in values {
+                    require(m.class_argument(value) && !m.aliases.contains(value) && !m.protocols.contains(value) && !m.excluded.contains(value))?
+                }
+            }
+        } else {
+            for key in m.pending_bounds.keys_view() { require(bound_variables.contains(key))? }
+            for owner in m.classes.keys_view() { require(m.parameters(owner).len() <= 1)? }
+        }
         for key in m.functions.keys_view() {
             let f = m.functions.get(key) ?? { fail Unsupported {} }
             if f.row == 0 { continue }
             let parts = key.split("@")
-            require(parts.len() == 1 || (parts.len() == 2 && !parts[1].starts_with("__")))?
+            require(parts.len() == 1 || (!m.constrained_classes && parts.len() == 2 && !parts[1].starts_with("__")))?
             let slots = m.parameters(parts[0])
-            require(slots.len() == 1 && m.upper_bounds.contains(slots[0]) && f.params.len() == 2)?
+            require(slots.len() == 1 && (m.upper_bounds.contains(slots[0]) || m.constraints.contains(slots[0])) && f.params.len() == 2)?
             require(f.empty_body && f.result == "None" && !f.variadic() && !f.params[1].has_default)?
             require(m.resolve_name(f.params[1].typ) == slots[0] && !f.params[1].keyword_only)?
         }
@@ -3481,16 +3520,25 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if m.supplied_mapping || m.supplied_generic {
             let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
             let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && provider_annotation_allowed(m, stmt.line)?
-            if m.supplied_generic && !m.pending_bounds.is_empty() {
+            if restricted_classes {
                 require(stmt.line.annotation.is_empty() && tokens[0].row == tokens[tokens.len() - 1].end_row)?
+                // Any is valid in declarations, but reassignments need gradual narrowing.
+                if m.dynamic && m.constrained_classes {
+                    require(provider_annotation || tokens[0].value == "class" || tokens[0].value == "pass")?
+                }
             }
-            if m.supplied_generic && !m.pending_bounds.is_empty() && provider_annotation {
-                require(tokens.len() == 6 && tokens[5].value == "]")?
-                let head = tokens[2].value.clone()
-                let params = m.parameters(head)
-                let arg = tokens[4].value.clone()
-                require(params.len() == 1 && m.class_argument(arg) && !m.aliases.contains(arg))?
-                check_class_bound(m, head, params[0], arg, stmt.line, mut diagnostics)?
+            if restricted_classes && provider_annotation {
+                let annotation = stmt.line.clone()
+                annotation.pos = 2
+                let head = annotation.name()?
+                let slots = m.parameters(head)
+                let args = annotation.class_arguments()?
+                require(args.len() == slots.len() && annotation.peek().is_empty())?
+                for i in 0..args.len() {
+                    let arg = args[i].clone()
+                    require((m.class_argument(arg) || (m.constrained_classes && m.is_dynamic(arg))) && !m.aliases.contains(arg))?
+                    check_class_argument(m, head, slots[i], arg, stmt.line, mut diagnostics)?
+                }
             }
             let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
                 (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))

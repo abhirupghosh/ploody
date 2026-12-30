@@ -1493,6 +1493,39 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_constrained_class_arguments(self):
+        lib = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (lib / f"{name}.pyi").read_text())
+        prefix = """from typing import TypeVar, Generic
+T = TypeVar("T", int, str)
+class Box(Generic[T]):
+    def __init__(self, value: T) -> None: pass
+"""
+        for tail in ("x: Box[int]", "x: Box[bool]", "class Bad(Box[bool]): pass",
+                     "class Good(Box[T]): pass", "Box(object())", "Box[bool]('s')",
+                     "x = Box(True)\nreveal_type(x)", "x = Box[bool](1)\nreveal_type(x)",
+                     "U = TypeVar('U')\nclass Derived(Box[U]): pass",
+                     "U = TypeVar('U', int, bytes)\nclass Derived(Box[U]): pass"):
+            with self.subTest(tail=tail):
+                source = prefix + tail + "\n"
+                self.check(source, self.list_oracle(source))
+        bad = prefix + "x: Box[bool]\n"
+        for tail in ("Box()", "x = 1 + 2", "y: Box[Box[int]]", "class Child(Box[int]): pass\nChild(1)"):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", unknown=True)
+        self.check(prefix.replace("Generic\n", "Generic, Any\n") +
+                   "a: Box[Any]\nb: Box[str]\nb = a\nreveal_type(b)\n", unknown=True)
+        for name, marker in (("typing", "TypeVar = 0"), ("typing", "Generic = 0"),
+                             ("builtins", "class str: pass")):
+            with self.subTest(marker=marker):
+                original = (lib / f"{name}.pyi").read_text()
+                self.assertIn(marker, original)
+                self.write(f"tmp/{name}.pyi", original.replace(marker, ""))
+                self.check(bad, unknown=True)
+                self.write(f"tmp/{name}.pyi", original)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_nominal_class_bounds(self):
         lib = Path(SOURCE, "test-data/unit/lib-stub")
         for name in ("typing", "builtins", "_typeshed"):

@@ -1973,7 +1973,7 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
             m.restrict_scalars(classes)
             m.supplied_generic = generic || !supplied_abc.is_empty()
             require(!m.supplied_generic || !m.uses_list)?
-            if m.supplied_generic && !m.pending_bounds.is_empty() {
+            if m.supplied_generic && (!m.pending_bounds.is_empty() || m.constrained_classes) {
                 require(p.single_entry && p.active.len() == 1 && edges.is_empty() && !m.stub && !p.cli)?
             }
         }

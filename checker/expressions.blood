@@ -781,6 +781,17 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
+priv fn Module.promote_constraint(m: Module, actual: str, values: Vec<str>) -> str fails { Unsupported } {
+    let promoted = ""
+    for candidate in values {
+        if m.subtype(actual, candidate) {
+            require(promoted.is_empty())?
+            promoted = candidate.clone()
+        }
+    }
+    promoted
+}
+
 priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -910,9 +921,26 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         if !args.is_empty() { fail Unsupported { reason: "arguments to $name() are unsupported", row, col } }
     }
     let key = target.clone()
+    let constructed = target.clone()
     let infer_class = constructor && !c.module.parameters(target).is_empty()
     if constructor {
         key = class_head(target)
+        if c.module.constrained_classes && target.contains("[") {
+            let slots = c.module.parameters(key)
+            let types = tuple_fields(target, key.len() + 1)
+            require(slots.len() == types.len() && context.is_empty())?
+            for i in 0..slots.len() {
+                if c.module.constraints.lookup(slots[i]) is .Some(values) {
+                    let actual = types[i].clone()
+                    let promoted = c.module.promote_constraint(actual, values)?
+                    if promoted.is_empty() {
+                        let variable = c.diagnostics.display(slots[i])
+                        c.diagnostics.error(row, col, "Value of type variable \"$variable\" of \"$name\" cannot be \"$actual\"", "type-var")
+                    } else { types[i] = promoted }
+                }
+            }
+            constructed = applied(key, types)
+        }
         // Check the application before looking up an inherited initializer,
         // which may have no type variables at all (object.__init__).
         if c.module.supplied_generic && !c.module.pending_bounds.is_empty() && target.contains("[") {
@@ -979,7 +1007,6 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     let owner = key.split("@")[0].clone()
     let specialized = (constructor || bound_method) && !c.module.parameters(owner).is_empty()
-    let constructed = target.clone()
     if infer_class && c.module.pack_class(target) {
         require(owner == target && !named && sig.params.len() >= 2 && args.len() + 2 >= sig.params.len())?
         let fields = Vec.new<str>()
@@ -999,6 +1026,9 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if (bound_method && !unbound) || (constructor && key != "object") { 1 } else { 0 }
+    if specialized && c.module.constrained_classes {
+        require(constructor && class_head(target) == owner && !named && unpacked_sources == 0 && args.len() == 1)?
+    }
     if specialized && c.module.supplied_generic && !c.module.pending_bounds.is_empty() {
         require(!named && unpacked_sources == 0 && args.len() == 1 && sig.params.len() == 2)?
         let slot = c.module.parameters(owner)[0].clone()
@@ -1148,15 +1178,9 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             if c.module.subtype(solution, upper) { continue }
             if upper == "Callable[..., *]" && solution.starts_with("type[") { continue }
         } else {
-            require(bound.len() == sig.params.len() && c.module.bases.contains(solution))?
+            require(bound.len() + offset == sig.params.len() && c.module.bases.contains(solution))?
             let values = c.module.constraints.get(slot) ?? { fail Unsupported {} }
-            let promoted = ""
-            for candidate in values {
-                if c.module.subtype(solution, candidate) {
-                    require(promoted.is_empty())?
-                    promoted = candidate.clone()
-                }
-            }
+            let promoted = c.module.promote_constraint(solution, values)?
             if !promoted.is_empty() {
                 solutions.insert(slot.clone(), promoted)
                 continue

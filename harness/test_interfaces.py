@@ -809,6 +809,7 @@ def read(row: Revision, key: str) -> int:
         for program in (
             prefix,
             prefix + errors,
+            prefix + errors + 'Other = Record("Wrong", {})',
             prefix + """from typing import Literal
 reveal_type(u.get("uid"))
 reveal_type(u.get("uid", "fallback"))
@@ -835,6 +836,23 @@ bad_default: str = u.get("nick", 5)
 unknown: int = u.get("absent", 1)
 """,
             functional,
+            """from typing import TypedDict as Schema
+Missing = Schema('Missing',)
+Extra = Schema('Extra', {'size': int}, str)
+Named = Schema(label='Named', fields={'size': int})
+Raw = Schema(b'Raw', {'qty': int})
+NotText = Schema(str, {})
+SetFields = Schema('SetFields', {'qty'})
+BadKey = Schema('BadKey', {str: int, int: str})
+ByteKey = Schema('ByteKey', {b'kind': str})
+BadValue = Schema('BadValue', {'a': 22, 'b': 22, 'c': 7})
+Mismatch = Schema('Other', {})
+Good = Schema('Good', {'qty': int}, total=False)
+reveal_type(Good())
+""",
+            """import typing as t
+Item = t.TypedDict('Item')
+""",
             """from typing import TypedDict, Literal
 Entry = TypedDict("Entry", {"": int}, total=False)
 entry = Entry()
@@ -929,6 +947,7 @@ reveal_type(p["data"])
         self.assertIn('has no attribute "TypedDict"', "\n".join(missing))
         self.check(prefix, unknown=True)
         self.check(functional, unknown=True)
+        self.check('from typing import TypedDict as T, NotRequired\nBad = T("Bad")\n', unknown=True)
         union = functional + 'Bad = Record("Bad", {"x": int | str})\n'
         self.assertIn("Use dict literal for nested TypedDict", "\n".join(self.oracle(union, stub)))
         self.check(union, unknown=True)
@@ -989,6 +1008,7 @@ reveal_type(r.get(key))
                 self.write(dest, original.replace(old, new))
                 self.check(prefix + errors, unknown=True)
                 self.check(functional, unknown=True)
+                self.check('from typing import TypedDict as T, NotRequired\nBad = T("Bad")\n', unknown=True)
                 self.write(dest, original)
 
         for name in ("abc", "_typeshed"):
@@ -1004,7 +1024,7 @@ reveal_type(r.get(key))
                 self.check(functional, unknown=True)
                 self.write(dest, (unit / files[dest]).read_text())
         for tail in ('u.get("uid", {})', 'u.pop("uid")', 'u.update(u)', 'len(u)',
-                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})',
+                     'u["uid"] + 1', 'Record = 1', 'Other = Record("Wrong", {})\nreveal_type(Other)',
                      'class Tree(Record):\n    child: Tree',
                      'class Invalid(Record):\n    x: int\n    x: str'):
             with self.subTest(tail=tail):
@@ -1035,7 +1055,14 @@ reveal_type(Row(id=1))
 bad: Row = {}
 """
         for tail in (
-            'Other = Record("Wrong", {})', 'Other = Record(name, {})',
+            'Other = Record("Wrong", {})\nOther()', 'Other = Record(name, {})',
+            'Other = Record("Other")\nreveal_type(Other)',
+            'Other = Record("Other")\nint(1)',
+            'Other = Record("Other", {"x": 2, "y": Unknown})',
+            'Other = Record("Other", {"x": 2, "x": str})',
+            'Other = Record("Other", {"x", : int})',
+            'Other = Record("Other")  # type: ignore',
+            'Other = Record("Other", {b "bad": int})',
             'Other = Record("Other", fields)', 'Other = Record("Other", dict(x=int))',
             'Other = Record("Other", {key: str})', 'Other = Record("Other", {1: str})',
             'Other = Record("Other", {"x": str, "x": int})',

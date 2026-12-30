@@ -923,6 +923,30 @@ test "guarded replacement checks parameter writes without losing the string type
     assert render_source(src, "m.py", true, false)? == ""
 }
 
+test "conditional collections fill nested empty literals in either arm" {
+    let src = "def choose(): pass\nx = {'a': []} if choose() else {'b': [True]}\nx()\ny = [['a']] if choose() else [[]]\ny()\n"
+    let expected = "m.py:3:1: error: \"dict[str, list[bool]]\" not callable  [operator]\n"
+    expected.push("m.py:5:1: error: \"list[list[str]]\" not callable  [operator]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "conditional collections apply declared context to both arms" {
+    let src = "def pick(flag: bool) -> list[float]:\n    return [] if flag else [1]\ndef choose(): pass\nz = [] if choose() else [1] # type: list[float]\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let bad = "x: dict[str, list[int]] = {'a': []} if choose() else {'a': ['s']}\n"
+    assert render_source("$src$bad", "m.py", true, false)? == "m.py:5:61: error: List item 0 has incompatible type \"str\"; expected \"int\"  [list-item]\n"
+    let both = "v: list[int] = ['a'] if choose() else ['b']\n"
+    assert render_source("$src$both", "m.py", true, false)? == "m.py:5:17: error: List item 0 has incompatible type \"str\"; expected \"int\"  [list-item]\n"
+}
+
+test "conditional collections refuse unresolved or conflicting mutable arguments" {
+    let prefix = "def pick(): pass\nbad: int = 'x'\nx = "
+    for rhs in ["[] if pick() else []", "[[]] if pick() else [[]]", "[1] if pick() else [True]", "{1: []} if pick() else {'a': [1]}", "[] if pick() else [None]", "[] if pick() else [pick()]"] {
+        let result = try render_source("$prefix$rhs\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "conditional refinements end before the next argument" {
     let src = "def pair(a: str, b: int) -> None: pass\ndef f(x: str | int) -> None:\n    pair(x if isinstance(x, str) else 'none', x)\n"
     assert render_source(src, "m.py", true, false)? == "m.py:3:47: error: Argument 2 to \"pair\" has incompatible type \"str | int\"; expected \"int\"  [arg-type]\n"

@@ -723,6 +723,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         scan_annotation(declared, mut comment, mut c.diagnostics)?
         let head = c.module.aliases.get(comment.peek()) ?? ""
+        if head.is_empty() && comment.peek() == "list" && c.module.uses_list &&
+            l.peek() == "=" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            head = "@typing.List"
+        }
         declared = if head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }

@@ -533,6 +533,16 @@ test "NamedTuple constructor and unpacking share ordered fields" {
     }
 }
 
+test "record fields shadow later annotations but not their own types" {
+    let header = "from typing import NamedTuple\nclass R(NamedTuple):\n    int: int\n"
+    let src = "$header    mro: str\nr = R(int=1, mro='ok')\nn: int = r.int\ns: str = r.mro\n"
+    assert render_source(src, "main.py", true, false)?.is_empty()
+    for bad in ["$header    other: int\n", "$src\nR.mro\n"] {
+        let refused = try check_source(bad, "main.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "record projections, constructor and replacement keep declared order" {
     let prefix = "from typing import NamedTuple\n"
     let factory = "Trip = NamedTuple('Trip', [('zone', int),\n                          ('stop', str)])\n"

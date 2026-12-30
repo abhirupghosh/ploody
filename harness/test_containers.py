@@ -159,6 +159,27 @@ n, city = p
             'main.py:6:8: error: Argument 1 to "Parcel" has incompatible type "str"; expected "int"  [arg-type]\n'
         ))
 
+    def test_named_tuple_field_and_class_namespaces(self):
+        prefix = "from typing import NamedTuple\n"
+        for name in ("int", "str", "bool", "mro"):
+            header = prefix + f"class R(NamedTuple):\n    {name}: int\n"
+            with self.subTest(field=name):
+                self.check(header + f"R(1)\nr: R\nr.{name}\nR('x')\n",
+                           'main.py:7:3: error: Argument 1 to "R" has incompatible type "str"; expected "int"  [arg-type]\n')
+                self.check(header + f"    other: {name}\n", None)
+        factory = prefix + "R = NamedTuple('R', [('mro', int)])\n"
+        self.check(factory + "R(1)\nr: R\nr.mro\nR('x')\n",
+                   'main.py:6:3: error: Argument 1 to "R" has incompatible type "str"; expected "int"  [arg-type]\n')
+        for declaration in (prefix + "class R(NamedTuple):\n    mro: int\n", factory):
+            self.check(declaration + "R('x')\nreveal_type(R.mro)\n", None)
+
+    def test_named_tuple_public_names_are_not_generated_members(self):
+        header = "from typing import NamedTuple\nclass R(NamedTuple):\n    x: int\n    y: str\nr: R\n"
+        names = ("fields", "source", "replace", "make", "asdict", "field_defaults", "field_types")
+        self.check(header + "".join(f"r.{name}\n" for name in names), "".join(
+            f'main.py:{row}:1: error: "R" has no attribute "{name}"  [attr-defined]\n'
+            for row, name in enumerate(names, 6)))
+
     def test_named_tuple_fields_and_binding(self):
         header = """from typing import NamedTuple
 class Parcel(NamedTuple):

@@ -2920,7 +2920,8 @@ priv fn record_member(mut l: Line, mut c: Context, typ: str, class_read: bool, c
     }
     require(!member.starts_with("_") && member != "count" && member != "index")?
     require(!class_read || member != "mro")?
-    let fields: Vec<str> = ["count", "index", "_fields", "_replace", "_source", "_asdict", "_make", "_field_defaults", "_field_types"]
+    // Generated private attributes aren't spelling candidates for public tuple reads.
+    let fields: Vec<str> = ["count", "index"]
     if class_read { fields.push("mro") }
     for i in 1..sig.params.len() {
         let p = sig.params[i].clone()

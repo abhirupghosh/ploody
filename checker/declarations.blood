@@ -1154,7 +1154,8 @@ priv fn record_label(mut l: Line) -> str fails { Unsupported } {
 }
 
 priv fn record_parameter(name: str, typ: str, mut seen: Set<str>, mut params: Vec<Param>) fails { Unsupported } {
-    require(!name.starts_with("_") && !" self index count mro ".contains(" $name "))?
+    require(!name.starts_with("_") && !" self index count ".contains(" $name "))?
+    // A scalar name is legal as a field, but not as a later type after shadowing.
     require(" int str bool ".contains(" $typ ") && !seen.contains(typ) && seen.insert(name.clone()))?
     params.push(Param { name: name.clone(), typ: typ.clone() })
 }
@@ -1235,7 +1236,6 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module, 
                 let name = field.name()?
                 require(field.accept(":"))?
                 let typ = field.name()?
-                require(!" int str bool ".contains(" $name "))?
                 let defaulted = field.accept("=")
                 require(defaulted || !params[params.len() - 1].has_default)?
                 record_parameter(name, typ, mut seen, mut params)?

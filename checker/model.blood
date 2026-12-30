@@ -95,6 +95,8 @@ struct ClassSpec {
 
 struct Module {
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    module_fallbacks: Map<str, str> = Map.new<str, str>(),
+    container_fields: Set<str> = Set.new<str>(),
     import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.
     class_binding_rows: Map<str, u64> = Map.new<str, u64>(),
@@ -121,6 +123,8 @@ struct Module {
     // Direct names during declaration; inclusive C3 orders after linking.
     attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
+    module_ids: Map<str, str> = Map.new<str, str>(),
+    module_rows: Map<str, u64> = Map.new<str, u64>(),
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     special: Map<str, str> = Map.new<str, str>(),
@@ -915,7 +919,7 @@ struct Binding {
     declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false,
     class_receiver: bool = false, projected: str = "", parameter: bool = false
 }
-struct PartialContainer { name: str, row: u64, col: u64, mapping: bool }
+struct PartialContainer { field: bool = false, name: str, row: u64, col: u64, mapping: bool }
 
 struct Context {
     uses_star_args: bool = false,

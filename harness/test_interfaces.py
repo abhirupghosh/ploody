@@ -153,6 +153,126 @@ class Interfaces(unittest.TestCase):
             self.write("stubs/typing.pyi", api.replace(marker + " = 0", marker + " = 1"))
             self.check(src, unknown=True)
 
+    def test_missing_scalar_signs_discard_partial_reports(self):
+        self.write("tmp/builtins.pyi", BUILTINS)
+        for tail in ("x = -0", "reveal_type(+1)", "x = +True", "x = -1.5",
+                     "def f(x: int = -1) -> None: pass",
+                     "def f(x: float = +1.5) -> None: pass",
+                     "def f(x: int) -> None: pass\nf(-1)",
+                     "class C:\n    x: int = +1", "class C:\n    __get__ = -1"):
+            with self.subTest(tail=tail):
+                self.check("bad: int = 's'\n" + tail + "\n", unknown=True)
+        self.check("x = 1\ndef f(x = +1): return -1\n")
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_signed_literals_against_supplied_hooks(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        for program, sign, typ in (
+            ("x = -0\n", "-", "int"),
+            ("def f(x: int = +1) -> None: pass\n", "+", "int"),
+            ("x = -True\n", "-", "bool"),
+            ("def f(x: float = +1.5) -> None: pass\n", "+", "float"),
+        ):
+            with self.subTest(program=program):
+                self.assertEqual(self.list_oracle(program),
+                                 f'main:1: error: Unsupported operand type for unary {sign} ("{typ}")\n')
+                self.check(program, unknown=True)
+        annotation = "from typing import Literal\nx: Literal[-1, +2]\n"
+        self.assertEqual(self.list_oracle(annotation), "")
+        self.check(annotation)
+        self.check(annotation.rstrip() + " = -1\n", unknown=True)
+
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        self.write("tmp/builtins.pyi", stub)
+        program = "x = +1\ny = -True\n"
+        self.assertEqual(self.list_oracle(program), "")
+        self.check(program)
+        for program in ("x = True\ny = +x\n", "def f() -> None:\n    x = +True\n",
+                        "x = -+True\ny = +-False\n", "x: int = +False\n"):
+            self.assertEqual(self.list_oracle(program), "")
+            self.check(program)
+        for expr in ("+True", "+(+True)", "++False"):
+            program = f"x = {expr}\n"
+            error = ('main:1: error: Incompatible types in assignment '
+                     '(expression has type "int", variable has type "bool")\n')
+            self.assertEqual(self.list_oracle(program), error)
+            self.check(program, error)
+        self.check("x = -1.5\n", unknown=True)
+        for sign, method in (("-", "__neg__"), ("+", "__pos__")):
+            with self.subTest(method=method):
+                self.write("tmp/builtins.pyi", stub.replace(method, "missing"))
+                program = f"x = {sign}1\n"
+                self.assertIn("Unsupported operand type for unary", self.list_oracle(program))
+                self.check(program, unknown=True)
+                other = "+" if sign == "-" else "-"
+                original = f"{method}(self) -> 'int'"
+                for replacement in ("missing(self) -> int", f"{method}(self) -> str",
+                                    f"{method}(self, n: int) -> int", None):
+                    altered = stub.replace(original, replacement) if replacement else stub.replace(
+                        f"    def {original}: pass\n", "")
+                    self.write("tmp/builtins.pyi", altered)
+                    valid = f"x = {other}1\ndef f(a: int = {other}0) -> int: return {other}True\n"
+                    self.assertEqual(self.list_oracle(valid), "")
+                    self.check(valid)
+                    if replacement == f"{method}(self) -> str":
+                        for src in (program, valid + program, f"x = {other}{sign}1\n",
+                                    f"def f(a: int = {sign}1) -> None: pass\n",
+                                    f"from typing import Literal\nx: Literal[{sign}1] = {sign}1\n"):
+                            self.assertEqual(self.list_oracle(src), "")
+                            self.check(src)
+                        downstream = program + "y: int = x\nz: str = x\n"
+                        error = ('main:3: error: Incompatible types in assignment '
+                                 '(expression has type "int", variable has type "str")\n')
+                        self.assertEqual(self.list_oracle(downstream), error)
+                        self.check(downstream, error)
+                        for src in (f"x = True\ny = {sign}x\nreveal_type(y)\n",
+                                    f"def f() -> None:\n    x = {sign}True\n    reveal_type(x)\n",
+                                    program + f"y = {sign}x\nreveal_type(y)\n"):
+                            self.assertIn('Revealed type is "builtins.str"', self.list_oracle(src))
+                            self.check(src, unknown=True)
+                        continue
+                    self.check(program, unknown=True)
+                    self.check(valid + program, unknown=True)
+                    self.check(f"x = {other}{sign}1\n", unknown=True)
+                    self.check(f"def f(a: int = {sign}1) -> None: pass\n", unknown=True)
+                duplicate = stub.replace(original + ": pass", original + ": pass\n    def " + original + ": pass")
+                self.write("tmp/builtins.pyi", duplicate)
+                self.check(program, unknown=True)
+        for base in ("bool", "bool(object)"):
+            self.write("tmp/builtins.pyi", stub.replace("bool(int)", base))
+            self.check("x = +True\n", unknown=True)
+            self.check("x = True\ny = -x\n", unknown=True)
+            for program in ("x: int = True\n", "a = +1\nx: int = True\n",
+                            "def f(x: int = True) -> None: pass\n", "x: float = True\n"):
+                with self.subTest(base=base, program=program):
+                    error = self.list_oracle(program)
+                    self.assertIn("error: Incompatible", error)
+                    self.check(program, error)
+            for sign in "+-":
+                other = "-" if sign == "+" else "+"
+                for program in (f"def f(x: int = {sign}1) -> int: return x\n",
+                                f"x = 1\ny = {sign}x\nreveal_type(y)\n",
+                                f"x = 1\ny: int = {sign}x\n",
+                                f"def f(x: int = {sign}1) -> int: return {other}x\n"):
+                    with self.subTest(base=base, program=program):
+                        self.check(program, self.list_oracle(program))
+
+        for op, method in (("+", "__add__"), ("-", "__sub__"), ("*", "__mul__")):
+            program = f"x = -1 {op} 1\nreveal_type(x)\n"
+            signature = f"{method}(self, n: int) -> int"
+            for hook in (signature, signature.replace("n: int", "n: str"),
+                         signature.replace("-> int", "-> str"), "missing(self) -> int"):
+                provider = stub.replace("class int:", f"class int:\n    def {hook}: pass")
+                self.write("tmp/builtins.pyi", provider)
+                with self.subTest(hook=hook, op=op):
+                    self.check("x = -1\n")
+                    if hook == signature:
+                        self.check(program, self.list_oracle(program))
+                    else:
+                        self.check(program, unknown=True)
+
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)
         for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):

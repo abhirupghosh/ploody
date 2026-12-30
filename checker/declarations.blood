@@ -615,11 +615,12 @@ priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, o
     let token = l.peek()
     if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
         let _ = l.take()?
+        if l.pos > start + 1 { p.default_sign = l.tokens[start].value.clone() }
         p.default_type = "float"
         return
     }
     l.pos = start
-    let value = l.literal_value()?
+    let value = l.evaluated_literal(mut p.default_sign)?
     p.default_type = if value == "None" { "None" } else { literal_type(value) }
 }
 
@@ -2276,7 +2277,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     // even when the method appeared first in the source.
                     require(m.class_binding_rows.contains(field_key))?
                     let _ = l.take()?
-                    let value = l.literal_value()?
+                    let value = l.evaluated_literal(mut m.int_signs)?
                     require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
                     require((m.attributes.get(field_key) ?? "") == literal_fallback(literal_type(value)))?
                     d.error(row, l.tokens[0].col, "Cannot assign to final name \"$member\"", "misc")
@@ -2285,7 +2286,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 require(!m.attributes.contains(key))?
                 if l.annotation.is_empty() && !m.stub && l.peek() == "=" && (member == "__get__" || member == "__set__") {
                     require(!m.protocols.contains(context.owner) && l.accept("="))?
-                    let value = l.literal_value()?
+                    let value = l.evaluated_literal(mut m.int_signs)?
                     require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
                     let typ = if value == "None" { "None" } else { literal_fallback(literal_type(value)) }
                     m.class_binding_rows.insert(key.clone(), row)

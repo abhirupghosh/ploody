@@ -16,7 +16,7 @@ API = {
     ),
     "config": "inline_config",
     "lexer": (
-        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.pack_start Line.unpack_variable Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.pack_start Line.unpack_variable Line.annotation_type Line.column Line.evaluated_literal Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted chained_string_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
@@ -31,7 +31,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
+    "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface validate_sequence_dependencies format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
     "declarations": "declarations",
     "expressions": "Context.type_error spelling_hint descriptor_type class_body_call dict_statement expression lambda_value callback_assignment class_callback iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

@@ -2176,11 +2176,15 @@ priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
 fn validate_sequence_interface(typing: str, builtins: str, protocols: str, records: Set<str>) fails { Unsupported } {
+    validate_sequence_dependencies(typing, protocols, records)?
+    let _ = sequence_builtins(builtins)?
+}
+
+fn validate_sequence_dependencies(typing: str, protocols: str, records: Set<str>) fails { Unsupported } {
     let exports = contract_module("typing", typing,
         "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
     for name in records.items_view() { require(exports.contains(name))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
-    let _ = sequence_builtins(builtins)?
 }
 
 priv fn numeric_builtins(builtins: str) -> Set<str> fails { Unsupported } {

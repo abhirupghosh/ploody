@@ -5,7 +5,7 @@ struct Value {
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
-    callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
+    folded_bool: bool = false, callback_call: bool = false, void_call: bool = false, dynamic_item: bool = false, predicate: bool = false, alternatives: Vec<Alternative> = [], name: str = ""
 }
 
 // A builtin whose type we cannot model is not an undefined name.
@@ -870,6 +870,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             if target == "abs" && !constructor {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?
+                let _ = c.signed_companions.insert("abs")
                 return unary_result(mut c, arg, "abs", row, col, end_row)?
             }
             if target == "@index" || target == "float" || target == "int" {
@@ -3376,6 +3377,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         if op != "*" && op != "/" && op != "//" && op != "%" { break }
         l.pos = l.pos + 1
         let right = primary(mut l, mut c, depth, revealing)?
+        let _ = c.signed_companions.insert(if op == "*" && left.typ == "int" && right.typ == "int" { "__mul__" } else { "other" })
         let a = left.typ.clone()
         let b = right.typ.clone()
         if op == "*" && (a.starts_with("tuple[") || b.starts_with("tuple[")) {
@@ -3476,6 +3478,8 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
+        let _ = c.signed_companions.insert(if left.typ != "int" || right.typ != "int" { "other" }
+            else if op == "+" { "__add__" } else { "__sub__" })
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
@@ -4338,9 +4342,20 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
     result
 }
 
-priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64, known_int: bool = false) -> str fails { Unsupported } {
     // A nominal wrapper can inherit scalar hooks absent from the method table.
     require(!c.module.newtypes.contains(operand))?
+    if op == "-" || op == "+" {
+        if operand == "int" || operand == "bool" {
+            if !c.module.int_signs.contains(op) { c.module.int_signs.push(op) }
+            if !known_int {
+                let hook = if op == "-" { "__neg__" } else { "__pos__" }
+                if !c.module.int_signs.contains(hook) { c.module.int_signs.push(hook) }
+            }
+            if operand == "bool" && !c.module.int_signs.contains("bool") { c.module.int_signs.push("bool") }
+        }
+        else if operand == "float" || operand == "complex" { c.module.needs_intrinsic_sign = true }
+    }
     if operand == "int" || operand == "bool" { return "int" }
     if operand == "complex" { return if op == "abs" { "float" } else { "complex" } }
     if operand == "float" { return "float" }
@@ -4413,15 +4428,16 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let operand = primary(mut l, mut c, depth + 1, revealing)?
         require(!operand.void_call)?
         let end_row = operand.end_row
-        let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
+        let known_int = operand.typ == "int" && !operand.literal.is_empty()
+        let typ = unary_result(mut c, operand.typ, op, row, col, end_row, known_int)?
         let literal = ""
-        if operand.typ == "int" && !operand.literal.is_empty() {
+        if known_int {
             literal = operand.literal.clone()
             if op == "-" && literal != "0" {
                 literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
             }
         }
-        return Value { typ, literal, row, col, end_row }
+        return Value { typ, literal, row, col, end_row, folded_bool: op == "+" && operand.folded_bool }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     if value.typ.starts_with("tuple[") && l.peek() == "[" {
@@ -5362,5 +5378,6 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call, projected }
+    let folded_bool = typ == "bool" && (atom == "True" || atom == "False")
+    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call, projected, folded_bool }
 }

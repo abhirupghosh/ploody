@@ -172,11 +172,16 @@ priv fn declare_variable(mut l: Line, mut m: Module, mut d: Diagnostics) fails {
         let member = l.name()?
         require(member == "TypeVar" || member == "ParamSpec")?
         factory = "typing.$member"
-    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec")? }
+    } else { require(m.resolve_name(factory) == "@typing.TypeVar" || m.resolve_name(factory) == "@typing.ParamSpec" || m.resolve_name(factory) == "@typing.TypeVarTuple")? }
     require(l.accept("("))?
     require(quoted(l.peek()))?
     let label = l.tokens[l.pos].decoded.clone()
     let _ = l.take()?
+    if m.resolve_name(factory) == "@typing.TypeVarTuple" {
+        require(!m.stub && !m.bases.contains(name) && label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
+        m.aliases.insert(name.clone(), "~${d.module_name}:$name")
+        return
+    }
     if factory == "typing.ParamSpec" || m.resolve_name(factory) == "@typing.ParamSpec" {
         require(label == name && l.accept(")") && l.peek().is_empty() && !d.ignores.contains(l.row))?
         let _ = m.typing_names.insert("ParamSpec")
@@ -576,6 +581,13 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             let position = l.tokens[l.pos - 1].clone()
             require(names.insert(arg.clone()))?
             let typ = if !l.accept(":") { "*" }
+            else if variadic && method && !keyword_only && !m.stub && (l.peek() == "*" || m.resolve_name(l.peek()) == "@typing.Unpack") {
+                require(m.pack_class(owner) && decorator.is_empty() && (instance || name == "__init__"))?
+                require(!arg.starts_with("__") && !variant && !continuing)?
+                let pack = l.unpack_variable(m.aliases)?
+                require(m.parameters(owner).contains(pack) && l.peek() == ")")?
+                pack
+            }
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
                 require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
                 "type[BaseException] | None"
@@ -721,7 +733,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         m.functions.insert(key.clone(), Signature { variants, params: [], result: "*", declaration_only: true })
     } else {
         let constrained = !method && !continuing && decorator.is_empty() && m.constraints.contains(m.resolve_name(result))
-        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained)
+        let placeholder = !m.stub && (class_method || (instance && result != "None") || constrained || m.pack_class(owner))
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
@@ -1466,7 +1478,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     functional_dict(mut l, mut m, mut d)?
                     continue
                 }
-                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing" {
+                if factory == "@typing.TypeVar" || factory == "@typing.ParamSpec" || factory == "@typing.TypeVarTuple" || factory == "@typing" {
                     declare_variable(mut l, mut m, mut d)?
                     continue
                 }
@@ -1553,7 +1565,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             require(!type_only && !disjoint && !m.private_members.contains(base))?
                             let spec = ClassSpec {}
                             if typing_form(m, base) == "@typing.Generic" {
-                                spec.params = l.class_arguments()?
+                                if l.pack_start(m.aliases) {
+                                    require(!m.stub && !sealed && l.accept("["))?
+                                    let pack = l.unpack_variable(m.aliases)?
+                                    require(l.accept("]") && l.peek() == ")")?
+                                    spec.params = [pack]
+                                } else { spec.params = l.class_arguments()? }
                                 base = "object"
                             } else {
                                 spec.arguments = l.class_arguments()?

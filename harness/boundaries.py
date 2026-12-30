@@ -16,12 +16,12 @@ API = {
     ),
     "config": "inline_config",
     "lexer": (
-        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
+        "Line Line.percent_statement Line.scalar_tuple_assignment Line.tuple_operand decimal_number LineOptions Statement Line.accept Line.class_arguments Line.pack_start Line.unpack_variable Line.annotation_type Line.column Line.literal_value Line.name Line.peek Line.problem Line.qualified "
         "Line.take Line.type_name comment_type digit dotted chained_string_method Target target_condition interface_condition identifier string_repr logical_lines quoted scan_annotation"
     ),
     "model": (
         "typing_key Module.unshadowed_typing_name Param.local_type Signature.variadic scalar_tuple "
-        "ClassSpec Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_object_arm class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head mapping_proxy membership_item scalar_iterable_item stream_item generator_item generator_type "
+        "ClassSpec Module.pack_class Module.pack_items pack_instance Module.parameters Module.specialize Module.specialize_signature Module.class_argument class_object_arm class_head applied Binding PartialContainer Context Module DictShape DictItem Param Signature Variant callback Signature.callback_type type_variable tuple_fields repeated_tuple repeated_item container_args container_type special_map special_map_head mapping_proxy membership_item scalar_iterable_item stream_item generator_item generator_type "
         "new_module binary_operator conversion_result iteration_method iterator_item copy_method numeric_method numeric_unary_method comparison_method ordering_operator literal_fallback Module.is_dynamic sequence_union "
         "Module.mapping_view Module.disjoint_base Module.incompatible_bases Module.known Module.descriptor_hook Module.resolve_name Module.protocol_member Module.subtype"
     ),

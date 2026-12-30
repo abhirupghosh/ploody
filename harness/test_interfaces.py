@@ -114,6 +114,28 @@ class Interfaces(unittest.TestCase):
         self.write("builtins.pyi", "broken =\n")
         self.check(SCALAR_CALL, cli=True, unknown=True)
 
+    def test_implicit_builtin_declaration_syntax(self):
+        provider = BUILTINS + """
+import sys
+from typing import Any, cast
+class ellipsis: ...
+EllipsisType = ellipsis
+Ellipsis = ellipsis()
+untyped = cast(Any, None)
+if sys.version_info >= (9, 0):
+    Bound = TypeVar("Bound", bound=object, covariant=True)
+    class Holder(Generic[Bound]): ...
+"""
+        self.write("tmp/builtins.pyi", provider)
+        self.check(SCALAR_CALL)
+        for old, bad in (("EllipsisType = ellipsis", "EllipsisType ="),
+                         ("cast(Any, None)", "cast(Any,) extra"),
+                         ("bound=object", "bound="),
+                         ("class Holder(Generic[Bound]): ...", "class Holder(Generic[Bound]):")):
+            with self.subTest(bad=bad):
+                self.write("tmp/builtins.pyi", provider.replace(old, bad))
+                self.check(SCALAR_CALL, unknown=True)
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_implicit_builtin_oracle(self):
         from mypy.errors import CompileError

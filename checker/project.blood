@@ -990,6 +990,27 @@ priv fn provider_parameters(mut l: Line) fails { Unsupported } {
     if l.accept("->") { builtin_stub_type(mut l)? }
 }
 
+priv fn provider_initializer(mut l: Line) fails { Unsupported } {
+    let name = l.name()?
+    if !l.accept("(") { return }
+    if name == "TypeVar" {
+        require(quoted(l.take()?))?
+        if l.accept(",") {
+            if l.accept("bound") {
+                require(l.accept("="))?
+                builtin_stub_type(mut l)?
+                if l.accept(")") { return }
+                require(l.accept(","))?
+            }
+            require(l.accept("covariant") && l.accept("=") && l.accept("True"))?
+        }
+    } else if name == "cast" {
+        builtin_stub_type(mut l)?
+        require(l.accept(",") && l.accept("None"))?
+    }
+    require(l.accept(")"))?
+}
+
 priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Unsupported } {
     let indent = lines[pos].indent
     let decorated = false
@@ -1003,7 +1024,13 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
         }
         require(!decorated || l.peek() == "def")?
         decorated = false
-        if l.peek() == "import" || l.peek() == "from" {
+        if l.accept("if") {
+            require(indent == 0)?
+            // Syntax only: even an inactive suite must parse.
+            let _ = target_condition(mut l, Target {})?
+            require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
+            provider_suite(lines, mut pos, false)?
+        } else if l.peek() == "import" || l.peek() == "from" {
             let edges = Vec.new<Import>()
             imports(mut l, "", mut edges)?
         } else if l.peek() == "def" || l.peek() == "class" {
@@ -1036,11 +1063,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool) fails { Uns
                 builtin_stub_type(mut l)?
             } else {
                 require(l.accept("="))?
-                if l.accept("TypeVar") {
-                    require(l.accept("(") && quoted(l.take()?))?
-                    if l.accept(",") { require(l.accept("covariant") && l.accept("=") && l.accept("True"))? }
-                    require(l.accept(")"))?
-                } else { require(l.accept("object") && l.accept("(") && l.accept(")"))? }
+                provider_initializer(mut l)?
             }
         }
         require(l.peek().is_empty())?

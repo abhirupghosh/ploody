@@ -1802,10 +1802,13 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("builtins")?
     }
     let iteration_only = !p.cli && m.uses_builtin_protocol && m.uses_list && !m.stub &&
-        p.shared.is_empty() && edges.is_empty() && p.active.len() == 1 && m.typing_names.len() == 1 &&
-        m.typing_names.contains("List") && !p.interface_path("builtins")?.is_empty() && iteration_only_body(body)
+        p.shared.is_empty() && edges.is_empty() && p.active.len() == 1 && (m.typing_names.is_empty() ||
+        (m.typing_names.len() == 1 && m.typing_names.contains("List"))) &&
+        !p.interface_path("builtins")?.is_empty() && iteration_only_body(body)
+    // Every "in" here introduces a target, not a membership test.
+    if iteration_only { m.uses_builtin_protocol = false }
     if m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        (m.uses_builtin_protocol && !iteration_only) || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
+        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if m.typing_names.contains("ReadOnly") {

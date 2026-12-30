@@ -1818,6 +1818,46 @@ reveal_type(Inventory.count)
                 self.write(path, source)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_collections_factory_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtin = (unit / "fixtures/tuple.pyi").read_text()
+        factory = (unit / "lib-stub/collections.pyi").read_text()
+        self.write("stubs/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        self.list_interfaces(typing, builtin)
+        self.write("stubs/collections.pyi", factory)
+        header = "from collections import namedtuple\nEntry = namedtuple('Entry', 'key, value')\n"
+        for program in (
+            header + "e = Entry(1, value=True)\nx: str = e.key\ny: int = e.value\n",
+            header + "Entry(key=1, bogus=True)\nEntry(1, key=2)\nEntry(value=1)\n",
+            header + "e: Entry\na, b = e\na, b, c = e\ne[2]\ne.extra\n",
+            header + "e: Entry\nreveal_type(Entry)\nreveal_type(e)\nreveal_type(e[-1])\n",
+            header + "e: Entry\nreveal_type(e._asdict())\n",
+            header + "e: Entry\nx = e.key\nx = e\nreveal_type(x)\nx, y = e\nreveal_type(x)\n",
+            header + "e: Entry\nx = e\nx = e.key\nreveal_type(x)\nx.unknown\nq: int = x\n",
+            header + "e: Entry\nx: Entry = e\nx = e.key\nreveal_type(x)\nx.unknown\nq: int = x\n",
+            header + "e: Entry\nx = e\nx, y = e\nreveal_type(x[0])\nx = e._source\nreveal_type(x)\nx = e\nx.unknown\n",
+            header + "e: Entry\nb: bool\nx: int = b\nreveal_type(x)\nx = b\nreveal_type(x)\nx = e.key\nreveal_type(x)\n",
+            header + "e: Entry\nreveal_type(e._replace(key=0))\nreveal_type(e._fields)\n",
+            "import collections\nRow = collections.namedtuple('Row', ('id',))\nRow.missing\n",
+        ):
+            with self.subTest(program=program):
+                self.check(program, self.list_oracle(program))
+        for path, source, old, new in (
+            ("tmp/typing.pyi", typing, "Any = object()", "Other = object()"),
+            ("tmp/builtins.pyi", builtin, "Iterator[_Tco]", "Iterator[int]"),
+            ("stubs/collections.pyi", factory, "def namedtuple", "def other"),
+            ("stubs/collections.pyi", factory, "typename: str", "typename: int"),
+            ("stubs/collections.pyi", factory, "-> Any:", "-> int:"),
+            ("stubs/collections.pyi", factory, "KT =", "namedtuple = int\nKT ="),
+        ):
+            with self.subTest(path=path, new=new):
+                self.assertIn(old, source)
+                self.write(path, source.replace(old, new))
+                self.check(header + "Entry()\n", unknown=True)
+                self.write(path, source)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_named_tuple_contract(self):
         unit = Path(SOURCE, "test-data/unit")
         typing = (unit / "lib-stub/typing.pyi").read_text()

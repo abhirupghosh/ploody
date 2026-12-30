@@ -1045,6 +1045,7 @@ fn Module.resolve_name(m: Module, name: str) -> str {
 }
 
 struct Binding {
+    annotated: bool = false,
     declared: str, current: str, final_name: str = "", optional: bool = false, discard: bool = false,
     class_receiver: bool = false, projected: str = "", named_constructor: bool = false, parameter: bool = false
 }

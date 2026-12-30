@@ -2173,6 +2173,78 @@ priv fn sequence_builtins(builtins: str) -> Set<str> fails { Unsupported } {
         "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
 }
 
+// Only the direct factory is consumed. Other exports must not rebind
+// the factory or the names used to interpret its signature.
+fn validate_namedtuple(src: str) fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let names = Set.new<str>()
+    let aliases = Map.new<str, str>()
+    let variables = Set.new<str>()
+    let suite = false
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for token in l.tokens { require(token.annotation.is_empty())? }
+        if suite {
+            require(l.indent > 0 && l.accept("def") && l.accept("__init__") && l.accept("(") && l.accept("self"))?
+            while l.accept(",") {
+                let _ = l.name()?
+                require(l.accept(":"))?
+                // Nullable callbacks are valid in stub signatures, not ordinary union arms.
+                let nullable = l.accept("Optional")
+                if nullable { require(aliases.contains("Optional") && l.accept("["))? }
+                let _ = l.annotation_type(aliases)?
+                if nullable { require(l.accept("]"))? }
+            }
+            require(l.accept(")") && l.accept("->") && l.accept("None") && l.accept(":") && l.accept("...") && l.peek().is_empty())?
+            suite = false
+            continue
+        }
+        require(l.indent == 0)?
+        if l.accept("from") {
+            require(l.accept("typing") && l.accept("import"))?
+            loop {
+                let name = l.name()?
+                require(" Any Iterable Union Dict TypeVar Optional Callable Generic Sequence MutableMapping ".contains(" $name ") && names.insert(name.clone()))?
+                aliases.insert(name.clone(), "@typing.$name")
+                if !l.accept(",") { break }
+            }
+        } else if l.peek() == "def" {
+            for name in ["Any", "Iterable", "Union", "Optional"] { require(aliases.contains(name))? }
+            let args = "typename : str , field_names : Union [ str , Iterable [ str ] ] , * , rename : int = ... , module : Optional [ str ] = ... , defaults : Optional [ Iterable [ Any ] ] = ..."
+            require(names.insert("namedtuple") && matches_line(l, "def namedtuple ( $args ) -> Any : ..."))?
+            continue
+        } else if l.accept("class") {
+            let name = l.name()?
+            require(!" str int namedtuple Any Iterable Union Optional TypeVar Callable ".contains(" $name ") && names.insert(name) && l.accept("("))?
+            loop {
+                let base = l.name()?
+                require(names.contains(base) && " Dict Generic Sequence MutableMapping ".contains(" $base ") && l.accept("["))?
+                loop {
+                    let arg = l.name()?
+                    require(variables.contains(arg) || " int str ".contains(" $arg "))?
+                    if !l.accept(",") { break }
+                }
+                require(l.accept("]"))?
+                if l.accept(")") { break }
+                require(l.accept(","))?
+            }
+            require(l.accept(":"))?
+            suite = !l.accept("...")
+        } else {
+            let name = l.name()?
+            require(!" str int namedtuple Any Iterable Union Optional TypeVar Callable ".contains(" $name ") && names.insert(name.clone()) && names.contains("TypeVar"))?
+            require(l.accept("=") && l.accept("TypeVar") && l.accept("(") && quoted(l.peek()) && l.tokens[l.pos].decoded == name)?
+            let _ = variables.insert(name)
+            let _ = l.take()?
+            require(l.accept(")"))?
+        }
+        require(l.peek().is_empty())?
+    }
+    require(!suite && names.contains("namedtuple"))?
+}
+
 // A tuple name alone does not prove Iterable[str]. Require the covariant
 // Sequence chain, including its iterator and protocol dependencies.
 fn validate_sequence_interface(typing: str, builtins: str, protocols: str, records: Set<str>) fails { Unsupported } {

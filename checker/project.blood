@@ -1864,7 +1864,14 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
     if !m.record_imports.is_empty() { require(p.single_entry && p.root_failure.reason.is_empty())? }
     if !m.layouts.is_empty() || !m.record_imports.is_empty() {
         require(p.shared.is_empty() && p.active.len() == 1 && edges.is_empty())?
-        p.validate_sequence(m.record_imports)?
+        if m.record_imports.contains("collections") || m.record_imports.contains("namedtuple") {
+            p.validate_sequence()?
+            if p.cli || p.interface_path("builtins")?.is_empty() {
+                p.require_intrinsic("collections")?
+            } else {
+                validate_namedtuple(p.interface_dependency("collections")?)?
+            }
+        } else { p.validate_sequence(m.record_imports)? }
     }
     if m.typing_names.contains("OrderedDict") { p.verify_ordered_dict(false)? }
     if m.typing_names.contains("Deque") {

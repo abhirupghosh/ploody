@@ -499,6 +499,33 @@ test "generic identity decorators preserve named arguments and bound receivers" 
     assert stacked.is_err()
 }
 
+test "collections factories use ordered dynamic parameters without importing typing" {
+    for fields in ["'label,  value'", "['label', 'value']", "('label', 'value',)"] {
+        let src = "from collections import namedtuple\nItem = namedtuple('Item', $fields)\n"
+        src.push("a = Item(value=False, label=3)\nx: str = a.value\ny: int = a[0]\n")
+        assert render_source(src, "main.py", false, false)?.is_empty()
+        src.push("Item(value=2)\na.other\nItem(1, 2, 3)\n")
+        let errors = "main:6: error: Missing positional argument \"label\" in call to \"Item\"\n"
+        errors.push("main:7: error: \"Item\" has no attribute \"other\"\n")
+        errors.push("main:8: error: Too many arguments for \"Item\"\n")
+        assert render_source(src, "main.py", false, false)? == errors
+    }
+    let src = "import collections\nPair = collections.namedtuple('Pair', 'left right')\np = Pair(1, 's')\n"
+    assert render_source("${src}reveal_type(p.left)\n", "main.py", false, false)? == "main:4: note: Revealed type is \"Any\"\n"
+    let inferred = "x = p\nx = p.left\nreveal_type(x)\nx.unknown\nq: int = x\n"
+    assert render_source("$src$inferred", "main.py", false, false)? == "main:6: note: Revealed type is \"Any\"\n"
+    let explicit = "x: Pair = p\nx = p.left\nx.unknown\n"
+    assert render_source("$src$explicit", "main.py", false, false)? == "main:6: error: \"Pair\" has no attribute \"unknown\"\n"
+    for tail in ["collections = p", "p.left = 0", "Pair(label=p.left)", "class Sub(Pair): pass"] {
+        let result = try check_source("${src}Pair()\n$tail\n", "main.py", false, false)
+        assert result.is_err()
+    }
+    for fields in ["'x x'", "['x', 'for']", "['_x']", "names", "'x', rename=True", "[('x', str)]"] {
+        let result = try check_source("from collections import namedtuple\nR = namedtuple('R', $fields)\n", "main.py", false, false)
+        assert result.is_err()
+    }
+}
+
 test "NamedTuple factories bind scalar fields in declaration order" {
     let src = "from typing import Tuple, NamedTuple\nRoute = NamedTuple('Route', [('stop', str), ('zone', int)])\n"
     src.push("trip = Route(zone=2, stop='Park')\ns, z = trip\n")

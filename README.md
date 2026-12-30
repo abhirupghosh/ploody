@@ -377,10 +377,14 @@ or dynamic source; the name does not escape. In a loop, a dynamic
 `isinstance(value, Mapping)` test can precede a boolean `elif` including
 `and not all(predicate(x) for x in source)`.
 
+Single-clause list comprehensions evaluate the iterable before binding the target,
+check nominal result elements against a contextual list type, and restore shadowed names.
+Filters, async clauses, and multiple clauses remain unsupported.
+
 Other uncontextualized empty containers, standalone list literal inference, mixed joins
 requiring optional types or arbitrary protocols, literal arguments to unknown
 keywords, standalone generic variable declarations in implementations, mutable defaults,
-comprehensions, literal unpacking, indexing other than string, dictionary, mapping and
+set and dictionary comprehensions, literal unpacking, indexing other than string, dictionary, mapping and
 sequence-union reads, and other mutations are unsupported.
 The offline suite checks imported calls before a keyword rename, with a stale
 caller, and after repair, including the suggested name and definition note.

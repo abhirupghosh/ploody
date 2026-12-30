@@ -632,6 +632,14 @@ Use --fixture instead of --cli for the unit fixture's main module/line-only form
 Optional --check-untyped-defs, --warn-return-any and --cache-dir DIR precede the path. Cache paths are
 accepted for harness compatibility only: every invocation checks from scratch.
 
+In fixture mode only, `--warn-unreachable` checks a restricted single module
+without imports or classes. It reports the first non-exempt statement per
+dead suite after a return, raise or literal `assert False`, and in the
+unselected arm of a literal boolean `if` with read-only arms. More complex
+control flow, including short-circuit expressions, and dead statements the
+checker cannot validate return unsupported. This mode is not part of the
+frozen fixture score.
+
 To investigate exit 3, add `--explain-unsupported` before the paths in either
 mode. For example, `./check --cli --explain-unsupported examples/unsupported.py`
 leaves stdout empty and prints these two lines to stderr:

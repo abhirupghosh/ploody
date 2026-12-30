@@ -281,9 +281,13 @@ In closed source modules, `from typing import NamedTuple` can introduce
 class declarations or factories like `Stop = NamedTuple("Stop", [("zone", int), ("name", str)])`.
 The first import may also bind `Tuple`, `Optional`, `Union` or `Any`; these
 do not expand the allowed field types (`int`, `str`, `bool`). Declare all
-records before using them. Literal constructor arguments, field reads and
-flat unpacking share the same field order. Defaults, field writes, indexing,
-subclassing and exporting records remain unsupported.
+records before using them. Constructors, field reads, literal integer indexes,
+flat unpacking and keyword-only `_replace` calls share the same field order.
+Calls take literal arguments. Class fields may have trailing unsigned integer,
+string, boolean or `None` defaults, checked against their declared types.
+`reveal_type` shows the constructor or tuple shape, including the nominal
+fallback, and supports `_fields` and `_source`. Signed defaults, field writes,
+slicing, subclassing and exporting records remain unsupported.
 
 `typing.TypedDict` records keep their fields through imports,
 including aliases, re-exports and function signatures. A contextual dict

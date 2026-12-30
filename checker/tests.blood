@@ -508,7 +508,7 @@ test "NamedTuple factories bind scalar fields in declaration order" {
     errors.push("main:6: error: Missing positional argument \"zone\" in call to \"Route\"\n")
     errors.push("main:6: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
     assert render_source(src, "main.py", false, false)? == errors
-    for tail in ["Tuple = trip", "Route = trip", "trip.stop = 'River'", "trip[0]", "alias = Route"] {
+    for tail in ["Tuple = trip", "Route = trip", "trip.stop = 'River'", "trip[stop]", "alias = Route"] {
         let result = try check_source("$src$tail\n", "main.py", false, false)
         assert result.is_err()
     }
@@ -527,9 +527,62 @@ test "NamedTuple constructor and unpacking share ordered fields" {
     errors.push("main:8: error: Missing positional argument \"zone\" in call to \"Route\"\n")
     errors.push("main:8: error: Argument 1 to \"Route\" has incompatible type \"int\"; expected \"str\"\n")
     assert render_source(src, "main.py", false, false)? == errors
-    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(zone=1)", "trip[0]", "class Child(Route): pass", "q: Route = q"] {
+    for tail in ["trip.stop = 'River'", "trip.count", "trip._replace(1)", "trip[0:1]", "class Child(Route): pass", "q: Route = q"] {
         let result = try check_source("$src$tail\n", "main.py", false, false)
         assert result.is_err()
+    }
+}
+
+test "record reassignments narrow reads without changing the write type" {
+    let header = "from typing import NamedTuple\nclass R(NamedTuple):\n    flag: bool\n    n: int\nr: R\n"
+    let body = "x: int = r.flag\nreveal_type(x)\nx = r[0]\ny: bool = x\nx = r\nreveal_type(x)\nx = r.n\nreveal_type(x)\n"
+    let expected = "main.py:7:13: note: Revealed type is \"int\"\n"
+    expected.push("main.py:10:5: error: Incompatible types in assignment (expression has type \"R\", variable has type \"int\")  [assignment]\n")
+    expected.push("main.py:11:13: note: Revealed type is \"bool\"\n")
+    expected.push("main.py:13:13: note: Revealed type is \"int\"\n")
+    assert render_source("$header$body", "main.py", true, false)? == expected
+}
+
+test "record fields shadow later annotations but not their own types" {
+    let header = "from typing import NamedTuple\nclass R(NamedTuple):\n    int: int\n"
+    let src = "$header    mro: str\nr = R(int=1, mro='ok')\nn: int = r.int\ns: str = r.mro\n"
+    assert render_source(src, "main.py", true, false)?.is_empty()
+    for bad in ["$header    other: int\n", "$src\nR.mro\n"] {
+        let refused = try check_source(bad, "main.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "record projections, constructor and replacement keep declared order" {
+    let prefix = "from typing import NamedTuple\n"
+    let factory = "Trip = NamedTuple('Trip', [('zone', int),\n                          ('stop', str)])\n"
+    let body = "t = Trip(stop='Gate', zone=3)\nt = t._replace(zone=2)\ns: str = t[-1]\nn: int = Trip(1, 'Park').zone\n"
+    let src = "$prefix$factory$body"
+    assert render_source(src, "main.py", true, false)?.is_empty()
+    src.push("reveal_type(t._replace())\nreveal_type(Trip._fields)\nt._replace(stop=3)\nt[2]\n")
+    let expected = "main.py:8:13: note: Revealed type is \"tuple[int, str, fallback=main.Trip]\"\n"
+    expected.push("main.py:9:13: note: Revealed type is \"tuple[str, str]\"\n")
+    expected.push("main.py:10:17: error: Argument \"stop\" to \"_replace\" of \"Trip\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("main.py:11:1: error: Tuple index out of range  [misc]\n")
+    assert render_source(src, "main.py", true, false)? == expected
+    for tail in ["Trip.mro", "t._replace(1)", "t[1 + 1]", "abs(1)", "t.zone + 1", "t._replace(zone=abs(1))"] {
+        let refused = try check_source("$src$tail\n", "main.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "record defaults affect binding but never change the field type" {
+    let src = "from typing import NamedTuple\nclass Trip(NamedTuple):\n    stop: str\n    zone: int = "
+    let body = "t = Trip('Gate')\nreveal_type(t.zone)\nreveal_type(Trip)\nTrip()\n"
+    let notes = "main:6: note: Revealed type is \"builtins.int\"\n"
+    notes.push("main:7: note: Revealed type is \"def (stop: builtins.str, zone: builtins.int =) -> tuple[builtins.str, builtins.int, fallback=__main__.Trip]\"\n")
+    notes.push("main:8: error: Missing positional argument \"stop\" in call to \"Trip\"\n")
+    assert render_source("${src}1\n$body", "main.py", false, false)? == notes
+    let wrong = "main:4: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")\n"
+    assert render_source("${src}'bad'\n$body", "main.py", false, false)? == "$wrong$notes"
+    for value in ["-1", "+1", "1 + 2", "abs(1)", "1\n    fare: int"] {
+        let refused = try check_source("$src$value\n$body", "main.py", false, false)
+        assert refused.is_err()
     }
 }
 

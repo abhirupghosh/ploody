@@ -2873,40 +2873,19 @@ priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     name
 }
 
-priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64) {
+priv fn record_bind(mut c: Context, name: str, typ: str, row: u64, col: u64, annotated: bool = false) {
     let key = ":$name"
     if c.vars.lookup(key) is .Some(prior) {
         if !c.module.subtype(typ, prior.declared) {
             let msg = "Incompatible types in assignment (expression has type \"$typ\", variable has type \"${prior.declared}\")"
             c.diagnostics.range_error(row, col, row, msg, "assignment", true)
+        } else if !annotated {
+            // Only later writes narrow reads; the declared type still governs writes.
+            c.vars.insert(key, Binding { declared: prior.declared.clone(), current: typ.clone() })
         }
     } else {
         c.vars.insert(key, Binding { declared: typ.clone(), current: typ.clone() })
     }
-}
-
-priv fn record_value(mut l: Line, mut c: Context) -> str fails { Unsupported } {
-    let start = l.clone()
-    let name = l.name()?
-    if c.module.class_order.contains(name) {
-        // Prove the argument grammar before delegating binding and diagnostics
-        // to the ordinary constructor checker.
-        require(l.accept("("))?
-        while !l.accept(")") {
-            if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
-                let _ = l.name()?
-                require(l.accept("="))?
-            }
-            let _ = l.literal_value()?
-            if l.accept(")") { break }
-            require(l.accept(","))?
-        }
-        let value = expression(mut start, mut c, 0)?
-        require(start.pos == l.pos && value.typ == name)?
-        return name
-    }
-    let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
-    binding.declared.clone()
 }
 
 priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
@@ -2933,30 +2912,12 @@ priv fn record_statement(mut l: Line, mut c: Context) fails { Unsupported } {
         require(l.accept("="))?
     }
     let col = l.column()?
-    let typ = record_value(mut l, mut c)?
-    if l.accept(".") {
-        let member = l.name()?
-        require(!member.starts_with("_") && member != "count" && member != "index")?
-        let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
-        let fields = Vec.new<str>()
-        let field = ""
-        for i in 1..sig.params.len() {
-            let p = sig.params[i].clone()
-            fields.push(p.name.clone())
-            if p.name == member { field = p.typ.clone() }
-        }
-        if field.is_empty() {
-            fields.push("count")
-            fields.push("index")
-            require(targets.is_empty() && spelling_hint(fields, member)?.is_empty())?
-            c.diagnostics.error(l.row, col, "\"$typ\" has no attribute \"$member\"", "attr-defined")
-            return
-        }
-        typ = field
-    }
+    let value = expression(mut l, mut c, 0)?
+    let typ = value.typ.clone()
+    require(targets.is_empty() || (!typ.is_empty() && !typ.starts_with("tuple[")))?
     if targets.len() == 1 {
         if !annotation.is_empty() { record_bind(mut c, targets[0], annotation, l.row, target_col) }
-        record_bind(mut c, targets[0], typ, l.row, col)
+        record_bind(mut c, targets[0], typ, l.row, col, !annotation.is_empty())
     } else if targets.len() > 1 {
         let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
         let width = sig.params.len() - 1

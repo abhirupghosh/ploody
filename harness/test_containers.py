@@ -159,6 +159,27 @@ n, city = p
             'main.py:6:8: error: Argument 1 to "Parcel" has incompatible type "str"; expected "int"  [arg-type]\n'
         ))
 
+    def test_named_tuple_field_and_class_namespaces(self):
+        prefix = "from typing import NamedTuple\n"
+        for name in ("int", "str", "bool", "mro"):
+            header = prefix + f"class R(NamedTuple):\n    {name}: int\n"
+            with self.subTest(field=name):
+                self.check(header + f"R(1)\nr: R\nr.{name}\nR('x')\n",
+                           'main.py:7:3: error: Argument 1 to "R" has incompatible type "str"; expected "int"  [arg-type]\n')
+                self.check(header + f"    other: {name}\n", None)
+        factory = prefix + "R = NamedTuple('R', [('mro', int)])\n"
+        self.check(factory + "R(1)\nr: R\nr.mro\nR('x')\n",
+                   'main.py:6:3: error: Argument 1 to "R" has incompatible type "str"; expected "int"  [arg-type]\n')
+        for declaration in (prefix + "class R(NamedTuple):\n    mro: int\n", factory):
+            self.check(declaration + "R('x')\nreveal_type(R.mro)\n", None)
+
+    def test_named_tuple_public_names_are_not_generated_members(self):
+        header = "from typing import NamedTuple\nclass R(NamedTuple):\n    x: int\n    y: str\nr: R\n"
+        names = ("fields", "source", "replace", "make", "asdict", "field_defaults", "field_types")
+        self.check(header + "".join(f"r.{name}\n" for name in names), "".join(
+            f'main.py:{row}:1: error: "R" has no attribute "{name}"  [attr-defined]\n'
+            for row, name in enumerate(names, 6)))
+
     def test_named_tuple_fields_and_binding(self):
         header = """from typing import NamedTuple
 class Parcel(NamedTuple):
@@ -187,7 +208,14 @@ main.py:14:1: error: Unexpected keyword argument "country" for "Parcel"  [call-a
 """)
         self.check(header + "p.town = 'Basel'\n", None, rejected_oracle=
                    'main.py:6:1: error: Property "town" defined in "Parcel" is read-only  [misc]\n')
-        for tail in ("p._fields", "p.count", "p.index", "Parcel(*p)", "p[0]",
+        self.check(header + "p.zone\np._fields\np[0]\nreveal_type(p._replace(town='Basel'))\n"
+                   "reveal_type(p[-1])\np._fields[2]\n", (
+            'main.py:6:1: error: "Parcel" has no attribute "zone"  [attr-defined]\n'
+            'main.py:9:13: note: Revealed type is "tuple[int, str, fallback=main.Parcel]"\n'
+            'main.py:10:13: note: Revealed type is "str"\n'
+            'main.py:11:1: error: Tuple index out of range  [misc]\n'
+        ))
+        for tail in ("p._asdict()", "p.count", "p.index", "Parcel(*p)", "p[0:1]", "Parcel.mro",
                      "v: Parcel = v", "a, b, c = p\nc = p", "p = 7", "Parcel = int"):
             with self.subTest(tail=tail):
                 self.check(header + "p.zone\n" + tail + "\n", None)

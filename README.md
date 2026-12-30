@@ -297,8 +297,17 @@ checks. The literal name must match the binding, keys must be unique string
 literals without quotes or escapes that need rendering, and fields take
 known simple type names or `None`, optionally wrapped in `Required` or
 `NotRequired`. Computed fields or totality, imported record bases,
-dictionary unpacking, deletion and mutating methods are outside this subset.
+and dictionary unpacking are outside this subset.
 A supplied replacement for `typing` still blocks intrinsic resolution.
+
+As a statement, `entry.update({"count": 3})` checks only the supplied
+fields. A TypedDict patch may also supply a subset with identical field
+types. `entry.pop("count")` returns the field type; like module-level
+`del entry["count"]`, it diagnoses required or unknown keys. Both accept
+a string literal or a single string `Literal` key. Unknown public method
+calls such as `entry.clear()` report a missing attribute when used as
+statements. Pop defaults, extra patch keys and unmodeled methods such as
+`setdefault` remain unsupported.
 
 For either declaration form, `entry.get("name")` returns the required field
 type. An optional field includes the positional default (or `None` when
@@ -930,8 +939,15 @@ does not simulate pickling or assume the argument tuple fits that constructor.
 A repeated tuple accepts any compatible fixed tuple (including
 `tuple[()]` and singletons). It cannot promise a fixed length in reverse,
 except for mypy's gradual `tuple[Any, ...]`. Integer reads and iteration
-use the element type, and `len` returns `int`. Slices, starred shapes,
+use the element type, and `len` returns `int`. Slices of repeated tuples, starred shapes,
 repeated tuples of tuples and variable-length tuple bases are unsupported.
+
+Fixed tuple addition, repetition by a literal integer on either side and
+slices with literal or omitted bounds preserve field order. For example,
+if `pair = (1, "x")`, then `(pair * 2)[::-2]` has type `tuple[str, str]`.
+Negative indices count from the end. An out-of-range read reports an error;
+a slice clips its bounds. Dynamic counts and slice bounds, expansions over
+256 fields and inline reveals requiring per-field literal values are unsupported.
 
 In CLI mode, a non-variadic function parameter in Python source can use
 bare `tuple`. It means `tuple[Any, ...]`: elements are dynamic, but

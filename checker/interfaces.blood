@@ -212,7 +212,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
             "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type", true)?
         for name in names.items_view() {
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar TypeVar ParamSpec overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic TypeVar ParamSpec overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
         if needs_contract.string_addition { return numeric_builtins(builtins)? }

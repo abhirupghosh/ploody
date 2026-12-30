@@ -54,6 +54,73 @@ def take(x: Any) -> int:
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_implicit_method_override(self):
+        source = """class Base:
+    def apply(this, value: int) -> None: pass
+class Derived(Base):
+    def apply(this, action, data):
+        action()
+"""
+        expected = (
+            'main.py:5:5: error: Signature of "apply" incompatible with supertype "Base"  [override]\n'
+            'main.py:5:5: note:      Superclass:\n'
+            'main.py:5:5: note:          def apply(this, value: int) -> None\n'
+            'main.py:5:5: note:      Subclass:\n'
+            'main.py:5:5: note:          def apply(this, action: Any, data: Any) -> Any\n'
+        )
+        self.project(source, (), "")
+        self.project(source, CHECK, expected)
+        typed = source.replace("data):", "data) -> None:")
+        notes = expected.replace("-> Any", "-> None")
+        self.project(typed, (), notes)
+        self.project(typed.replace("action()", "int(1)"), (), None, reference=notes)
+        self.project(typed.replace(", data)", ", data = 0)"), (), None, reference="")
+
+    def test_implicit_override_call_inside_overload(self):
+        source = """from typing import overload
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+def f(x: object) -> object: return x
+class A:
+    def run(self, x: int) -> None: pass
+class B(A):
+    def run(self, x, y): pass
+b = B()
+reveal_type(f(b.run(1)))
+"""
+        call = (
+            'main.py:13:13: note: Revealed type is "int"\n'
+            'main.py:13:15: error: Missing positional argument "y" in call to "run"{owner}  [call-arg]\n'
+        )
+        for flags in ((), CHECK):
+            for param, typ in (("x", "Any"), ("x: int", "int")):
+                override = (
+                    'main.py:11:5: error: Signature of "run" incompatible with supertype "A"  [override]\n'
+                    'main.py:11:5: note:      Superclass:\n'
+                    'main.py:11:5: note:          def run(self, x: int) -> None\n'
+                    'main.py:11:5: note:      Subclass:\n'
+                    f'main.py:11:5: note:          def run(self, x: {typ}, y: Any) -> Any\n'
+                )
+                with self.subTest(flags=flags, param=param):
+                    ref = override + call if flags or typ == "int" else call
+                    owner = ' of "B"' if typ == "int" else ""
+                    self.project(source.replace("x, y", f"{param}, y"), flags, None,
+                                 reference=ref.format(owner=owner))
+
+    def test_implicit_superclass_signature(self):
+        self.project(
+            "class Store:\n    def put(self, key, data): pass\n"
+            "class Cache(Store):\n    def put(self, key: str) -> None: pass\n",
+            (),
+            'main.py:5:5: error: Signature of "put" incompatible with supertype "Store"  [override]\n'
+            'main.py:5:5: note:      Superclass:\n'
+            'main.py:5:5: note:          def put(self, key: Any, data: Any) -> Any\n'
+            'main.py:5:5: note:      Subclass:\n'
+            'main.py:5:5: note:          def put(self, key: str) -> None\n',
+        )
+
     def test_assertion_shapes(self):
         # A module value substitutes for pytest's context manager result.
         source = (

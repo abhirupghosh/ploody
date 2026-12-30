@@ -26,6 +26,29 @@ test "module assignment chains retain concrete exports and reject changing ident
     }
 }
 
+test "direct module aliases only admit type-preserving literal writes" {
+    for rhs in ["2", "True", "\"bad\""] {
+        let m = new_module()
+        let d = new_diagnostics("main.py", "main", true)
+        let body = declarations("reveal_type(a.item)\nb.item = $rhs\nreveal_type(a.item)\nreveal_type(b.item)\n", mut m, mut d)?
+        for root in ["a", "b"] {
+            m.module_ids.insert(root.clone(), "library")
+            m.module_rows.insert(root.clone(), 0)
+            m.aliases.insert(root.clone(), "@module")
+            m.aliases.insert("$root.item", "library:item")
+            m.values.insert("$root.item", Binding { declared: "int", current: "int" })
+        }
+        if rhs == "2" {
+            let c = check_body(m, body, d, false)?
+            let note = "13: note: Revealed type is \"int\"\n"
+            assert c.diagnostics.render() == "main.py:1:${note}main.py:3:${note}main.py:4:$note"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "slot storage and instance field definitions are independent" {
     let src = "class Base:\n    __slots__ = 'key'\nclass Item(Base):\n    __slots__ = ('key', 'spare')\n"
     src.push("    def __init__(this, k: int) -> None:\n        this.key = k\n        this.cost = 2\n")
@@ -79,6 +102,42 @@ test "fixed tuple spreads preserve field order and require a stable shape" {
     for tail in ["more = (*pair, 1)", "bad = (*more)", "bad = (*unknown,)", "bad = (*pair, *[1])"] {
         let rejected = try render_source("$src$tail\n", "m.py", true, false)
         assert rejected.is_err()
+    }
+}
+
+test "TypedDict keyword dictionaries share nested literal contexts" {
+    let src = "from typing import TypedDict\nclass Entry(TypedDict):\n    sku: int\nclass Batch(TypedDict):\n    item: Entry\n"
+    src.push("def submit(order: Batch) -> None: pass\nsubmit(dict(item={'sku': 1}))\n")
+    src.push("submit({'item': dict(sku='a')})\nb = Batch(dict(item=Entry(sku=1)))\n")
+    src.push("batch: Batch = dict(item=dict(sku=2))\nbad: Entry = dict(other=1)\n")
+    src.push("field = 'sku'\noops = Entry({field: 1, 'extra': 0})\nreveal_type(oops)\n")
+    let expected = "m.py:8:26: error: Incompatible types (expression has type \"str\", TypedDict item \"sku\" has type \"int\")  [typeddict-item]\n"
+    expected.push("m.py:11:14: error: Missing key \"sku\" for TypedDict \"Entry\"  [typeddict-item]\n")
+    expected.push("m.py:11:14: error: Extra key \"other\" for TypedDict \"Entry\"  [typeddict-unknown-key]\n")
+    expected.push("m.py:13:15: error: Expected TypedDict key to be string literal  [misc]\n")
+    expected.push("m.py:14:13: note: Revealed type is \"Any\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["dict(*args)", "dict(**fields)", "dict(sku=1, sku=2)", "dict(other=lambda: 1)", "Entry({field: unknown()})"] {
+        let result = try render_source("${src}more: Entry = $tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "TypedDict updates are partial and pop and del respect required keys" {
+    let src = "from typing import TypedDict, NotRequired\nclass Stock(TypedDict):\n    count: int\n    tag: NotRequired[str]\ns: Stock\n"
+    src.push("s.update({'count': 1})\ns.update(s)\ntag: str = s.pop('tag')\ndel s['tag']\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("s.update({'count': 'no'})\nreveal_type(s.pop('count'))\ndel s['count']\ns.pop('other')\ns.clear()\n")
+    let expected = "m.py:10:20: error: Incompatible types (expression has type \"str\", TypedDict item \"count\" has type \"int\")  [typeddict-item]\n"
+    expected.push("m.py:11:13: note: Revealed type is \"int\"\n")
+    let required = "error: Key \"count\" of TypedDict \"Stock\" cannot be deleted  [misc]\n"
+    expected.push("m.py:11:19: ${required}m.py:12:7: $required")
+    expected.push("m.py:13:7: error: TypedDict \"Stock\" has no key \"other\"  [typeddict-item]\n")
+    expected.push("m.py:14:1: error: \"Stock\" has no attribute \"clear\"  [attr-defined]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["s.keys()", "s.pop('tag', '')", "s.update({'typo': 1})", "s.update({'count': int(1)})", "s.missing(int(1))"] {
+        let result = try check_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
     }
 }
 
@@ -475,6 +534,29 @@ test "forwarded parameter slots are solved independently on every call" {
         let result = try render_source("$src$tail\n", "m.py", true, false)
         assert result.is_err()
     }
+}
+
+test "constrained arguments join before promotion and reset after invalid calls" {
+    let src = "from typing import TypeVar\nV = TypeVar('V', int, str)\nclass Word(str): pass\nclass Label(str):\n    pass\n"
+    src.push("def choose(a: V, b: V) -> V: return a\nreveal_type(choose(Word(), Label()))\n")
+    src.push("reveal_type(choose(Word(), 1))\nreveal_type(choose(True, 1))\n")
+    let want = "m.py:7:13: note: Revealed type is \"str\"\n"
+    want.push("m.py:8:13: error: Value of type variable \"V\" of \"choose\" cannot be \"object\"  [type-var]\n")
+    want.push("m.py:8:13: note: Revealed type is \"object\"\nm.py:9:13: note: Revealed type is \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["class Raw(bytes): pass\nchoose(Word(), Raw())", "Word('value')", "class Child(Word): pass", "class Rich(str):\n    field: int"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "constrained placeholders retain argument checking in both modes" {
+    let src = "from typing import TypeVar\nV = TypeVar('V', str, bytes)\nclass Blob(bytes): pass\n"
+    src.push("def echo(x: V) -> V: pass\ndef consume(x: bytes) -> None: pass\nconsume(echo(Blob()))\nconsume(echo('x'))\n")
+    let error = "Argument 1 to \"consume\" has incompatible type \"str\"; expected \"bytes\""
+    assert render_source(src, "m.py", false, false)? == "main:7: error: $error\n"
+    let want = "m.py:4:1: error: Missing return statement  [empty-body]\nm.py:7:9: error: $error  [arg-type]\n"
+    assert render_source(src, "m.py", true, false)? == want
 }
 
 test "upper bounds check each call without promoting a subtype" {
@@ -1181,6 +1263,17 @@ test "percent formatting preserves bytes and labels mapping values" {
     assert unsupported.is_err()
 }
 
+test "fixed tuple operators preserve order and check selected fields" {
+    let src = "a = (1, 'a')\nb = 2 * a + (True,)\nx: tuple[bool, int, int] = b[::-2]\ny: str = b[-2]\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let bad = render_source("${src}z: str = b[2]\nb[-6]\n", "m.py", true, false)?
+    assert bad == "m.py:5:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\nm.py:6:1: error: Tuple index out of range  [misc]\n"
+    for tail in ["a * n", "a[n:]", "a[::n]", "a * 999999999", "a + n"] {
+        let attempt = try render_source("${src}n = 2\nwrong: str = 2\nv = $tail\n", "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "singleton tuple inference retains the tuple on reassignment" {
     let bad = render_source("x = (1,)\nx = 2\n", "m.py", true, false)?
     assert bad == "m.py:2:5: error: Incompatible types in assignment (expression has type \"int\", variable has type \"tuple[int]\")  [assignment]\n"
@@ -1263,6 +1356,36 @@ test "stub domains distinguish keyword coverage from positional overlap" {
             } else { "" }
             assert c.diagnostics.render() == expected
         }
+    }
+}
+
+test "overloads require the whole union product, not just paired arms" {
+    let src = "from typing import overload\n@overload\ndef pick(x: int, y: int) -> int: ...\n"
+    src.push("@overload\ndef pick(x: str, y: str) -> str: ...\ndef pick(x, y): pass\n")
+    src.push("x: int | str\ny: int | str\n")
+    let call = "pick(x, y)\n"
+    let first = "m.py:9:6: error: Argument 1 to \"pick\" has incompatible type \"int | str\"; expected \"int\"  [arg-type]\n"
+    let second = "m.py:9:9: error: Argument 2 to \"pick\" has incompatible type \"int | str\"; expected \"int\"  [arg-type]\n"
+    assert render_source("$src$call", "m.py", true, false)? == "$first$second"
+    let complete = src.replace("y: int)", "y: object)").replace("y: str)", "y: object)")
+    assert render_source("${complete}reveal_type(pick(x, y))\n", "m.py", true, false)? == "m.py:9:13: note: Revealed type is \"int | str\"\n"
+    let refused = try render_source("${src}reveal_type(x)\npick(y=y, x=x)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "scalar overrides specialize the declaring field without changing constructor slots" {
+    let src = "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass Cell(Generic[T]):\n    value: T\n"
+    src.push("    def __init__(self, value: T) -> None:\n        self.value = value\n")
+    src.push("class Count(Cell[int]): pass\nclass Flag(Count):\n    value = True\n")
+    assert render_source("${src}item = Flag(2)\n", "m.py", true, false)? == ""
+    let bad = src.replace("True", "'x'")
+    let expected = "m.py:9:13: error: Incompatible types in assignment (expression has type \"str\", base class \"Cell\" defined the type as \"int\")  [assignment]\n"
+    expected.push("m.py:10:13: error: Argument 1 to \"Flag\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    expected.push("m.py:11:13: note: Revealed type is \"str\"\n")
+    assert render_source("${bad}item = Flag('abc')\nreveal_type(item.value)\n", "m.py", true, false)? == expected
+    for other in [bad.replace("Cell[int]", "Cell[int, str]"), bad.replace("value = 'x'", "other = 'x'"), "${bad}unknown()\n"] {
+        let refused = try check_source(other, "m.py", true, false)
+        assert refused.is_err()
     }
 }
 
@@ -1387,6 +1510,42 @@ test "overrides check every declaring ancestor and preserve method body diagnost
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "implicit override slots use Any and the receiver does not make a method typed" {
+    let base = "class Handler:\n    def run(this, value: int) -> None: pass\nclass Action(Handler):\n"
+    let child = "    def run(this, callback, item)"
+    let body = ":\n        callback()\n"
+    assert render_source("$base$child$body", "m.py", true, false)?.is_empty()
+    let typed = "$base$child -> None$body"
+    let want = "main:4: error: Signature of \"run\" incompatible with supertype \"Handler\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def run(this, value: int) -> None\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def run(this, callback: Any, item: Any) -> None\n")
+    assert render_source(typed, "m.py", false, false)? == want
+    assert render_source("${base}    def run(this, value) -> None: pass\n", "m.py", true, false)?.is_empty()
+    for bad in [typed.replace("callback()", "callback(unknown)"), typed.replace(", item", ", item = 0"),
+                typed.replace(", item", ", *, item"), typed.replace("run(this, callback", "other(this, callback")] {
+        let refused = try render_source(bad, "m.py", false, false)
+        assert refused.is_err()
+    }
+}
+
+test "implicit overrides cannot feed call checking or overload selection" {
+    let src = "class Base:\n    def run(self, n: int) -> None: pass\nclass Job(Base):\n"
+    src.push("    def run(self, n: int, extra): pass\njob = Job()\n")
+    assert render_source(src, "m.py", true, false)?.contains("Signature of")
+    for call in ["job.run(1)", "job.run(1, 2)", "reveal_type(job.run(1))"] {
+        let refused = try render_source("$src$call", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "implicit base parameters and result appear in superclass notes" {
+    let src = "class Parent:\n    def save(self, key, data): pass\nclass Child(Parent):\n    def save(self, key: str) -> None: pass\n"
+    let want = "main:4: error: Signature of \"save\" incompatible with supertype \"Parent\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def save(self, key: Any, data: Any) -> Any\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def save(self, key: str) -> None\n")
+    assert render_source(src, "m.py", false, false)? == want
+}
+
 test "required keyword overrides match by name and print both signatures on shape changes" {
     let src = "class Base:\n    def send(self, *, a: int, b: str) -> None: pass\nclass Sub(Base):\n"
     let good = "    def send(self, *, b: object, a: int) -> None: pass\n"
@@ -1501,4 +1660,26 @@ test "same-type addition skips reflection but ordering tries the mirror" {
         let refused = try render_source("$src${order}N() + N()\n$tail\n", "m.py", true, false)
         assert refused.is_err()
     }
+}
+
+test "only the declaring constructor initializes a deferred final field" {
+    let src = "from typing import Final\nclass Base:\n    count: Final[int]\n"
+    let init = "    def __init__(self, n: int) -> None:\n        self.count = n\n"
+    assert render_source("$src$init", "m.py", true, false)? == ""
+    let child = "class Derived(Base):\n    count = 2\n"
+    let expected = "m.py:3:5: error: Final name must be initialized with a value  [misc]\n"
+    expected.push("m.py:5:5: error: Cannot assign to final name \"count\"  [misc]\n")
+    expected.push("m.py:7:9: error: Cannot assign to final attribute \"count\"  [misc]\n")
+    assert render_source("$src$child$init", "m.py", true, false)? == expected
+    let invalid = try render_source("${src}    def __init__(self, ok: bool) -> None:\n        if ok:\n            self.count = 1\n", "m.py", true, false)
+    assert invalid.is_err()
+}
+
+test "external final writes check the receiver layout after finality" {
+    let src = "from typing import Final\nclass Box:\n    __slots__ = ()\n"
+    src.push("    def __init__(self) -> None:\n        self.id: Final[int] = 3\nbox: Box\nbox.id = 4\n")
+    let slot = "Trying to assign name \"id\" that is not in \"__slots__\" of type \"m.Box\"  [misc]\n"
+    let immutable = "m.py:7:1: error: Cannot assign to final attribute \"id\"  [misc]\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: $slot${immutable}m.py:7:1: error: $slot"
+    assert render_source(src.replace(" = ()", " = ('id',)"), "m.py", true, false)? == immutable
 }

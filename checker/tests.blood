@@ -1290,6 +1290,23 @@ test "inline error code sets combine across rows and apply file wide" {
     assert !render_source("$src$off", "m.py", true, false)?.contains("name-defined")
 }
 
+test "checked reveal notes honor misc ignores without swallowing operand errors" {
+    let src = "def f():\n    x: int = 1\n    reveal_type(x)  # type: ignore\n"
+    for tail in ["", "    reveal_type(missing)  # type: ignore[misc]\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$tail", mut m, mut d)?
+        let c = check_body(m, body, d, false, true)?
+        assert c.diagnostics.has_errors == !tail.is_empty()
+        if tail.is_empty() { assert c.diagnostics.render() == "" }
+        else {
+            let expected = "m.py:4:17: error: Name \"missing\" is not defined  [name-defined]\n"
+            expected.push("m.py:4:17: note: Error code \"name-defined\" not covered by \"type: ignore\" comment\n")
+            assert c.diagnostics.render() == expected
+        }
+    }
+}
+
 test "unused ignore checking distinguishes used and unused assignment suppressions" {
     let src = "# mypy: warn-unused-ignores, unfamiliar\nx: int = 'bad' # type: ignore\ny = 2 # type: ignore\n"
     assert render_source(src, "m.py", true, false)? == "m.py:1:1: error: Unrecognized option: unfamiliar = True  [misc]\nm.py:3: error: Unused \"type: ignore\" comment  [unused-ignore]\n"

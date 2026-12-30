@@ -4210,7 +4210,10 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                         " bool int float str bytes ".contains(" $target "))))) {
                     return invalid_call(mut l, mut c, depth, row, col, target)?
                 }
-                if target.starts_with("type[") {
+                if target == "*" && local.parameter && local.declared == "*" {
+                    let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+                    require(sig.implicit_method && stored.is_empty() && l.peek() == ")")?
+                } else if target.starts_with("type[") {
                     target = if stored.is_empty() { class_object_target(c.module, target)? } else { stored.clone() }
                 } else { require(target.starts_with("Callable[") || (target == "#forwarded" && !stored.is_empty()))? }
             }

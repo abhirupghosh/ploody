@@ -604,10 +604,15 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         require(m.stub && decorator.is_empty() && params.len() == 1 && result == conversion)?
         m.uses_builtin_protocol = true
     }
+    let implicit_method = false
     if instance || allocator {
-        require(result != "*")?
+        implicit_method = result == "*"
+        for p in params { if p.typ == "*" { implicit_method = true } }
+        if implicit_method {
+            // Only ordinary source methods; check_methods must prove an override pair.
+            require(!m.stub && !name.starts_with("__") && decorator.is_empty() && !variant && !continuing)?
+        }
         if allocator { require(identifier(result) && result != "None")? }
-        for p in params { require(p.typ != "*")? }
         if m.stub && !variant { require(l.pos + 2 == l.tokens.len() && l.tokens[l.pos + 1].value == "...")? }
     } else if protocol {
         let direct = m.bases.get(owner) ?? { fail Unsupported {} }
@@ -657,7 +662,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let empty_body = (continuing || getter || placeholder) && l.pos + 2 == l.tokens.len() &&
             (l.tokens[l.pos + 1].value == "pass" || l.tokens[l.pos + 1].value == "...")
         require(!continuing || !m.stub || empty_body)?
-        m.functions.insert(key.clone(), Signature { params, result, result_col, identity_decorator, abstract_method, allocator, class_method, row, col, variants, empty_body })
+        m.functions.insert(key.clone(), Signature { params, result, result_col, implicit_method, identity_decorator, abstract_method, allocator, class_method, row, col, variants, empty_body })
     }
     key
 }

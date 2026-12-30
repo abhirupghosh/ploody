@@ -54,6 +54,40 @@ def take(x: Any) -> int:
                 Path(tmp, "empty.ini").write_text("[mypy]\n")
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_implicit_method_override(self):
+        source = """class Base:
+    def apply(this, value: int) -> None: pass
+class Derived(Base):
+    def apply(this, action, data):
+        action()
+"""
+        expected = (
+            'main.py:5:5: error: Signature of "apply" incompatible with supertype "Base"  [override]\n'
+            'main.py:5:5: note:      Superclass:\n'
+            'main.py:5:5: note:          def apply(this, value: int) -> None\n'
+            'main.py:5:5: note:      Subclass:\n'
+            'main.py:5:5: note:          def apply(this, action: Any, data: Any) -> Any\n'
+        )
+        self.project(source, (), "")
+        self.project(source, CHECK, expected)
+        typed = source.replace("data):", "data) -> None:")
+        notes = expected.replace("-> Any", "-> None")
+        self.project(typed, (), notes)
+        self.project(typed.replace("action()", "int(1)"), (), None, reference=notes)
+        self.project(typed.replace(", data)", ", data = 0)"), (), None, reference="")
+
+    def test_implicit_superclass_signature(self):
+        self.project(
+            "class Store:\n    def put(self, key, data): pass\n"
+            "class Cache(Store):\n    def put(self, key: str) -> None: pass\n",
+            (),
+            'main.py:5:5: error: Signature of "put" incompatible with supertype "Store"  [override]\n'
+            'main.py:5:5: note:      Superclass:\n'
+            'main.py:5:5: note:          def put(self, key: Any, data: Any) -> Any\n'
+            'main.py:5:5: note:      Subclass:\n'
+            'main.py:5:5: note:          def put(self, key: str) -> None\n',
+        )
+
     def test_assertion_shapes(self):
         # A module value substitutes for pytest's context manager result.
         source = (

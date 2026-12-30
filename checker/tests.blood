@@ -1181,6 +1181,32 @@ test "overrides check every declaring ancestor and preserve method body diagnost
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "implicit override slots use Any and the receiver does not make a method typed" {
+    let base = "class Handler:\n    def run(this, value: int) -> None: pass\nclass Action(Handler):\n"
+    let child = "    def run(this, callback, item)"
+    let body = ":\n        callback()\n"
+    assert render_source("$base$child$body", "m.py", true, false)?.is_empty()
+    let typed = "$base$child -> None$body"
+    let want = "main:4: error: Signature of \"run\" incompatible with supertype \"Handler\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def run(this, value: int) -> None\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def run(this, callback: Any, item: Any) -> None\n")
+    assert render_source(typed, "m.py", false, false)? == want
+    assert render_source("${base}    def run(this, value) -> None: pass\n", "m.py", true, false)?.is_empty()
+    for bad in [typed.replace("callback()", "callback(unknown)"), typed.replace(", item", ", item = 0"),
+                typed.replace(", item", ", *, item"), typed.replace("run(this, callback", "other(this, callback")] {
+        let refused = try render_source(bad, "m.py", false, false)
+        assert refused.is_err()
+    }
+}
+
+test "implicit base parameters and result appear in superclass notes" {
+    let src = "class Parent:\n    def save(self, key, data): pass\nclass Child(Parent):\n    def save(self, key: str) -> None: pass\n"
+    let want = "main:4: error: Signature of \"save\" incompatible with supertype \"Parent\"\n"
+    want.push("main:4: note:      Superclass:\nmain:4: note:          def save(self, key: Any, data: Any) -> Any\n")
+    want.push("main:4: note:      Subclass:\nmain:4: note:          def save(self, key: str) -> None\n")
+    assert render_source(src, "m.py", false, false)? == want
+}
+
 test "required keyword overrides match by name and print both signatures on shape changes" {
     let src = "class Base:\n    def send(self, *, a: int, b: str) -> None: pass\nclass Sub(Base):\n"
     let good = "    def send(self, *, b: object, a: int) -> None: pass\n"

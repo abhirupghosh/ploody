@@ -1154,9 +1154,13 @@ priv fn record_label(mut l: Line) -> str fails { Unsupported } {
 }
 
 priv fn record_parameter(name: str, typ: str, mut seen: Set<str>, mut params: Vec<Param>) fails { Unsupported } {
-    require(!name.starts_with("_") && !" self index count ".contains(" $name "))?
+    require(!name.starts_with("_") && !" self index count mro ".contains(" $name "))?
     require(" int str bool ".contains(" $typ ") && !seen.contains(typ) && seen.insert(name.clone()))?
     params.push(Param { name: name.clone(), typ: typ.clone() })
+}
+
+priv fn record_factory_line(l: Line) -> bool {
+    l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "NamedTuple"
 }
 
 priv fn record_factory(mut l: Line, owner: str, mut params: Vec<Param>) fails { Unsupported } {
@@ -1181,7 +1185,7 @@ priv fn record_factory(mut l: Line, owner: str, mut params: Vec<Param>) fails { 
 // Keep the generated constructor and the positional field order in one signature.
 // Only closed modules can use this representation: it is not an ordinary class
 // interface and must not escape to general member lookup or inheritance.
-priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module) -> Vec<Statement> fails { Unsupported } {
+priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module, mut d: Diagnostics) -> Vec<Statement> fails { Unsupported } {
     let body = Vec.new<Statement>()
     // Only permit companion imports with a checked sequence-provider contract.
     let grouped = imports.accept("(")
@@ -1192,13 +1196,14 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module) 
     }
     require((!grouped || imports.accept(")")) && imports.peek().is_empty() && m.record_imports.contains("NamedTuple"))?
     for line in lines {
-        for token in line.tokens { require(token.annotation.is_empty() && token.end_row == line.row)? }
+        let factory = record_factory_line(line)
+        for token in line.tokens { require(token.annotation.is_empty() && (factory || token.end_row == line.row))? }
     }
     let i: u64 = 1
     while i < lines.len() {
         let l = lines[i].clone()
         require(l.indent == 0 && l.annotation.is_empty())?
-        let factory = l.tokens.len() >= 3 && l.tokens[1].value == "=" && l.tokens[2].value == "NamedTuple"
+        let factory = record_factory_line(l)
         if !factory && !l.accept("class") {
             require(!m.class_order.is_empty())?
             body.push(Statement { line: l, scope: "", conditional: false })
@@ -1230,12 +1235,32 @@ priv fn record_declarations(lines: Vec<Line>, mut imports: Line, mut m: Module) 
                 let name = field.name()?
                 require(field.accept(":"))?
                 let typ = field.name()?
-                require(field.peek().is_empty())?
+                require(!" int str bool ".contains(" $name "))?
+                let defaulted = field.accept("=")
+                require(defaulted || !params[params.len() - 1].has_default)?
                 record_parameter(name, typ, mut seen, mut params)?
+                if defaulted {
+                    // Unary operators need additional evidence from supplied builtins.
+                    require(field.peek() != "-" && field.peek() != "+")?
+                    let col = field.column()?
+                    let value = field.literal_value()?
+                    let actual = if value == "None" { "None" } else { literal_fallback(literal_type(value)) }
+                    if !m.subtype(actual, typ) {
+                        d.error(field.row, col, "Incompatible types in assignment (expression has type \"$actual\", variable has type \"$typ\")", "assignment")
+                    }
+                    params[params.len() - 1].has_default = true
+                }
+                require(field.peek().is_empty())?
             }
         }
         m.class_order.push(owner.clone())
         m.bases.insert(owner.clone(), ["object"])
+        let updates = params.clone()
+        for j in 1..updates.len() {
+            updates[j].keyword_only = true
+            updates[j].has_default = true
+        }
+        m.functions.insert("$owner@_replace", Signature { params: updates, result: owner.clone(), row: l.row })
         m.functions.insert(owner.clone(), Signature { params, result: owner.clone(), row: l.row })
     }
     require(!m.class_order.is_empty())?
@@ -1460,7 +1485,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             for token in first.tokens { if token.value == "NamedTuple" { named = true } }
             if named {
                 require(first.indent == 0 && first.annotation.is_empty() && d.ignores.is_empty() && !d.has_errors)?
-                return record_declarations(lines, mut first, mut m)?
+                return record_declarations(lines, mut first, mut m, mut d)?
             }
         }
     }

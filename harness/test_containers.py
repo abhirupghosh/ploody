@@ -187,7 +187,14 @@ main.py:14:1: error: Unexpected keyword argument "country" for "Parcel"  [call-a
 """)
         self.check(header + "p.town = 'Basel'\n", None, rejected_oracle=
                    'main.py:6:1: error: Property "town" defined in "Parcel" is read-only  [misc]\n')
-        for tail in ("p._fields", "p.count", "p.index", "Parcel(*p)", "p[0]",
+        self.check(header + "p.zone\np._fields\np[0]\nreveal_type(p._replace(town='Basel'))\n"
+                   "reveal_type(p[-1])\np._fields[2]\n", (
+            'main.py:6:1: error: "Parcel" has no attribute "zone"  [attr-defined]\n'
+            'main.py:9:13: note: Revealed type is "tuple[int, str, fallback=main.Parcel]"\n'
+            'main.py:10:13: note: Revealed type is "str"\n'
+            'main.py:11:1: error: Tuple index out of range  [misc]\n'
+        ))
+        for tail in ("p._asdict()", "p.count", "p.index", "Parcel(*p)", "p[0:1]", "Parcel.mro",
                      "v: Parcel = v", "a, b, c = p\nc = p", "p = 7", "Parcel = int"):
             with self.subTest(tail=tail):
                 self.check(header + "p.zone\n" + tail + "\n", None)

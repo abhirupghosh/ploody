@@ -1774,13 +1774,20 @@ class Ticket(NamedTuple):
         ):
             with self.subTest(body=body):
                 self.check(header + body, self.list_oracle(header + body))
-        for invalid in ("    _private: int", "    code: bool", "    default: int = 1",
+        for invalid in ("    _private: int", "    code: bool", "    default: int = 1\n    required: int",
                         "    def run(self) -> None: pass", "    nested: Ticket"):
             self.check(header + invalid + "\n", unknown=True)
+        for value in ("-1", "+1", "abs(1)", "1 + 2"):
+            self.check(header + f"    default: int = {value}\nTicket('bad')\n", unknown=True)
         factory = """from typing import Tuple, NamedTuple
 Ticket = NamedTuple('Ticket', [('code', int), ('label', str), ('valid', bool)])
 """
         for program in (
+            header + "    default: int = 1\nTicket(1, 'ok', True)\nreveal_type(Ticket)\n",
+            header + "    priority: int = 'bad'\nTicket(1, 'ok', True, priority='high')\n",
+            header + "t: Ticket\nreveal_type(t._replace(code=3))\nt._replace(valid=1)\n",
+            factory.replace(", ('label'", ",\n    ('label'") + "Ticket(label=3, valid=True, code='bad')\n",
+            factory + "t: Ticket\nreveal_type(t[-1])\nreveal_type(Ticket._fields)\nt[3]\nTicket.unknown\n",
             factory + "t = Ticket(1, valid=True, label='ok')\na, b, c = t\nx: bool = c\n",
             factory + "Ticket('bad')\nt: Ticket\nx: int = t.label\na, b = t\n",
             factory + "Unit = NamedTuple('Unit', [])\nUnit()\nUnit(1)\n",
@@ -1795,6 +1802,8 @@ Ticket = NamedTuple('Ticket', [('code', int), ('label', str), ('valid', bool)])
             factory.replace("Ticket", "int"),
             factory.replace("Ticket", "Optional") + "x: int = Optional(1, 'x', True)\n",
             factory + "Ticket('bad')\nTuple = Ticket(1, 'ok', True)\n",
+            factory + "Ticket('bad')\nabs(1)\n",
+            header + "Ticket('bad')\nt: Ticket\nt._replace(code=1 + 2)\n",
         ):
             self.check(invalid, unknown=True)
         for path, source, old, new in (

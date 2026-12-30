@@ -984,7 +984,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             else if constructor { constructed.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
-    require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    let record_update = !c.module.record_imports.is_empty() && target.ends_with("@_replace")
+    require(!bound_method || !named || record_update || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if (bound_method && !unbound) || (constructor && key != "object") { 1 } else { 0 }
     if constructor && c.module.supplied_generic && target.contains("[") && !c.module.pack_class(class_head(target)) {
         require(sig.variants.is_empty() && !sig.slots(offset, named).flexible)?
@@ -2880,7 +2881,100 @@ priv fn list_comprehension(mut l: Line, mut c: Context, depth: u64, expected: st
     Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row }
 }
 
+priv fn record_shape(sig: Signature, labels: bool) -> Vec<str> {
+    let fields = Vec.new<str>()
+    for i in 1..sig.params.len() {
+        fields.push(if labels { "str" } else { sig.params[i].typ.clone() })
+    }
+    fields
+}
+
+priv fn record_reveal(c: Context, typ: str, constructor: bool, row: u64, col: u64) -> str fails { Unsupported } {
+    let value = Value { typ: typ.clone(), row, col, end_row: row }
+    if !c.module.class_order.contains(typ) { return c.revealed(value)? }
+    let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+    value.typ = fixed_shape(record_shape(sig, false))?
+    let shape = c.revealed(value)?
+    let result = "${shape[0..shape.len() - 1]}, fallback=${c.diagnostics.module_name}.$typ]"
+    if !constructor { return result }
+    let slots = Vec.new<str>()
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        value.typ = p.typ.clone()
+        let suffix = if p.has_default { " =" } else { "" }
+        slots.push("${p.name}: ${c.revealed(value)?}$suffix")
+    }
+    let args = std.text.join(slots, ", ")
+    "def ($args) -> $result"
+}
+
+priv fn record_member(mut l: Line, mut c: Context, typ: str, class_read: bool, col: u64) -> str fails { Unsupported } {
+    let member = l.name()?
+    let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+    if member == "_fields" { return fixed_shape(record_shape(sig, true))? }
+    if member == "_source" { return "str" }
+    if member == "_replace" {
+        require(!class_read)?
+        record_call(mut l, mut c, typ, true, col)?
+        return typ.clone()
+    }
+    require(!member.starts_with("_") && member != "count" && member != "index")?
+    require(!class_read || member != "mro")?
+    let fields: Vec<str> = ["count", "index", "_fields", "_replace", "_source", "_asdict", "_make", "_field_defaults", "_field_types"]
+    if class_read { fields.push("mro") }
+    for i in 1..sig.params.len() {
+        let p = sig.params[i].clone()
+        if p.name == member { return p.typ.clone() }
+        fields.push(p.name.clone())
+    }
+    require(spelling_hint(fields, member)?.is_empty())?
+    let receiver = if class_read { "type[$typ]" } else { typ.clone() }
+    c.diagnostics.error(l.row, col, "\"$receiver\" has no attribute \"$member\"", "attr-defined")
+    ""
+}
+
+priv fn record_expression(mut l: Line, mut c: Context) -> Value fails { Unsupported } {
+    let reveal = l.accept("reveal_type")
+    if reveal { require(l.accept("("))? }
+    let col = l.column()?
+    let name = l.name()?
+    let typ = name.clone()
+    let class_read = false
+    if c.module.class_order.contains(name) {
+        if l.peek() == "(" {
+            record_call(mut l, mut c, name, false, col)?
+        } else { class_read = true }
+    } else {
+        let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
+        typ = binding.declared.clone()
+    }
+    if l.accept(".") {
+        typ = record_member(mut l, mut c, typ, class_read, col)?
+        class_read = false
+    }
+    if l.accept("[") {
+        require(!class_read)?
+        let fields = if typ.starts_with("tuple[") { tuple_fields(typ) } else {
+            let sig = c.module.functions.get(typ) ?? { fail Unsupported {} }
+            record_shape(sig, false)
+        }
+        let literal = l.literal_value()?
+        let _ = decimal_number(if literal.starts_with("-") { literal[1..literal.len()].clone() } else { literal.clone() })?
+        require(l.accept("]"))?
+        typ = literal_tuple_field(fields, literal)
+        if typ.is_empty() { c.diagnostics.error(l.row, col, "Tuple index out of range", "misc") }
+    }
+    if reveal {
+        require(l.accept(")"))?
+        let shown = if typ.is_empty() { "Any" } else { record_reveal(c, typ, class_read, l.row, col)? }
+        c.diagnostics.reveal(l.row, col, l.row, shown)
+        typ = ""
+    } else { require(!class_read)? }
+    Value { typ, row: l.row, col, end_row: l.row }
+}
+
 fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagnose: bool = false) -> Value fails { Unsupported } {
+    if depth == 0 && !c.module.record_imports.is_empty() { return record_expression(mut l, mut c)? }
     if c.module.dict_writes_only {
         if expected.starts_with("dict[") {
             require(l.peek() == "{")?
@@ -4179,6 +4273,27 @@ fn class_body_call(mut l: Line, mut c: Context, key: str) fails { Unsupported } 
     let args = call_arguments(mut l, mut c, 0, "")?
     require(args.len() == sig.params.len() && l.peek().is_empty())?
     let _ = c.call(key, args, l.row, col, l.tokens[l.pos - 1].row, true, "", "", false, 0, true)?
+}
+
+// Validate the complete literal grammar before using the common binder.
+// Consume just the call: subsequent projections belong to the record checker.
+priv fn record_call(mut l: Line, mut c: Context, owner: str, updates: bool, col: u64) fails { Unsupported } {
+    require(l.accept("("))?
+    let start = l.clone()
+    while !l.accept(")") {
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+            let _ = l.name()?
+            require(l.accept("="))?
+        } else { require(!updates)? }
+        let _ = l.literal_value()?
+        if l.accept(")") { break }
+        require(l.accept(","))?
+    }
+    let target = if updates { "$owner@_replace" } else { owner.clone() }
+    let args = call_arguments(mut start, mut c, 0, target)?
+    require(start.pos == l.pos)?
+    let receiver = if updates { owner.clone() } else { "" }
+    require(c.call(target, args, l.row, col, l.row, true, receiver)? == owner)?
 }
 
 priv fn method_call(mut l: Line, mut c: Context, depth: u64, receiver: str, target: str, row: u64, col: u64) -> Value fails { Unsupported } {

@@ -41,6 +41,7 @@ fn Module.bind_name(mut m: Module, alias: str, key: str) fails { Unsupported } {
 }
 
 fn Module.link(mut m: Module, e: Exports) fails { Unsupported } {
+    require(!e.has_descriptors)?
     if e.supplied_generic { let _ = m.typing_names.insert("TypeVar") }
     for k in e.protocols.keys_view() {
         m.protocols.insert(k.clone(), e.protocols.get(k) ?? { fail Unsupported {} })
@@ -233,6 +234,7 @@ fn Module.index_stub(m: Module, id: str, path: str, ready: Set<str>) -> Exports 
 
 fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupported } {
     let e = c.module.empty_exports(id, path)
+    e.has_descriptors = !c.module.descriptor_fields.is_empty()
     e.variance = c.module.variance.clone()
     for name in c.module.bases.keys_view() {
         let key = c.module.external(id, name)
@@ -302,6 +304,7 @@ fn Context.exports(c: Context, id: str, path: str) -> Exports fails { Unsupporte
 }
 
 struct Exports {
+    has_descriptors: bool = false,
     supplied_generic: bool = false, typing_facade: bool = false,
     typing_names: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),

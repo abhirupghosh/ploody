@@ -312,6 +312,10 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
             missing.push(name.clone())
             continue
         }
+        if m.functions.contains("$expected@$name") {
+            conflicts.push(key.clone())
+            continue
+        }
         if m.class_vars.contains(key) {
             flags.push("Protocol member $target.$name expected instance variable, got class variable")
         } else if m.properties.contains(key) || m.final_fields.contains(key) {
@@ -352,7 +356,8 @@ priv fn protocol_notes(m: Module, mut d: Diagnostics, v: Value, expected: str) {
             d.add(Diagnostic { row, col, msg: method_text(d, name, got) })
         } else {
             let field = m.attributes.get(key) ?? { return }
-            let typ = m.attributes.get(want) ?? { return }
+            let typ = if m.functions.lookup(want) is .Some(sig) { sig.callback_type(true) }
+                else { m.attributes.get(want) ?? { return } }
             let a = d.contrast(typ, field)
             let b = d.contrast(field, typ)
             d.add(Diagnostic { row, col, msg: "    $name: expected \"$a\", got \"$b\"" })
@@ -4449,7 +4454,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let name = l.qualified(atom)?
         if name != atom && l.peek() == "(" {
             let binding = c.vars.get("${c.scope}:$atom") ?? c.vars.get(":$atom") ?? Binding { declared: "", current: "" }
-            if binding.current.starts_with("typing:_") || c.module.pack_class(class_head(binding.current)) {
+            if binding.current.starts_with("typing:_") || c.module.pack_class(class_head(binding.current)) ||
+                (c.module.supplied_generic && c.module.protocols.contains(binding.current)) {
                 let parts = name.split(".")
                 require(parts.len() == 2)?
                 let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?

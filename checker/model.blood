@@ -332,10 +332,12 @@ fn Signature.variadic(sig: Signature) -> bool {
     false
 }
 
-fn Signature.callback_type(sig: Signature) -> str {
+fn Signature.callback_type(sig: Signature, bound: bool = false) -> str {
     if sig.ellipsis { return "Callable[..., ${sig.result}]".replace(" | None", "|None") }
     let fields = Vec.new<str>()
-    for p in sig.params {
+    let start: u64 = if bound { 1 } else { 0 }
+    for i in start..sig.params.len() {
+        let p = sig.params[i]
         fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
     }
     let args = std.text.join(fields, ", ")

@@ -1682,10 +1682,10 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if m.supplied_mapping {
         require(!m.uses_list)?
     } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
-        // Supplied overloads rely on the same scalar hierarchy for overlap,
+        // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
         let generic = packs || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
-            (!p.cli && m.typing_names.contains("overload"))
+            (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol")))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native

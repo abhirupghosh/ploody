@@ -217,7 +217,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 continue
             }
             if name == "@module" { continue }
-            require(exports.contains(name) && " ClassVar Generic TypeVar overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
+            require(exports.contains(name) && " ClassVar Generic TypeVar Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
         let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
         if packs {

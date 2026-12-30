@@ -1321,6 +1321,22 @@ test "C3 preserves local precedence without duplicating the common ancestor" {
     assert !c.module.subtype("Y", "X")
 }
 
+test "protocol requirements distinguish missing members from scalar method conflicts" {
+    let src = "from typing import Protocol\nclass Port(Protocol):\n    tag: int\n    def emit(self, n: int) -> str:\n        pass\n"
+    src.push("class Device:\n    emit: int\nport: Port = Device()\n")
+    let expected = "m.py:8:14: error: Incompatible types in assignment (expression has type \"Device\", variable has type \"Port\")  [assignment]\n"
+    expected.push("m.py:8:14: note: \"Device\" is missing following \"Port\" protocol member:\n")
+    expected.push("m.py:8:14: note:     tag\nm.py:8:14: note: Following member(s) of \"Device\" have conflicts:\n")
+    expected.push("m.py:8:14: note:     emit: expected \"Callable[[int], str]\", got \"int\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    let good = src.replace("emit: int", "tag: int\n    def emit(self, size: object) -> str: return ''")
+    assert render_source(good, "m.py", true, false)?.is_empty()
+    for body in ["return 'x'", "pass\n        pass", "pass\n        return 'x'"] {
+        let invalid = try check_source(src.replace("        pass", "        $body"), "m.py", true, false)
+        assert invalid.is_err()
+    }
+}
+
 test "abstract obligations follow the nearest method declaration" {
     let m = new_module()
     m.stub = true

@@ -3435,8 +3435,15 @@ priv fn provider_binary(mut c: Context, left: Value, right: Value, op: str) -> s
     }
     if !forward.is_empty() {
         let parts = forward.split("->")
-        if c.module.subtype(b, parts[0]) {
+        let accepts = c.module.subtype(b, parts[0])
+        // With no reflected candidate, mypy recovers the declared return
+        // even when the supplied union rejects the right operand.
+        if accepts || (reverse.is_empty() && orderable(b) && parts[0].contains(" | ")) {
             require(parts[1] == if a == "bool" { "int" } else { a })?
+            if !accepts {
+                c.diagnostics.range_error(right.row, right.col, right.end_row,
+                    "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator")
+            }
             return parts[1].clone()
         }
     }
@@ -3586,8 +3593,9 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             "<error>"
         } else if !orderable(left.typ) || !orderable(right.typ) {
             binary_result(mut c, left, right, op)?
-        } else if !(op == "+" && (left.typ == "str" || right.typ == "str") && left.typ != right.typ) &&
-            !c.arithmetic.intrinsic {
+        } else if !c.arithmetic.intrinsic && (op != "+" || left.typ == right.typ ||
+            (left.typ != "str" && right.typ != "str") ||
+            scalar_method(c.arithmetic, left.typ, "__add__").contains(" | ")) {
             provider_result = true
             provider_binary(mut c, left, right, op)?
         } else if op == "-" && left.typ == "str" && right.typ == "str" {

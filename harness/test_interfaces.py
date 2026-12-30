@@ -1430,7 +1430,7 @@ bad: str = choose("x")
         self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
-    def test_numeric_union_operands(self):
+    def test_scalar_union_operands(self):
         unit = Path(SOURCE, "test-data/unit")
         for name in ("typing", "_typeshed", "mypy_extensions"):
             self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
@@ -1444,6 +1444,15 @@ bad: str = choose("x")
                 f"x = 1 {op} 1.0\nreveal_type(x)\n",
             ):
                 self.check(source, self.list_oracle(source))
+        for arms in ("int, complex", "bool, complex", "str, complex", "int, str", "int, float, complex"):
+            self.write("tmp/builtins.pyi", stub.replace("int, complex", arms))
+            for op in ("+", "-"):
+                for source in (
+                    f"from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n    cb(1{op}2)\n",
+                    f"x = 1 {op} 's'\nreveal_type(x)\n",
+                    f"reveal_type(1 {op} 's')\n",
+                ):
+                    self.check(source, self.list_oracle(source))
         for invalid in (
             stub.replace("Union[int, complex]", "Union[int, T]"),
             stub.replace("Optional, Union,", "Optional,"),

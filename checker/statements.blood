@@ -964,15 +964,21 @@ struct Iteration {
 priv fn check_yield(mut l: Line, mut c: Context) fails { Unsupported } {
     require(!c.module.stub && !c.scope.is_empty() && l.annotation.is_empty())?
     let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
-    require(generator_type(sig.result))?
-    let item = generator_item(sig.result)
+    let implicit = c.module.implicit_generators.contains(c.scope)
+    require(implicit || generator_type(sig.result))?
+    let item = if implicit { "*" } else { generator_item(sig.result) }
     let col = l.tokens[0].col
     if l.peek().is_empty() {
-        if item != "None" { c.diagnostics.error(l.row, col, "Yield value expected", "misc") }
+        if item != "None" && !c.module.is_dynamic(item) { c.diagnostics.error(l.row, col, "Yield value expected", "misc") }
         return
     }
     let delegated = l.accept("from")
-    let actual = if delegated {
+    let actual = if delegated && c.module.supplied_generic {
+        // Supplied generator signatures do not prove arbitrary iteration protocols.
+        let v = expression(mut l, mut c, 0, "", true)?
+        require(!v.void_call && c.module.is_dynamic(v.typ))?
+        v.typ.clone()
+    } else if delegated {
         iteration_item(mut l, mut c, 0, col)?
     } else {
         let v = expression(mut l, mut c, 0, item, true)?
@@ -3151,7 +3157,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !method && (scope == "__getattribute__" || scope == "__getattr__") {
             module_hook(m, scope, sig, mut diagnostics)?
         }
-        if generator_type(sig.result) {
+        if m.implicit_generators.contains(scope) {
+            require(!m.stub && !method && sig.variants.is_empty() && sig.callback_spec.is_empty() && !sig.forwards_parameters)?
+            require(sig.result != "*" && !sig.result.contains(" | "))?
+            if sig.result != "object" && !m.is_dynamic(sig.result) {
+                require(scalar_field(sig.result) || sig.result == "complex" || sig.result.starts_with("Callable["))?
+                diagnostics.error(sig.row, 0, "The return type of a generator function should be \"Generator\" or one of its supertypes", "misc")
+            }
+            let _ = needs_yield.insert(scope.clone())
+        } else if generator_type(sig.result) {
             if !m.stub {
                 let _ = needs_yield.insert(scope.clone())
                 if generator_result(sig.result) != "None" { let _ = required.insert(scope.clone()) }
@@ -3353,7 +3367,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                         continue
                     }
                     if token.value == "yield" && tokens[0].value == "yield" && needs_yield.contains(stmt.scope) {
-                        require(tokens.len() == 1 || tokens[1].value != "from")?
+                        require(m.implicit_generators.contains(stmt.scope) || tokens.len() == 1 || tokens[1].value != "from")?
                         continue
                     }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
@@ -3900,7 +3914,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if l.accept("return") {
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             // The call returns an iterator, but the producer returns its third argument.
-            if generator_type(sig.result) { sig.result = generator_result(sig.result) }
+            if c.module.implicit_generators.contains(c.scope) {
+                sig.result = if sig.result == "object" { "None" } else { "*" }
+            } else if generator_type(sig.result) { sig.result = generator_result(sig.result) }
             if l.peek().is_empty() {
                 if sig.result != "None" && !c.module.is_dynamic(sig.result) {
                     c.diagnostics.error(l.row, l.tokens[0].col, "Return value expected", "return-value")

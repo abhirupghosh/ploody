@@ -2427,6 +2427,12 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
     }
+    // A yield determines the contract of every return, even earlier ones.
+    for stmt in body {
+        if stmt.line.peek() != "yield" { continue }
+        let sig = m.functions.get(stmt.scope) ?? { fail Unsupported {} }
+        if !generator_type(sig.result) { let _ = m.implicit_generators.insert(stmt.scope.clone()) }
+    }
     for key in delayed.keys_view() {
         let col = delayed.get(key) ?? { fail Unsupported {} }
         let row = m.class_binding_rows.get(key) ?? { fail Unsupported {} }

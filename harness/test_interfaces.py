@@ -1651,6 +1651,38 @@ reveal_type(Token("ok"))
         self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
         self.check(clean, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_implicit_generator_providers(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        dynamic = "from typing import Any\ndef source() -> Any: yield\ndef other() -> Any: yield from source()\n"
+        invalid = "def f() -> int:\n    yield 1\n    yield missing\n"
+        completion = "def f() -> object:\n    yield 1\n    return 2\n"
+        for program in (dynamic, invalid, completion):
+            self.check(program, unknown=True)  # markers alone
+        for name in ("builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        for program in (dynamic, invalid, completion):
+            expected = self.oracle(program, typing)
+            self.check(program, "".join(line + "\n" for line in expected))
+        self.check(dynamic.replace("yield from source()", "yield from 1"), unknown=True)
+        for old, new in (("contravariant=True", "covariant=True"),
+                         ("Generator(Iterator[T_co]", "Generator(Iterator[R_co]"),
+                         ("Any = object()", "Any = 0"),
+                         ("class Generator(", "class Different(")):
+            self.assertIn(old, typing)
+            self.write("tmp/typing.pyi", typing.replace(old, new))
+            for program in (dynamic, invalid, completion):
+                self.check(program, unknown=True)
+        self.write("tmp/typing.pyi", typing)
+        (self.cwd / "stubs/_typeshed.pyi").unlink()
+        self.write("stubs/abc.pyi", (unit / "abc.pyi").read_text())
+        builtins = (unit.parent / "fixtures/for.pyi").read_text()
+        self.write("tmp/builtins.pyi", builtins)
+        self.check(completion, "main:3: error: No return value expected\n")
+        self.write("tmp/builtins.pyi", builtins.replace("class int:", "class int(str):"))
+        self.check(invalid, unknown=True)
+
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()
         program = """from typing import ClassVar as Shared

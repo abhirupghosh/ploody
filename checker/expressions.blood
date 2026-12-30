@@ -4846,6 +4846,14 @@ priv fn super_operand(mut l: Line, mut c: Context) -> SuperOperand fails { Unsup
 
 struct SuperLookup { owner: str = "", receiver: str = "", error: str = "", code: str = "misc" }
 
+// A sign needs an operator contract, not just a literal value. A supplied
+// builtins stub need not define either unary method.
+priv fn super_operators(l: Line, mut c: Context, start: u64) {
+    for i in start..l.pos {
+        if l.tokens[i].value == "+" || l.tokens[i].value == "-" { c.needs_intrinsic_builtins = true }
+    }
+}
+
 priv fn super_lookup(mut l: Line, mut c: Context) -> SuperLookup fails { Unsupported } {
     if l.accept(")") {
         if !c.scope.contains("@") && !c.module.class_order.contains(c.scope) {
@@ -4856,6 +4864,7 @@ priv fn super_lookup(mut l: Line, mut c: Context) -> SuperLookup fails { Unsuppo
         require(!sig.class_method && !sig.static_method && !sig.allocator && !sig.params.is_empty() && sig.params[0].typ == owner)?
         return SuperLookup { owner: owner.clone(), receiver: owner }
     }
+    let start = l.pos
     let args = Vec.new<SuperOperand>()
     let error = ""
     let keywords = Set.new<str>()
@@ -4887,6 +4896,7 @@ priv fn super_lookup(mut l: Line, mut c: Context) -> SuperLookup fails { Unsuppo
     if args.len() == 1 { return SuperLookup { error: "\"super\" with a single argument not supported" } }
     if args.len() > 2 { return SuperLookup { error: "Too many arguments for \"super\"" } }
     require(args.len() == 2)?
+    super_operators(l, mut c, start)
     let owner = args[0].typ.clone()
     let receiver = args[1].typ.clone()
     require(owner != "<error>" && receiver != "<error>")?
@@ -4937,14 +4947,18 @@ fn super_access(mut l: Line, mut c: Context, depth: u64, statement: bool) -> Val
     if error.is_empty() {
         require(!member.starts_with("__"))?
         let target = super_target(c.module, lookup, member)?
+        let start = l.pos
         if target.is_empty() { error = "\"$member\" undefined in superclass" }
         else if statement && l.accept("=") {
             let _ = expression(mut l, mut c, depth + 1)?
             require(l.peek().is_empty())?
+            super_operators(l, mut c, start)
             error = "Invalid assignment target"
         } else {
             require(l.accept("("))?
-            return method_call(mut l, mut c, depth + 1, lookup.receiver, target, row, col)?
+            let result = method_call(mut l, mut c, depth + 1, lookup.receiver, target, row, col)?
+            super_operators(l, mut c, start)
+            return result
         }
     }
     let end_row = l.tokens[l.pos - 1].row

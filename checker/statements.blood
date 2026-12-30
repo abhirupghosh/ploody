@@ -347,6 +347,12 @@ priv fn local_chain(mut l: Line, mut c: Context) fails { Unsupported } {
 
 priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
     require(!c.module.stub && c.scope.is_empty() && l.indent == 0 && l.annotation.is_empty())?
+    if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+        let name = l.name()?
+        require(l.accept("["))?
+        dict_statement(mut l, mut c, name, name, true)?
+        return
+    }
     let closer = if l.accept("[") { "]" } else if l.accept("(") { ")" } else { "" }
     loop {
         let name = l.name()?

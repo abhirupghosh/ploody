@@ -951,8 +951,37 @@ main.py:6:17: note: Revealed type is "object"
 main.py:7:12: error: Incompatible return value type (got "int | None", expected "int")  [return-value]
 """)
 
+    def test_typed_dict_mutations(self):
+        self.typed_project("""from models import Entry
+from typing import Literal, TypedDict
+class Patch(TypedDict):
+    id: int
+x: Entry
+patch: Patch
+x.update(patch)
+x.update({"id": "oops"})
+key: Literal["opt"]
+reveal_type(x.pop(key))
+reveal_type(x.pop("name"))
+x.pop("other")
+del x["opt"]
+x.unavailable(42)
+""", """main.py:8:17: error: Incompatible types (expression has type "str", TypedDict item "id" has type "int")  [typeddict-item]
+main.py:10:13: note: Revealed type is "int"
+main.py:11:13: note: Revealed type is "str"
+main.py:11:19: error: Key "name" of TypedDict "Entry" cannot be deleted  [misc]
+main.py:12:7: error: TypedDict "Entry" has no key "other"  [typeddict-item]
+main.py:14:1: error: "Entry" has no attribute "unavailable"  [attr-defined]
+""")
+        for tail in ("x.keys()", "x.copy()", "x.pop('opt', 0)", "x.setdefault('opt', 1)",
+                     "x.update({'opt': int(1)})", "x.update({'id': 1, 'id': 2})"):
+            with self.subTest(tail=tail):
+                self.typed_project("from models import Entry\nx: Entry\nx.clear()\n" + tail + "\n",
+                                   'main.py:3:1: error: "Entry" has no attribute "clear"  [attr-defined]\n',
+                                   unsupported=True)
+
     def test_typed_dict_unsupported(self):
-        for tail in ["key: str = 'id'\ny = x.get(key)", "y = {**x}", "del x['opt']"]:
+        for tail in ["key: str = 'id'\ny = x.get(key)", "y = {**x}", "x.pop('opt', 1)"]:
             with self.subTest(tail=tail):
                 self.typed_project("""from models import Entry
 x: Entry = {}

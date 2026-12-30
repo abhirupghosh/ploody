@@ -297,8 +297,17 @@ checks. The literal name must match the binding, keys must be unique string
 literals without quotes or escapes that need rendering, and fields take
 known simple type names or `None`, optionally wrapped in `Required` or
 `NotRequired`. Computed fields or totality, imported record bases,
-dictionary unpacking, deletion and mutating methods are outside this subset.
+and dictionary unpacking are outside this subset.
 A supplied replacement for `typing` still blocks intrinsic resolution.
+
+As a statement, `entry.update({"count": 3})` checks only the supplied
+fields. A TypedDict patch may also supply a subset with identical field
+types. `entry.pop("count")` returns the field type; like module-level
+`del entry["count"]`, it diagnoses required or unknown keys. Both accept
+a string literal or a single string `Literal` key. Unknown public method
+calls such as `entry.clear()` report a missing attribute when used as
+statements. Pop defaults, extra patch keys and unmodeled methods such as
+`setdefault` remain unsupported.
 
 For either declaration form, `entry.get("name")` returns the required field
 type. An optional field includes the positional default (or `None` when

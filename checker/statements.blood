@@ -209,7 +209,7 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     let layout = c.module.layouts.contains(receiver)
     if layout && owner.is_empty() {
         // A slot reserves storage; it does not declare an attribute.
-        require(!member.starts_with("__"))?
+        require(!access.via_class && !access.temporary && !member.starts_with("__"))?
         let options: Vec<str> = ["__slots__", "__init__"]
         for base in c.module.bases.get(receiver) ?? Vec.new<str>() {
             require(!c.module.functions.contains("$base@$member"))?
@@ -2387,7 +2387,6 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(!c.module.properties.contains(stmt.attribute) && (c.scope.is_empty() || !c.module.class_vars.contains(stmt.attribute)))?
             if !c.scope.is_empty() {
                 require(!c.assignments.contains("${c.scope}:${l.tokens[0].value}"))?
-                check_slot(mut c, l, c.scope, stmt.attribute.split("@")[1])
             }
             if stmt.inferred {
                 for i in l.pos..l.tokens.len() {
@@ -2398,14 +2397,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
+            if stmt.reassign_final {
+                let name = stmt.attribute.split("@")[1].clone()
+                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
+            }
+            if !c.scope.is_empty() { check_slot(mut c, l, c.scope, stmt.attribute.split("@")[1]) }
             if expected == "<pending>" {
                 require(stmt.inferred)?
                 c.module.attributes.insert(stmt.attribute.clone(), v.typ.clone())
                 continue
-            }
-            if stmt.reassign_final {
-                let name = stmt.attribute.split("@")[1].clone()
-                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
             }
             if !c.module.subtype(v.typ, expected) {
                 let got = c.diagnostics.contrast(v.typ, expected)

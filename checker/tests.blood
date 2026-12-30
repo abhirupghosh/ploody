@@ -11,6 +11,17 @@ test "slot storage and instance field definitions are independent" {
     assert render_source(src.replace("__slots__ = 'key'", "pass"), "store.py", true, false)? == missing
 }
 
+test "constructor reassignment reports Final before slot storage" {
+    let src = "from typing import Final\nclass Label:\n    __slots__ = ()\n    def __init__(self) -> None:\n"
+    src.push("        self.code: Final[int] = 1\n        self.code = 2\n")
+    let storage = "Trying to assign name \"code\" that is not in \"__slots__\" of type \"tags.Label\"  [misc]\n"
+    let frozen = "tags.py:6:9: error: Cannot assign to final attribute \"code\"  [misc]\n"
+    let expected = "tags.py:5:9: error: $storage${frozen}tags.py:6:9: error: $storage"
+    assert render_source(src, "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('other',)"), "tags.py", true, false)? == expected
+    assert render_source(src.replace(" = ()", " = ('code',)"), "tags.py", true, false)? == frozen
+}
+
 test "slot restrictions survive empty tuples and refuse dynamic layouts" {
     let src = "class Box:\n    __slots__ = ()\n    def __init__(self) -> None:\n        self.id = 3\n"
     assert render_source(src, "main.py", false, false)?.contains("of type \"__main__.Box\"")

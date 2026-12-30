@@ -660,6 +660,31 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.check(source, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
 
+    def test_list_iteration_contract(self):
+        provider = BUILTINS.split("class list")[0] + (
+            "class list(Iterable[Item], Generic[Item]):\n"
+            "    def __iter__(self) -> Iterator[Item]: ...\n")
+        source = ("from typing import List as Vector\nclass Parent: pass\n"
+                  "class Child(Parent): pass\nitems: Vector[Child]\n"
+                  "wide: Vector[Parent] = [x for x in items]\n"
+                  "wrong: Vector[str] = [item for item in items]\n")
+        expected = ('main:6: error: List comprehension has incompatible type '
+                    'List[Child]; expected List[str]\n')
+        for builtins in (provider, BUILTINS):
+            self.list_interfaces(builtins=builtins)
+            self.check(source, expected)
+            if os.getenv("VERIFY_MYPY") == "1":
+                self.assertEqual(self.list_oracle(source), expected)
+        for old, new in (("Iterator[Item]", "Iterator[str]"),
+                         ("Iterable[Item]", "Iterable[int]"),
+                         ("__iter__", "__other__"), ("Generic[Item]", "Generic[Other]")):
+            with self.subTest(new=new):
+                self.list_interfaces(builtins=provider.replace(old, new))
+                self.check(source, unknown=True)
+        self.list_interfaces(builtins=provider)
+        for tail in ("items.append(1)", "first = items[0]", "flag = 1 in items"):
+            self.check(source + tail + "\n", unknown=True)
+
     def test_list_contract(self):
         self.list_interfaces()
         variance = ('main:4: note: "list" is invariant -- see '

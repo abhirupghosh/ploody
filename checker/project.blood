@@ -1431,6 +1431,36 @@ priv fn Project.validate_sequence(p: Project, records: Set<str> = Set.new<str>()
     }
 }
 
+// The iterable contract proves neither indexing nor mutation. Limit its
+// consumers to nominal declarations and comprehensions over named lists.
+priv fn iteration_only_body(body: Vec<Statement>) -> bool {
+    let used = false
+    for stmt in body {
+        let l = stmt.line.clone()
+        if l.indent != 0 || !stmt.scope.is_empty() || stmt.conditional { return false }
+        if l.peek() == "from" || l.peek() == "class" || l.peek() == "pass" { continue }
+        if !identifier(l.peek()) { return false }
+        l.pos = 1
+        if l.accept(":") {
+            if !identifier(l.peek()) { return false }
+            l.pos = l.pos + 1
+            if !l.accept("[") || !identifier(l.peek()) { return false }
+            l.pos = l.pos + 1
+            if !l.accept("]") { return false }
+            if l.peek().is_empty() { continue }
+        }
+        if !l.accept("=") || !l.accept("[") || !identifier(l.peek()) { return false }
+        l.pos = l.pos + 1
+        if !l.accept("for") || !identifier(l.peek()) { return false }
+        l.pos = l.pos + 1
+        if !l.accept("in") || !identifier(l.peek()) { return false }
+        l.pos = l.pos + 1
+        if !l.accept("]") || !l.peek().is_empty() { return false }
+        used = true
+    }
+    used
+}
+
 priv fn Project.validate_typing(p: Project, names: Set<str>, uses_list: bool, generic: bool, string_addition: bool = false) -> Set<str> needs { std.sys.Fs } fails { Unsupported } {
     let backing = uses_list || names.contains("List") || generic
     if p.cli {
@@ -1771,8 +1801,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     if type_form && (m.uses_dict_call || m.typing_names.contains("TypedDict") || !m.typed_dicts.is_empty()) {
         p.require_intrinsic("builtins")?
     }
+    let iteration_only = !p.cli && m.uses_builtin_protocol && m.uses_list && !m.stub &&
+        p.shared.is_empty() && edges.is_empty() && p.active.len() == 1 && m.typing_names.len() == 1 &&
+        m.typing_names.contains("List") && !p.interface_path("builtins")?.is_empty() && iteration_only_body(body)
     if m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
+        (m.uses_builtin_protocol && !iteration_only) || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if m.typing_names.contains("ReadOnly") {
@@ -1807,7 +1840,16 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         // implementation compatibility and call selection as generic signatures.
         let generic = type_form || packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol") || m.typing_names.contains("Generator")))
-        let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
+        let classes = if iteration_only {
+            let typing = p.interface_dependency("typing")?
+            let builtins = p.interface_dependency("builtins")?
+            let full = try validate_interface(typing, m.typing_names, builtins, "", InterfaceNeeds { generic: false })
+            if full is .Ok(proved) { proved }
+            else {
+                let abc = if p.interface_path("abc")?.is_empty() { "" } else { p.interface_dependency("abc")? }
+                validate_interface(typing, m.typing_names, builtins, abc, InterfaceNeeds { generic: false, iteration_only: true })?
+            }
+        } else { p.validate_typing(m.typing_names, m.uses_list, generic)? }
         if !classes.is_empty() {
             // A supplied interface replaces, rather than augments, native
             // scalar declarations. Retain user classes from this module.

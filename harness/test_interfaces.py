@@ -135,95 +135,6 @@ class Interfaces(unittest.TestCase):
                          (3, "UNSUPPORTED\n", "") if unknown else
                          (int(": error:" in output), "SUPPORTED\n", output))
 
-    def test_dataclass_cli(self):
-        from common import ENV, FLAGS, MYPY
-
-        self.write("empty.ini", "[mypy]\n")
-        prefix = "from dataclasses import dataclass, field\n@dataclass\nclass Item:\n"
-        cases = [
-            ("    n: int\n    text: str = 'ok'\nItem(1)\n", ""),
-            ("    n: int = field(default='bad')\n",
-             'main.py:4:14: error: Incompatible types in assignment (expression has type '
-             '"str", variable has type "int")  [assignment]\n'),
-            ("    n: int = 0\n    text: str\n",
-             "main.py:5:5: error: Attributes without a default cannot follow attributes with one  [misc]\n"),
-            ("    n: int = field(kw_only=True)\n    text: str\nItem('a')\n",
-             'main.py:6:1: error: Missing named argument "n" for "Item"  [call-arg]\n'),
-            ("    n: int = field(init=False)\nItem(1)\n",
-             'main.py:5:1: error: Too many arguments for "Item"  [call-arg]\n'),
-        ]
-        for tail, expected in cases:
-            with self.subTest(tail=tail):
-                self.check(prefix + tail, expected, cli=True)
-                if os.getenv("VERIFY_MYPY") == "1":
-                    run = subprocess.run([MYPY, *FLAGS, "--no-incremental", "main.py"], cwd=self.cwd,
-                                         env=ENV, capture_output=True, text=True, timeout=20)
-                    self.assertEqual((run.returncode, run.stdout, run.stderr), (int(bool(expected)), expected, ""))
-        for tail in ("    n: int = field(default_factory=int)", "    n: int = field(init=1)",
-                     "    n: int = field(init=True, init=False)", "    n: int\nfield = 0",
-                     "    n: int\nItem('x')\nint(1)", "    n: int\n@dataclass\nclass Child(Item): pass"):
-            self.check(prefix + tail, cli=True, unknown=True)
-        for path in ("dataclasses.py", "dataclasses.pyi", "dataclasses/__init__.pyi"):
-            self.write(path, "def dataclass(x: int) -> str: ...\n")
-            self.check(prefix + cases[1][0], cli=True, unknown=True)
-            (self.cwd / path).unlink()
-
-    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
-    def test_dataclass_providers(self):
-        unit = Path(SOURCE, "test-data/unit")
-        for name in ("typing", "typing_extensions", "dataclasses", "_typeshed", "collections", "sys"):
-            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
-        self.write("tmp/builtins.pyi", (unit / "fixtures/dataclasses.pyi").read_text())
-        src = """from dataclasses import dataclass, field
-@dataclass
-class Product:
-    hidden: bool = field(init=False, default=True)
-    price: int = field(kw_only=True)
-    name: str
-    stock: int = field(default=2)
-reveal_type(Product)
-p = Product('x', price=1)
-reveal_type(p.hidden)
-Product(1, price='bad')
-"""
-        for program in (src, src.replace("stock: int = field(default=2)", "stock: int = 'bad'"),
-                        src.replace("name: str", "name: str = 'x'").replace("stock: int = field(default=2)", "stock: int"),
-                        src + "Product('x')\n", src + "Product('x', name='y', price=2)\n"):
-            with self.subTest(program=program):
-                expected = self.list_oracle(program)
-                self.assertIn("Revealed type", expected)
-                self.assertIn("incompatible type", expected)
-                self.check(program, expected)
-        fields = ("", " = 1", " = field(kw_only=True)", " = field(init=False)",
-                  " = field(default=1, kw_only=True)")
-        calls = ("", "1", "1,2", "'x'", "a=1", "b=1", "c=1", "a=1,b='x'", "1,a=2", "1,b=2", "1,2,3")
-        for left in fields:
-            for right in fields:
-                with self.subTest(left=left, right=right):
-                    program = ("from dataclasses import dataclass, field\n@dataclass\nclass Box:\n"
-                               f"    a: int{left}\n    b: int{right}\nreveal_type(Box)\n")
-                    program += "".join(f"Box({args})\n" for args in calls)
-                    self.check(program, self.list_oracle(program))
-        for path, before, after in (
-            ("stubs/dataclasses.pyi", "-> Type[_T]", "-> int"),
-            ("stubs/dataclasses.pyi", "init: bool", "init: str"),
-            ("stubs/dataclasses.pyi", "default: _T", "default: str"),
-            ("stubs/dataclasses.pyi", "@overload", "@unknown"),
-            ("stubs/dataclasses.pyi", "class KW_ONLY:", "field = 1\nclass KW_ONLY:"),
-            ("stubs/typing.pyi", "Type = 0", "Type = 1"),
-            ("tmp/builtins.pyi", "class bool(int)", "class bool(str)"),
-            ("stubs/typing_extensions.pyi", "override(__arg: _T)", "override(__arg: int)"),
-        ):
-            with self.subTest(path=path, before=before):
-                original = (self.cwd / path).read_text()
-                self.assertIn(before, original)
-                self.write(path, original.replace(before, after))
-                self.check(src, unknown=True)
-                self.write(path, original)
-        self.write("tmp/dataclasses.pyi", "def dataclass(x: int) -> int: ...\n")
-        self.assertIn('Module "dataclasses" has no attribute "field"', self.list_oracle(src))
-        self.check(src, unknown=True)
-
     def test_implicit_builtin_provider(self):
         self.check(SCALAR_CALL)
         for path in ("stubs/builtins.pyi", "tmp/builtins.pyi"):
@@ -511,6 +422,95 @@ attrs.unavailable
         result = build(sources=[BuildSource("main", "__main__", source)], options=opts,
                        alt_lib_path=str(self.cwd / "tmp"))
         return "".join(line + "\n" for line in result.errors)
+
+    def test_dataclass_cli(self):
+        from common import ENV, FLAGS, MYPY
+
+        self.write("empty.ini", "[mypy]\n")
+        prefix = "from dataclasses import dataclass, field\n@dataclass\nclass Item:\n"
+        cases = [
+            ("    n: int\n    text: str = 'ok'\nItem(1)\n", ""),
+            ("    n: int = field(default='bad')\n",
+             'main.py:4:14: error: Incompatible types in assignment (expression has type '
+             '"str", variable has type "int")  [assignment]\n'),
+            ("    n: int = 0\n    text: str\n",
+             "main.py:5:5: error: Attributes without a default cannot follow attributes with one  [misc]\n"),
+            ("    n: int = field(kw_only=True)\n    text: str\nItem('a')\n",
+             'main.py:6:1: error: Missing named argument "n" for "Item"  [call-arg]\n'),
+            ("    n: int = field(init=False)\nItem(1)\n",
+             'main.py:5:1: error: Too many arguments for "Item"  [call-arg]\n'),
+        ]
+        for tail, expected in cases:
+            with self.subTest(tail=tail):
+                self.check(prefix + tail, expected, cli=True)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    run = subprocess.run([MYPY, *FLAGS, "--no-incremental", "main.py"], cwd=self.cwd,
+                                         env=ENV, capture_output=True, text=True, timeout=20)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (int(bool(expected)), expected, ""))
+        for tail in ("    n: int = field(default_factory=int)", "    n: int = field(init=1)",
+                     "    n: int = field(init=True, init=False)", "    n: int\nfield = 0",
+                     "    n: int\nItem('x')\nint(1)", "    n: int\n@dataclass\nclass Child(Item): pass"):
+            self.check(prefix + tail, cli=True, unknown=True)
+        for path in ("dataclasses.py", "dataclasses.pyi", "dataclasses/__init__.pyi"):
+            self.write(path, "def dataclass(x: int) -> str: ...\n")
+            self.check(prefix + cases[1][0], cli=True, unknown=True)
+            (self.cwd / path).unlink()
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_dataclass_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "typing_extensions", "dataclasses", "_typeshed", "collections", "sys"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/builtins.pyi", (unit / "fixtures/dataclasses.pyi").read_text())
+        src = """from dataclasses import dataclass, field
+@dataclass
+class Product:
+    hidden: bool = field(init=False, default=True)
+    price: int = field(kw_only=True)
+    name: str
+    stock: int = field(default=2)
+reveal_type(Product)
+p = Product('x', price=1)
+reveal_type(p.hidden)
+Product(1, price='bad')
+"""
+        for program in (src, src.replace("stock: int = field(default=2)", "stock: int = 'bad'"),
+                        src.replace("name: str", "name: str = 'x'").replace("stock: int = field(default=2)", "stock: int"),
+                        src + "Product('x')\n", src + "Product('x', name='y', price=2)\n"):
+            with self.subTest(program=program):
+                expected = self.list_oracle(program)
+                self.assertIn("Revealed type", expected)
+                self.assertIn("incompatible type", expected)
+                self.check(program, expected)
+        fields = ("", " = 1", " = field(kw_only=True)", " = field(init=False)",
+                  " = field(default=1, kw_only=True)")
+        calls = ("", "1", "1,2", "'x'", "a=1", "b=1", "c=1", "a=1,b='x'", "1,a=2", "1,b=2", "1,2,3")
+        for left in fields:
+            for right in fields:
+                with self.subTest(left=left, right=right):
+                    program = ("from dataclasses import dataclass, field\n@dataclass\nclass Box:\n"
+                               f"    a: int{left}\n    b: int{right}\nreveal_type(Box)\n")
+                    program += "".join(f"Box({args})\n" for args in calls)
+                    self.check(program, self.list_oracle(program))
+        for path, before, after in (
+            ("stubs/dataclasses.pyi", "-> Type[_T]", "-> int"),
+            ("stubs/dataclasses.pyi", "init: bool", "init: str"),
+            ("stubs/dataclasses.pyi", "default: _T", "default: str"),
+            ("stubs/dataclasses.pyi", "@overload", "@unknown"),
+            ("stubs/dataclasses.pyi", "class KW_ONLY:", "field = 1\nclass KW_ONLY:"),
+            ("stubs/typing.pyi", "Type = 0", "Type = 1"),
+            ("tmp/builtins.pyi", "class bool(int)", "class bool(str)"),
+            ("stubs/typing_extensions.pyi", "override(__arg: _T)", "override(__arg: int)"),
+        ):
+            with self.subTest(path=path, before=before):
+                original = (self.cwd / path).read_text()
+                self.assertIn(before, original)
+                self.write(path, original.replace(before, after))
+                self.check(src, unknown=True)
+                self.write(path, original)
+        self.write("tmp/dataclasses.pyi", "def dataclass(x: int) -> int: ...\n")
+        self.assertIn('Module "dataclasses" has no attribute "field"', self.list_oracle(src))
+        self.check(src, unknown=True)
 
     def test_list_contract(self):
         self.list_interfaces()

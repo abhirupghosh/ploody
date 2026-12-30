@@ -26,6 +26,18 @@ test "module assignment chains retain concrete exports and reject changing ident
     }
 }
 
+test "source wildcard proof separates forwarding from local rebinding" {
+    for source in ["from leaf import field as label\n", "label = 4\n", "from leaf import *\nlabel = 4\n",
+        "label = 4\nfrom leaf import *\n", "from leaf import label\nlabel = 4\n"] {
+        let m = new_module()
+        let d = new_diagnostics("main.py", "main", true)
+        let _ = declarations(source, mut m, mut d)?
+        assert m.forwards_only == (source == "from leaf import field as label\n")
+        assert m.scalar_source == (source == "label = 4\n")
+        assert m.import_prefix == !source.starts_with("label = 4\nfrom")
+    }
+}
+
 test "direct module aliases only admit type-preserving literal writes" {
     for rhs in ["2", "True", "\"bad\""] {
         let m = new_module()
@@ -284,6 +296,19 @@ test "dynamic module writes do not authorize special or nested reads" {
         let body = declarations("api.unknown.field = 42\n$suffix", mut m, mut d)?
         let result = try check_body(m, body, d, false)
         assert result.is_err() == !suffix.is_empty()
+    }
+}
+
+test "unchecked free functions resolve calls and keep locals in their own scope" {
+    let src = "def emit(n: int) -> None: pass\ndef first():\n    emit()\n    emit(1, 2)\n    x = emit('bad')\n    reveal_type(x)\n"
+    src.push("def second():\n    x = 1  # type: int\n    return emit(2)\n")
+    let expected = "m.py:6:17: note: Revealed type is \"Any\"\n"
+    expected.push("m.py:6:17: note: 'reveal_type' always outputs 'Any' in unchecked functions\n")
+    expected.push("m.py:8:5: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["emit = 1", "x: str", "reveal_type = 1", "emit(missing)", "missing()", "reveal_type(y)"] {
+        let attempt = try render_source("def emit() -> None: pass\ndef f():\n    x: int = 1\n    reveal_type(x)\n    emit()\n    $tail\n", "m.py", true, false)
+        assert attempt.is_err()
     }
 }
 
@@ -921,6 +946,30 @@ test "string joins check the item type and return str" {
 test "guarded replacement checks parameter writes without losing the string type" {
     let src = "def clean(text: str, flag: bool) -> str:\n    active = flag and ':' in text\n    if active:\n        text = text.replace(':', '-')\n    return text\n"
     assert render_source(src, "m.py", true, false)? == ""
+}
+
+test "conditional collections fill nested empty literals in either arm" {
+    let src = "def choose(): pass\nx = {'a': []} if choose() else {'b': [True]}\nx()\ny = [['a']] if choose() else [[]]\ny()\n"
+    let expected = "m.py:3:1: error: \"dict[str, list[bool]]\" not callable  [operator]\n"
+    expected.push("m.py:5:1: error: \"list[list[str]]\" not callable  [operator]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "conditional collections apply declared context to both arms" {
+    let src = "def pick(flag: bool) -> list[float]:\n    return [] if flag else [1]\ndef choose(): pass\nz = [] if choose() else [1] # type: list[float]\n"
+    assert render_source(src, "m.py", true, false)?.is_empty()
+    let bad = "x: dict[str, list[int]] = {'a': []} if choose() else {'a': ['s']}\n"
+    assert render_source("$src$bad", "m.py", true, false)? == "m.py:5:61: error: List item 0 has incompatible type \"str\"; expected \"int\"  [list-item]\n"
+    let both = "v: list[int] = ['a'] if choose() else ['b']\n"
+    assert render_source("$src$both", "m.py", true, false)? == "m.py:5:17: error: List item 0 has incompatible type \"str\"; expected \"int\"  [list-item]\n"
+}
+
+test "conditional collections refuse unresolved or conflicting mutable arguments" {
+    let prefix = "def pick(): pass\nbad: int = 'x'\nx = "
+    for rhs in ["[] if pick() else []", "[[]] if pick() else [[]]", "[1] if pick() else [True]", "{1: []} if pick() else {'a': [1]}", "[] if pick() else [None]", "[] if pick() else [pick()]"] {
+        let result = try render_source("$prefix$rhs\n", "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "conditional refinements end before the next argument" {
@@ -1818,6 +1867,30 @@ test "set predicates accept unrelated iterable items and reject unsupported call
     assert render_source(src, "m.py", true, false)? == "m.py:2:18: error: Argument 1 to \"isdisjoint\" of \"set\" has incompatible type \"int\"; expected \"Iterable[object]\"  [arg-type]\n"
     let refused = try render_source("s = frozenset('x')\ns.issubset(1)\ns.issuperset()\n", "m.py", true, false)
     assert refused.is_err()
+}
+
+test "source callable instances bind self on stored and temporary calls" {
+    let src = "class A:\n    def __call__(self, x: int) -> int: return x\na = A()\n"
+    assert render_source("${src}a(1)\nn: int = A()(x=1)\n", "m.py", true, false)?.is_empty()
+    let bad = "${src}a()\nA()(1, 2)\na('bad')\nA()(x='bad')\ns: str = a(1)\n"
+    let want = "m.py:4:1: error: Missing positional argument \"x\" in call to \"__call__\" of \"A\"  [call-arg]\n"
+    want.push("m.py:5:1: error: Too many arguments for \"__call__\" of \"A\"  [call-arg]\n")
+    want.push("m.py:6:3: error: Argument 1 to \"__call__\" of \"A\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:7:7: error: Argument \"x\" to \"__call__\" of \"A\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:8:10: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n")
+    assert render_source(bad, "m.py", true, false)? == want
+    let refused = try render_source("${bad}A()(*unknown)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "nested callback slots do not publish nominal instance mismatches" {
+    let src = "from typing import Callable\nclass A:\n    def __call__(self, x: int) -> int: return x\n"
+    src.push("def factory() -> A: return A()\n")
+    for rhs in ["A", "factory"] {
+        assert render_source("${src}f: Callable[[], A] = $rhs\n", "m.py", true, false)?.is_empty()
+        let refused = try render_source("${src}A()()\nf: Callable[[], Callable[[int], int]] = $rhs\n", "m.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "non-callable bindings check their arguments before publishing diagnostics" {

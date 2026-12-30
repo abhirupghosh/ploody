@@ -2525,7 +2525,7 @@ priv fn callback_statement(mut l: Line, sig: Signature, mut d: Diagnostics) -> b
 
 priv fn record_target(mut l: Line, c: Context) -> str fails { Unsupported } {
     let name = l.name()?
-    require(name != "_" && name != "NamedTuple" && name != "reveal_type" && !builtin_name(name) && !c.module.bases.contains(name))?
+    require(!" _ int str bool float object reveal_type ".contains(" $name ") && !c.module.record_imports.contains(name) && !builtin_name(name) && !c.module.bases.contains(name))?
     require(!c.assignments.contains(":$name"))?
     name
 }
@@ -2675,7 +2675,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         let declarations = try declaration_methods(m, body)
         m.descriptor_only = declarations.is_ok()
     }
-    if m.named_records {
+    if !m.record_imports.is_empty() {
         for owner in m.class_order { require(!builtin_name(owner) && owner != "reveal_type")? }
         let c = Context { module: m, diagnostics, vars: Map.new<str, Binding>(), assignments: Set.new<str>(), warn }
         for stmt in body {

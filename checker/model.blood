@@ -66,6 +66,7 @@ fn comparison_method(name: str) -> bool {
 }
 
 struct Param {
+    extended: bool = false,
     index_input: bool = false,
     default_type: str = "", default_row: u64 = 0, default_col: u64 = 0,
     name: str, typ: str, row: u64 = 0, col: u64 = 0, type_col: u64 = 0, comment_row: u64 = 0,
@@ -149,6 +150,7 @@ struct Module {
     uses_classmethod: bool = false, uses_staticmethod: bool = false, descriptor_only: bool = false, uses_builtin_protocol: bool = false,
     // Direct names during declaration; inclusive C3 orders after linking.
     attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
+    slot_imports: Map<str, str> = Map.new<str, str>(),
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
     module_ids: Map<str, str> = Map.new<str, str>(),
     module_rows: Map<str, u64> = Map.new<str, u64>(),
@@ -347,7 +349,11 @@ fn callback(t: str) -> Signature {
         for field in tuple_fields(args, 1) {
             let optional = field.ends_with("=")
             let typ = if optional { field[0..field.len() - 1].clone() } else { field.clone() }
-            params.push(Param { name: "", typ: slot_type(typ), has_default: optional, positional_only: true })
+            if typ.starts_with("#slot~") {
+                let pair = typ.split("~")
+                params.push(Param { extended: true, name: pair[1].clone(), typ: slot_type(pair[2]),
+                    has_default: optional, keyword_only: pair[1] == "**", variadic: pair[1].starts_with("*") })
+            } else { params.push(Param { name: "", typ: slot_type(typ), has_default: optional, positional_only: true }) }
         }
     }
     Signature { params, result: slot_type(fields[1]), ellipsis: args == "..." }
@@ -364,7 +370,8 @@ fn Signature.callback_type(sig: Signature, bound: bool = false) -> str {
     let start: u64 = if bound { 1 } else { 0 }
     for i in start..sig.params.len() {
         let p = sig.params[i]
-        fields.push(if p.has_default { "${p.typ}=" } else { p.typ.clone() })
+        let typ = if p.extended { "#slot~${p.name}~${p.typ}" } else { p.typ.clone() }
+        fields.push(if p.has_default { "$typ=" } else { typ })
     }
     let args = std.text.join(fields, ", ")
     "Callable[[$args], ${sig.result}]".replace(" | None", "|None")

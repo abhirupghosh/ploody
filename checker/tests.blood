@@ -372,6 +372,32 @@ test "immediate lambda arguments use the outer scope before parameter binding" {
     assert refused.is_err()
 }
 
+test "extended slots round trip without naming ordinary function parameters" {
+    for field in ["x~int", "value~str=", "*~bool", "**~int"] {
+        let typ = "Callable[[#slot~$field], int]"
+        let sig = callback(typ)
+        assert sig.params[0].extended
+        assert sig.callback_type() == typ
+    }
+    let sig = Signature { params: [Param { name: "x", typ: "int" }], result: "int" }
+    assert sig.callback_type() == "Callable[[int], int]"
+}
+
+test "extended callback parameters need a bound constructor" {
+    let prefix = "from typing import Callable\ndef use(cb: Callable[[Arg(int, 'x')], int]) -> None:\n"
+    let refused = try render_source("${prefix}    cb(x=1)\n", "m.py", true, false)
+    assert refused.is_err()
+    let m = new_module()
+    m.slot_imports.insert("Arg", "Arg")
+    let d = new_diagnostics("m.py", "main", true)
+    let body = declarations("${prefix}    cb(1)\n    cb(x='bad')\n    cb(y=1)\n    cb()\n", mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    let expected = "m.py:4:10: error: Argument \"x\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    expected.push("m.py:5:5: error: Unexpected keyword argument \"y\"  [call-arg]\n")
+    expected.push("m.py:6:5: error: Too few arguments  [call-arg]\n")
+    assert c.diagnostics.render() == expected
+}
+
 test "contextual lambda slots shadow only the body and invoke as positional callbacks" {
     let src = "from typing import Callable\nx: str = 'outer'\n"
     src.push("f: Callable[[int], int] = lambda x: x + 1\ns: str = x\ni: int = f(2)\n")

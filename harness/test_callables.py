@@ -107,6 +107,105 @@ a = A()
                      "def f() -> Callable[[int], int]: return a"):
             self.check(source + tail + "\n", None, reference="")
 
+    def test_extended_slots_require_a_direct_provider(self):
+        typing = "Callable = 0\nTypeVar = 0\nOptional = 0\n"
+        provider = """from typing import TypeVar, Optional
+T = TypeVar("T")
+def Arg(type: T = ..., name: Optional[str] = ...) -> T: ...
+def DefaultArg(type: T = ..., name: Optional[str] = ...) -> T: ...
+def VarArg(type: T = ...) -> T: ...
+def KwArg(type: T = ...) -> T: ...
+"""
+        source = """from typing import Callable as C
+from mypy_extensions import Arg as A
+def use(cb: C[[A(int, 'x')], int]) -> None:
+    cb(x=1)
+    cb('bad')
+"""
+        error = 'main:5: error: Argument 1 has incompatible type "str"; expected "int"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "stubs").mkdir()
+            (root / "tmp").mkdir()
+            stub = root / "stubs/mypy_extensions.pyi"
+            (root / "stubs/typing.pyi").write_text(typing)
+
+            def run(text, expected=None):
+                (root / "main.py").write_text(text)
+                p = subprocess.run([ROOT.parent / "check", "--fixture", "main.py"],
+                                   cwd=tmp, env=ENV, text=True, capture_output=True, timeout=5)
+                streams = ((3, "", "UNSUPPORTED\n") if expected is None else
+                           (int(bool(expected)), expected, "SUPPORTED\n"))
+                self.assertEqual((p.returncode, p.stdout, p.stderr), streams, text)
+
+            run(source)
+            for invalid in (
+                "# " + provider.splitlines()[2] + "\n",
+                provider.replace("def Arg", "def Other"),
+                provider.replace("-> T", "-> str"),
+                provider.replace("T = TypeVar", "T = Other"),
+                provider.replace("from typing", "from fake"),
+                provider.replace("def Arg", "@decorator\ndef Arg"),
+                provider + "Arg = 1\n", provider + "other = Arg = 1\n",
+                provider + "T = str\n", provider + provider.splitlines()[2] + "\n",
+                provider + "def bad\n", provider + "abc =\n",
+                provider + "def bad(x: int, x: int) -> None: ...\n",
+                provider + "def bad(x: int = ..., y: str) -> None: ...\n",
+                provider + "class Bad:\n", provider + "class Bad: ...\n    def f(self) -> int: ...\n",
+                provider + "class Bad:\n    def f(self, self: str) -> int: ...\n",
+            ):
+                stub.write_text(invalid)
+                run(source)
+            stub.write_text(provider)
+            for shadow in ("mypy_extensions.py", "mypy_extensions.pyi", "typing.pyi"):
+                path = root / "tmp" / shadow
+                path.write_text(typing if shadow == "typing.pyi" else provider)
+                run(source)
+                path.unlink()
+            for invalid in (
+                source.replace("Arg as A", "Arg"),
+                source.replace("Arg as A", "Arg as A, KwArg as A"),
+                source.replace("Arg as A", "Arg as C").replace("A(int", "C(int"),
+                source.replace("def use", "A = 1\ndef use"),
+                source.replace("def use", "def A"),
+                source.replace("def use", "def __all__"),
+                source.replace("def use", "def __getattr__"),
+                source.replace("as C", "as __all__").replace("C[[", "__all__[["),
+                source.replace("cb", "A"),
+                source.replace("'x'", "unknown"),
+                source.replace("A(int, 'x')", "A(int, 'x'), int"),
+                source + "    cb(1, x=2)\n", source + "    cb(x=missing)\n",
+                source + "    cb(*args)\n", source + "    reveal_type(cb)\n",
+                source + "    cb = 0\n", source + "A = 1\n",
+            ):
+                run(invalid)
+            run(source, error)
+            for digits, separated, accepted in (
+                (4300, False, True), (4301, False, False),
+                (4300, True, False), (4301, True, False),
+            ):
+                number = ("_" if separated else "").join("1" * digits)
+                expected = error if accepted else None
+                ordinary = "from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n"
+                run(ordinary + f"    cb({number})\n", "" if accepted else None)
+                for kind in ("Arg", "DefaultArg", "VarArg", "KwArg"):
+                    prefix = source.split("    cb(")[0].replace("Arg as A", f"{kind} as A")
+                    if kind in ("VarArg", "KwArg"):
+                        prefix = prefix.replace("A(int, 'x')", "A(int)")
+                    keyword = "" if kind == "VarArg" else "x="
+                    run(prefix + f"    cb({keyword}{number})\n", "" if accepted else None)
+                stub.write_text(provider + f"def unused(x: int = {number}) -> int: ...\n")
+                run(source, expected)
+                stub.write_text(provider)
+            for operand in ("-1", "+1", "x=-0", "x=+0"):
+                run(source + f"    cb({operand})\n")
+            run(source.replace("Arg as A", "DefaultArg as A").replace("cb(x=1)", "cb()"), error)
+            rest = source.replace("A(int, 'x')", "A(int)")
+            run(rest.replace("Arg as A", "VarArg as A").replace("cb(x=1)", "cb(1, -1)"))
+            run(rest.replace("Arg as A", "KwArg as A") + "    cb(x=1, y=+1)\n")
+            run(rest.replace("Arg as A", "VarArg as A").replace("cb(x=1)", "cb(1, 2)"), error)
+            run(rest.replace("Arg as A", "KwArg as A").replace("cb('bad')", "cb(y=2, z=3)"), "")
+
     def test_nested_callable_conversions_refuse_atomically(self):
         source = """from typing import Callable
 class A:

@@ -623,6 +623,48 @@ priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, o
     p.default_type = if value == "None" { "None" } else { literal_type(value) }
 }
 
+// Do not expose the extended slot to conversions or forwarding. Leave
+// call syntax, binding, and diagnostics to the normal expression pass.
+priv fn direct_callback_call(line: Line, parameter: str) fails { Unsupported } {
+    let l = line.clone()
+    if l.accept("pass") { require(l.peek().is_empty())?; return }
+    require(l.accept(parameter) && l.accept("("))?
+    while !l.accept(")") {
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "=" {
+            let _ = l.name()?
+            require(l.accept("="))?
+        }
+        // A sign invokes __neg__ or __pos__, not proved by a scalar slot.
+        require(l.peek() != "-" && l.peek() != "+")?
+        let _ = l.literal_value()?
+        if l.accept(")") { break }
+        require(l.accept(","))?
+    }
+    require(l.peek().is_empty())?
+}
+
+// Keep extended signatures local to a direct parameter. There is no
+// structural conversion to a positional Callable or callable instance.
+priv fn extended_parameter(mut l: Line, m: Module) -> str fails { Unsupported } {
+    require((m.aliases.get(l.name()?) ?? "") == "@typing.Callable" && l.accept("[") && l.accept("["))?
+    let kind = m.slot_imports.get(l.name()?) ?? { fail Unsupported {} }
+    require(l.accept("("))?
+    let slot = l.name()?
+    require(scalar_field(slot) && !m.aliases.contains(slot))?
+    let label = if kind == "KwArg" { "**" } else { "*" }
+    if kind == "Arg" || kind == "DefaultArg" {
+        require(l.accept(",") && quoted(l.peek()))?
+        label = l.tokens[l.pos].decoded.clone()
+        require(identifier(label) && !label.starts_with("__"))?
+        let _ = l.take()?
+    }
+    require(l.accept(")") && l.accept("]") && l.accept(","))?
+    let result = l.take()?
+    require(scalar_field(result) && !m.aliases.contains(result) && l.accept("]"))?
+    let suffix = if kind == "DefaultArg" { "=" } else { "" }
+    "Callable[[#slot~$label~$slot$suffix], $result]"
+}
+
 priv fn signature_type(mut l: Line, m: Module, instance: bool) -> str fails { Unsupported } {
     // Stub methods can refer to a later class in a nullable annotation.
     if instance && l.pos + 2 < l.tokens.len() && identifier(l.peek()) &&
@@ -749,6 +791,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             else if m.stub && protocol && name == "__exit__" && params.len() == 1 && l.accept("type") {
                 require(l.accept("[") && l.accept("BaseException") && l.accept("]") && l.accept("|") && l.accept("None"))?
                 "type[BaseException] | None"
+            } else if !m.slot_imports.is_empty() {
+                require(!method && !variadic && !keyword_only && params.is_empty() && !m.slot_imports.contains(arg))?
+                require(!m.aliases.contains(arg) && !m.bases.contains(arg) && !arg.starts_with("__"))?
+                extended_parameter(mut l, m)?
             } else { signature_type(mut l, m, instance || allocator)? }
             let token = l.tokens[l.pos - 1].clone()
             let comment_row: u64 = 0
@@ -790,6 +836,11 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         params[0].typ = owner.clone()
     }
     let result = if l.accept("->") { signature_type(mut l, m, instance)? } else { "*" }
+    if !m.slot_imports.is_empty() {
+        require(params.len() == 1 && params[0].typ.starts_with("Callable[[#slot~") && !params[0].has_default)?
+        require(!name.starts_with("__") && !m.slot_imports.contains(name) && !m.aliases.contains(name) && !m.bases.contains(name))?
+        require((result == "*" || result == "None") && l.annotation.is_empty() && l.pos + 1 == l.tokens.len())?
+    }
     if getter {
         require(params.len() == 1 && params[0].comment_row == 0)?
         m.attributes.insert("$owner@$name", result.clone())
@@ -1619,6 +1670,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                 all_terminated = closed.terminated && (closed.prior_terminated || closed.protected)
             }
             let context = stack[stack.len() - 1].clone()
+            if !m.slot_imports.is_empty() {
+                require(l.annotation.is_empty() && d.ignores.is_empty())?
+                if l.indent == 0 {
+                    require(l.peek() == "def" || (l.peek() == "from" && m.functions.len() == 1))?
+                } else {
+                    let sig = m.functions.get(context.scope) ?? { fail Unsupported {} }
+                    direct_callback_call(l, sig.params[0].name)?
+                }
+            }
             // Only the arm itself may consume a following elif/else, never its children.
             context.target_arm = false
             let head = l.peek()

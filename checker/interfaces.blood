@@ -1450,6 +1450,141 @@ priv fn require_symbols(source: str, required: Vec<str>) fails { Unsupported } {
     }
 }
 
+// Unused exports still have to parse. Accept only simple type applications
+// and fully annotated stub signatures, not arbitrary Python expressions.
+priv fn slot_annotation(mut l: Line, depth: u64 = 0) fails { Unsupported } {
+    require(depth < 6)?
+    let _ = l.name()?
+    if l.accept("[") {
+        loop {
+            slot_annotation(mut l, depth + 1)?
+            if l.accept("]") { break }
+            require(l.accept(","))?
+        }
+    }
+}
+
+priv fn slot_stub_function(mut l: Line, method: bool) fails { Unsupported } {
+    require(l.accept("("))?
+    let names = Set.new<str>()
+    let keyword = false
+    let optional = false
+    while !l.accept(")") {
+        if l.accept("*") {
+            require(!keyword && l.accept(","))?
+            keyword = true
+        }
+        let arg = l.name()?
+        let receiver = method && names.is_empty() && arg == "self"
+        require(arg != "__debug__" && names.insert(arg.clone()))?
+        if l.accept(":") { slot_annotation(mut l)? }
+        else { require(receiver)? }
+        if l.accept("=") {
+            if !l.accept("...") { let _ = l.literal_value()? }
+            optional = true
+        } else { require(!optional || keyword)? }
+        if l.accept(")") { break }
+        require(l.accept(","))?
+    }
+    require(l.accept("->"))?
+    if !l.accept("None") { slot_annotation(mut l)? }
+    require(l.accept(":"))?
+    empty_suite(mut l)?
+    require(l.peek().is_empty())?
+}
+
+// Only direct, invariant identity declarations in the selected stub can
+// introduce parameter constructors. Other exports cannot rebind dependencies.
+fn validate_slot_provider(src: str, typing: str, requested: Set<str>, minimal: bool) fails { Unsupported } {
+    let markers = typing_markers(typing)?
+    require(markers.contains("TypeVar") && markers.contains("Callable"))?
+    let d = new_diagnostics("", "", false)
+    if minimal {
+        let seen = Set.new<str>()
+        for line in contract_lines(typing, mut d)? {
+            let name = line.peek()
+            require(line.indent == 0 && identifier(name) && seen.insert(name.clone()) && matches_line(line, "$name = 0"))?
+        }
+    }
+    let lines = contract_lines(src, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let imports = Set.new<str>()
+    let variables = Set.new<str>()
+    let defined = Set.new<str>()
+    let found = Set.new<str>()
+    let in_class = false
+    let indent: u64 = 0
+    for l in move lines {
+        require(l.annotation.is_empty())?
+        for t in l.tokens { require(t.annotation.is_empty())? }
+        if l.indent != 0 {
+            require(in_class && (indent == 0 || indent == l.indent) && l.accept("def"))?
+            indent = l.indent
+            let _ = l.name()?
+            slot_stub_function(mut l, true)?
+            continue
+        }
+        require(!in_class || indent != 0)?
+        indent = 0
+        in_class = false
+        if l.accept("from") {
+            require(l.accept("typing") && l.accept("import"))?
+            let grouped = l.accept("(")
+            loop {
+                let name = l.name()?
+                require(!requested.contains(name) && !defined.contains(name) && name != "str")?
+                if l.accept("as") { require(l.name()? == name)? }
+                let _ = imports.insert(name.clone())
+                if !l.accept(",") || (grouped && l.peek() == ")") { break }
+            }
+            require((!grouped || l.accept(")")) && l.peek().is_empty())?
+            continue
+        }
+        in_class = l.accept("class")
+        let function = !in_class && l.accept("def")
+        let name = l.name()?
+        require(defined.insert(name.clone()) && !imports.contains(name) && name != "str" && !name.ends_with("__"))?
+        if requested.contains(name) {
+            require(function && l.accept("(") && l.accept("type") && l.accept(":"))?
+            let var = l.name()?
+            require(variables.contains(var))?
+            let extra = ""
+            if name == "Arg" || name == "DefaultArg" {
+                require(imports.contains("Optional") && markers.contains("Optional"))?
+                extra = " , name : Optional [ str ] = ..."
+            }
+            require(matches_line(l, "def $name ( type : $var = ...$extra ) -> $var : ..."))?
+            let _ = found.insert(name.clone())
+        } else if function {
+            slot_stub_function(mut l, false)?
+        } else if in_class {
+            if l.accept("(") {
+                slot_annotation(mut l)?
+                require(l.accept(")"))?
+            }
+            require(l.accept(":"))?
+            if !l.peek().is_empty() {
+                empty_suite(mut l)?
+                require(l.peek().is_empty())?
+                in_class = false
+            }
+        } else {
+            let assignment = l.accept("=")
+            require(assignment || l.accept(":"))?
+            if assignment && l.peek() == "TypeVar" {
+                require(imports.contains("TypeVar") && l.tokens.len() == 6 && l.tokens[4].decoded == name)?
+                require(matches_line(l, "$name = TypeVar ( ${l.tokens[4].value} )"))?
+                let _ = variables.insert(name.clone())
+            } else {
+                require(!assignment || (l.peek() == "Union" && imports.contains("Union")))?
+                slot_annotation(mut l)?
+                require(l.peek().is_empty())?
+            }
+        }
+    }
+    require((!in_class || indent != 0) && found.len() == requested.len())?
+}
+
 struct DataProviders { typing: str, builtins: str, extensions: str }
 
 priv fn data_dependencies(p: DataProviders) fails { Unsupported } {

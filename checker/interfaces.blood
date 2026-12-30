@@ -204,7 +204,7 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
 }
 
 @derive(Copy)
-struct InterfaceNeeds { generic: bool, string_addition: bool = false, scalar_only: bool = false }
+struct InterfaceNeeds { generic: bool, instance: bool = false, string_addition: bool = false, scalar_only: bool = false }
 
 priv fn typing_markers(src: str) -> Set<str> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
@@ -239,7 +239,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
                 require(markers.contains("TypeVar") && markers.contains("Generic"))?
                 return validate_builtins(markers, Map.new<str, Header>(), builtins, true)?
             }
-            require(names.contains("overload") && !needs_contract.string_addition)?
+            require((needs_contract.instance || names.contains("overload")) && !needs_contract.string_addition)?
             for name in names.items_view() {
                 require(" overload @module Any Union Optional ".contains(" $name "))?
             }

@@ -1862,6 +1862,19 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
 // Keep the body-checking context off the recursive import traversal's stack.
 priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, supplied_tuple: bool, move m: Module,
     move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
+    // Ordered instance tests consume the callable and its scalar hierarchy,
+    // not just the typing markers in the parameter annotations.
+    if m.uses_instance_guard && p.shared.is_empty() {
+        if p.cli || p.interface_path("builtins")?.is_empty() { p.require_intrinsic("builtins")? }
+        else {
+            let symbols = validate_interface(p.interface_dependency("typing")?, m.typing_names,
+                p.interface_dependency("builtins")?, "", InterfaceNeeds { generic: true, instance: true })?
+            require(symbols.contains("isinstance"))?
+            m.supplied_builtins = true
+            let _ = m.bases.remove("bytes")
+            let _ = m.bases.remove("complex")
+        }
+    }
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
@@ -1891,6 +1904,14 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
             let typing = if p.interface_path("typing")?.is_empty() { "" } else { p.interface_dependency("typing")? }
             let protocols = if p.interface_path("_typeshed")?.is_empty() { "" } else { p.interface_dependency("_typeshed")? }
             validate_format_interface(p.interface_dependency("builtins")?, typing, protocols, c.missing_format_members)?
+        }
+    }
+    if c.needs_literal_mapping {
+        if p.cli || p.interface_path("builtins")?.is_empty() {
+            p.require_intrinsic("builtins")?
+        } else {
+            let _ = validate_mapping_interface(p.interface_dependency("typing")?, c.module.typing_names, "",
+                p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
         }
     }
     if c.needs_intrinsic_builtins { p.require_intrinsic("builtins")? }
@@ -1996,7 +2017,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
     let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
-    require(!c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
+    require(!c.needs_literal_mapping && !c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
 

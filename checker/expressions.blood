@@ -2997,7 +2997,19 @@ priv fn Context.captured_callback(c: Context, name: str) -> bool {
     binding.declared.starts_with("Callable[") && binding.current.starts_with("type[")
 }
 
+fn Context.cell_type(c: Context, owner: str) -> str fails { Unsupported } {
+    let cell = c.vars.get(owner) ?? { fail Unsupported {} }
+    require(!cell.class_receiver && cell.current == cell.declared && !c.partials.contains(owner))?
+    let t = cell.declared.clone()
+    require(" int str bool float object ".contains(" $t ") || c.module.bases.contains(t))?
+    t
+}
+
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
+    if c.captures.lookup("${c.scope}:$name") is .Some(owner) {
+        require(atom == name && target == name)?
+        return c.cell_type(owner)?
+    }
     // Reading a tested flag can expose Literal[True/False] or an unreachable path.
     for flag in c.truth_guards { require(name != flag)? }
     if target == "*" { return "*" }

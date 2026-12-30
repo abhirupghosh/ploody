@@ -1546,6 +1546,22 @@ test "direct calls use the containing function's own local signature" {
     assert render_source("$first$second", "m.py", true, false)? == expected
 }
 
+test "a later local hides a stable read across functions" {
+    let head = "def outer(x: int) -> None:\n    def middle() -> None:\n        def inner() -> int:\n"
+    assert render_source("$head            return x\n", "m.py", true, false)? == ""
+    for tail in ["x = 1", "if int():\n                x = 'a'", "import sys as x", "global x"] {
+        let refused = try check_source("$head            y = x\n            $tail\n            return y\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "nonlocal stores use the nearest declaration without narrowing the caller" {
+    let src = "def outer(x: int) -> None:\n    def middle() -> None:\n        x = 'a'\n        def inner() -> None:\n            nonlocal x\n            x = 1\n            x = 'b'\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:6:17: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+    let setter = "def outer(x: object) -> None:\n    def update() -> None:\n        nonlocal x\n        x = 1\n    update()\n    reveal_type(x)\n"
+    assert render_source(setter, "m.py", true, false)? == "m.py:6:17: note: Revealed type is \"object\"\n"
+}
+
 test "nested body errors precede direct call errors; unsupported tails discard both" {
     let src = "def outer() -> None:\n    def g(x: int) -> None:\n        a = x # type: str\n    g('s')\n"
     let expected = "m.py:3:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"

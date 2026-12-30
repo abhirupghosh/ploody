@@ -451,9 +451,16 @@ A function or ordinary method returning `None` can start with one local
 `def`. Its body is checked separately, without an implicit receiver. The
 parent can call it directly with positional literals or parameters. The
 supported bodies are straight-line scalar operations, fresh assignments,
-simple returns and placeholders. Captures, recursion, rebinding, escapes,
-keyword calls and arity mismatches with partially matched slots are refused
-rather than reporting incomplete diagnostics.
+simple returns and placeholders.
+
+Separately, a chain of typed functions (one child per scope, no methods)
+can read stable scalar or nominal parameters and locals initialized before
+the child definition. A leading, single-name `nonlocal` in the innermost
+function checks stores against the nearest enclosing declaration without
+changing the caller's flow type. Reading that cell in the writer, later
+parent writes, local imports, formatted fields, recursion, escapes, keyword
+calls and arity mismatches with partially matched slots are refused rather
+than reporting incomplete diagnostics.
 
 A fixed positional `Callable` can supply lambda parameter types at declaration,
 in a return statement or as an argument to a non-generic function. For example,

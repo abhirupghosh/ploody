@@ -1397,6 +1397,8 @@ bad: str = choose("x")
             stub = simple if provider == "minimal" else (unit / f"fixtures/{provider}.pyi").read_text()
             self.write("tmp/builtins.pyi", stub)
             for source in (
+                "x = 1 * 'x'\nreveal_type(x)\n",
+                "def f(n: int) -> int: return n\nf('') - f('')\n",
                 "x = None * None\n", "abs(1)\ndef abs(x: int) -> int: return x\n",
                 "x = 1 * 2\nreveal_type(x)\n", "x = 1 - 2\nx = 'a'\n",
                 "x = 1.0 + 2.0\ny: str = x\n", "x = 'a' + 'b'\ny: int = x\n",
@@ -1411,9 +1413,21 @@ bad: str = choose("x")
                 with self.subTest(provider=provider, source=source):
                     self.check(source, self.list_oracle(source))
         for stub, source in (
+            ((unit / "fixtures/tuple.pyi").read_text(), "x = 1 - 2\nx = x + 1\nreveal_type(x)\n"),
+            ((unit / "fixtures/primitives.pyi").read_text(), "x = None * 1\n"),
+            ((unit / "fixtures/float.pyi").read_text(), "x = 2 * 'a'\ny = 1 * 2.0\n"),
+            ((unit / "fixtures/ops.pyi").read_text(), "x = 1 - 2\ny = 1 + 2.0\n"),
+            (simple + "def abs(x: int) -> str: ...\n", "reveal_type(abs(1))\n"),
+            (simple.replace("class bool(int): pass", "class bool(int):\n    def __radd__(self, x: int) -> bool: ..."),
+             "reveal_type(1 + True)\nx = 1 + True\nreveal_type(x)\n"),
+        ):
+            self.write("tmp/builtins.pyi", stub)
+            self.check(source, self.list_oracle(source))
+        for stub, source in (
             (simple.replace("other: int", "other: str"), "1 + 2"),
             (simple.replace("-> int:", "-> str:"), "1 + 2"),
-            (simple + "def abs(x: int) -> str: ...\n", "abs(1)"),
+            (simple + "def abs(x: int, y: int) -> str: ...\n", "abs(1)"),
+            (simple + "abs: int\n", "abs(1)\ndef abs(x: int) -> int: return x"),
             (simple.replace("class int:", "class int:\n    def __mul__(self, x: int) -> str: ..."), "x = 1 * 2"),
         ):
             self.write("tmp/builtins.pyi", stub)

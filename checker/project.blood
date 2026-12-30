@@ -1237,42 +1237,62 @@ test "builtin bases compare identities without leaking conditional or member bin
     assert pos == lines.len()
 }
 
-// A larger provider can prove int addition without proving every operation.
-// Only a closed scalar surface also authorizes negative lookups.
+priv fn scalar_signature(mut l: Line, has_bool: bool) -> str fails { Unsupported } {
+    let _ = l.name()?
+    require(l.accept(":"))?
+    let arg = l.type_name()?
+    require(l.accept(")") && l.accept("->"))?
+    let result = l.type_name()?
+    require(l.accept(":") && (l.accept("pass") || l.accept("...")) && l.peek().is_empty())?
+    require(" int str float bool ".contains(" $arg ") && " int str float bool ".contains(" $result "))?
+    require(has_bool || (arg != "bool" && result != "bool"))?
+    "$arg->$result"
+}
+
+// Keep only single-argument signatures on scalar classes without dynamic
+// bases. Absence proves a missing method only after checking the entire suite.
 priv fn scalar_arithmetic(move lines: Vec<Line>, ids: Map<str, str>) -> Arithmetic fails { Unsupported } {
-    for name in ["object", "int", "bool", "str", "float"] {
+    for name in ["object", "int", "str", "float"] {
         require((ids.get(name) ?? "") == "class:$name")?
     }
-    let closed = !ids.contains("abs") && !ids.contains("__getattr__")
+    let has_bool = ids.contains("bool")
+    require(!has_bool || (ids.get("bool") ?? "") == "class:bool")?
+    let methods = Map.new<str, str>()
     let owner = ""
-    let add = false
     for l in move lines {
+        let key = ""
         if l.indent == 0 {
             owner = ""
-            require(l.peek() != "if")?
-            if !l.accept("class") { continue }
-            let name = l.name()?
-            if !" object int bool str float ".contains(" $name ") { continue }
-            owner = name
-            if owner == "bool" { require(l.accept("(") && l.accept("int") && l.accept(")"))? }
-            require(l.accept(":"))?
-        } else if !owner.is_empty() {
+            require(l.peek() != "if" && l.peek() != "@")?
+            if l.accept("class") {
+                let name = l.name()?
+                if !" object int bool str float ".contains(" $name ") { continue }
+                owner = name
+                if owner == "bool" { require(l.accept("(") && l.accept("int") && l.accept(")"))? }
+                require(l.accept(":"))?
+                continue
+            }
+            if !l.accept("def") || !l.accept("abs") { continue }
+            require(!methods.contains("abs") && l.accept("("))?
+            methods.insert("abs", scalar_signature(mut l, has_bool) ?? "")
+            continue
+        } else {
+            if owner.is_empty() { continue }
             require(l.accept("def"))?
             let name = l.name()?
-            if owner == "int" && name == "__add__" {
-                require(!add && l.accept("(") && l.accept("self") && l.accept(","))?
-                let _ = l.name()?
-                require(l.accept(":") && l.type_name()? == "int" && l.accept(")") &&
-                    l.accept("->") && l.type_name()? == "int" && l.accept(":"))?
-                require((l.accept("pass") || l.accept("...")) && l.peek().is_empty())?
-                add = true
-            } else {
-                require(owner != "bool" && name != "__iadd__")?
-                if name != "__init__" && name != "__new__" && name != "__neg__" && name != "__pos__" { closed = false }
-            }
+            require(name != "__iadd__")?
+            if !" __add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ ".contains(" $name ") { continue }
+            require(owner != "object")?
+            key = "$owner.$name"
+            require(l.accept("(") && l.accept("self") && l.accept(","))?
         }
+        require(!methods.contains(key))?
+        methods.insert(key, scalar_signature(mut l, has_bool)?)
     }
-    Arithmetic { closed, int_add: add }
+    if (ids.contains("abs") && !methods.contains("abs")) || ids.contains("__getattr__") {
+        methods.insert("abs", "")
+    }
+    Arithmetic { closed: true, has_bool, methods }
 }
 
 // Classify the selected provider once, independently of annotation imports.
@@ -1290,7 +1310,14 @@ priv fn Project.arithmetic_contract(p: Project) -> Arithmetic needs { std.sys.Fs
     let scalar = scalar_arithmetic(move lines, ids) ?? Arithmetic {}
     if scalar.closed { return scalar }
     let numeric = try p.validate_typing(Set.new<str>(), false, true, true)
-    if numeric.is_ok() { return Arithmetic { closed: true, int_add: true, numeric: true } }
+    if numeric.is_ok() {
+        let methods = Map.new<str, str>()
+        methods.insert("int.__add__", "int->int")
+        methods.insert("int.__rmul__", "int->int")
+        methods.insert("float.__add__", "float->float")
+        methods.insert("str.__add__", "str->str")
+        return Arithmetic { closed: true, has_bool: true, methods }
+    }
     scalar
 }
 
@@ -1685,7 +1712,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     let body = Vec.new<Statement>()
     if proof.rows.is_empty() || !p.root_failure.reason.is_empty() {
-        body = try { declarations(src, mut m, mut diagnostics, p.target, proof.rows, p.warn_unreachable, p.arithmetic)? } catch {
+        body = try { declarations(src, mut m, mut diagnostics, p.target, proof.rows, p.warn_unreachable)? } catch {
             e => fail e.context("unsupported declaration")
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }

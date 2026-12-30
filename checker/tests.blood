@@ -402,6 +402,12 @@ test "lambda result is checked inside the body and at the callback boundary" {
     assert render_source(src, "m.py", true, false)? == expected
 }
 
+test "ordinary calls report identical argument errors once per line" {
+    let src = "def f(n: int) -> int: return n\nf('') + f('')\nf('')\n"
+    let msg = "error: Argument 1 to \"f\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:2:3: ${msg}m.py:3:3: $msg"
+}
+
 test "scalar arithmetic requires a proven provider independent of imports" {
     let src = "1 + 2\nx = 1 * 2\nabs(1)\n"
     assert render_source(src, "m.py", true, false)? == ""
@@ -410,7 +416,9 @@ test "scalar arithmetic requires a proven provider independent of imports" {
     let body = declarations(src, mut m, mut d)?
     let unknown = try check_body(m.clone(), body.clone(), d.clone(), false, false, false, Arithmetic {})
     assert unknown.is_err()
-    let c = check_body(m, body, d, false, false, false, Arithmetic { closed: true, int_add: true })?
+    let methods = Map.new<str, str>()
+    methods.insert("int.__add__", "int->int")
+    let c = check_body(m, body, d, false, false, false, Arithmetic { closed: true, methods })?
     assert c.diagnostics.render() == "main:2: error: Unsupported left operand type for * (\"int\")\nmain:3: error: Name \"abs\" is not defined\n"
 }
 

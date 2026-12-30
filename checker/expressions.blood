@@ -2,7 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
-    folded: str = "",
+    folded: str = "", provider_result: bool = false,
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
@@ -421,7 +421,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
     }
     let before = c.diagnostics.entries.len()
-    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code, code == "arg-type")
     if before == c.diagnostics.entries.len() { return }
     if c.module.protocols.contains(expected) {
         protocol_notes(c.module, mut c.diagnostics, v, expected)
@@ -782,6 +782,13 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
+priv fn supplied_abs(c: Context, signature: str, arg: str) -> str fails { Unsupported } {
+    require(!signature.is_empty() && orderable(arg))?
+    let parts = signature.split("->")
+    require(c.module.subtype(arg, parts[0]))?
+    parts[1].clone()
+}
+
 priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -817,6 +824,10 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     if target == "abs" && c.scope.is_empty() && !c.arithmetic.intrinsic &&
         c.module.functions.lookup(target) is .Some(sig) && row < sig.row {
+        if c.arithmetic.methods.lookup("abs") is .Some(signature) {
+            require(!named && args.len() == 1)?
+            return supplied_abs(c, signature, args[0].value.typ)?
+        }
         // An enclosing expression can introduce a competing diagnostic at the same column.
         require(c.arithmetic.closed && col == 1)?
         c.diagnostics.error(row, col, "Name \"abs\" is used before definition", "used-before-def")
@@ -879,6 +890,9 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
                 require(!c.module.excluded.contains(target))?
                 if !c.arithmetic.intrinsic {
                     require(c.arithmetic.closed && arg != "<error>")?
+                    if c.arithmetic.methods.lookup("abs") is .Some(signature) {
+                        return supplied_abs(c, signature, arg)?
+                    }
                     c.diagnostics.error(row, col, "Name \"abs\" is not defined", "name-defined")
                     return "<error>"
                 }
@@ -3394,28 +3408,38 @@ priv fn folded_arithmetic(left: Value, right: Value, op: str) -> str {
     numeric_result(a, b)
 }
 
-// Closed scalar contracts have no subtraction or forward multiplication.
-// For equal operands mypy does not try a reflected method.
-priv fn missing_operator(mut c: Context, left: Value, right: Value, op: str) -> bool fails { Unsupported } {
+priv fn scalar_method(provider: Arithmetic, owner: str, name: str) -> str {
+    if provider.methods.lookup("$owner.$name") is .Some(sig) { return sig.clone() }
+    if owner == "bool" { return provider.methods.get("int.$name") ?? "" }
+    ""
+}
+
+priv fn provider_binary(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
     let a = left.typ.clone()
     let b = right.typ.clone()
-    if c.arithmetic.intrinsic || (a == "None" && b == "None") { return false }
-    let left_int = a == "int" || a == "bool"
-    let right_int = b == "int" || b == "bool"
-    if op == "+" && left_int && right_int && c.arithmetic.int_add { return false }
-    require(c.arithmetic.closed)?
-    if op == "+" {
-        if a == "str" && b == "str" && c.arithmetic.numeric { return false }
-        if a == "float" && b != "str" && c.arithmetic.numeric { return false }
-        require(!left_int || !c.arithmetic.int_add)?
+    require(c.arithmetic.closed && (c.arithmetic.has_bool || (a != "bool" && b != "bool")))?
+    let stem = binary_stem(op)?
+    let forward = scalar_method(c.arithmetic, a, "__${stem}__")
+    let reverse = if a == b { "" } else { scalar_method(c.arithmetic, b, "__r${stem}__") }
+    // A strict subclass can override the left candidate with its reflected method.
+    let priority = a == "int" && b == "bool" && c.arithmetic.methods.contains("bool.__r${stem}__")
+    if !priority && !forward.is_empty() {
+        let parts = forward.split("->")
+        if c.module.subtype(b, parts[0]) {
+            require(parts[1] == if a == "bool" { "int" } else { a })?
+            return parts[1].clone()
+        }
     }
-    if op == "*" && c.arithmetic.numeric && right_int && a != b {
-        require(left_int)?
-        return false
+    if !reverse.is_empty() {
+        let parts = reverse.split("->")
+        if c.module.subtype(a, parts[0]) { return parts[1].clone() }
+        require(forward.is_empty() && a == "None")?
+        c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator")
+        return parts[1].clone()
     }
-    require(orderable(a) && orderable(b))?
+    require(forward.is_empty() && orderable(a) && orderable(b))?
     c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for $op (\"$a\")", "operator")
-    true
+    "<error>"
 }
 
 priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
@@ -3441,8 +3465,9 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
         }
         require(!left.void_call && !right.void_call)?
         let folded = folded_arithmetic(left, right, op)
-        if missing_operator(mut c, left, right, op)? {
-            left = Value { typ: "<error>", folded, row: left.row, col: left.col, end_row: right.end_row }
+        if !c.arithmetic.intrinsic && (a != "None" || b != "None") {
+            let typ = provider_binary(mut c, left, right, op)?
+            left = Value { typ, folded, provider_result: true, row: left.row, col: left.col, end_row: right.end_row }
             continue
         }
         let text = a == "str" || b == "str"
@@ -3532,6 +3557,7 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
         let folded = folded_arithmetic(left, right, op)
+        let provider_result = false
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
@@ -3551,8 +3577,9 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         } else if !orderable(left.typ) || !orderable(right.typ) {
             binary_result(mut c, left, right, op)?
         } else if !(op == "+" && (left.typ == "str" || right.typ == "str") && left.typ != right.typ) &&
-            missing_operator(mut c, left, right, op)? {
-            "<error>"
+            !c.arithmetic.intrinsic {
+            provider_result = true
+            provider_binary(mut c, left, right, op)?
         } else if op == "-" && left.typ == "str" && right.typ == "str" {
             c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for - (\"str\")", "operator")
             "<error>"
@@ -3576,7 +3603,7 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             }
             numeric_result(left.typ, right.typ)
         }
-        left = Value { typ, folded, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+        left = Value { typ, folded, provider_result, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
     }
     left
 }

@@ -124,6 +124,10 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
         }
         return
     }
+    if !view_item(typ).is_empty() {
+        validate_annotation(c, view_item(typ), owner, row)?
+        return
+    }
     if !iterator_item(typ).is_empty() {
         validate_annotation(c, iterator_item(typ), owner, row)?
         return
@@ -723,6 +727,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let comment = Line { row: l.row, indent: 0, tokens: [] }
         scan_annotation(declared, mut comment, mut c.diagnostics)?
         let head = c.module.aliases.get(comment.peek()) ?? ""
+        if head.is_empty() && comment.peek() == "list" && c.module.uses_list &&
+            l.peek() == "=" && l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "[" {
+            head = "@typing.List"
+        }
         declared = if head == "@typing.Callable" || head == "@typing.List" || (head == "@typing.Dict" && c.module.uses_dict_call) {
             comment.annotation_type(c.module.aliases)?
         } else { comment_type(mut comment, mut c.diagnostics)? }
@@ -1814,30 +1822,89 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
 // Each chain owns its current arm, unmatched path and prior continuing arms.
 struct Paths { entry: str, yes: str, no: str, live: Vec<str> = [] }
 struct GuardFlow {
+    private_locals: Vec<str> = [],
     locals: Map<str, str> = Map.new<str, str>(), alternate: bool = false,
     paths: Map<str, Paths> = Map.new<str, Paths>(), scope: str = "", indent: u64 = 0,
     live: bool = false, unmatched: bool = true, exited: bool = false, handler: bool = false
 }
 
+// Track the last mention and nearest dedent in a single backwards pass.
+// A name used only inside this arm needn't have a sibling initializer.
+priv fn confined_writes(body: Vec<Statement>) -> Set<u64> {
+    let confined = Set.new<u64>()
+    let last = Map.new<str, u64>()
+    let boundaries = Vec.new<u64>()
+    let i = body.len()
+    while i > 0 {
+        i -= 1
+        let stmt = body[i]
+        if stmt.scope.is_empty() { continue }
+        let line = stmt.line
+        while !boundaries.is_empty() {
+            let next = body[boundaries[boundaries.len() - 1]]
+            if next.scope != stmt.scope || next.line.indent < line.indent { break }
+            let _ = boundaries.pop() ?? 0
+        }
+        if stmt.ordered && !stmt.guard && line.tokens.len() >= 3 && line.tokens[1].value == "=" {
+            let end = if boundaries.is_empty() { body.len() } else { boundaries[boundaries.len() - 1] }
+            if (last.get(line.peek()) ?? i) < end { let _ = confined.insert(line.row) }
+        }
+        boundaries.push(i)
+        for token in line.tokens {
+            if !last.contains(token.value) { last.insert(token.value.clone(), i) }
+            for field in token.fields {
+                if !last.contains(field.name) { last.insert(field.name.clone(), i) }
+                if !last.contains(field.length) { last.insert(field.length.clone(), i) }
+                for arg in field.args {
+                    if !last.contains(arg.name) { last.insert(arg.name.clone(), i) }
+                }
+            }
+        }
+        if i == 0 || body[i - 1].scope != stmt.scope {
+            last = Map.new<str, u64>()
+            boundaries = Vec.new<u64>()
+        }
+    }
+    confined
+}
+
 // The first arm fixes the inferred declaration, but its value is not
 // available while checking the sibling's initializer.
-priv fn arm_local(mut l: Line, mut c: Context, mut flow: GuardFlow) fails { Unsupported } {
+priv fn arm_local(mut l: Line, mut c: Context, mut flow: GuardFlow, nested: bool, confined: bool) fails { Unsupported } {
     let target = "${c.scope}:${l.peek()}"
     if c.vars.lookup(target) is .Some(binding) {
-        require(binding.parameter && binding.declared == "str" && !flow.paths.contains(target) && l.annotation.is_empty())?
-        // Only self-updates start from the parameter's known entry type.
-        require(l.tokens[2].value == l.peek())?
-        assignment(mut l, mut c, true, true)?
+        require(!flow.paths.contains(target) && l.annotation.is_empty())?
+        let self_update = !nested && binding.parameter && binding.declared == "str" && l.tokens[2].value == l.peek()
+        let dynamic_copy = false
+        if !self_update {
+            // A guarded copy may diagnose a bad write but must never change
+            // the destination's type on the sibling or on the joined path.
+            require(l.tokens.len() == 3)?
+            let source = "${c.scope}:${l.tokens[2].value}"
+            require(flow.paths.contains(source) || (binding.parameter && flow.paths.is_empty() && c.vars.contains(source)))?
+            require(binding.parameter || flow.locals.contains(target) || flow.private_locals.contains(target))?
+            require(binding.declared == "int" || binding.declared == "str")?
+            let rhs = c.vars.get(source) ?? { fail Unsupported {} }
+            // An explicit Any parameter assigned to a concrete scalar
+            // preserves the declared type, unlike a proper subtype.
+            dynamic_copy = rhs.parameter && c.module.is_dynamic(rhs.declared) && rhs.current == rhs.declared
+            require(!dynamic_copy || binding.current == binding.declared)?
+        }
+        assignment(mut l, mut c, true, !dynamic_copy)?
         return
     }
+    require(!nested)?
     let name = l.name()?
     let key = fresh_local(c, name)?
     require(l.annotation.is_empty() && l.accept("="))?
-    let expected = if flow.alternate { flow.locals.remove(key) ?? { fail Unsupported {} } } else { "" }
+    let private_arm = confined && !flow.paths.is_empty() && !flow.locals.contains(key)
+    let expected = if flow.alternate && !private_arm { flow.locals.remove(key) ?? { fail Unsupported {} } } else { "" }
     let v = expression(mut l, mut c, 0, expected)?
     require(v.projected.is_empty() && " str bytes int float bool ".contains(" ${v.typ} "))?
     let declared = v.typ.clone()
-    if flow.alternate {
+    if private_arm {
+        flow.private_locals.push(key.clone())
+    } else if flow.alternate {
         declared = expected.clone()
         if !c.module.subtype(v.typ, declared) {
             c.type_error(v, declared, "Incompatible types in assignment (expression has type \"${v.typ}\", variable has type \"$declared\")", "assignment")?
@@ -1900,7 +1967,7 @@ priv fn guard_join(entry: str, a: str, b: str) -> str fails { Unsupported } {
     std.text.join(arms, " | ")
 }
 
-priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false, method_only: bool = false) -> Map<str, Paths> fails { Unsupported } {
+priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, elif_arm: bool = false, restricted_elif: bool = false) -> Map<str, Paths> fails { Unsupported } {
     let n = l.tokens.len()
     require(n > 0 && depth < 64)?
     let nesting: u64 = 0
@@ -1919,7 +1986,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         if token == "and" && split == n { split = i }
     }
     if split < n {
-        require(!method_only)?
+        require(!restricted_elif)?
         let conjunction = l.tokens[split].value == "and"
         let left = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(0, split) }
         let right = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(split + 1, n) }
@@ -1956,7 +2023,7 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
         let end = if wrapped { n - 1 } else { n }
         require(end > 1)?
         let inner = Line { row: l.row, indent: l.indent, tokens: l.tokens.slice(1, end) }
-        let paths = guard(inner, mut c, depth + 1, compound || !wrapped, false, method_only)?
+        let paths = guard(inner, mut c, depth + 1, compound || !wrapped, false, restricted_elif)?
         if !wrapped {
             for key in paths.keys() {
                 let p = paths.get(key) ?? { fail Unsupported {} }
@@ -1968,20 +2035,25 @@ priv fn guard(l: Line, mut c: Context, depth: u64 = 0, compound: bool = false, e
     let atom = l.clone()
     let paths = Map.new<str, Paths>()
     if l.peek() == "isinstance" {
-        require(!method_only)?
+        require(!restricted_elif || depth == 0)?
         let test_result = instance_guard(mut atom, c, elif_arm)?
         require(atom.peek().is_empty() && (depth == 0 || !test_result.no.is_empty()))?
         paths.insert(test_result.key, Paths { entry: test_result.entry, yes: test_result.yes, no: test_result.no })
     } else {
         let value = expression(mut atom, mut c, depth)?
         if atom.accept("==") {
-            require(!method_only && !c.module.supplied_builtins && value.typ == "str")?
+            require(!restricted_elif && !c.module.supplied_builtins && value.typ == "str")?
             let right = expression(mut atom, mut c, depth)?
             require(right.typ == "str" && atom.peek().is_empty())?
             return paths
         }
         require(atom.peek().is_empty())?
-        require(!method_only || value.method_result)?
+        if depth == 0 && !restricted_elif && n == 3 && l.peek() == "int" && l.tokens[1].value == "(" && value.typ == "int" {
+            require_builtin(c, "int")?
+            require(!c.module.functions.contains("int"))?
+            return paths
+        }
+        require(!restricted_elif || value.method_result)?
         if n == 3 && l.tokens[1].value == "." && value.typ.contains(" | ") {
             let root = "${c.scope}:${l.peek()}"
             let receiver = c.vars.get(root) ?? { fail Unsupported {} }
@@ -2088,6 +2160,10 @@ priv fn resume(mut c: Context, mut flows: Vec<GuardFlow>, mut iterations: Vec<It
             let flow = flows.pop() ?? { fail Unsupported {} }
             let sibling = !closing_handler && flow.scope == c.scope && flow.indent == l.indent
             let alternate = sibling && (elif_arm || l.peek() == "else")
+            for key in flow.private_locals {
+                let _ = c.vars.remove(key) ?? { fail Unsupported {} }
+            }
+            flow.private_locals = Vec.new<str>()
             if flow.locals.len() != 0 {
                 require(alternate && !elif_arm && !flow.exited)?
                 for key in flow.locals.keys_view() {
@@ -2315,8 +2391,11 @@ priv fn linearize(mut m: Module, indexing: bool = false) -> Set<str> fails { Uns
                 (m.bases.get(base) ?? Vec.new<str>()).is_empty()) {
                 break true
             }
-            require(!m.text_subclasses.contains(base))?
-            if m.text_subclasses.contains(owner) {
+            require(!m.text_subclasses.contains(base) && !(multiple && m.newtypes.contains(base)))?
+            if m.newtypes.contains(owner) {
+                require(!indexing && !m.aliases.contains(base) && (ready.contains(base) ||
+                    " int str float bytes complex object ".contains(" $base ")))?
+            } else if m.text_subclasses.contains(owner) {
                 require(!indexing && !m.aliases.contains(base) && (base == "str" || base == "bytes"))?
             } else { require(base == "object" || base.contains(":") || ready.contains(base))? }
             require(!m.typed_dicts.contains(base) && !m.protocols.contains(base))?
@@ -2683,6 +2762,29 @@ priv fn declaration_methods(m: Module, body: Vec<Statement>) fails { Unsupported
     }
 }
 
+// A module fallback must accept a single positional str (PEP 562).
+priv fn module_hook(m: Module, name: str, sig: Signature, mut d: Diagnostics) fails { Unsupported } {
+    if name == "__getattribute__" {
+        d.error(sig.row, sig.col, "__getattribute__ is not valid at the module level", "misc")
+        return
+    }
+    let args = Vec.new<str>()
+    let valid = !sig.params.is_empty()
+    for p in sig.params {
+        let typ = m.resolve_name(p.typ)
+        require(!type_variable(typ) && !p.variadic && !p.keyword_only && m.known(typ))?
+        if args.is_empty() { valid = m.subtype("str", typ) }
+        else if !p.has_default { valid = false }
+        args.push(if m.is_dynamic(typ) { "Any" } else { d.display(typ) })
+    }
+    if valid { return }
+    require(!type_variable(sig.result))?
+    for p in sig.params { require(!p.has_default)? }
+    let params = std.text.join(args, ", ")
+    let result = if m.is_dynamic(sig.result) { "Any" } else { d.display(sig.result) }
+    d.error(sig.row, sig.col, "Invalid signature \"Callable[[$params], $result]\" for \"__getattr__\"", "misc")
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -2727,6 +2829,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let scopes = m.functions.keys()
     for scope in scopes {
+        if m.newtypes.contains(scope) {
+            require(!builtin_name(scope) && scope != "reveal_type" && scope != "reveal_locals")?
+            continue
+        }
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
         let class_owner = scope.split("@")[0].clone()
@@ -2815,6 +2921,9 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !type_variable(sig.result) && !m.known(sig.result) {
             fail Unsupported { reason: "unresolved return annotation", row: sig.row, col: sig.col }
         }
+        if !method && (scope == "__getattribute__" || scope == "__getattr__") {
+            module_hook(m, scope, sig, mut diagnostics)?
+        }
         if generator_type(sig.result) {
             if !m.stub {
                 let _ = needs_yield.insert(scope.clone())
@@ -2822,9 +2931,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         } else if !m.stub && sig.result != "*" && sig.result != "None" && scope != "object" && !m.protocols.contains(class_owner) {
             if sig.empty_body {
-                // Fixture defaults allow trivial method and generic bodies.
-                let placeholder = scope.contains("@") || type_variable(result_key) || !sig.callback_spec.is_empty()
-                if (diagnostics.cli || !placeholder) && !m.subtype("None", sig.result) {
+                // Only the fixture runner allows empty source bodies.
+                if diagnostics.cli && !m.subtype("None", sig.result) {
                     diagnostics.error(sig.row, sig.col, "Missing return statement", "empty-body")
                 }
             } else if sig.variants.is_empty() || !m.is_dynamic(sig.result) {
@@ -2849,6 +2957,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 continue
             }
             sig.params[i].typ = scoped_type(m, diagnostics.module_name, scope, annotation)?
+            // A single covariant input can bind the same unbounded result
+            // variable. Do not publish a free TypeVar as a concrete view.
+            if sig.params[i].typ.is_empty() && annotation.starts_with("!") && type_variable(result_key) {
+                let head = class_head(annotation)
+                let form = m.resolve_name(head[1..head.len()].clone())
+                require(!m.private_members.contains(head[1..head.len()].clone()))?
+                require(form == "@typing.Sequence" || form == "@typing.Iterable")?
+                require(!method && sig.params.len() == 1 && sig.variants.is_empty() && !sig.variadic() && !sig.params[i].has_default)?
+                require(!m.constraints.contains(result_key) && !m.upper_bounds.contains(result_key) && !m.variance.contains(result_key))?
+                let args = tuple_fields(annotation, head.len() + 1)
+                require(args.len() == 1 && !m.private_members.contains(args[0]) && scoped_type(m, diagnostics.module_name, scope, args[0])? == sig.result)?
+                sig.params[i].typ = "typing:${form.split(".")[1]}[${sig.result}]"
+                sig.variables.push(sig.result.clone())
+                let _ = bound_variables.insert(result_key.clone())
+            }
             if diagnostics.cli && !m.stub && annotation == "tuple" && sig.params[i].typ == "tuple" && !m.bases.contains("tuple") {
                 require(!sig.params[i].variadic && !m.supplied_builtins)?
                 sig.params[i].bare_tuple = true
@@ -2968,8 +3091,18 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     // Do not diagnose a forward variable reference as an undefined name.
     let assignments = Set.new<str>()
     let imports = Map.new<str, u64>()
+    let has_arm_writes = false
     for stmt in body {
         let tokens = stmt.line.tokens
+        // The sequence provider proves reads, not scalar operators,
+        // exception classes, mutable methods or other builtin functions.
+        if m.supplied_views {
+            for token in tokens {
+                let op = token.value
+                require(token.fields.is_empty() && !" . { += -= ~ & | ^ << >> with yield + - ** / // % < <= > >= != == raise try ".contains(" $op "))?
+                if builtin_name(op) { require(" tuple list isinstance reveal_type ".contains(" $op "))? }
+            }
+        }
         // Neither contract proves the full intrinsic operator protocols.
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
@@ -3010,6 +3143,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         } else if tokens.len() > 1 && (tokens[1].value == "=" || tokens[1].value == "+=" || tokens[1].value == ":") {
             let _ = assignments.insert("${stmt.scope}:${tokens[0].value}")
             if tokens[1].value == "=" {
+                if stmt.ordered && !stmt.guard { has_arm_writes = true }
                 let pos: u64 = 2
                 while chain_target(stmt.line, pos) {
                     let _ = assignments.insert("${stmt.scope}:${tokens[pos].value}")
@@ -3025,6 +3159,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn }
+    for name in c.module.newtypes.items_view() {
+        let order = c.module.bases.get(name) ?? { fail Unsupported {} }
+        require_builtin(c, order[1])?
+    }
     for name in c.module.bound_references.keys_view() {
         require(!c.assignments.contains(":$name"))?
     }
@@ -3160,7 +3298,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let flows = Vec.new<GuardFlow>()
     let active = Vec.new<str>()
     let fields = Vec.new<str>()
+    let previous_pass = false
+    let confined = if has_arm_writes { confined_writes(body) } else { Set.new<u64>() }
     for stmt in move body {
+        // A pass beside another statement is real fallthrough, not an empty body.
+        let pass_stmt = stmt.line.peek() == "pass"
+        if c.scope == stmt.scope && (previous_pass || pass_stmt) && required.contains(stmt.scope) {
+            let _ = may_fall_through.insert(stmt.scope.clone())
+        }
+        previous_pass = pass_stmt
         if c.scope != stmt.scope { clear_imports(mut c, mut active) }
         // Class suites share the module's empty scope, but not its partials.
         if !fields.is_empty() && (c.scope != stmt.scope || stmt.line.indent == 0) {
@@ -3258,8 +3404,13 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         let writes_flag = stmt.conditional && !stmt.guard && flag_write(l, c)
         if stmt.ordered && !stmt.guard && !writes_flag && l.tokens.len() >= 3 && l.tokens[1].value == "=" {
-            require(flows.len() == 1 && iterations.is_empty() && !attempt.handler && !attempt.protected && !c.scope.is_empty())?
-            try { arm_local(mut l, mut c, mut flows[0])? } catch {
+            require(!flows.is_empty() && iterations.is_empty() && !attempt.handler && !attempt.protected && !c.scope.is_empty())?
+            let nested = flows.len() > 1
+            let owner = flows.len() - 1
+            let source = "${c.scope}:${l.tokens[2].value}"
+            while owner > 0 && !flows[owner].paths.contains(source) { owner -= 1 }
+            let local = confined.contains(l.row)
+            try { arm_local(mut l, mut c, mut flows[owner], nested, local)? } catch {
                 e => fail l.problem(e, "unsupported branch assignment")
             }
             require(l.peek().is_empty() && !c.terminating_call)?
@@ -3284,7 +3435,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A bare call to an Any parameter has neither arguments to check
         // nor a result to propagate. Still resolve it through the call parser.
         if l.peek() != "pass" && unchecked.contains(c.scope) && !bare_dynamic_call(l, c) {
-            fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
+            let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
+            require(!check_untyped && !c.module.stub && !c.scope.contains("@") && !c.module.bases.contains(c.scope))?
+            require(!stmt.conditional && !stmt.ordered && stmt.attribute.is_empty() && stmt.container_field.is_empty())?
+            require(sig.variants.is_empty() && sig.identity_decorator.is_empty() && !sig.conditional)?
+            try { unchecked_statement(mut l, mut c)? } catch {
+                e => fail l.problem(e, "unchecked function body")
+            }
+            if l.tokens[0].value == "return" { let _ = ended.insert(c.scope.clone()) }
+            continue
         }
         if !stmt.container_field.is_empty() {
             require(!stmt.ordered && !attempt.protected && !attempt.handler)?
@@ -3396,7 +3555,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if !stmt.guard && (l.peek() == "raise" || l.peek() == "return") {
             require((!c.scope.is_empty() || (warn_unreachable && l.peek() == "raise")) && l.annotation.is_empty())?
             require(!stmt.conditional || stmt.branch_exit)?
-            if !stmt.conditional {
+            // A final isinstance arm can exhaust a union without a
+            // syntactic else. Every enclosing alternative must also exit.
+            let exhaustive = if stmt.branch_exit && !flows.is_empty() && iterations.is_empty() && !attempt.protected && !attempt.handler {
+                for flow in flows {
+                    if flow.live || flow.unmatched { break false }
+                } else { true }
+            } else { false }
+            if !stmt.conditional || exhaustive {
                 let _ = required.remove(c.scope)
                 let _ = ended.insert(c.scope.clone())
             }
@@ -3408,8 +3574,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if stmt.guard && stmt.ordered {
             let in_while = !iterations.is_empty() && iterations[iterations.len() - 1].key.is_empty()
-            let method_only = stmt.elif_arm && iterations.is_empty() && !attempt.handler
-            let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm, method_only)? } catch {
+            let restricted_elif = stmt.elif_arm && iterations.is_empty() && !attempt.handler
+            let paths = try { guard(l, mut c, 0, !flows.is_empty() || in_while, stmt.elif_arm, restricted_elif)? } catch {
                 e => fail l.problem(e, "unsupported condition")
             }
             // A checked branch can fall through until an exhaustive exit or
@@ -3936,6 +4102,74 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
         append_error(mut c, row, col, end, item, expected)
     }
     true
+}
+
+// Unchecked bodies still bind names. Use the whole-scope assignment index
+// before accepting a global call, and publish locals only after the RHS.
+priv fn unchecked_value(mut l: Line, mut c: Context, statement: bool) fails { Unsupported } {
+    if l.pos + 1 >= l.tokens.len() || l.tokens[l.pos + 1].value != "(" {
+        require(!statement)?
+        let _ = l.literal_value()?
+        return
+    }
+    let name = l.name()?
+    require_builtin(c, name)?
+    require(!c.vars.contains(":$name") && !c.module.bases.contains(name) && !c.module.excluded.contains(name))?
+    require(c.module.resolve_name(name) == name && l.accept("("))?
+    if name == "reveal_type" {
+        require(statement && !c.module.functions.contains(name))?
+        let row = l.row
+        let local = l.name()?
+        let col = l.tokens[l.pos - 1].col
+        let binding = c.vars.get("${c.scope}:$local") ?? { fail Unsupported {} }
+        require(binding.current == "*" && l.accept(")"))?
+        c.diagnostics.add(Diagnostic { row, col, msg: "Revealed type is \"Any\"" })
+        c.diagnostics.add(Diagnostic { row, col, msg: "'reveal_type' always outputs 'Any' in unchecked functions" })
+        return
+    }
+    let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
+    require(!builtin_name(name) && !sig.conditional && sig.row > 0 && sig.row < l.row)?
+    require(sig.variants.is_empty() && sig.identity_decorator.is_empty())?
+    if !l.accept(")") {
+        loop {
+            let _ = l.literal_value()?
+            if l.accept(")") { break }
+            require(l.accept(","))?
+        }
+    }
+}
+
+priv fn unchecked_statement(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(l.pos == 0 && !c.diagnostics.ignores.contains(l.row))?
+    for token in l.tokens {
+        require(token.end_row == l.row && token.fields.is_empty() && token.annotation.is_empty())?
+    }
+    if l.tokens.len() > 1 && (l.tokens[1].value == ":" || l.tokens[1].value == "=") {
+        let name = l.name()?
+        let key = fresh_local(c, name)?
+        let annotation = l.annotation.clone()
+        if l.accept(":") {
+            require(annotation.is_empty())?
+            annotation = l.name()?
+        }
+        if !annotation.is_empty() {
+            require(identifier(annotation) && " int str bool float ".contains(" $annotation "))?
+            require(!c.module.class_order.contains(annotation) && !c.vars.contains(":$annotation"))?
+            validate_annotation(c, annotation)?
+            c.diagnostics.add(Diagnostic { row: l.row, col: l.tokens[0].col, note_code: "annotation-unchecked",
+                msg: "By default the bodies of untyped functions are not checked, consider using --check-untyped-defs" })
+        }
+        if !l.peek().is_empty() {
+            require(l.accept("="))?
+            unchecked_value(mut l, mut c, false)?
+        }
+        c.vars.insert(key, Binding { declared: "*", current: "*" })
+    } else {
+        require(l.annotation.is_empty())?
+        let returned = l.accept("return")
+        unchecked_value(mut l, mut c, !returned)?
+    }
+    require(l.peek().is_empty())?
 }
 
 priv fn bare_dynamic_call(l: Line, c: Context) -> bool {

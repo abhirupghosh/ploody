@@ -201,6 +201,40 @@ reveal_type(f(b.run(1)))
             CHECK, None, reference="",
         )
 
+    def test_unchecked_local_notes(self):
+        note = ("note: By default the bodies of untyped functions are not checked, "
+                "consider using --check-untyped-defs  [annotation-unchecked]\n")
+        self.project(
+            "def f():\n    x: int = 'bad'\n    y = 0  # type: str\n    z: bool\n    reveal_type(x)\n",
+            (),
+            f"main.py:3:5: {note}main.py:4:5: {note}main.py:5:5: {note}"
+            'main.py:6:17: note: Revealed type is "Any"\n'
+            "main.py:6:17: note: 'reveal_type' always outputs 'Any' in unchecked functions\n",
+        )
+
+    def test_unchecked_direct_call_modes(self):
+        start = "from typing import Any\ndef send(n: int) -> None: pass\n"
+        for signature, flags in (("(x)", ()), ("(x)", CHECK), ("(x: Any)", ()), ("(x) -> Any", ())):
+            with self.subTest(signature=signature, flags=flags):
+                checked = flags or "Any" in signature
+                self.project(
+                    start + f"def f{signature}:\n    send('bad')\n    return 1\n", flags,
+                    "main.py:5:10: " + ERROR.replace("take", "send") if checked else "",
+                )
+
+    def test_unchecked_scope_and_atomic_refusals(self):
+        start = "def send(n: int) -> None: pass\n"
+        for params, tail in (
+            ("send", "send(1)"), ("int", "y: int"), ("reveal_type", "reveal_type(x)"),
+            ("", "send(1)\n    send = 0"), ("", "y: int\n    int = 0"),
+            ("", "x: int"), ("", "y: Missing"), ("", "x = 2"),
+            ("", "reveal_type(y)\n    y = 1"), ("", "unknown()"),
+            ("", "send(1) + 3"), ("", "send(f'{unknown}')"),
+            ("", "y: int  # type: ignore"), ("", "return 1\n    unknown()"),
+        ):
+            with self.subTest(params=params, tail=tail):
+                self.project(start + f"def f({params}):\n    x: str = 1\n    {tail}\n", (), None)
+
     def test_mode_matrix(self):
         for params in ("", "x", "x: int", "x, y: str"):
             for flags in ((), CHECK):

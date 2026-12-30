@@ -1,6 +1,6 @@
 namespace checker
 
-struct Diagnostic { row: u64, col: u64, msg: str, code: str = "" }
+struct Diagnostic { row: u64, col: u64, msg: str, code: str = "", note_code: str = "" }
 struct Diagnostics {
     path: str, module_name: str, cli: bool,
     ignores: Map<u64, str>, missing: bool = false, show_help: bool = false,
@@ -79,7 +79,8 @@ fn Diagnostics.render(d: Diagnostics) -> str {
         let loc = if d.cli && item.col != 0 { "${d.path}:${item.row}:${item.col}" } else { "${d.path}:${item.row}" }
         output.push("$loc: $level: ${item.msg}")
         if d.cli {
-            if !item.code.is_empty() { output.push("  [${item.code}]") }
+            let code = if item.code.is_empty() { item.note_code.clone() } else { item.code.clone() }
+            if !code.is_empty() { output.push("  [$code]") }
         }
         output.push("\n")
         if help && item.code == "import-not-found" {

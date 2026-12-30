@@ -478,6 +478,16 @@ test "unpacking a repeated tuple does not replace fixed or empty packs" {
     assert render_source(src, "m.py", false, false)? == expected
 }
 
+test "decorator replacements affect calls but not the checked function body" {
+    let src = "from typing import Any\ndef erase(fn) -> Any: return fn\n@erase\ndef g(x: int) -> int: return 'bad'\n"
+    assert render_source("${src}g()\ng('ok', more=2)\n", "m.py", true, false)? == "m.py:4:30: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+    let early = try render_source("g()\n$src", "m.py", true, false)
+    assert early.is_err()
+    let fixed = "from typing import Callable\ndef wrap(fn) -> Callable[[], None]: pass\n@wrap\ndef f(x): pass\n"
+    assert render_source("${fixed}f()\n", "main.py", false, false)?.is_empty()
+    assert render_source("${fixed}f(None)\n", "main.py", false, false)? == "main:5: error: Too many arguments for \"f\"\n"
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")

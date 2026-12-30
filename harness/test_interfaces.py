@@ -2095,6 +2095,31 @@ def relay(fn: Callable[Spec, int], *a: Spec.args, **kw: Spec.kwargs) -> int:
                 self.write(f"tmp/{name}.pyi", files[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_replacing_decorator_partial_builtins(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "builtins", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        for result in ("Any", "Callable[[int], int]"):
+            prefix = f"""from typing import Any, Callable
+def d(fn) -> {result}: return fn
+@d
+def g(x: int) -> int: return x
+"""
+            self.check(prefix + "g(1)\n")
+            for expr in ("+1", "-1", "1*2", "1-2", "abs(1)", "1, +2"):
+                with self.subTest(result=result, expr=expr):
+                    source = prefix + f"g({expr})\n"
+                    self.assertTrue(self.list_oracle(source))
+                    self.check(source, unknown=True)
+            for source in (prefix.replace("return x", "return +1"),
+                           prefix.replace("x: int", "x: int = -1"),
+                           "a = +1\n" + prefix, prefix + "a = -1\n",
+                           prefix + "a: complex\n"):
+                with self.subTest(source=source):
+                    self.assertTrue(self.list_oracle(source))
+                    self.check(source, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typevar(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()

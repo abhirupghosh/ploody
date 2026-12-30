@@ -1498,7 +1498,7 @@ priv fn override_slot(m: Module, typ: str, params: Vec<str>, implicit: bool) -> 
 }
 
 priv fn plain_method(m: Module, sig: Signature, implicit: bool = false, owner: str = "", declaring: str = "") fails { Unsupported } {
-    require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.identity_decorator.is_empty())?
+    require(!sig.class_method && !sig.abstract_method && !sig.returns_self && sig.function_decorator.is_empty())?
     let params = m.parameters(owner)
     require(sig.variants.is_empty() && override_slot(m, sig.result, params, implicit))?
     // Slots have been projected into owner, but variables and the inferred
@@ -3012,6 +3012,90 @@ priv fn module_hook(m: Module, name: str, sig: Signature, mut d: Diagnostics) fa
     d.error(sig.row, sig.col, "Invalid signature \"Callable[[$params], $result]\" for \"__getattr__\"", "misc")
 }
 
+priv fn local_scalar(t: str) -> bool {
+    t == "int" || t == "str" || t == "bool" || t == "float" || t == "object" || t == "None"
+}
+
+priv fn isolated_name(m: Module, name: str) fails { Unsupported } {
+    require(identifier(name) && !builtin_name(name) && !local_scalar(name) && name != "bytes")?
+    require(name != "reveal_type" && name != "reveal_locals" && name != "_")?
+    require(!m.aliases.contains(name) && !m.bases.contains(name) && !m.functions.contains(name) && !m.values.contains(name))?
+}
+
+// A closed operand grammar keeps free reads (including f-string fields)
+// out of both suites. The normal expression checker still checks each value.
+priv fn local_atom(mut l: Line, sig: Signature) fails { Unsupported } {
+    for p in sig.params {
+        if l.accept(p.name) { return }
+    }
+    let _ = l.literal_value()?
+}
+
+// Prove both scopes before checking either. The parent can only call its
+// child or evaluate constant sums; no import, alias or write can rebind it.
+// The child can read its own parameters and fresh locals, never a closure.
+priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Signature) fails { Unsupported } {
+    let key = outer.local_key.clone()
+    let inner = m.functions.get(key) ?? { fail Unsupported {} }
+    let label = inner.local_name.clone()
+    isolated_name(m, label)?
+    let owner = if parent.contains("@") { parent.split("@")[0].clone() } else { "" }
+    require(outer.result == "None" && !outer.conditional && outer.variants.is_empty() && outer.function_decorator.is_empty())?
+    require(!outer.abstract_method && !outer.class_method && !outer.static_method && !m.bases.contains(parent))?
+    for p in outer.params {
+        isolated_name(m, p.name)?
+        require(p.name != label && !p.variadic && !p.has_default && (local_scalar(p.typ) || p.typ == owner))?
+    }
+    require(local_scalar(inner.result) || (inner.result == "*" && inner.empty_body))?
+    for p in inner.params {
+        isolated_name(m, p.name)?
+        require(!p.keyword_only && !p.positional_only && !p.has_default && !p.variadic && p.comment_row == 0)?
+        require(local_scalar(p.typ) || (p.typ == "*" && inner.empty_body))?
+    }
+    let locals = Set.new<str>()
+    let returned = false
+    for stmt in body {
+        if stmt.scope != parent && stmt.scope != key { continue }
+        require(!stmt.conditional && !stmt.guard && stmt.local_alias.is_empty() && stmt.handlers.is_empty())?
+        let l = stmt.line.clone()
+        let name = l.peek()
+        require(!returned || stmt.scope == parent)?
+        if stmt.scope == key && l.tokens.len() == 3 && l.tokens[1].value == "=" {
+            require(locals.insert(name.clone()))?
+            isolated_name(m, name)?
+            for p in inner.params { require(p.name != name)? }
+            require(l.annotation.is_empty() || local_scalar(l.annotation) || l.annotation == owner)?
+            l.pos = 2
+            local_atom(mut l, inner)?
+        } else {
+            require(l.annotation.is_empty())?
+            if stmt.scope == parent && l.accept(label) {
+                require(l.row > inner.row && l.accept("("))?
+                if !l.accept(")") {
+                    loop {
+                        if !owner.is_empty() && l.accept(owner) {
+                            require(!m.functions.contains(owner) && m.bases.lookup(owner) is .Some(bases) && bases.len() == 2 && bases[1] == "object")?
+                            require(l.accept("(") && l.accept(")"))?
+                        } else { local_atom(mut l, outer)? }
+                        if l.accept(")") { break }
+                        require(l.accept(","))?
+                    }
+                }
+            } else if stmt.scope == key && l.accept("return") {
+                local_atom(mut l, inner)?
+                returned = true
+            } else if stmt.scope == key && locals.contains(name) {
+                require(l.accept(name) && l.accept("(") && l.accept(")"))?
+            } else {
+                let _ = l.literal_value()?
+                require(l.accept("+"))?
+                let _ = l.literal_value()?
+            }
+        }
+        require(l.peek().is_empty())?
+    }
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -3062,6 +3146,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        if !sig.local_key.is_empty() { isolated_suite(m, body, scope, sig)? }
         let class_owner = scope.split("@")[0].clone()
         let method = scope.contains("@") || m.bases.contains(scope)
         if method {
@@ -3290,7 +3375,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 sig.params[i].typ = "*"
             }
             // An unannotated parameter stays Any; a literal default only makes its slot optional.
-            if annotation != "*" || m.stub || method || !sig.identity_decorator.is_empty() || !sig.variants.is_empty() {
+            if annotation != "*" || m.stub || method || !sig.function_decorator.is_empty() || !sig.variants.is_empty() {
                 check_default(m, p, mut diagnostics)?
             }
             if typing_binding(m, p.name) {
@@ -3483,21 +3568,30 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         if scope.contains(":") { continue }
         let sig = c.module.functions.get(scope) ?? { fail Unsupported {} }
         let owner = if scope.contains("@") || c.module.bases.contains(scope) { scope.split("@")[0].clone() } else { "" }
-        if !sig.identity_decorator.is_empty() {
-            // Instantiating (T) -> T with the entire function preserves names,
-            // defaults and the unbound receiver, not just positional types.
-            let name = sig.identity_decorator
+        if !sig.function_decorator.is_empty() {
+            let name = sig.function_decorator
             let dec = c.module.functions.get(name) ?? { fail Unsupported {} }
             require(!builtin_name(name) && !c.assignments.contains(":$name") && !c.module.aliases.contains(name))?
-            require(sig.variables.is_empty() && sig.variants.is_empty() && sig.result != "*")?
-            if dec.forwards_parameters {
-                require(!dec.forward_result.is_empty() && dec.params[0].typ == dec.result && dec.forward_result == sig.result)?
-                require(dec.row < sig.row && !sig.conditional && sig.paired && sig.empty_body)?
+            require(sig.variables.is_empty() && sig.variants.is_empty())?
+            if dec.params[0].typ == "*" {
+                require(!sig.variadic())?
+                require(dec.row < sig.row && dec.variables.is_empty() && !builtin_name(scope) && !sig.conditional)?
+                require(!sig.forwards_parameters && sig.callback_spec.is_empty() && owner.is_empty())?
+                require(c.module.is_dynamic(dec.result) || (dec.result.starts_with("Callable[") && !callback(dec.result).ellipsis))?
+                // Keep the declared slots and return type for checking the body.
+                sig.replacement = dec.result.clone()
+                c.module.functions.insert(scope.clone(), sig.clone())
             } else {
-                require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
-                require(!sig.variadic() && sig.callback_spec.is_empty())?
+                if dec.forwards_parameters {
+                    require(!dec.forward_result.is_empty() && dec.params[0].typ == dec.result && dec.forward_result == sig.result)?
+                    require(dec.row < sig.row && !sig.conditional && sig.paired && sig.empty_body)?
+                } else {
+                    require(dec.variables.len() == 1 && dec.variables[0] == dec.result && dec.params[0].typ == dec.result)?
+                    require(!sig.variadic() && sig.callback_spec.is_empty())?
+                }
+                require(sig.result != "*")?
+                for p in sig.params { require(p.typ != "*")? }
             }
-            for p in sig.params { require(p.typ != "*")? }
         }
         if sig.class_method {
             let key = "$scope:${sig.params[0].name}"
@@ -3711,7 +3805,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let sig = c.module.functions.get(c.scope) ?? { fail Unsupported {} }
             require(!check_untyped && !c.module.stub && !c.module.bases.contains(c.scope))?
             require(!stmt.conditional && !stmt.ordered && stmt.attribute.is_empty() && stmt.container_field.is_empty())?
-            require(sig.variants.is_empty() && sig.identity_decorator.is_empty() && !sig.conditional)?
+            require(sig.variants.is_empty() && sig.function_decorator.is_empty() && !sig.conditional)?
             require(!c.scope.contains("@") || sig.implicit_method)?
             try { unchecked_statement(mut l, mut c)? } catch {
                 e => fail l.problem(e, "unchecked function body")
@@ -4412,7 +4506,7 @@ priv fn unchecked_value(mut l: Line, mut c: Context, statement: bool) fails { Un
     }
     let sig = c.module.functions.get(name) ?? { fail Unsupported {} }
     require(!builtin_name(name) && !sig.conditional && sig.row > 0 && sig.row < l.row)?
-    require(sig.variants.is_empty() && sig.identity_decorator.is_empty())?
+    require(sig.variants.is_empty() && sig.function_decorator.is_empty())?
     if !l.accept(")") {
         loop {
             let _ = l.literal_value()?

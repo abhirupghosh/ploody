@@ -478,6 +478,16 @@ test "unpacking a repeated tuple does not replace fixed or empty packs" {
     assert render_source(src, "m.py", false, false)? == expected
 }
 
+test "decorator replacements affect calls but not the checked function body" {
+    let src = "from typing import Any\ndef erase(fn) -> Any: return fn\n@erase\ndef g(x: int) -> int: return 'bad'\n"
+    assert render_source("${src}g()\ng('ok', more=2)\n", "m.py", true, false)? == "m.py:4:30: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\n"
+    let early = try render_source("g()\n$src", "m.py", true, false)
+    assert early.is_err()
+    let fixed = "from typing import Callable\ndef wrap(fn) -> Callable[[], None]: pass\n@wrap\ndef f(x): pass\n"
+    assert render_source("${fixed}f()\n", "main.py", false, false)?.is_empty()
+    assert render_source("${fixed}f(None)\n", "main.py", false, false)? == "main:5: error: Too many arguments for \"f\"\n"
+}
+
 test "generic identity decorators preserve named arguments and bound receivers" {
     let src = "from typing import TypeVar\nT = TypeVar('T')\ndef keep(value: T) -> T: return value\n"
     src.push("@keep\ndef size(word: str = 'hi') -> int: return 1\n")
@@ -1548,6 +1558,25 @@ test "unmodeled configuration never releases earlier errors" {
 priv fn render_source(src: str, path: str, cli: bool, warn: bool) -> str fails { Unsupported } {
     let diagnostics = check_source(src, path, cli, warn)?
     diagnostics.render()
+}
+
+test "direct calls use the containing function's own local signature" {
+    let first = "def outer(x: int) -> None:\n    def take(x: int) -> int: return x\n    take(x)\n"
+    assert render_source(first, "m.py", true, false)? == ""
+    let second = "def other() -> None:\n    def take(x: str) -> None: pass\n    take(1)\n"
+    let expected = "m.py:6:10: error: Argument 1 to \"take\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+    assert render_source("$first$second", "m.py", true, false)? == expected
+}
+
+test "nested body errors precede direct call errors; unsupported tails discard both" {
+    let src = "def outer() -> None:\n    def g(x: int) -> None:\n        a = x # type: str\n    g('s')\n"
+    let expected = "m.py:3:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"
+    expected.push("m.py:4:7: error: Argument 1 to \"g\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["g('s', 2)", "g(missing)", "g(x=1)", "g = 1", "alias = g", "def g() -> None: pass"] {
+        let refused = try check_source("${src}    $tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
 }
 
 test "repeated bodies have distinct scopes and the first signature keeps the name" {

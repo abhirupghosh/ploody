@@ -550,7 +550,7 @@ priv fn functional_dict(mut l: Line, mut m: Module, mut d: Diagnostics) fails { 
     m.typed_dicts.insert(name.clone(), move shape)
 }
 
-fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str fails { Unsupported } {
+fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics, offset: u64) -> str fails { Unsupported } {
     let comment = Line { row: l.row, indent: 0, tokens: [] }
     scan_annotation(l.annotation, mut comment, mut d)?
     let col = l.tokens[0].col
@@ -570,37 +570,47 @@ fn signature_comment(l: Line, mut params: Vec<Param>, mut d: Diagnostics) -> str
         loop {
             if comment.accept("...") {
                 ellipses = ellipses + 1
-            } else { types.push(comment_type(mut comment, mut d)?) }
-            if !comment.accept(",") { break }
-            if comment.peek() == ")" {
-                require(ellipses == 0)?
-                break
+            } else {
+                let index = offset + types.len()
+                let starred = index < params.len() && params[index].variadic
+                if starred {
+                    require(comment.accept(if params[index].keyword_only { "**" } else { "*" }))?
+                }
+                types.push(comment_type(mut comment, mut d)?)
+                // Function-type syntax permits only **T after *T and nothing after **T.
+                if starred && comment.peek() != ")" {
+                    require(!params[index].keyword_only && comment.peek() == "," &&
+                        comment.pos + 1 < comment.tokens.len() && comment.tokens[comment.pos + 1].value == "**")?
+                }
             }
+            if !comment.accept(",") { break }
+            require(comment.peek() != ")")?
         }
     }
     require(comment.accept(")") && comment.accept("->"))?
     let result = comment_type(mut comment, mut d)?
     require(comment.peek().is_empty())?
     if ellipses != 1 || !types.is_empty() {
-        for p in params { require(p.typ == "*")? }
+        for i in offset..params.len() { require(params[i].typ == "*")? }
         if ellipses > 0 {
             require(d.entries.len() == prior_errors)?
             // An invalid signature leaves the whole function untyped, including its result.
             d.error(l.row, col, "Ellipses cannot accompany other parameter types in function type signature", "syntax")
             return "*"
         }
-        if types.len() != params.len() {
+        if types.len() + offset != params.len() {
+            require(offset == 0)?
             let count = if types.len() > params.len() { "many" } else { "few" }
             d.error(l.row, col, "Type signature has too $count parameters", "syntax")
         } else {
-            for i in 0..params.len() { params[i].typ = types[i].clone() }
+            for i in offset..params.len() { params[i].typ = types[i - offset].clone() }
         }
     }
     result
 }
 
 // Defaults are evaluated at definition time, unlike postponed annotations.
-priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, owner: str) fails { Unsupported } {
+priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, mut m: Module, owner: str) fails { Unsupported } {
     if placeholder && l.accept("...") { return }
     p.default_col = l.column()?
     p.default_row = l.tokens[l.pos].row
@@ -611,7 +621,10 @@ priv fn default_value(mut l: Line, mut p: Param, placeholder: bool, m: Module, o
         return
     }
     let start = l.pos
-    if l.peek() == "-" || l.peek() == "+" { let _ = l.take()? }
+    if l.peek() == "-" || l.peek() == "+" {
+        m.unchecked_intrinsic = true
+        let _ = l.take()?
+    }
     let token = l.peek()
     if !token.is_empty() && digit(token.byte(0)) && token.contains(".") {
         let _ = l.take()?
@@ -733,7 +746,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 else { variadic = true }
             }
             if variadic {
-                require(l.annotation.is_empty() && ((!variant && (!continuing || (!method && !m.stub))) || (variant && m.stub && !method)))?
+                require(l.annotation.is_empty() || (!method && !variant && !continuing && !m.stub))?
+                require((!variant && (!continuing || (!method && !m.stub))) || (variant && m.stub && !method))?
                 require(!method || (!params.is_empty() && (!name.starts_with("__") || name == "__init__" || allocator)))?
             }
             let arg = l.name()?
@@ -771,7 +785,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
                 }
                 keyword_only = true
             } else if has_default {
-                default_value(mut l, mut param, m.stub || variant, m, owner)?
+                default_value(mut l, mut param, m.stub || variant, mut m, owner)?
                 seen_default = true
             } else { require(keyword_only || !seen_default)? }
             params.push(move param)
@@ -799,8 +813,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let result_row = if l.annotation.is_empty() { l.tokens[l.pos - 1].row } else { 0 }
     let result_col = l.tokens[l.pos - 1].col
     if !l.annotation.is_empty() {
-        require(result == "*" && !method)?
-        result = signature_comment(l, mut params, mut d)?
+        require(result == "*" && (!method || (instance && !name.starts_with("__") && !m.stub && !variant && !continuing && !getter && !abstract_method)))?
+        if method { m.extended_binding = true }
+        for p in params { if p.variadic { m.extended_binding = true } }
+        result = signature_comment(l, mut params, mut d, if method { 1 } else { 0 })?
     }
     let conversion = if truth { "bool" } else { conversion_result(name) }
     if method && !conversion.is_empty() {
@@ -826,7 +842,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         else { require(params.len() == 3)? }
     } else if instance || allocator {
         implicit_method = result == "*"
-        for p in params { if p.typ == "*" { implicit_method = true } }
+        // A result-bearing (...) comment declares dynamic argument slots.
+        if l.annotation.is_empty() {
+            for p in params { if p.typ == "*" { implicit_method = true } }
+        }
         if implicit_method && (variant || continuing) {
             require(!m.stub && !name.starts_with("__") && result == "*")?
             for i in 1..params.len() { require((params[i].typ == "*") == !variant)? }
@@ -929,7 +948,8 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         }
         let local_name = if nested { name.clone() } else { "" }
         let final_row = if decorator == "@final" { decorator_row } else { 0 }
-        m.functions.insert(key.clone(), Signature { final_row, final_col: decorator_col, local_name, conditional, implicit_method, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
+        let method_comment = method && !l.annotation.is_empty()
+        m.functions.insert(key.clone(), Signature { final_row, final_col: decorator_col, local_name, conditional, implicit_method, method_comment, params, result, result_row, result_col, function_decorator, abstract_method, allocator, class_method, static_method, row, col, variants, empty_body })
     }
     key
 }

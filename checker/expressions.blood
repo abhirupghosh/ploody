@@ -781,7 +781,15 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
+priv fn Context.record_builtin(mut c: Context, target: str) {
+    if " int str float bool object ".contains(" $target ") ||
+        (!c.module.functions.contains(target) && builtin_name(target)) {
+        c.module.unchecked_intrinsic = true
+    }
+}
+
 priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
+    c.record_builtin(target)
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
         require(!named)?
@@ -984,7 +992,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             else if constructor { constructed.clone() } else { receiver.clone() }
         require(c.module.specialize_signature(instance, owner, mut sig))?
     }
-    require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
+    let commented = sig.method_comment && !unbound && !sig.static_method && !sig.declaration_only &&
+        !target.contains(":") && !sig.conditional && !sig.redefined
+    require(!bound_method || !named || commented || (!sig.declaration_only && iteration_method(target.split("@")[1])) ||
+        copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() ||
+        specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if (bound_method && !unbound) || (constructor && key != "object") { 1 } else { 0 }
     if constructor && c.module.supplied_generic && target.contains("[") && !c.module.pack_class(class_head(target)) {
         require(sig.variants.is_empty() && !sig.slots(offset, named).flexible)?
@@ -1028,6 +1040,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
+    let receiver_note = sig.method_comment && bound_method && offset == 1 && !sig.static_method &&
+        !sig.params.is_empty() && !" self cls mcs ".contains(" ${sig.params[0].name} ")
     let too_many = false
     let misplaced = Set.new<u64>()
     let duplicates = Set.new<u64>()
@@ -1045,6 +1059,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
             // Positional extras precede keyword extras at the same call site.
             if !too_many {
                 c.diagnostics.range_error(row, col, end_row, "Too many arguments$destination", "call-arg")
+                if receiver_note { c.diagnostics.receiver_note(row, col, end_row) }
                 too_many = true
             }
             continue
@@ -1171,6 +1186,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         } else if misplaced.contains(i) && (!generated || !positional_error) {
             positional_error = true
             c.diagnostics.range_error(row, col, end_row, "Too many positional arguments$destination", "misc")
+            if receiver_note { c.diagnostics.receiver_note(row, col, end_row) }
         }
     }
     let missing = Vec.new<str>()
@@ -1418,6 +1434,7 @@ priv fn container_literal(mut l: Line, mut c: Context, depth: u64, expected: str
 }
 
 priv fn dict_constructor(mut l: Line, mut c: Context, depth: u64, expected: str) -> Value fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     require(depth < 64 && c.module.uses_dict_call && !c.module.excluded.contains("dict"))?
     check_builtin(c, "dict")?
     let col = l.column()?
@@ -3313,6 +3330,7 @@ priv fn intrinsic_path(m: Module, typ: str) -> bool {
 }
 
 priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     require(!left.void_call && !right.void_call)?
     let a = left.typ.clone()
     let b = right.typ.clone()
@@ -3374,6 +3392,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
     loop {
         let op = l.peek()
         if op != "*" && op != "/" && op != "//" && op != "%" { break }
+        c.module.unchecked_intrinsic = true
         l.pos = l.pos + 1
         let right = primary(mut l, mut c, depth, revealing)?
         let a = left.typ.clone()
@@ -3390,6 +3409,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             continue
         }
         require(!left.void_call && !right.void_call)?
+        if a == "int" || a == "bool" { let _ = c.integer_hooks.insert("int:__mul__") }
         let text = a == "str" || b == "str"
         let count = if a == "str" { b } else { a }
         let typ = if text { "str" } else { numeric_result(a, b) }
@@ -3474,8 +3494,12 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
     loop {
         let op = l.peek()
         if op != "+" && op != "-" { break }
+        c.module.unchecked_intrinsic = true
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
+        if left.typ == "int" || left.typ == "bool" {
+            let _ = c.integer_hooks.insert(if op == "+" { "int:__add__" } else { "int:__sub__" })
+        }
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
@@ -3833,6 +3857,7 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     let operand = l.pos
     let left = set_expression(mut l, mut c, depth, revealing)?
     if l.peek() == "in" || l.peek() == "not" {
+        c.module.unchecked_intrinsic = true
         let _ = l.accept("not")
         require(!c.module.supplied_builtins && l.accept("in"))?
         let right = set_expression(mut l, mut c, depth, revealing)?
@@ -3879,6 +3904,7 @@ priv fn comparison(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> 
     }
     let op = l.peek()
     if op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=" { return left }
+    c.module.unchecked_intrinsic = true
     let _ = l.take()?
     let right = set_expression(mut l, mut c, depth, revealing)?
     // Same-type ordering still tries the mirror. Both methods, if present,
@@ -3953,6 +3979,8 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
     while starts_string(l) {
         if !l.tokens[l.pos].fields.is_empty() {
             require(!static_only)?
+            // Formatting itself requires a provider, even for a bare field.
+            c.module.unchecked_intrinsic = true
             formatted = true
         }
         if !formatted { decoded.push(l.tokens[l.pos].decoded) }
@@ -3984,6 +4012,10 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
                 if !field.member.is_empty() { value = attribute_type(c, value, field.member)? }
             }
             if field.indexed {
+                if value == "str" {
+                    c.needs_string_index = true
+                    c.uses_str_format = true
+                }
                 if !field.index_name.is_empty() {
                     let index = field_name(mut c, field.index_name, field.row, field.index_col, mut seen)?
                     if value == "str" && " str float bytes object None ".contains(" $index ") {
@@ -4010,6 +4042,7 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
 }
 
 priv fn invalid_string_index(mut c: Context, row: u64, col: u64, end_row: u64, actual: str) {
+    c.needs_intrinsic_builtins = true
     let bound = "SupportsIndex | None"
     let expected = "SupportsIndex | slice[$bound, $bound, $bound]"
     c.diagnostics.range_error(row, col, end_row, "Invalid index type \"$actual\" for \"str\"; expected type \"$expected\"", "index", true)
@@ -4029,6 +4062,7 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
                 require(" int bool str float bytes object None <error> ".contains(" $arm ") || container_type(arm))?
             }
             if i == 0 && l.accept("]") {
+                c.needs_string_index = true
                 if !c.module.subtype(part.typ, "int") {
                     invalid_string_index(mut c, part.row, part.col, part.end_row, part.typ)
                 }
@@ -4045,6 +4079,8 @@ priv fn string_subscript(mut l: Line, mut c: Context, depth: u64) fails { Unsupp
     }
     let end_row = l.tokens[l.pos - 1].end_row
     require(l.accept("]"))?
+    // An integer-only provider proves neither slices nor typeshed diagnostics.
+    c.needs_intrinsic_builtins = true
     if invalid {
         invalid_string_index(mut c, row, col, end_row, "slice[${types[0]}, ${types[1]}, ${types[2]}]")
     }
@@ -4339,6 +4375,7 @@ priv fn numeric_conversion(mut c: Context, target: str, arg: Value, row: u64, co
 }
 
 priv fn unary_result(mut c: Context, operand: str, op: str, row: u64, col: u64, end_row: u64) -> str fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     // A nominal wrapper can inherit scalar hooks absent from the method table.
     require(!c.module.newtypes.contains(operand))?
     if operand == "int" || operand == "bool" { return "int" }
@@ -4385,6 +4422,7 @@ priv fn check_rjust(mut c: Context, args: Vec<Argument>, row: u64, col: u64, end
 }
 
 priv fn chained_string_call(mut l: Line, mut c: Context, depth: u64, row: u64, col: u64) -> Value fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     require(!c.module.supplied_builtins && l.accept("."))?
     let method = l.name()?
     require(l.accept("("))?
@@ -4413,6 +4451,12 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
         let operand = primary(mut l, mut c, depth + 1, revealing)?
         require(!operand.void_call)?
         let end_row = operand.end_row
+        if operand.typ == "int" || operand.typ == "bool" {
+            let hook = if op == "-" { "__neg__" } else { "__pos__" }
+            // Mypy refines the result of signs on known integer literals.
+            let literal = operand.typ == "int" && !operand.literal.is_empty()
+            let _ = c.integer_hooks.insert(if literal { hook.clone() } else { "int:$hook" })
+        }
         let typ = unary_result(mut c, operand.typ, op, row, col, end_row)?
         let literal = ""
         if operand.typ == "int" && !operand.literal.is_empty() {
@@ -4794,6 +4838,7 @@ priv fn check_brace_field(mut c: Context, site: Value, field: BraceField, typ: s
 }
 
 priv fn check_braces(mut c: Context, site: Value, template: str, args: Vec<Argument>) fails { Unsupported } {
+    c.module.unchecked_intrinsic = true
     c.uses_str_format = true
     let bindings = Map.new<str, str>()
     for i in 0..args.len() {
@@ -4839,6 +4884,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         let text = string_value(mut l, mut c)?
         let after = l.pos
         if string_suffix(l) || !l.accept(".") { return text }
+        c.module.unchecked_intrinsic = true
         if l.accept("format") {
             require(!text.literal.is_empty() && l.accept("("))?
             let template = ""
@@ -4986,6 +5032,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let parts = name.split(".")
             require(parts.len() == 2)?
             let receiver = c.variable(atom, atom, c.module.resolve_name(atom), row, col, false)?
+            if !c.module.class_rows.contains(class_head(receiver)) {
+                c.module.unchecked_intrinsic = true
+            }
             if revealing && l.peek() == ")" && c.module.pack_class(class_head(receiver)) {
                 let method = method_target(c.module, receiver, parts[1])?
                 require(method.starts_with("${class_head(receiver)}@"))?
@@ -5100,6 +5149,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
         }
         let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
+        if l.peek() == "(" { c.record_builtin(target) }
         if c.module.functions.lookup(c.scope) is .Some(parent) && !parent.local_key.is_empty() {
             let key = parent.local_key.clone()
             let sig = c.module.functions.get(key) ?? { fail Unsupported {} }

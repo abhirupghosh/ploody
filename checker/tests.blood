@@ -1159,6 +1159,11 @@ test "substring predicates check both operands and join both arms" {
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "intrinsic string indexing preserves chains, signs and slices" {
+    let src = "def pick(s: str, i: int) -> str:\n    return s[i][-1][:2]\n"
+    assert render_source(src, "m.py", true, false)? == ""
+}
+
 test "string case calls retain the result type after argument errors" {
     let src = "def bad(s: str) -> int:\n    return s.lower().upper(1)\n"
     let want = "m.py:2:12: error: Too many arguments for \"upper\" of \"str\"  [call-arg]\n"
@@ -1350,10 +1355,12 @@ test "a possible None is neither always None nor always a number" {
 }
 
 test "unsupported pipes discard earlier diagnostics" {
+    let supported = "bad: int = 's'\nx = 1  # type: int | str"
+    assert render_source(supported, "m.py", true, false)? == render_source("bad: int = 's'\nx: int | str = 1", "m.py", true, false)?
     for tail in [
         "x = 1 | 2", "Alias = int | str", "x: int | str = 1 | 2", "x: int |",
         "x: int | Missing", "x: int | 'str'", "x: int | int", "x: None | int",
-        "x: int | list[str]", "x = 1  # type: int | str", "class C: pass\nx: C | None",
+        "x: int | list[str]", "x = 1  # type: int | list[str]", "class C: pass\nx: C | None",
         "def f(x: int | str = 1 | 2) -> None: pass", "from typing import Any\nx: Any | int"
     ] {
         let attempt = try render_source("bad: int = 's'\n$tail", "m.py", true, false)
@@ -1512,6 +1519,53 @@ test "unsupported signature shapes do not become permissive calls" {
 test "type-comment signature and positional argument error" {
     let src = "def ratio(n): # type: (float) -> str\n    return 'ok'\nratio(2)\nratio('bad')\n"
     assert render_source(src, "main.py", true, false)? == "main.py:4:7: error: Argument 1 to \"ratio\" has incompatible type \"str\"; expected \"float\"  [arg-type]\n"
+}
+
+test "signature comments bind after the receiver and preserve argument names" {
+    let src = "class Store:\n    def put(self, n): # type: (int) -> None\n        pass\nStore().put(n='no')\n"
+    assert render_source(src, "main.py", true, false)? == "main.py:4:15: error: Argument \"n\" to \"put\" of \"Store\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    for decorator in ["@classmethod", "@staticmethod"] {
+        let source = "class A:\n    $decorator\n    def show(x, y): # type: (...) -> None\n        pass\n"
+        assert render_source(source, "main.py", true, false)?.is_empty()
+    }
+}
+
+test "method arity notes respect ignored errors and keyword-only slots" {
+    for params in ["x: int", "*, x: int"] {
+        let call = "class Z:\n    def f(this, $params) -> None: pass\nZ().f(1, 2)  # type: ignore\n"
+        assert render_source(call, "main.py", true, false)?.is_empty()
+    }
+    let method = "class Z:\n    def f(this, *, x): # type: (int) -> None\n        pass\nZ().f(1)\n"
+    let output = render_source(method, "main.py", true, false)?
+    assert output.contains("Too many positional arguments")
+    assert output.contains("note: Looks like the first special argument")
+    let inherited = "class A:\n    @classmethod\n    def get(this, x): # type: (int) -> int\n        return x\nclass B(A): pass\nB.get(B(), 'oops')\n"
+    assert render_source(inherited, "main.py", true, false)?.contains("note: Looks like the first special argument")
+}
+
+test "extended comments refuse malformed signatures" {
+    for src in [
+        "class A:\n    def foo(self, x): # type: (int,) -> int\n        return x\n",
+        "def foo(*items): # type: (*int,) -> int\n    return 1\n",
+        "def foo(*items, flag): # type: (*int, str) -> None\n    pass\n",
+        "def foo(**items): # type: (**int, int) -> None\n    pass\n",
+        "def foo(*items, **opts): # type: (*int, ...) -> None\n    pass\n",
+    ] {
+        let attempt = try render_source(src, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
+test "comment variadics match declaration kinds" {
+    let src = "def tag(**labels): # type: (**int) -> None\n    pass\ntag(x=1,y='no')\n"
+    assert render_source(src, "main.py", true, false)?.contains("Argument \"y\" to \"tag\"")
+    let bad = try render_source("def save(*items): # type: (**int) -> None\n    pass\n", "main.py", true, false)
+    assert bad.is_err()
+}
+
+test "nullable assignment comments flow into ordinary calls" {
+    let src = "from typing import Optional\ndef consume(n: int) -> None: pass\nx = None # type: Optional[int]\nconsume(x)\n"
+    assert render_source(src, "main.py", true, false)?.contains("incompatible type \"int | None\"; expected \"int\"")
 }
 
 test "dynamic returns and warn-return-any" {

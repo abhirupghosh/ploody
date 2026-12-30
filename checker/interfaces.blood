@@ -615,6 +615,7 @@ struct StubContract {
     slots: Map<str, str> = Map.new<str, str>(), free: str = "",
     inequality: Map<str, str> = Map.new<str, str>(),
     owner: str = "", signatures: Map<str, str> = Map.new<str, str>(),
+    string_index: bool = false, variadic_index: bool = false,
     scalar: bool = false, brace: bool = false, scalar_members: Set<str> = Set.new<str>(),
     pending: str = "", tuples: bool = false, numeric: bool = false, generics: bool = false, shared: bool = false
 }
@@ -1129,7 +1130,14 @@ priv fn StubContract.class_contract(mut m: StubContract, bases: str) fails { Uns
         if owner == "object" { m.signatures.insert("__init__", "self->None") }
         else if owner == "type" { m.signatures.insert("__init__", "self,x:object->None") }
         else if owner == "function" { m.signatures.insert("__name__", "str") }
-        else if owner == "int" { m.signatures.insert("__add__", "self,other:int->int") }
+        else if owner == "int" {
+            if !m.string_index { m.signatures.insert("__add__", "self,other:int->int") }
+        }
+        else if owner == "str" && m.string_index { m.signatures.insert("__getitem__", "self,item:int->str") }
+        else if owner == "tuple" && m.string_index {
+            expected = "Sequence[@0]"
+            variance = "="
+        }
         else if owner == "bool" { expected = "int" }
         else if owner == "list" {
             expected = "Generic[@0],Sequence[@0]"
@@ -1227,6 +1235,7 @@ priv fn StubContract.header(mut m: StubContract, mut l: Line) fails { Unsupporte
     require(l.accept(":"))?
     m.class_contract(std.text.join(bases, ","))?
     if m.shared && !inputs.is_empty() { m.prerequisites.insert(m.owner.clone(), move inputs) }
+    if m.string_index && m.owner == "int" && l.peek().is_empty() { return }
     if m.signatures.len() == 0 {
         empty_suite(mut l)?
         m.owner = ""
@@ -1242,6 +1251,40 @@ priv fn declaration_filter(filter: str) fails { Unsupported } {
     for code in codes {
         require(code == "assignment" || code == "override" || code == "misc" || code == "overload-cannot-match")?
     }
+}
+
+// A subscript supplies the receiver and one positional int. Any remaining
+// parameters must be omissible without evaluating an unknown default.
+priv fn StubContract.index_parameters(mut m: StubContract, mut l: Line) fails { Unsupported } {
+    let names = Set.new<str>()
+    let separated = false
+    let keyword_only = false
+    loop {
+        let position = names.len()
+        if l.accept("/") {
+            require(position > 0 && !separated && !keyword_only)?
+            separated = true
+        } else {
+            if l.accept("*") {
+                require(position > 0 && !keyword_only)?
+                keyword_only = true
+                if position == 1 { m.variadic_index = true }
+                else { require(l.accept(","))? }
+            }
+            let param = l.name()?
+            require(param != "__debug__" && names.insert(param))?
+            if l.accept(":") {
+                let annotation = l.name()?
+                if position == 0 { require(annotation == "str" || annotation == "object")? }
+                else if position == 1 { require(annotation == "int" || annotation == "object")? }
+                else { require(" bool int str object float bytes ".contains(" $annotation "))? }
+            }
+            if position > 1 { require(l.accept("=") && l.accept("..."))? }
+            else if position == 1 && l.accept("=") { require(!m.variadic_index && l.accept("..."))? }
+        }
+        if !l.accept(",") || l.peek() == ")" { break }
+    }
+    require(names.len() >= 2)?
 }
 
 priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, mut d: Diagnostics) fails { Unsupported } {
@@ -1285,10 +1328,31 @@ priv fn StubContract.method(mut m: StubContract, mut l: Line, decorated: bool, m
         m.list_add = true
         m.signatures.insert(name.clone(), "self,other:list[@0]->list[@0]")
     }
+    if m.string_index && m.owner == "int" {
+        // Validate the declarations, but only require the hooks actually used.
+        provider_binding(name)?
+        require(!decorated && m.scalar_members.insert(name.clone()) && l.accept("(") && l.accept("self"))?
+        let unary = name == "__neg__" || name == "__pos__"
+        if !unary {
+            require(l.accept(",") && l.name()? != "self" && l.accept(":") && l.accept("int"))?
+        }
+        require(l.accept(")") && l.accept("->"))?
+        let result = l.name()?
+        require((result == "int" || result == "str") && l.accept(":"))?
+        empty_suite(mut l)?
+        if result == "int" { let _ = m.scalar_members.insert("int:$name") }
+        return
+    }
     if m.brace { let _ = m.scalar_members.insert("${m.owner}.$name") }
     let expected = m.signatures.remove(name) ?? { fail Unsupported {} }
     require(m.pending.is_empty() || m.pending == name)?
     require(decorated == (!m.pending.is_empty() || expected.contains(";")) && l.accept("("))?
+    if m.string_index && m.owner == "str" && name == "__getitem__" {
+        m.index_parameters(mut l)?
+        require(l.accept(")") && l.accept("->") && l.accept("str") && l.accept(":"))?
+        empty_suite(mut l)?
+        return
+    }
     m.free = ""
     let args = Vec.new<str>()
     let default_row: u64 = 0
@@ -2181,6 +2245,26 @@ fn validate_sequence_interface(typing: str, builtins: str, protocols: str, recor
     for name in records.items_view() { require(exports.contains(name))? }
     let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
     let _ = sequence_builtins(builtins)?
+}
+
+fn validate_string_index(builtins: str, typing: str, protocols: str, hooks: Set<str>) fails { Unsupported } {
+    let _ = contract_module("typing", typing,
+        "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Generator Awaitable Coroutine final reveal_type Tuple Union", true)?
+    let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    if (try numeric_builtins(builtins)).is_ok() {
+        for hook in hooks.items_view() { require(hook == "int:__add__")? }
+        return
+    }
+    // The minimal hierarchy may supply a direct positional index method.
+    let d = new_diagnostics("", "", false)
+    let lines = contract_lines(builtins, mut d)?
+    require(!d.has_errors && d.ignores.is_empty())?
+    let m = StubContract { module_name: "builtins", generics: true, string_index: true }
+    let _ = m.validate(move lines, mut d,
+        "_typeshed TypeVar Generic Iterator Sequence object type int bool float str bytes function ellipsis list dict",
+        RootUnit {}, CastContract {})?
+    require(!m.variadic_index || m.symbols.contains("tuple"))?
+    for name in hooks.items_view() { require(m.scalar_members.contains(name))? }
 }
 
 priv fn numeric_builtins(builtins: str) -> Set<str> fails { Unsupported } {

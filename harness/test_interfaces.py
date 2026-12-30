@@ -407,6 +407,100 @@ def combine(a: T, b: T) -> T: ...
             self.check(bad, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_string_index_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        default = (unit / "lib-stub/builtins.pyi").read_text()
+        for name in ("typing", "_typeshed", "builtins"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        src = 'res = "1"[0]\n'
+        self.assertEqual(self.list_oracle(src), 'main:1: error: Value of type "str" is not indexable\n')
+        self.check(src, unknown=True)
+        self.check('reveal_type(1)\n' + src, unknown=True)
+        field = 's = "1"\nx = f"{s[0]}"\n'
+        self.check(field, unknown=True)
+        method = "    def __getitem__(self, i: int) -> str: pass"
+        direct = default.replace("class str: pass", "class str:\n" + method)
+        signed = direct.replace("class int:", "class int:\n    def __neg__(self) -> int: pass")
+        negative = 'res: str = "1"[-1]\n'
+        self.write("tmp/builtins.pyi", direct)
+        self.check(src)
+        self.check(negative, unknown=True)
+        self.check('"1"[:1]\n', unknown=True)
+        self.check('"1"["0"]\n', unknown=True)
+        self.write("tmp/builtins.pyi", signed)
+        self.assertEqual(self.list_oracle(negative), "")
+        self.check(negative)
+        for old, new in (("__getitem__", "__other__"), ("i: int", "i: str"),
+                         ("-> str", "-> int"), ("__neg__", "__other__")):
+            with self.subTest(old=old):
+                self.write("tmp/builtins.pyi", signed.replace(old, new))
+                self.check(negative, unknown=True)
+        with_tuple = signed + "\nclass tuple(Sequence[_T]): pass\n"
+        for params in ("s: str, k: int", "s, k: int, ignore: bool = ...",
+                       "s: str, /, k: object, a: int = ..., b: str = ..."):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", with_tuple.replace("self, i: int", params))
+                self.assertEqual(self.list_oracle(src), "")
+                self.check(src)
+        for params in ("s: int, k: int", "s: Missing, k: int", "s: str, k: str",
+                       "s, k: int, flag: bool", "s, k: int, k: bool = ...",
+                       "s, k: int, flag: Missing = ...", "s, k: int, flag: bool = unknown"):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", with_tuple.replace("self, i: int", params))
+                self.check(src, unknown=True)
+        for params in ("s, *keys: int", "s, /, *keys: object,"):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", signed.replace("self, i: int", params))
+                self.check(negative, unknown=True)
+                self.write("tmp/builtins.pyi", with_tuple.replace("self, i: int", params))
+                self.assertEqual(self.list_oracle(negative), "")
+                self.check(negative)
+        for params in ("s, s: object", "s, *s: int", "s, *keys: str", "s, *keys: int, /",
+                       "s, *keys: int = ...", "s, **keys: int", "s, *, k: object"):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", with_tuple.replace("self, i: int", params))
+                self.check(src, unknown=True)
+        for params in ("self, idx: int, /,", "self, /, idx: int", "self, i: int = ..., /",
+                       "self, i, /", "self, i: int,", "s, i: int, /", "self, k: object, /"):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", signed.replace("self, i: int", params))
+                self.assertEqual(self.list_oracle(negative), "")
+                self.check(negative)
+        for params in ("self, /, i: int, /", "self, i: int /", "self, self: int",
+                       "self, i: str = ..., /", "self, /, *, i: int"):
+            with self.subTest(params=params):
+                self.write("tmp/builtins.pyi", signed.replace("self, i: int", params))
+                self.check(src, unknown=True)
+        self.write("tmp/builtins.pyi", signed.replace(method, method + "\n" + method))
+        self.check(src, unknown=True)
+        positional = signed.replace("i: int)", "i: int, /)")
+        self.write("tmp/builtins.pyi", positional)
+        self.check(negative)
+        for variant in (positional.replace("__add__", "__unrelated__"),
+                        positional.replace("other: int) -> int", "other: int) -> str"),
+                        positional.replace("__neg__(self) -> int", "__neg__(self) -> str")):
+            with self.subTest(stub=variant):
+                self.write("tmp/builtins.pyi", variant)
+                self.assertEqual(self.list_oracle(negative), "")
+                self.check(negative)
+        self.write("tmp/builtins.pyi", signed.replace("self, i:", "self, *, i:"))
+        self.check(src, unknown=True)
+        self.write("tmp/builtins.pyi", signed.replace("other: int) -> int", "other: int) -> str"))
+        self.check('z: str = "1"[1 + 1]\n', unknown=True)
+        self.write("tmp/builtins.pyi", signed.replace("__neg__(self) -> int", "__neg__(self) -> str"))
+        self.check('n: int = 1\nz: str = "1"[-n]\n', unknown=True)
+        primitive = (unit / "fixtures/primitives.pyi").read_text()
+        self.write("tmp/builtins.pyi", primitive)
+        self.check(field)
+        reveal = 'reveal_type("abc"[0][0])\n'
+        expected = 'main:1: note: Revealed type is "builtins.str"\n'
+        self.assertEqual(self.list_oracle(reveal), expected)
+        self.check(reveal, expected)
+        self.write("tmp/builtins.pyi", primitive.replace("item: int) -> str", "item: int) -> int"))
+        self.check(reveal, unknown=True)
+        self.check(field, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_format_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
@@ -533,6 +627,33 @@ attrs.unavailable
         result = build(sources=[BuildSource("main", "__main__", source)], options=opts,
                        alt_lib_path=str(self.cwd / "tmp"))
         return "".join(line + "\n" for line in result.errors)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_type_comments_require_proven_builtin_operations(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        original = (unit / "builtins.pyi").read_text()
+        required = original.replace("class int:", "class int:\n    def __init__(self, n: int) -> None: pass")
+        method = "class A:\n    def m(self, n): # type: (int) -> None\n        pass\nA().m(n=1)\n"
+        for head in (method, "x = 1 # type: int | str\n", "from typing import Optional\nx = 1 # type: Optional[int]\n"):
+            self.write("tmp/builtins.pyi", original)
+            self.check(head)
+            self.check(head + "def len(x: int) -> int: return x\ny = len(1)\n")
+            self.check(head + "class Z:\n    def len(self) -> int: return 1\ny = Z().len()\n")
+            for expr in ('f"{s}"', 'f"{s[0]}"', 'f"{s[0]!r}"', 's.replace("a", "b")'):
+                tail = f's = "abc"\ny = {expr}\n'
+                for mixed in (head + tail, tail + head):
+                    with self.subTest(source=mixed):
+                        self.assertIn(": error:", self.list_oracle(mixed))
+                        self.check(mixed, unknown=True)
+            for expr in ("'1'[0]", "-1", "1 * 2", "1 < 2", "abs(1)", "int()"):
+                self.write("tmp/builtins.pyi", required if expr == "int()" else original)
+                tail = f"y = {expr}\n"
+                for mixed in (head + tail, tail + head):
+                    with self.subTest(source=mixed):
+                        self.assertIn(": error:", self.list_oracle(mixed))
+                        self.check(mixed, unknown=True)
 
     def test_dataclass_cli(self):
         from common import ENV, FLAGS, MYPY

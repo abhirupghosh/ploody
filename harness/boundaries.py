@@ -12,7 +12,7 @@ API = {
     "diagnostics": (
         "literal_type decode_literals Diagnostic Diagnostics new_diagnostics Diagnostics.add Diagnostics.error "
         "Diagnostics.contrast Diagnostics.display Diagnostics.ignored Diagnostics.missing_import "
-        "Diagnostics.private_access Diagnostics.range_error Diagnostics.render Diagnostics.reveal"
+        "Diagnostics.private_access Diagnostics.range_error Diagnostics.render Diagnostics.receiver_note Diagnostics.reveal"
     ),
     "config": "inline_config",
     "lexer": (
@@ -31,7 +31,7 @@ API = {
         "Context.exports Module.index_stub Exports Module.bind Module.bind_module Module.bind_name "
         "Module.link Module.missing_import"
     ),
-    "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
+    "interfaces": "InterfaceNeeds RootUnit DecoratorContracts decorator_contracts CastContract cast_contract PrivateClass MappingFallback validate_views mapping_fallback private_candidates special_forms shared_interfaces validate_sequence_interface validate_string_index format_providers deprecated_contract validate_interface validate_method_provider validate_format_interface validate_mapping_interface validate_ordered_dict DataProviders validate_dataclasses",
     "declarations": "declarations",
     "expressions": "Context.type_error spelling_hint descriptor_type class_body_call dict_statement expression lambda_value callback_assignment class_callback iteration_item unpacked_item list_element extension_item InstanceTest proven_truth_test class_info_rhs instance_guard refine require_builtin builtin_exception builtin_name",
     "statements": "check_body linearize stub_aliases",

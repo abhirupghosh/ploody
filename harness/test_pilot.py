@@ -12,7 +12,7 @@ class Pilot(unittest.TestCase):
         baseline = json.loads((ROOT.parent / "score.json").read_text())
         live = score(ROOT.parent / "check", "3778c234")
         gains = {"testAssignmentInvariantNoteForList", "testPartialTypeComments",
-                 "testEmptyYieldInAnyTypedFunction"}
+                 "testEmptyYieldInAnyTypedFunction", "testMethodSignatureAsComment"}
         self.assertEqual(live.pop("exact"), baseline.pop("exact") + len(gains))
         current, original = live.pop("cases"), baseline.pop("cases")
         self.assertEqual(live, baseline)  # Includes every control and the gate.

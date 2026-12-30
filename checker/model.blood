@@ -88,6 +88,7 @@ struct Variant { operand_self: bool = false, returns_self: bool = false, params:
 struct Signature {
     local_name: str = "", local_key: str = "",
     conditional: bool = false,
+    method_comment: bool = false,
     implicit_method: bool = false,
     function_decorator: str = "",
     replacement: str = "",
@@ -111,6 +112,8 @@ struct ClassSpec {
 }
 
 struct Module {
+    unchecked_intrinsic: bool = false,
+    extended_binding: bool = false,
     implicit_generators: Set<str> = Set.new<str>(),
     bound_handlers: bool = false,
     forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
@@ -1055,9 +1058,11 @@ struct Context {
     type_aliases: Map<str, str> = Map.new<str, str>(),
     uses_star_args: bool = false,
     uses_str_format: bool = false, missing_format_members: Set<str> = Set.new<str>(),
-    needs_string_addition: bool = false,
+    needs_string_addition: bool = false, needs_string_index: bool = false,
+    integer_hooks: Set<str> = Set.new<str>(),
     needs_tuple_ops: bool = false,
     needs_literal_mapping: bool = false,
+    pipe_comment: bool = false,
     needs_intrinsic_builtins: bool = false, needs_closed_scalars: bool = false, needs_scalar_addition: bool = false,
     class_refinements: Map<str, str> = Map.new<str, str>(),
     class_info: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

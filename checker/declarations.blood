@@ -2181,7 +2181,10 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                         if handler_arm || context.iteration || context.ordered || (!root && nested_guards.contains(row)) ||
                             !(builtin && l.accept(callee) && l.accept("(") && l.accept(")") && l.peek() == ":") {
                             require((!context.conditional || handler_arm || context.iteration || context.ordered) && !m.stub)?
-                            if root {
+                            if root && callee != "__name__" {
+                                require(identifier(callee) || callee == "not")?
+                                child.allows_else = true
+                            } else if root {
                                 require(l.tokens.len() == 5 && callee == "__name__" && l.tokens[2].value == "==")?
                                 require(quoted(l.tokens[3].value) && l.tokens[3].decoded == "__main__")?
                             } else {

@@ -2093,7 +2093,7 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
     let seen = Set.new<str>()
     let extra = Vec.new<str>()
     let args = Vec.new<Argument>()
-    // Missing required keys stop contextual checking in mypy. Still parse
+    // A strict subset of required keys stops contextual checking. Still parse
     // every value so an unsupported expression invalidates the whole run.
     let before = c.diagnostics.clone()
     let invalid_key = l.tokens.len()
@@ -2137,19 +2137,23 @@ priv fn typed_literal(mut l: Line, mut c: Context, depth: u64, typ: str, row: u6
         return Value { typ: "<error>", row, col, end_row }
     }
     let missing = Vec.new<str>()
+    let subset = extra.is_empty()
     for item in shape.items {
+        if !item.required && seen.contains(item.name) { subset = false }
         if !update && item.required && !seen.contains(item.name) { missing.push(item.name.clone()) }
     }
     let name = c.diagnostics.display(typ)
     if !missing.is_empty() {
-        c.diagnostics = move before
+        if subset { c.diagnostics = move before }
         c.diagnostics.range_error(row, col, end_row, "Missing ${key_list(missing)} for TypedDict \"$name\"", "typeddict-item")
     }
     if !extra.is_empty() {
         require(!update)?
         c.diagnostics.range_error(row, col, end_row, "Extra ${key_list(extra)} for TypedDict \"$name\"", "typeddict-unknown-key")
     }
-    if missing.is_empty() {
+    if subset && !missing.is_empty() {
+        if call { return Value { typ: "<error>", row, col, end_row } }
+    } else {
         for arg in args {
             for item in shape.items {
                 if item.name != arg.keyword || c.module.subtype(arg.value.typ, item.typ) { continue }

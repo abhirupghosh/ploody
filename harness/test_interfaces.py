@@ -1526,6 +1526,68 @@ def send(x: Contra) -> Contra: return x
                 self.check(PROGRAM, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_typed_dict_key_inheritance(self):
+        unit = Path(SOURCE, "test-data/unit")
+        stub = (unit / "fixtures/typing-typeddict.pyi").read_text()
+        for name in ("abc", "_typeshed", "builtins"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+
+        def compare(program):
+            with self.subTest(program=program):
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+
+        prefix = "from typing import TypedDict as Table, Required as Must, NotRequired as May, Union\n"
+        base = prefix + """class Tag(Table, total=False):
+    id: Must[int]
+    rank: int
+Label = Table("Label", {"name": May[str], "code": int})
+class Item(Tag, Table, Label, total=False):
+    cost: Must[float]
+"""
+        compare(base + "x = Item(id=1, code=3, cost=2)\nreveal_type(x)\n")
+        compare(base + "x = Item(id=1, code=3, cost=2)\nx = Item()\nreveal_type(x)\n")
+        compare(base + "x = Item()\nreveal_type(x)\n")
+        compare(base + "x = Item(rank='bad', id=3)\nreveal_type(x)\n")
+        compare(base + "class Repeat(Tag, Tag, Tag):\n    pass\nclass Twice(Table, Table):\n    pass\n")
+        for wrapper in ("Must", "May"):
+            compare(prefix + f"class Record(Table):\n    flag: {wrapper}[int, str]\nr: Record\nreveal_type(r)\n")
+            compare(prefix + f'Record = Table("Record", {{"flag": {wrapper}[Union[int, {wrapper}[str]]]}})\n')
+        self.check(prefix + 'Bad = Table("Bad", {"k": Union[Must[int], str]})\nreveal_type(Bad)\n', unknown=True)
+        for tail in ("bad = Item(**{})", "other = dict(id=1)", "bad: complex",
+                     "class Mixed(Item, object):\n    pass", "bad = Item(id=int(2))"):
+            self.check(base + "prior = Item()\n" + tail + "\n", unknown=True)
+        self.write("tmp/typing.pyi", stub.replace("\nRequired = 0\n", "\n"))
+        self.check(base, unknown=True)
+        self.write("tmp/typing.pyi", stub)
+        self.write("tmp/builtins.pyi", (unit / "lib-stub/builtins.pyi").read_text().replace(
+            "class bool(int)", "class bool(str)"))
+        self.check(base, unknown=True)
+
+        self.write("tmp/builtins.pyi", (unit / "fixtures/dict.pyi").read_text())
+        compare(base + """class Order(Table, Item):
+    count: int
+o = Order(id=1, code=4, cost=5, count=2)
+reveal_type(o)
+reveal_type(o.get("id"))
+reveal_type(o.get("name"))
+del o["name"]
+del o["code"]
+o["rank"] = "high"
+""")
+        compare(base + """class Other(Table, total=False):
+    id: str
+class Combined(Tag, Other):
+    pass
+class Extended(Combined, total=False):
+    id: float
+c: Combined
+e: Extended
+reveal_type(c)
+reveal_type(e)
+""")
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typed_dict(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {

@@ -878,6 +878,9 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             let want = c.diagnostics.contrast(binding.declared, v.typ)
             if binding.optional { want.push(" | None") }
             c.type_error(v, binding.declared, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+        } else if declared.is_empty() && v.typ == "<error>" && c.module.typed_dicts.contains(binding.declared) {
+            require(!conditional)?
+            binding.current = v.typ.clone()
         } else if declared.is_empty() && v.typ != "<error>" {
             // Rebinding to a bare class narrows to its constructor callable.
             require(!v.typ.starts_with("type[") || v.name.is_empty())?

@@ -1347,7 +1347,7 @@ priv fn Project.validate_star_args(p: Project) needs { std.sys.Fs } fails { Unsu
     require(proved.contains("tuple"))?
 }
 
-priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_mapping(p: Project, mut m: Module, body: Vec<Statement>) -> bool needs { std.sys.Fs } fails { Unsupported } {
     let path = p.interface_path("typing")?
     if path.is_empty() {
         p.require_intrinsic("builtins")?
@@ -1356,8 +1356,26 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     try {
         require(path.ends_with("/typing.pyi"))?
         let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
-        validate_mapping_interface(src, names,
+        let minimal = validate_mapping_interface(src, m.typing_names,
             p.interface_dependency("abc")?, p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?)?
+        if minimal {
+            // This builtins contract has a plain dict and no tuple or complex.
+            require(!m.stub && !m.uses_dict_call && !m.uses_tuple && m.functions.len() == 1 && m.functions.contains("object") &&
+                m.class_order.len() == m.typed_dicts.len())?
+            for owner in m.typed_dicts.keys_view() {
+                let shape = m.typed_dicts.get(owner) ?? { fail Unsupported {} }
+                for item in shape.items {
+                    require(" int str bytes float bool object None * ".contains(" ${item.typ} "))?
+                }
+            }
+            for stmt in body {
+                require(stmt.line.annotation.is_empty())?
+                for token in stmt.line.tokens {
+                    require(!" dict tuple complex [ { . ".contains(" ${token.value} "))?
+                }
+            }
+            let _ = m.bases.remove("complex")
+        }
     } catch {
         _ => fail Unsupported { reason: "unproven mapping interface", path }
     }
@@ -1692,7 +1710,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
-        m.supplied_mapping = p.validate_mapping(m.typing_names)?
+        m.supplied_mapping = p.validate_mapping(mut m, body)?
     }
     if m.supplied_mapping && !m.typed_dicts.is_empty() { m.uses_dict_call = false }
     if m.uses_dict_call {
@@ -1701,7 +1719,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             p.require_intrinsic("builtins")?
             p.require_intrinsic("typing")?
         } else {
-            validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
+            let _ = validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
                 p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
             m.supplied_builtins = true
         }

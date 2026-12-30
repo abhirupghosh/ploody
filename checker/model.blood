@@ -85,7 +85,7 @@ struct Signature {
     params: Vec<Param>, result: str, row: u64 = 0, col: u64 = 0,
     ellipsis: bool = false, abstract_method: bool = false, allocator: bool = false, class_method: bool = false, returns_self: bool = false
 }
-struct DictItem { name: str, typ: str, required: bool }
+struct DictItem { name: str, typ: str, required: bool, inherited: bool = false }
 struct DictShape { total: bool = true, items: Vec<DictItem> = [] }
 
 // Arguments on a base edge are expressed in the child's parameters.

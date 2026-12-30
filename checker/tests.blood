@@ -123,6 +123,33 @@ test "TypedDict keyword dictionaries share nested literal contexts" {
     }
 }
 
+test "TypedDict bases preserve local totality and constructor recovery" {
+    let src = "from typing import TypedDict, Required, NotRequired\nclass Job(TypedDict, total=False):\n    id: Required[int]\n    cost: int\n"
+    src.push("class Note(TypedDict):\n    text: NotRequired[str]\nclass Task(TypedDict, Job, Note):\n    name: str\n")
+    src.push("t = Task(id=1, name='a')\nreveal_type(t)\ndel t['cost']\ndel t['id']\nt = Task()\nreveal_type(t)\n")
+    let expected = "m.py:10:13: note: Revealed type is \"TypedDict(m.Task, {'text'?: str, 'id': int, 'cost'?: int, 'name': str})\"\n"
+    expected.push("m.py:12:7: error: Key \"id\" of TypedDict \"Task\" cannot be deleted  [misc]\n")
+    expected.push("m.py:13:5: error: Missing keys (\"id\", \"name\") for TypedDict \"Task\"  [typeddict-item]\n")
+    expected.push("m.py:14:13: note: Revealed type is \"Any\"\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["class Bad(Job, object):\n    pass", "class Bad(Job, total=1):\n    pass", "Task(**{})", "Task(id=int(1))"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "TypedDict overwrite precedence and qualifier diagnostics" {
+    let src = "from typing import TypedDict, Required, Union\nclass A(TypedDict):\n    x: int\nclass B(TypedDict, total=False):\n    x: str\n"
+    src.push("class C(A, B):\n    x: float\n    y: Required[str, int]\nc: C\nreveal_type(c)\n")
+    src.push("Bad = TypedDict('Bad', {'a': Union[str, Required[int]]})\n")
+    let expected = "m.py:6:1: error: Overwriting TypedDict field \"x\" while merging  [misc]\n"
+    expected.push("m.py:7:5: error: Overwriting TypedDict field \"x\" while extending  [misc]\n")
+    expected.push("m.py:8:8: error: Required[] must have exactly one type argument  [valid-type]\n")
+    expected.push("m.py:10:13: note: Revealed type is \"TypedDict(m.C, {'x': float, 'y': Any})\"\n")
+    expected.push("m.py:11:41: error: Required[] can be only used in a TypedDict definition  [valid-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
 test "TypedDict updates are partial and pop and del respect required keys" {
     let src = "from typing import TypedDict, NotRequired\nclass Stock(TypedDict):\n    count: int\n    tag: NotRequired[str]\ns: Stock\n"
     src.push("s.update({'count': 1})\ns.update(s)\ntag: str = s.pop('tag')\ndel s['tag']\n")

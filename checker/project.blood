@@ -1466,6 +1466,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if low == index { p.component(id)? }
         return
     }
+    p.check_resolved(id, path, index, move m, move body, move diagnostics)?
+}
+
+// Keep the body-checking context off the recursive import traversal's stack.
+priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, move m: Module,
+    move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

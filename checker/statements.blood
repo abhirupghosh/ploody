@@ -3035,7 +3035,7 @@ priv fn local_atom(mut l: Line, sig: Signature) fails { Unsupported } {
 // child or evaluate constant sums; no import, alias or write can rebind it.
 // The child can read its own parameters and fresh locals, never a closure.
 priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Signature) fails { Unsupported } {
-    let key = outer.local_key.clone()
+    let key = outer.local_keys[0].clone()
     let inner = m.functions.get(key) ?? { fail Unsupported {} }
     let label = inner.local_name.clone()
     isolated_name(m, label)?
@@ -3096,6 +3096,79 @@ priv fn isolated_suite(m: Module, body: Vec<Statement>, parent: str, outer: Sign
     }
 }
 
+// The only binders in this grammar are parameters and the leading
+// definitions. Reject every other statement form, including later stores,
+// imports and scope directives, before expression checking sees the map.
+priv fn local_calls_for(m: Module, body: Vec<Statement>, parent: str, outer: Signature, mut calls: Map<str, str>, mut deferred_scopes: Set<str>) fails { Unsupported } {
+    if outer.local_keys.len() == 1 {
+        let isolated = try isolated_suite(m, body, parent, outer)
+        if isolated.is_ok() {
+            let key = outer.local_keys[0].clone()
+            let inner = m.functions.get(key) ?? { fail Unsupported {} }
+            calls.insert("$parent:${inner.local_name}", key)
+            return
+        }
+    }
+    require(!parent.contains("@") && !m.bases.contains(parent) && outer.result == "None")?
+    require(!outer.conditional && outer.variants.is_empty() && outer.identity_decorator.is_empty())?
+    let definitions = Map.new<str, str>()
+    let last = outer.row
+    for key in outer.local_keys {
+        let sig = m.functions.get(key) ?? { fail Unsupported {} }
+        isolated_name(m, sig.local_name)?
+        require(!definitions.contains(sig.local_name) && local_scalar(sig.result))?
+        definitions.insert(sig.local_name.clone(), key.clone())
+        last = sig.row
+    }
+    let scopes = outer.local_keys.clone()
+    scopes.push(parent.clone())
+    let deferred = false
+    for scope in scopes {
+        let _ = deferred_scopes.insert(scope.clone())
+        let sig = m.functions.get(scope) ?? { fail Unsupported {} }
+        let immediate = scope == parent
+        for p in sig.params {
+            isolated_name(m, p.name)?
+            require(!definitions.contains(p.name) && local_scalar(p.typ))?
+            require(!p.keyword_only && !p.positional_only && !p.has_default && !p.variadic && p.comment_row == 0)?
+        }
+        let returned = false
+        for stmt in body {
+            if stmt.scope != scope { continue }
+            let l = stmt.line.clone()
+            require(!returned && (!immediate || l.row > last))?
+            require(l.annotation.is_empty() && !stmt.conditional && !stmt.guard && stmt.local_alias.is_empty() && stmt.handlers.is_empty())?
+            returned = !immediate && l.accept("return")
+            let reveal = !immediate && !returned && l.accept("reveal_type")
+            if reveal { require(l.accept("("))? }
+            let name = l.peek()
+            if definitions.lookup(name) is .Some(key) {
+                let callee = m.functions.get(key) ?? { fail Unsupported {} }
+                require(!(returned || reveal) || callee.result != "None")?
+                require(l.accept(name) && l.accept("("))?
+                if !l.accept(")") {
+                    loop {
+                        local_atom(mut l, sig)?
+                        if l.accept(")") { break }
+                        require(l.accept(","))?
+                    }
+                }
+                if reveal { require(l.accept(")"))? }
+                calls.insert("$scope:$name", key.clone())
+                if !immediate { deferred = true }
+            } else {
+                require(returned)?
+                if name == "int" || name == "str" {
+                    require(l.accept(name) && l.accept("(") && l.accept(")"))?
+                } else { local_atom(mut l, sig)? }
+            }
+            require(l.peek().is_empty())?
+        }
+        require(returned || sig.result == "None")?
+    }
+    require(deferred)?
+}
+
 priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: Diagnostics, warn: bool, check_untyped: bool = false, warn_unreachable: bool = false) -> Context fails { Unsupported } {
     // Declaration-time guesses for extension imports never authorize use.
     for alias in m.extension_decorators.keys_view() {
@@ -3138,6 +3211,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     let bound_variables = Set.new<str>()
     bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
+    let deferred_scopes = Set.new<str>()
+    let local_calls = Map.new<str, str>()
     let scopes = m.functions.keys()
     for scope in scopes {
         if m.newtypes.contains(scope) {
@@ -3146,7 +3221,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
         if scope.contains(":") { continue }
         let sig = m.functions.get(scope) ?? { fail Unsupported {} }
-        if !sig.local_key.is_empty() { isolated_suite(m, body, scope, sig)? }
+        if !sig.local_keys.is_empty() { local_calls_for(m, body, scope, sig, mut local_calls, mut deferred_scopes)? }
         let class_owner = scope.split("@")[0].clone()
         let method = scope.contains("@") || m.bases.contains(scope)
         if method {
@@ -3490,7 +3565,19 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
     }
-    let c = Context { module: m, vars, diagnostics, assignments, warn }
+    let deferred_calls = !deferred_scopes.is_empty()
+    // The scalar provider proves the closed call grammar, not unary
+    // operators or unrelated expressions elsewhere in the module.
+    let needs_intrinsic_builtins = false
+    if deferred_calls {
+        for stmt in body {
+            if !deferred_scopes.contains(stmt.scope) { needs_intrinsic_builtins = true; break }
+            for token in stmt.line.tokens {
+                if token.value == "+" || token.value == "-" { needs_intrinsic_builtins = true; break }
+            }
+        }
+    }
+    let c = Context { module: m, vars, diagnostics, assignments, warn, local_calls, deferred_calls, needs_intrinsic_builtins }
     for name in c.module.newtypes.items_view() {
         let order = c.module.bases.get(name) ?? { fail Unsupported {} }
         require_builtin(c, order[1])?

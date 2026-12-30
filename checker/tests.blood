@@ -1546,6 +1546,19 @@ test "direct calls use the containing function's own local signature" {
     assert render_source("$first$second", "m.py", true, false)? == expected
 }
 
+test "deferred calls bind sibling and recursive signatures within their parent" {
+    let clean = "def outer() -> None:\n    def recur(x: int) -> int: return recur(x)\n"
+    assert render_source(clean, "m.py", true, false)? == ""
+    let src = "def outer() -> None:\n    def first() -> None:\n        second('s')\n    def second(x: int) -> None:\n        first(x)\n"
+    let expected = "m.py:3:16: error: Argument 1 to \"second\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    expected.push("m.py:5:9: error: Too many arguments for \"first\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["first", "second(x=1)", "second('s', 1)", "alias = first", "second = 1"] {
+        let refused = try check_source("${src}    $tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
 test "nested body errors precede direct call errors; unsupported tails discard both" {
     let src = "def outer() -> None:\n    def g(x: int) -> None:\n        a = x # type: str\n    g('s')\n"
     let expected = "m.py:3:13: error: Incompatible types in assignment (expression has type \"int\", variable has type \"str\")  [assignment]\n"

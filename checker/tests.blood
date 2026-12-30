@@ -1473,3 +1473,25 @@ test "same-type addition skips reflection but ordering tries the mirror" {
         assert refused.is_err()
     }
 }
+
+test "only the declaring constructor initializes a deferred final field" {
+    let src = "from typing import Final\nclass Base:\n    count: Final[int]\n"
+    let init = "    def __init__(self, n: int) -> None:\n        self.count = n\n"
+    assert render_source("$src$init", "m.py", true, false)? == ""
+    let child = "class Derived(Base):\n    count = 2\n"
+    let expected = "m.py:3:5: error: Final name must be initialized with a value  [misc]\n"
+    expected.push("m.py:5:5: error: Cannot assign to final name \"count\"  [misc]\n")
+    expected.push("m.py:7:9: error: Cannot assign to final attribute \"count\"  [misc]\n")
+    assert render_source("$src$child$init", "m.py", true, false)? == expected
+    let invalid = try render_source("${src}    def __init__(self, ok: bool) -> None:\n        if ok:\n            self.count = 1\n", "m.py", true, false)
+    assert invalid.is_err()
+}
+
+test "external final writes check the receiver layout after finality" {
+    let src = "from typing import Final\nclass Box:\n    __slots__ = ()\n"
+    src.push("    def __init__(self) -> None:\n        self.id: Final[int] = 3\nbox: Box\nbox.id = 4\n")
+    let slot = "Trying to assign name \"id\" that is not in \"__slots__\" of type \"m.Box\"  [misc]\n"
+    let immutable = "m.py:7:1: error: Cannot assign to final attribute \"id\"  [misc]\n"
+    assert render_source(src, "m.py", true, false)? == "m.py:5:9: error: $slot${immutable}m.py:7:1: error: $slot"
+    assert render_source(src.replace(" = ()", " = ('id',)"), "m.py", true, false)? == immutable
+}

@@ -928,6 +928,21 @@ priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Uns
     typ
 }
 
+// Before MRO resolution only a local single-base chain proves ownership.
+priv fn final_write_target(m: Module, l: Line, owner: str, member: str) -> str {
+    if m.final_fields.is_empty() || l.peek() != "=" || !l.annotation.is_empty() || m.stub { return "" }
+    let current = owner.clone()
+    for _ in 0..m.class_order.len() {
+        let key = "$current@$member"
+        if m.final_fields.contains(key) { return key }
+        if m.attributes.contains(key) || m.functions.contains(key) { break }
+        let bases = m.bases.get(current) ?? { break }
+        if bases.len() != 1 { break }
+        current = bases[0].clone()
+    }
+    ""
+}
+
 fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Target {}, checked: Set<u64> = Set.new<u64>(), warn_unreachable: bool = false) -> Vec<Statement> fails { Unsupported } {
     let stack = Vec.new<Block>()
     stack.push(Block { indent: 0, owner: "", scope: "", conditional: false })
@@ -939,6 +954,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
     let imported_sys = false
     let candidates = Map.new<str, str>()
     let qualified_names = Map.new<str, Set<str>>()
+    let delayed = Map.new<str, u64>()
     let pending_final = false
     let pending_disjoint = false
     let pending_type_only = false
@@ -1649,6 +1665,18 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"
+                let field_key = final_write_target(m, l, context.owner, member)
+                if !field_key.is_empty() {
+                    // A class binding takes precedence over a method declaration,
+                    // even when the method appeared first in the source.
+                    require(m.class_binding_rows.contains(field_key))?
+                    let _ = l.take()?
+                    let value = l.literal_value()?
+                    require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
+                    require((m.attributes.get(field_key) ?? "") == literal_fallback(literal_type(value)))?
+                    d.error(row, l.tokens[0].col, "Cannot assign to final name \"$member\"", "misc")
+                    continue
+                }
                 require(!m.attributes.contains(key))?
                 if l.annotation.is_empty() && !m.stub && l.peek() == "=" && (member == "__get__" || member == "__set__") {
                     require(!m.protocols.contains(context.owner) && l.accept("="))?
@@ -1684,6 +1712,15 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     if (m.aliases.get(l.peek()) ?? "") == "@typing.ClassVar" {
                         typ = shared_field_type(mut l, m, context.owner)?
                         let _ = m.class_vars.insert(key.clone())
+                    } else if (m.aliases.get(l.peek()) ?? "") == "@Final" {
+                        require(!m.stub && !m.protocols.contains(context.owner) && !m.classes.contains(context.owner))?
+                        let form = l.take()?
+                        require(!m.functions.contains("${context.owner}@$form") && !m.attributes.contains("${context.owner}@$form"))?
+                        require(l.accept("["))?
+                        typ = l.annotation_type(m.aliases)?
+                        require(l.accept("]") && " int str bool float ".contains(" $typ "))?
+                        let _ = m.final_fields.insert(key.clone())
+                        if l.peek().is_empty() { delayed.insert(key.clone(), l.tokens[0].col) }
                     } else { typ = l.annotation_type(m.aliases)? }
                 } else { require(disabled && l.peek() == "=")? }
                 if disabled {
@@ -1725,7 +1762,14 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     body.push(Statement { line: l, scope: context.scope.clone(), conditional: false })
                     continue
                 }
-                let reassign_final = m.final_fields.contains(key)
+                let reassign_final = false
+                let field_key = final_write_target(m, l, context.owner, member)
+                if !field_key.is_empty() {
+                    // Only the declaring constructor consumes a deferred initializer.
+                    reassign_final = field_key != key || !delayed.contains(key)
+                    if !reassign_final { let _ = delayed.remove(key) }
+                    key = field_key.clone()
+                }
                 if l.accept(":") {
                     require(!m.attributes.contains(key))?
                     if (m.aliases.get(l.peek()) ?? "") == "@Final" {
@@ -1789,8 +1833,26 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
         }
         require(!m.bases.contains(alias) && !m.functions.contains(alias) && !(m.dynamic && alias == "Any"))?
     }
+    for key in delayed.keys_view() {
+        let col = delayed.get(key) ?? { fail Unsupported {} }
+        let row = m.class_binding_rows.get(key) ?? { fail Unsupported {} }
+        d.error(row, col, "Final name must be initialized with a value", "misc")
+    }
     for alias in m.extension_factories.items_view() {
         require((m.aliases.remove(alias) ?? "") == "@typing.TypedDict")?
     }
     body
+}
+
+test "a prior final field does not claim unrelated class assignments" {
+    let m = new_module()
+    let d = new_diagnostics("main.py", "main", true)
+    let src = "from typing import Final\nclass A:\n    def __init__(self) -> None:\n        self.code: Final[int] = 1\n"
+    let _ = declarations("${src}class Child(A): pass\nclass Other: pass\n", mut m, mut d)?
+    let lines = logical_lines("code = Factory()\n", mut d)?
+    let line = lines[0].clone()
+    let member = line.name()?
+    assert final_write_target(m, line, "Child", member) == "A@code"
+    assert final_write_target(m, line, "Other", member).is_empty()
+    assert line.peek() == "="
 }

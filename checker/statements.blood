@@ -225,8 +225,8 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         return
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
-    require(!c.module.final_fields.contains("$owner@$member"))?
     let stored = expected.clone()
+    let immutable = c.module.final_fields.contains("$owner@$member")
     let generic = type_variable(expected)
     if generic {
         expected = c.module.specialize(receiver, owner, expected)
@@ -239,6 +239,10 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         // Only track straight-line writes to concrete fields.
         require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
+    } else if immutable {
+        require(expected != "<pending>")?
+        c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$member\"", "misc")
+        check_slot(mut c, l, receiver, member)
     } else if descriptor {
         expected = descriptor_type(mut c, receiver, expected, true, l.row, l.tokens[0].col)?
     } else if shared {

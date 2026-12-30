@@ -31,6 +31,39 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_repeated_nominal_bounds(self):
+        source = """from typing import TypeVar
+T = TypeVar('T')
+class Left: pass
+class Right: pass
+class Mid(Right): pass
+class One(Mid, Left): pass
+class Two(Left, Right): pass
+class Three(Left, Mid): pass
+def pick(a: T, b: T) -> T: return a
+"""
+        self.check(source + """def take(x: Left) -> None: pass
+take(pick(Two(), One()))
+""")
+        self.check(source.replace("return a", "pass") + """reveal_type(pick(One(), Two()))
+reveal_type(pick(Two(), One()))
+reveal_type(pick(One(), Three()))
+reveal_type(pick(Three(), One()))
+def take(x: Left) -> None: pass
+take(pick(One(), Two()))
+""", '''main.py:9:1: error: Missing return statement  [empty-body]
+main.py:10:13: note: Revealed type is "main.Right"
+main.py:11:13: note: Revealed type is "main.Left"
+main.py:12:13: note: Revealed type is "main.Mid"
+main.py:13:13: note: Revealed type is "main.Mid"
+main.py:15:6: error: Argument 1 to "take" has incompatible type "Right"; expected "Left"  [arg-type]
+''')
+        self.check(source + """reveal_type(pick(One(), Two()))
+reveal_type(pick(b=One(), a=Two()))
+""", None, reference='''main.py:10:13: note: Revealed type is "main.Right"
+main.py:11:13: note: Revealed type is "main.Left"
+''')
+
     def test_contextual_lambdas(self):
         self.check("""from typing import Callable
 x: str = "outer"
@@ -516,6 +549,68 @@ b: str = {call}
                      'def var(*xs: int) -> int: return 0\nkeep(var)'):
             with self.subTest(tail=tail):
                 self.check(source + 'bad: str = 1\n' + tail + '\n', None)
+
+    def test_forwarding_binds_each_call(self):
+        self.check("""from typing import Callable, ParamSpec, TypeVar
+Shape = ParamSpec("Shape")
+R = TypeVar("R")
+def relay(fn: Callable[Shape, R], *a: Shape.args, **kw: Shape.kwargs) -> R:
+    return fn(*a, **kw)
+def parse(count: int, /, *, text: str = "") -> str: return text
+def size(item: str) -> int: return 2
+reveal_type(relay(parse, 2))
+reveal_type(relay(size, "abc"))
+relay(parse, "oops", text=2)
+relay(size)
+""", """main.py:8:13: note: Revealed type is "str"
+main.py:9:13: note: Revealed type is "int"
+main.py:10:14: error: Argument 2 to "relay" has incompatible type "str"; expected "int"  [arg-type]
+main.py:10:27: error: Argument "text" to "relay" has incompatible type "int"; expected "str"  [arg-type]
+main.py:11:1: error: Missing positional argument "item" in call to "relay"  [call-arg]
+""")
+
+    def test_invalid_parameter_pairs(self):
+        self.check("""from typing import Callable, ParamSpec
+Shape = ParamSpec("Shape")
+def partial(fn: Callable[Shape, int], *pos: Shape.args) -> int: ...
+def extra(fn: Callable[Shape, str], *a: Shape.args, x: int, **k: Shape.kwargs) -> None: ...
+def broken(fn: Callable[Shape, int], *args: str, **kw: int) -> int:
+    fn(*args, **kw)
+    return 2
+""", """main.py:3: error: ParamSpec must have "*args" typed as "Shape.args" and "**kwargs" typed as "Shape.kwargs"  [valid-type]
+main.py:3:1: error: Missing return statement  [empty-body]
+main.py:4: error: Arguments not allowed after ParamSpec.args  [valid-type]
+main.py:6:9: error: Argument 1 has incompatible type "*tuple[str, ...]"; expected "Shape.args"  [arg-type]
+main.py:6:17: error: Argument 2 has incompatible type "**dict[str, int]"; expected "Shape.kwargs"  [arg-type]
+""")
+
+    def test_forwarding_refuses_unproved_pairs_atomically(self):
+        source = """from typing import Callable, ParamSpec
+P = ParamSpec("P")
+Q = ParamSpec("Q")
+bad: str = 1
+def relay(fn: Callable[P, int], *a: P.args, **kw: P.kwargs) -> int:
+    return fn(*a, **kw)
+"""
+        prior = ('main.py:4:12: error: Incompatible types in assignment '
+                 '(expression has type "int", variable has type "str")  [assignment]\n')
+        self.check(source, prior)
+        self.check(source + "relay(lambda item: 1, 3)\n", None, reference=prior)
+        self.check(source + "inc: Callable[[int], int] = lambda n: n + 1\n"
+                   "relay(inc, 3)\n", None, reference=prior)
+        for old, new, errors in (
+            ("P.kwargs", "Q.kwargs",
+             'main.py:5: error: ParamSpec must have "*args" typed as "P.args" and "**kwargs" typed as "P.kwargs"  [valid-type]\n'
+             'main.py:5:51: error: ParamSpec "Q" is unbound  [valid-type]\n'),
+            ("P.kwargs", "P.args",
+             'main.py:5:51: error: Use "P.kwargs" for variadic "**" parameter  [valid-type]\n'),
+            ("*a, **kw", "*a", "main.py:6:12: error: Too few arguments  [call-arg]\n"),
+        ):
+            with self.subTest(new=new):
+                self.check(source.replace(old, new), None, reference=prior + errors)
+        for replacement in ("fn(*kw, **a)", "fn(1, *a, **kw)", "fn(*a, x=1, **kw)",
+                            "fn(*a, **other)", "fn(*a, **kw) + 1"):
+            self.check(source.replace("fn(*a, **kw)", replacement), None)
 
     def test_unproved_forwarding(self):
         source = """from typing import Callable, ParamSpec, TypeVar

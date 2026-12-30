@@ -441,6 +441,128 @@ attrs.unavailable
                        alt_lib_path=str(self.cwd / "tmp"))
         return "".join(line + "\n" for line in result.errors)
 
+    def test_dataclass_cli(self):
+        from common import ENV, FLAGS, MYPY
+
+        self.write("empty.ini", "[mypy]\n")
+        prefix = "from dataclasses import dataclass, field\n@dataclass\nclass Item:\n"
+        cases = [
+            ("    n: int\n    text: str = 'ok'\nItem(1)\n", ""),
+            ("    n: int = field(default='bad')\n",
+             'main.py:4:14: error: Incompatible types in assignment (expression has type '
+             '"str", variable has type "int")  [assignment]\n'),
+            ("    n: int = 0\n    text: str\n",
+             "main.py:5:5: error: Attributes without a default cannot follow attributes with one  [misc]\n"),
+            ("    n: int = field(kw_only=True)\n    text: str\nItem('a')\n",
+             'main.py:6:1: error: Missing named argument "n" for "Item"  [call-arg]\n'),
+            ("    n: int = field(init=False)\nItem(1)\n",
+             'main.py:5:1: error: Too many arguments for "Item"  [call-arg]\n'),
+        ]
+        for tail, expected in cases:
+            with self.subTest(tail=tail):
+                self.check(prefix + tail, expected, cli=True)
+                if os.getenv("VERIFY_MYPY") == "1":
+                    run = subprocess.run([MYPY, *FLAGS, "--no-incremental", "main.py"], cwd=self.cwd,
+                                         env=ENV, capture_output=True, text=True, timeout=20)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (int(bool(expected)), expected, ""))
+        for tail in ("    n: int = field(default_factory=int)", "    n: int = field(init=1)",
+                     "    n: int = field(init=True, init=False)", "    n: int\nfield = 0",
+                     "    n: int\nItem('x')\nint(1)", "    n: int\n@dataclass\nclass Child(Item): pass"):
+            self.check(prefix + tail, cli=True, unknown=True)
+        for path in ("dataclasses.py", "dataclasses.pyi", "dataclasses/__init__.pyi"):
+            self.write(path, "def dataclass(x: int) -> str: ...\n")
+            self.check(prefix + cases[1][0], cli=True, unknown=True)
+            (self.cwd / path).unlink()
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_dataclass_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "typing_extensions", "dataclasses", "_typeshed", "collections", "sys"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/builtins.pyi", (unit / "fixtures/dataclasses.pyi").read_text())
+        src = """from dataclasses import dataclass, field
+@dataclass
+class Product:
+    hidden: bool = field(init=False, default=True)
+    price: int = field(kw_only=True)
+    name: str
+    stock: int = field(default=2)
+reveal_type(Product)
+p = Product('x', price=1)
+reveal_type(p.hidden)
+Product(1, price='bad')
+"""
+        for program in (src, src.replace("stock: int = field(default=2)", "stock: int = 'bad'"),
+                        src.replace("name: str", "name: str = 'x'").replace("stock: int = field(default=2)", "stock: int"),
+                        src + "Product('x')\n", src + "Product('x', name='y', price=2)\n"):
+            with self.subTest(program=program):
+                expected = self.list_oracle(program)
+                self.assertIn("Revealed type", expected)
+                self.assertIn("incompatible type", expected)
+                self.check(program, expected)
+        fields = ("", " = 1", " = field(kw_only=True)", " = field(init=False)",
+                  " = field(default=1, kw_only=True)")
+        calls = ("", "1", "1,2", "'x'", "a=1", "b=1", "c=1", "a=1,b='x'", "1,a=2", "1,b=2", "1,2,3")
+        for left in fields:
+            for right in fields:
+                with self.subTest(left=left, right=right):
+                    program = ("from dataclasses import dataclass, field\n@dataclass\nclass Box:\n"
+                               f"    a: int{left}\n    b: int{right}\nreveal_type(Box)\n")
+                    program += "".join(f"Box({args})\n" for args in calls)
+                    self.check(program, self.list_oracle(program))
+        for path, before, after in (
+            ("stubs/dataclasses.pyi", "-> Type[_T]", "-> int"),
+            ("stubs/dataclasses.pyi", "init: bool", "init: str"),
+            ("stubs/dataclasses.pyi", "default: _T", "default: str"),
+            ("stubs/dataclasses.pyi", "@overload", "@unknown"),
+            ("stubs/dataclasses.pyi", "class KW_ONLY:", "field = 1\nclass KW_ONLY:"),
+            ("stubs/typing.pyi", "Type = 0", "Type = 1"),
+            ("tmp/builtins.pyi", "class bool(int)", "class bool(str)"),
+            ("stubs/typing_extensions.pyi", "override(__arg: _T)", "override(__arg: int)"),
+        ):
+            with self.subTest(path=path, before=before):
+                original = (self.cwd / path).read_text()
+                self.assertIn(before, original)
+                self.write(path, original.replace(before, after))
+                self.check(src, unknown=True)
+                self.write(path, original)
+        self.write("tmp/dataclasses.pyi", "def dataclass(x: int) -> int: ...\n")
+        self.assertIn('Module "dataclasses" has no attribute "field"', self.list_oracle(src))
+        self.check(src, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_forwarding_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/paramspec.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        source = """from typing import Callable, ParamSpec
+Pack = ParamSpec("Pack")
+def use(fn: Callable[Pack, int], *a: Pack.args, **k: Pack.kwargs) -> int:
+    return fn(*a, **k)
+def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
+"""
+        expected = ('main:5: error: ParamSpec must have "*args" typed as "Pack.args" '
+                    'and "**kwargs" typed as "Pack.kwargs"\n')
+        self.check(source, expected)
+        self.assertEqual(self.list_oracle(source), expected)
+        for name, old, new in (
+            ("typing", "ParamSpec = 0", "ParamSpec = 1"),
+            ("typing", "Callable = 0", "class Callable: pass"),
+            ("typing", "ParamSpec = 0", "ParamSpec = TypeVar('ParamSpec')"),
+            ("builtins", "tuple(Sequence[T_co]", "tuple(Sequence[T]"),
+            ("builtins", "dict(Mapping[KT, VT])", "dict(Mapping[KT, KT])"),
+            ("builtins", "bool(int)", "bool(str)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(source, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
     def test_list_contract(self):
         self.list_interfaces()
         variance = ('main:4: note: "list" is invariant -- see '
@@ -1204,6 +1326,63 @@ def make() -> Record:
                 self.write(f"tmp/{name}.pyi", files[name])
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_source_variadic_class(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {name: (unit / f"lib-stub/{name}.pyi").read_text()
+                 for name in ("typing", "_typeshed")}
+        files["builtins"] = (unit / "fixtures/tuple.pyi").read_text()
+        (self.cwd / "stubs/typing.pyi").unlink()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        prefix = """from typing import Generic, TypeVarTuple, Unpack
+P = TypeVarTuple("P")
+class Channel(Generic[Unpack[P]]):
+    def __init__(self, *items: Unpack[P]) -> None: ...
+    def send(self, *data: Unpack[P]) -> None: ...
+"""
+        for body in (
+            "a = Channel(1, 'text', False)\nb = Channel()\nreveal_type(a)\n"
+            "reveal_type(b.send)\na.send(1)\nb.send(1)\na.send(True, 't', 1)\n",
+            "stream: Channel[Unpack[tuple[str, ...]]]\nreveal_type(stream.send)\n"
+            "stream.send('a', 'b')\nstream.send('a', 2)\n",
+            "a: Channel[Unpack[tuple[bool, int]]]\nreveal_type(a.send)\na.send(4, 7)\n",
+            "a: Channel[()]\na.send()\nb: Channel[str, int]\nb.send('ok', 3)\n",
+        ):
+            with self.subTest(body=body):
+                program = prefix + body
+                self.check(program, self.list_oracle(program))
+        error = "bad: str = 1\n"
+        mixed = prefix + error + """from typing import Callable, ParamSpec
+Spec = ParamSpec("Spec")
+def relay(fn: Callable[Spec, int], *a: Spec.args, **kw: Spec.kwargs) -> int:
+    return fn(*a, **kw)
+"""
+        self.assertIn("Incompatible types in assignment", self.list_oracle(mixed))
+        self.check(mixed, unknown=True)
+        for tail in ("a: Channel[P]", "a: Channel[Unpack[int]]", "a: Channel[Unpack[P]]",
+                     "a: Channel[Unpack[tuple[int, ...]], str]", "a: Channel[Unknown]",
+                     "a = Channel(1)\na.send(data=1)", "class B(Channel[int]): pass"):
+            with self.subTest(tail=tail):
+                program = prefix + error + tail + "\n"
+                self.assertIn("Incompatible types in assignment", self.list_oracle(program))
+                self.check(program, unknown=True)
+        program = prefix + error + "a: Channel[int]\nreveal_type(a.send)\n"
+        for name, old, new in (
+            ("typing", "TypeVarTuple = 0", ""),
+            ("typing", "Unpack = 0", "Unpack = TypeVar('Unpack')"),
+            ("typing", "TypeVarTuple = 0", "TypeVarTuple = 0\nTypeVarTuple = 0"),
+            ("typing", "Generic = 0", "Generic = 1"),
+            ("builtins", "class bool(int)", "class bool(str)"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(provider=name, change=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.assertTrue(self.list_oracle(program))
+                self.check(program, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typevar(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")
         files = {name: (unit / f"{name}.pyi").read_text()
@@ -1376,6 +1555,68 @@ def send(x: Contra) -> Contra: return x
                 self.assertNotEqual(changed, stub)
                 self.assertIn(expected, "\n".join(errors))
                 self.check(PROGRAM, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_typed_dict_key_inheritance(self):
+        unit = Path(SOURCE, "test-data/unit")
+        stub = (unit / "fixtures/typing-typeddict.pyi").read_text()
+        for name in ("abc", "_typeshed", "builtins"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+
+        def compare(program):
+            with self.subTest(program=program):
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+
+        prefix = "from typing import TypedDict as Table, Required as Must, NotRequired as May, Union\n"
+        base = prefix + """class Tag(Table, total=False):
+    id: Must[int]
+    rank: int
+Label = Table("Label", {"name": May[str], "code": int})
+class Item(Tag, Table, Label, total=False):
+    cost: Must[float]
+"""
+        compare(base + "x = Item(id=1, code=3, cost=2)\nreveal_type(x)\n")
+        compare(base + "x = Item(id=1, code=3, cost=2)\nx = Item()\nreveal_type(x)\n")
+        compare(base + "x = Item()\nreveal_type(x)\n")
+        compare(base + "x = Item(rank='bad', id=3)\nreveal_type(x)\n")
+        compare(base + "class Repeat(Tag, Tag, Tag):\n    pass\nclass Twice(Table, Table):\n    pass\n")
+        for wrapper in ("Must", "May"):
+            compare(prefix + f"class Record(Table):\n    flag: {wrapper}[int, str]\nr: Record\nreveal_type(r)\n")
+            compare(prefix + f'Record = Table("Record", {{"flag": {wrapper}[Union[int, {wrapper}[str]]]}})\n')
+        self.check(prefix + 'Bad = Table("Bad", {"k": Union[Must[int], str]})\nreveal_type(Bad)\n', unknown=True)
+        for tail in ("bad = Item(**{})", "other = dict(id=1)", "bad: complex",
+                     "class Mixed(Item, object):\n    pass", "bad = Item(id=int(2))"):
+            self.check(base + "prior = Item()\n" + tail + "\n", unknown=True)
+        self.write("tmp/typing.pyi", stub.replace("\nRequired = 0\n", "\n"))
+        self.check(base, unknown=True)
+        self.write("tmp/typing.pyi", stub)
+        self.write("tmp/builtins.pyi", (unit / "lib-stub/builtins.pyi").read_text().replace(
+            "class bool(int)", "class bool(str)"))
+        self.check(base, unknown=True)
+
+        self.write("tmp/builtins.pyi", (unit / "fixtures/dict.pyi").read_text())
+        compare(base + """class Order(Table, Item):
+    count: int
+o = Order(id=1, code=4, cost=5, count=2)
+reveal_type(o)
+reveal_type(o.get("id"))
+reveal_type(o.get("name"))
+del o["name"]
+del o["code"]
+o["rank"] = "high"
+""")
+        compare(base + """class Other(Table, total=False):
+    id: str
+class Combined(Tag, Other):
+    pass
+class Extended(Combined, total=False):
+    id: float
+c: Combined
+e: Extended
+reveal_type(c)
+reveal_type(e)
+""")
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_typed_dict(self):

@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    verified_override: bool = false,
     single_entry: bool = false,
     target: Target,
     root_failure: Unsupported = Unsupported {}, shared: Set<str> = Set.new<str>(),
@@ -1091,14 +1092,14 @@ priv fn provider_name(mut ids: Map<str, str>, name: str, identity: str) {
     ids.insert(name.clone(), if stable { identity.clone() } else { "" })
 }
 
-priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>) fails { Unsupported } {
+priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Map<str, str>, verified_override: bool = false) fails { Unsupported } {
     let indent = lines[pos].indent
     let decorated = false
     while pos < lines.len() && lines[pos].indent == indent {
         let l = lines[pos].clone()
         pos = pos + 1
         if l.accept("@") {
-            require(l.accept("overload") && l.peek().is_empty())?
+            require((l.accept("overload") || (member && verified_override && l.accept("override"))) && l.peek().is_empty())?
             decorated = true
             continue
         }
@@ -1110,7 +1111,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             let _ = target_condition(mut l, Target {})?
             require(l.accept(":") && l.peek().is_empty() && pos < lines.len() && lines[pos].indent > indent)?
             let branch = ids.clone()
-            provider_suite(lines, mut pos, false, mut branch)?
+            provider_suite(lines, mut pos, false, mut branch, verified_override)?
             // A class is usable inside its guard, not unconditionally after it.
             for name in branch.keys_view() {
                 if !ids.contains(name) || (branch.get(name) ?? "") != (ids.get(name) ?? "") { ids.insert(name.clone(), "") }
@@ -1152,7 +1153,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             if l.peek().is_empty() {
                 require(pos < lines.len() && lines[pos].indent > indent)?
                 if cls {
-                    provider_suite(lines, mut pos, true, mut ids)?
+                    provider_suite(lines, mut pos, true, mut ids, verified_override)?
                     continue
                 }
                 l = lines[pos].clone()
@@ -1219,7 +1220,7 @@ priv fn Project.check_builtin_provider(p: Project) needs { std.sys.Fs } fails { 
         }
         let pos: u64 = 0
         let ids = Map.new<str, str>()
-        provider_suite(lines, mut pos, false, mut ids)?
+        provider_suite(lines, mut pos, false, mut ids, p.verified_override)?
         require(pos == lines.len())?
     } catch {
         e => fail Unsupported { reason: "unsupported builtins declaration", path, row: e.row, col: e.col }
@@ -1346,7 +1347,7 @@ priv fn Project.validate_star_args(p: Project) needs { std.sys.Fs } fails { Unsu
     require(proved.contains("tuple"))?
 }
 
-priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_mapping(p: Project, mut m: Module, body: Vec<Statement>) -> bool needs { std.sys.Fs } fails { Unsupported } {
     let path = p.interface_path("typing")?
     if path.is_empty() {
         p.require_intrinsic("builtins")?
@@ -1355,8 +1356,26 @@ priv fn Project.validate_mapping(p: Project, names: Set<str>) -> bool needs { st
     try {
         require(path.ends_with("/typing.pyi"))?
         let src = std.sys.Fs.read_text(path) ?? { fail Unsupported {} }
-        validate_mapping_interface(src, names,
+        let minimal = validate_mapping_interface(src, m.typing_names,
             p.interface_dependency("abc")?, p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?)?
+        if minimal {
+            // This builtins contract has a plain dict and no tuple or complex.
+            require(!m.stub && !m.uses_dict_call && !m.uses_tuple && m.functions.len() == 1 && m.functions.contains("object") &&
+                m.class_order.len() == m.typed_dicts.len())?
+            for owner in m.typed_dicts.keys_view() {
+                let shape = m.typed_dicts.get(owner) ?? { fail Unsupported {} }
+                for item in shape.items {
+                    require(" int str bytes float bool object None * ".contains(" ${item.typ} "))?
+                }
+            }
+            for stmt in body {
+                require(stmt.line.annotation.is_empty())?
+                for token in stmt.line.tokens {
+                    require(!" dict tuple complex [ { . ".contains(" ${token.value} "))?
+                }
+            }
+            let _ = m.bases.remove("complex")
+        }
     } catch {
         _ => fail Unsupported { reason: "unproven mapping interface", path }
     }
@@ -1513,6 +1532,31 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         }
         if !proof.rows.is_empty() { fail p.root_failure.clone() }
     }
+    if !m.data_signatures.is_empty() {
+        require(p.single_entry && p.active.len() == 1 && p.root_failure.reason.is_empty())?
+        if p.cli {
+            p.require_intrinsic("dataclasses")?
+            p.require_intrinsic("typing")?
+            p.require_intrinsic("builtins")?
+        } else {
+            for name in ["dataclasses", "typing_extensions"] {
+                for root in p.roots { require(locate(root, name)?.is_empty())? }
+            }
+            let typing = p.interface_dependency("typing")?
+            let builtins = p.interface_dependency("builtins")?
+            let extensions = p.interface_dependency("typing_extensions")?
+            for src in [typing.clone(), builtins.clone(), extensions.clone()] {
+                let idx = index_interface("", src, "", p.target, true)?
+                require(!idx.explicit && idx.guards.is_empty())?
+                let aliases = Set.new<str>()
+                for edge in idx.edges {
+                    require(edge.member != "*" && !idx.locals.contains(edge.alias) && aliases.insert(edge.alias.clone()))?
+                }
+            }
+            validate_dataclasses(p.interface_dependency("dataclasses")?, DataProviders { typing, builtins, extensions })?
+            p.verified_override = true
+        }
+    }
     let edges = Vec.new<Import>()
     for stmt in mut body {
         let head = stmt.line.peek()
@@ -1657,7 +1701,8 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         p.require_intrinsic("collections")?
         p.require_intrinsic("builtins")?
     }
-    let supplied_tuple = m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
+    let packs = m.typing_names.contains("TypeVarTuple")
+    let supplied_tuple = !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
     if supplied_tuple {
         require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
         p.validate_sequence()?
@@ -1665,11 +1710,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         let _ = m.bases.remove("complex")
     }
     if (m.typing_names.contains("Type") && !p.special.contains("@typing.Type")) || m.typing_names.contains("Text") || m.uses_sets || m.typing_names.contains("FrozenSet") || m.typing_names.contains("Set") ||
-        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple) ||
+        m.uses_builtin_protocol || m.uses_classmethod || m.uses_property || m.nullable_exit || (m.uses_tuple && p.shared.is_empty() && !supplied_tuple && !packs) ||
         m.typing_names.contains("ForwardRef") || m.typing_names.contains("Container") || m.typing_names.contains("AbstractSet") || m.typing_names.contains("AnyStr") || m.typing_names.contains("ChainMap") ||
         m.typing_names.contains("Counter") || m.typing_names.contains("DefaultDict") || m.typing_names.contains("OrderedDict") { p.require_intrinsic("builtins")? }
     if !p.cli && (m.typing_names.contains("TypedDict") || m.typed_dicts.len() != 0) {
-        m.supplied_mapping = p.validate_mapping(m.typing_names)?
+        m.supplied_mapping = p.validate_mapping(mut m, body)?
     }
     if m.supplied_mapping && !m.typed_dicts.is_empty() { m.uses_dict_call = false }
     if m.uses_dict_call {
@@ -1678,7 +1723,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
             p.require_intrinsic("builtins")?
             p.require_intrinsic("typing")?
         } else {
-            validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
+            let _ = validate_mapping_interface(p.interface_dependency("typing")?, m.typing_names, "",
                 p.interface_dependency("builtins")?, p.interface_dependency("_typeshed")?, true)?
             m.supplied_builtins = true
         }
@@ -1687,7 +1732,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     } else if !supplied_tuple && (!m.typing_names.is_empty() || m.uses_list) {
         // Supplied protocols and overloads rely on the same scalar hierarchy for overlap,
         // implementation compatibility and call selection as generic signatures.
-        let generic = m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
+        let generic = packs || m.typing_names.contains("ParamSpec") || m.typing_names.contains("TypeVar") || m.typing_names.contains("ClassVar") ||
             (!p.cli && (m.typing_names.contains("overload") || m.typing_names.contains("Protocol")))
         let classes = p.validate_typing(m.typing_names, m.uses_list, generic)?
         if !classes.is_empty() {

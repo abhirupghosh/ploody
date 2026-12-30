@@ -1894,7 +1894,8 @@ priv fn check_methods(mut m: Module, mut d: Diagnostics, unchecked: Set<str>, de
                         let defining = first.split("@")[0].clone()
                         let ancestors = m.bases.get(defining) ?? { fail Unsupported {} }
                         require(ancestors.contains(current) && !current.contains(":"))?
-                        require(!child.abstract_method && !child.class_method && !child.static_method &&
+                        // Synthetic redefinition keys cannot account for every overriding declaration.
+                        require(!child.redefined && !child.abstract_method && !child.class_method && !child.static_method &&
                             child.function_decorator.is_empty() && !m.overrides.contains(first) && child.variants.is_empty())?
                         if defining == owner {
                             let row = if child.final_row != 0 { child.final_row } else { child.row }

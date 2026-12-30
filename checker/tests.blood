@@ -2208,6 +2208,26 @@ test "final methods still check unchecked overrides and non-methods point to the
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "final imports do not mask ordinary redefinitions" {
+    let pre = "from typing import final\n"
+    let funcs = "def foo() -> None: pass\ndef foo() -> None: pass\n"
+    assert render_source("$pre$funcs", "m.py", true, false)? ==
+        "m.py:3:1: error: Name \"foo\" already defined on line 2  [no-redef]\n"
+    assert render_source("$pre$funcs".replace("foo", "_"), "m.py", true, false)?.is_empty()
+    assert render_source("${pre}@final\nclass X: pass\n$funcs", "m.py", true, false)? ==
+        "m.py:5:1: error: Name \"foo\" already defined on line 4  [no-redef]\n"
+    let methods = "    def f(self) -> None: pass\n    def f(self) -> None: pass\n"
+    assert render_source("${pre}class A:\n$methods", "m.py", true, false)? ==
+        "m.py:4:5: error: Name \"f\" already defined on line 3  [no-redef]\n"
+    let base = "${pre}class A:\n    @final\n    def run(self) -> None: pass\n"
+    assert render_source("${base}class B(A):\n$methods", "m.py", true, false)? ==
+        "m.py:7:5: error: Name \"f\" already defined on line 6  [no-redef]\n"
+    for bad in ["${base}    def run(self) -> None: pass", "${base}class B(A):\n$methods".replace("def f", "def run")] {
+        let attempt = try render_source(bad, "m.py", true, false)
+        assert attempt.is_err()
+    }
+}
+
 test "repeated definitions cannot obscure invalid final decorators" {
     let src = "from typing import final\n@final\ndef helper() -> None: pass\n"
     for bad in ["${src}def helper() -> None: pass", src.replace("@final", "def helper() -> None: pass\n@final")] {

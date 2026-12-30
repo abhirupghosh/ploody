@@ -667,7 +667,7 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
     let getter = decorator == "property"
     let name = l.name()?
     let method = !owner.is_empty()
-    if decorator == "@final" { require(method && !name.starts_with("__") && !conditional)? }
+    if decorator == "@final" { require((!method || !name.starts_with("__")) && !conditional)? }
     if !function_decorator.is_empty() { require(!name.starts_with("__") && name != "_" && group.is_empty())? }
     if decorator.ends_with(".deprecated") { require(m.stub && method && !name.starts_with("__"))? }
     let protocol = method && (name == "__enter__" || name == "__exit__")
@@ -870,9 +870,9 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
         let previous = m.functions.get(key) ?? { fail Unsupported {} }
         require(previous.declaration_only)?
         variants = previous.variants.clone()
-    } else if m.functions.lookup(key) is .Some(first) {
-        // Later definitions have synthetic keys and cannot be checked for final overrides.
-        require(m.stub || !m.typing_names.contains("final"))?
+    } else if m.functions.contains(key) {
+        let first = m.functions.get(key) ?? { fail Unsupported {} }
+        require(first.final_row == 0)?
         require(decorator.is_empty() && !variant && (!method || !name.starts_with("__")))?
         require(first.row != 0 && first.variants.is_empty() && !first.declaration_only &&
                 first.function_decorator.is_empty() && !first.abstract_method && !first.class_method)?
@@ -890,6 +890,10 @@ priv fn function(mut l: Line, owner: str, mut m: Module, mut d: Diagnostics, dec
             }
         } else if name != "_" {
             d.error(row, col, "Name \"$name\" already defined on line ${first.row}", "no-redef")
+        }
+        if method {
+            first.redefined = true
+            m.functions.insert(key.clone(), move first)
         }
         // Keep the first callable visible, even inside a later definition.
         // Each later body still needs its own parameters, locals and return type.
@@ -1747,7 +1751,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
             } else if sealed || type_only || disjoint {
                 require(l.indent == decorator_indent && (head == "class" || head == "@"))?
             }
-            let method_decorator = decorator.clone()
+            let method_decorator = if sealed && head == "def" { "@final" } else { decorator.clone() }
             let variant = decorator == "@typing.overload"
             if !decorator.is_empty() {
                 require(l.indent == decorator_indent && (in_class || ((variant || decorator.starts_with("#")) && root)))?

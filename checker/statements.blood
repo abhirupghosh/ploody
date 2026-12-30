@@ -225,17 +225,21 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
     require(!c.module.final_fields.contains("$owner@$member"))?
+    let stored = expected.clone()
     let generic = type_variable(expected)
     if generic {
         expected = c.module.specialize(receiver, owner, expected)
         require(!expected.is_empty())?
     }
+    let descriptor = c.module.descriptor_fields.contains("$owner@$member")
     let shared = c.module.class_vars.contains("$owner@$member")
-    require(!access.temporary || shared)?
+    require(!access.temporary || shared || descriptor)?
     if access.via_class {
         // Only track straight-line writes to concrete fields.
         require(l.indent == 0 && shared && concrete_member_type(c.module, expected))?
         require((c.module.class_binding_rows.get("$owner@$member") ?? { fail Unsupported {} }) < l.row)?
+    } else if descriptor {
+        expected = descriptor_type(mut c, receiver, expected, true, l.row, l.tokens[0].col)?
     } else if shared {
         c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to class variable \"$member\" via instance", "misc")
     } else if c.module.properties.contains("$owner@$member") {
@@ -245,6 +249,14 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
+    if descriptor && !access.temporary {
+        // Mypy can narrow future reads only when RHS <: getter <: setter.
+        let key = c.module.descriptor_hook(stored, "__get__")
+        let read = if key.is_empty() { stored.clone() }
+            else if c.module.functions.lookup(key) is .Some(getter) { getter.result.clone() }
+            else { "*" }
+        require(v.typ == read || !c.module.subtype(v.typ, read) || !c.module.subtype(read, expected))?
+    }
     if !c.module.subtype(v.typ, expected) {
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
@@ -323,6 +335,33 @@ priv fn fresh_local(c: Context, name: str) -> str fails { Unsupported } {
     key
 }
 
+// Flat unpacking of fresh literals has no aliasing or RHS name reads.
+priv fn empty_targets(l: Line) -> u64 {
+    let tokens = l.tokens
+    if tokens.len() < 4 || (tokens[1].value != "=" && tokens[1].value != ",") { return 0 }
+    let count: u64 = 0
+    let pos: u64 = 0
+    loop {
+        if pos + 1 >= tokens.len() || !identifier(tokens[pos].value) { return 0 }
+        count = count + 1
+        pos = pos + 2
+        if tokens[pos - 1].value == "=" { break }
+        if tokens[pos - 1].value != "," { return 0 }
+    }
+    for i in 0..count {
+        if pos + 1 >= tokens.len() { return 0 }
+        let open = tokens[pos].value
+        let close = tokens[pos + 1].value
+        if !(open == "[" && close == "]") && !(open == "{" && close == "}") { return 0 }
+        pos = pos + 2
+        if i + 1 < count {
+            if pos >= tokens.len() || tokens[pos].value != "," { return 0 }
+            pos = pos + 1
+        }
+    }
+    if pos == tokens.len() { count } else { 0 }
+}
+
 priv fn chain_target(l: Line, pos: u64) -> bool {
     let tokens = l.tokens
     pos + 1 < tokens.len() && tokens[pos + 1].value == "=" && identifier(tokens[pos].value)
@@ -361,7 +400,80 @@ priv fn delete_names(mut l: Line, mut c: Context) fails { Unsupported } {
     if !closer.is_empty() { require(l.accept(closer))? }
 }
 
+struct UnpackSlot { typ: str, col: u64 }
+
+// Parentheses group a single name; commas and list targets introduce slots.
+// Record the shape separately so equal leaf counts cannot hide different nesting.
+priv fn unpack_shape(mut l: Line, c: Context, mut slots: Vec<UnpackSlot>, target: bool, close: str, depth: u64) -> str fails { Unsupported } {
+    require(depth < 32)?
+    let shape = ""
+    let sequence = close == "]"
+    loop {
+        if l.accept("(") {
+            shape.push(unpack_shape(mut l, c, mut slots, target, ")", depth + 1)?)
+        } else if target && l.accept("[") {
+            shape.push(unpack_shape(mut l, c, mut slots, target, "]", depth + 1)?)
+        } else {
+            let col = l.column()?
+            let name = l.name()?
+            require(name != "_" && !builtin_name(name) && !c.module.aliases.contains(name))?
+            let binding = c.vars.get(":$name") ?? { fail Unsupported {} }
+            let typ = binding.current.clone()
+            require(binding.final_name.is_empty() && !binding.optional && binding.projected.is_empty() && typ == binding.declared)?
+            require(c.module.class_argument(typ) && !c.module.protocols.contains(typ))?
+            require(!c.module.tuple_bases.contains(typ) && !c.module.classes.contains(typ) && !typ.contains(":"))?
+            slots.push(UnpackSlot { typ, col })
+            shape.push(".")
+        }
+        if !l.accept(",") { break }
+        sequence = true
+        if l.peek() == close { break }
+    }
+    if !close.is_empty() { require(l.accept(close))? }
+    if sequence { "($shape)" } else { shape }
+}
+
+priv fn unpack_names(mut l: Line, mut c: Context) fails { Unsupported } {
+    require(c.scope.is_empty() && !c.module.stub && l.annotation.is_empty())?
+    for token in l.tokens { require(token.row == l.row)? }
+    let targets = Vec.new<UnpackSlot>()
+    let values = Vec.new<UnpackSlot>()
+    let shape = unpack_shape(mut l, c, mut targets, true, "=", 0)?
+    require(shape != "." && shape == unpack_shape(mut l, c, mut values, false, "", 0)? && l.peek().is_empty())?
+    for i in 0..targets.len() {
+        let want = targets[i].typ
+        let v = values[i]
+        if v.typ == want { continue }
+        // A proper subtype would change the flow type after the write.
+        require(!c.module.subtype(v.typ, want))?
+        let got = v.typ
+        c.diagnostics.range_error(l.row, v.col, l.row, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment", true)
+    }
+}
+
+priv fn unpack_target(l: Line) -> bool {
+    if l.peek() == "[" { return true }
+    if l.peek() != "(" { return l.tokens.len() > 1 && l.tokens[1].value == "," }
+    for token in l.tokens {
+        if token.value == "=" { break }
+        if token.value == "," || token.value == "[" { return true }
+    }
+    false
+}
+
+priv fn tuple_spread(l: Line) -> bool {
+    for token in l.tokens {
+        if token.value == "*" { return true }
+    }
+    false
+}
+
 priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes: bool) fails { Unsupported } {
+    if unpack_target(l) {
+        require(!stable_writes)?
+        unpack_names(mut l, mut c)?
+        return
+    }
     if chain_target(l, 0) && chain_target(l, 2) {
         require(!conditional && !stable_writes)?
         local_chain(mut l, mut c)?
@@ -499,20 +611,38 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             c.vars.insert(key.clone(), move binding)
             return
         }
-        if l.scalar_tuple_assignment() && binding.declared.is_empty() && binding.current.is_empty() {
+        let fresh = binding.declared.is_empty() && binding.current.is_empty()
+        if l.scalar_tuple_assignment() && (fresh || tuple_spread(l)) {
             require(l.pos == 2 && !c.partials.contains(key))?
             require(c.module.tuple_literals && !conditional && !stable_writes && !c.module.stub && name != "__all__")?
             let wrapped = l.accept("(")
             let fields = Vec.new<str>()
             loop {
-                require(l.peek() != "-" && l.peek() != "+")?
-                let literal = l.literal_value()?
-                require(literal != "None")?
-                fields.push(literal_fallback(literal_type(literal)))
+                if l.accept("*") {
+                    require(c.scope.is_empty() && name != "_" && !c.module.aliases.contains(name))?
+                    let source = l.name()?
+                    let item = c.vars.get("${c.scope}:$source") ?? { fail Unsupported {} }
+                    let t = item.current
+                    require(scalar_tuple(t) && t == item.declared && !item.optional && !c.module.aliases.contains(source))?
+                    for field in tuple_fields(t) {
+                        require(fields.len() < 256)?
+                        fields.push(field.clone())
+                    }
+                } else {
+                    require(l.peek() != "-" && l.peek() != "+")?
+                    let literal = l.literal_value()?
+                    require(literal != "None")?
+                    fields.push(literal_fallback(literal_type(literal)))
+                }
                 if !l.accept(",") || l.peek().is_empty() || (wrapped && l.peek() == ")") { break }
             }
-            require(!wrapped || l.accept(")"))?
+            require(!fields.is_empty() && (!wrapped || l.accept(")")))?
             let typ = applied("tuple", fields)
+            if !fresh {
+                require(binding.final_name.is_empty() && !binding.optional && !binding.parameter)?
+                require(binding.declared == typ && binding.current == typ)?
+                return
+            }
             c.vars.insert(key, Binding { declared: typ.clone(), current: typ })
             return
         }
@@ -2159,6 +2289,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     pos = pos + 2
                 }
             }
+        } else if tokens.len() > 1 && tokens[1].value == "," {
+            for i in 0..empty_targets(stmt.line) {
+                let _ = assignments.insert("${stmt.scope}:${tokens[2 * i].value}")
+            }
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
@@ -2273,6 +2407,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let direction = c.module.variance.get(typ) ?? ""
             require(direction.is_empty() || (direction == "covariant" && c.module.properties.contains(key)))?
         } else { require(typ == "<pending>" || (c.module.known(typ) && !c.module.is_dynamic(typ)))? }
+        let descriptor = !c.module.descriptor_hook(typ, "__get__").is_empty() || !c.module.descriptor_hook(typ, "__set__").is_empty()
+        require(descriptor == c.module.descriptor_fields.contains(key))?
+        if descriptor {
+            require(c.module.parameters(parts[0]).is_empty() && c.module.parameters(typ).is_empty() && c.module.protocols.is_empty())?
+        }
         validate_annotation(c, typ, parts[0], c.module.class_binding_rows.get(key) ?? 0)?
         c.module.attributes.insert(key.clone(), typ)
     }
@@ -2372,6 +2511,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.peek().is_empty() && !c.terminating_call)?
             continue
         }
+        let partial_count = empty_targets(l)
         let augmented = l.tokens.len() >= 3 && l.tokens[1].value == "+="
         if stmt.ordered && !stmt.guard && !writes_flag && !augmented && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             // A read-only subscript cannot rebind a guarded variable.
@@ -2381,6 +2521,12 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             }
         }
         if ended.contains(c.scope) { fail Unsupported { reason: "statement after terminating branch", row: l.row, col: l.tokens[0].col } }
+        if unchecked.contains(c.scope) && c.module.descriptor_fields.contains(stmt.attribute) {
+            require(!check_untyped && c.scope == stmt.attribute.split("@")[0])?
+            let _ = l.literal_value()?
+            require(l.peek().is_empty() && l.tokens[l.pos - 1].fields.is_empty())?
+            continue
+        }
         if l.peek() != "pass" && unchecked.contains(c.scope) {
             fail Unsupported { reason: "unchecked function body", row: l.row, col: l.tokens[0].col }
         }
@@ -2393,6 +2539,14 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 for i in l.pos..l.tokens.len() {
                     require(!c.assignments.contains("${c.scope}:${l.tokens[i].value}"))?
                 }
+            }
+            if !c.scope.is_empty() && c.module.descriptor_fields.contains(stmt.attribute) {
+                require(l.pos > 0)?
+                l.pos = l.pos - 1
+                let receiver = c.scope.clone()
+                restricted_write(mut l, mut c, receiver, stmt.attribute.split("@")[1])?
+                require(l.peek().is_empty())?
+                continue
             }
             let expected = c.module.attributes.get(stmt.attribute) ?? { fail Unsupported {} }
             if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
@@ -2492,6 +2646,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             flows.push(move flow)
             continue
         } else if stmt.guard {
+            if stmt.definition_guard {
+                let binding = c.vars.get(":${l.peek()}") ?? { fail Unsupported {} }
+                require(c.module.is_dynamic(binding.declared) && c.module.is_dynamic(binding.current))?
+            }
             let _ = expression(mut l, mut c, 0)?
         } else if l.accept("break") || l.accept("continue") {
             require(stmt.branch_exit && !iterations.is_empty())?
@@ -2585,17 +2743,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
-        } else if !stmt.conditional && l.tokens.len() == 4 &&
-            l.tokens[1].value == "=" && ((l.tokens[2].value == "[" && l.tokens[3].value == "]") ||
-            (l.tokens[2].value == "{" && l.tokens[3].value == "}")) &&
-            l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
-            let name = l.name()?
-            let key = "${c.scope}:$name"
-            require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
-            require(!c.scope.is_empty() || !name.starts_with("__"))?
-            require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(!c.partials.contains(key) && !c.class_info.contains(key) && !attempt.protected && !attempt.handler)?
-            c.partials.insert(key, PartialContainer { name, row: l.row, col: l.tokens[0].col, mapping: l.tokens[2].value == "{" })
+        } else if !stmt.conditional && l.annotation.is_empty() && partial_count > 0 &&
+            (l.tokens[1].value == "," || !c.vars.contains("${c.scope}:${l.tokens[0].value}")) {
+            require(!c.module.stub && !attempt.protected && !attempt.handler)?
+            let rhs = 2 * partial_count
+            for i in 0..partial_count {
+                let target = l.tokens[2 * i]
+                let name = target.value.clone()
+                let key = "${c.scope}:$name"
+                require(name != "_" && !typing_binding(c.module, name))?
+                require(!c.scope.is_empty() || !name.starts_with("__"))?
+                require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
+                require(!c.vars.contains(key) && !c.partials.contains(key) && !c.class_info.contains(key))?
+                let mapping = l.tokens[rhs + 3 * i].value == "{"
+                c.partials.insert(key, PartialContainer { name, row: target.row, col: target.col, mapping })
+            }
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && c.partials.contains("${c.scope}:${l.peek()}") {
             partial_write(mut l, mut c)?
@@ -2624,6 +2786,11 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     e => fail l.problem(e, "unsupported augmented addition")
                 }
             }
+        } else if !stmt.class_call.is_empty() {
+            class_body_call(mut l, mut c, stmt.class_call)?
+        } else if !c.module.stub && !c.scope.is_empty() && l.tokens.len() == 3 && l.tokens[1].value == "+" {
+            require(l.annotation.is_empty())?
+            let _ = expression(mut l, mut c, 0)?
         } else if !c.module.stub && c.scope.is_empty() && ((l.tokens.len() == 1 && identifier(l.peek())) ||
             (l.tokens.len() == 3 && l.tokens[1].value == ".") ||
             (l.tokens.len() >= 3 && l.tokens[1].value == "+")) {
@@ -2906,6 +3073,7 @@ priv fn list_mutation(mut l: Line, mut c: Context) -> bool fails { Unsupported }
 }
 
 fn is_call(l: Line) -> bool {
+    if l.peek() == "(" && unpack_target(l) { return false }
     let i = l.pos + 1
     loop {
         if i >= l.tokens.len() { return false }

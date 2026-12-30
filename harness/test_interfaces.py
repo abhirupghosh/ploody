@@ -362,6 +362,51 @@ def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_supplied_tuple_annotations(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        self.write("tmp/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        prefix = """from typing import Tuple, TypeVar
+class Base: pass
+class Print(Base): pass
+fixed: Tuple[Print, Print]
+many: Tuple[Base, ...]
+"""
+        join = """T = TypeVar("T")
+def combine(a: T, b: T) -> T: ...
+"""
+        for tail in (
+            "pair: Tuple[Base, Base]\npair = fixed\n",
+            "fixed = many\nreveal_type(many)\n",
+            join + "reveal_type(combine(fixed, many))\nreveal_type(combine(many, fixed))\n",
+            "def empty(x: Tuple[()]) -> None: pass\nempty(())\nempty((1,))\n",
+            "def take(*args: Print) -> None:\n    args = many\n",
+        ):
+            with self.subTest(tail=tail):
+                src = prefix + tail
+                expected = self.oracle(src, typing, allow_empty_bodies=True)
+                self.check(src, "".join(line + "\n" for line in expected))
+
+        bad = prefix + "fixed = many\n"
+        for tail in (
+            "x: Tuple[int, ...] = (1, 's')",
+            "x: Tuple[int] = ('s',)",
+            "many = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 's')",
+            "many = fixed", "y = len(many)", "y = str(1)", "y = 1 + 2",
+            "x: Tuple[Missing, ...]", "x = 1j",
+            "def values() -> Tuple[int, ...]: return (1,2,3,4,5,6,7,8,9,10,'s')",
+        ):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", unknown=True)
+        gradual = prefix.replace("import Tuple", "import Any, Tuple") + join
+        self.check(gradual + "x: Tuple[Any, ...]\nreveal_type(combine(fixed, x))\n", unknown=True)
+        self.check(gradual + "d: Any\nfixed = (d, d)\nreveal_type(fixed)\n", unknown=True)
+        for marker in ("Tuple", "TypeVar"):
+            self.write("tmp/typing.pyi", typing.replace(marker + " = 0", marker + " = 1"))
+            self.check(bad, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_format_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}

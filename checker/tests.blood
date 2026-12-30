@@ -739,6 +739,12 @@ test "sequence arguments bind an element per call and reject iterable-only value
     }
 }
 
+test "repeated tuples qualify nominal elements without rewriting substrings" {
+    let src = "from typing import Tuple\nclass Print: pass\nx: Tuple[Print, ...]\nreveal_type(x)\n"
+    assert render_source(src, "main.py", false, false)? == "main:4: note: Revealed type is \"builtins.tuple[__main__.Print, ...]\"\n"
+    assert render_source(src, "main.py", true, false)? == "main.py:4:13: note: Revealed type is \"tuple[Print, ...]\"\n"
+}
+
 test "a repeated tuple accepts exactly the compatible fixed fields, not vice versa" {
     let m = new_module()
     assert m.subtype("tuple[()]", "tuple[int, ...]")

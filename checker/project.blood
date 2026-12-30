@@ -1777,7 +1777,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
     }
     p.attach_children(edges, mut m)?
     children.reverse()
-    let supplied_tuple = p.validate_providers(mut m, body, edges)?
+    p.validate_providers(mut m, body, edges)?
     let _ = p.active.remove(id)
     p.reports[index].imports = move children
     if !deferred.is_empty() {
@@ -1793,11 +1793,11 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if low == index { p.component(id)? }
         return
     }
-    p.check_resolved(id, path, index, supplied_tuple, move m, move body, move diagnostics)?
+    p.check_resolved(id, path, index, move m, move body, move diagnostics)?
 }
 
 // Provider proofs need not occupy stack space while descending into imports.
-priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statement>, edges: Vec<Import>) -> bool needs { std.sys.Fs } fails { Unsupported } {
+priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statement>, edges: Vec<Import>) needs { std.sys.Fs } fails { Unsupported } {
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
     if m.uses_abc || m.uses_tuple || m.uses_list || m.uses_dict_call || !m.typing_names.is_empty() || !m.implicit_generators.is_empty() {
@@ -1875,8 +1875,13 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
     }
     let supplied_tuple = !views && !packs && m.uses_tuple && !p.cli && p.shared.is_empty() && !p.interface_path("builtins")?.is_empty()
     if supplied_tuple {
-        require(!m.uses_list && m.typing_names.contains("Tuple") && m.typing_names.len() == 1)?
-        p.validate_sequence()?
+        require(!m.stub && edges.is_empty() && p.active.len() == 1)?
+        require(!m.uses_list && !m.uses_dict_call && m.typing_names.contains("Tuple"))?
+        m.supplied_tuple = true
+        for symbol in m.typing_names.items_view() {
+            require(" Tuple Any TypeVar ".contains(" $symbol "))?
+        }
+        p.validate_sequence(m.typing_names)?
         m.supplied_builtins = true
         let _ = m.bases.remove("complex")
     }
@@ -1979,11 +1984,33 @@ priv fn Project.validate_providers(p: Project, mut m: Module, body: Vec<Statemen
     }
     // A dependency named sys is not the checker's intrinsic module.
     if m.target_guard { require((m.aliases.get("sys") ?? "") == "@sys")? }
-    supplied_tuple
+}
+
+// The sequence contract does not provide arbitrary scalar operators or
+// builtin calls. Keep annotation-only bodies to names, literals and calls
+// whose signatures we have, including the nullary int guard.
+priv fn tuple_annotation_body(m: Module, body: Vec<Statement>) -> bool {
+    for stmt in body {
+        let l = stmt.line
+        if l.peek() == "class" { continue }
+        for i in 0..l.tokens.len() {
+            let token = l.tokens[i].value
+            if token == "(" && i > 0 && identifier(l.tokens[i - 1].value) {
+                let name = l.tokens[i - 1].value
+                if name == "int" {
+                    if i + 1 >= l.tokens.len() || l.tokens[i + 1].value != ")" { return false }
+                } else if name != "reveal_type" && !m.functions.contains(name) { return false }
+            }
+            if token == "[" && (i == 0 || (m.aliases.get(l.tokens[i - 1].value) ?? "") != "@typing.Tuple") { return false }
+            if !identifier(token) && !quoted(token) && !digit(token.byte(0)) &&
+                !" ( ) [ ] : , = ... pass if None True False ".contains(" $token ") { return false }
+        }
+    }
+    true
 }
 
 // Keep the body-checking context off the recursive import traversal's stack.
-priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, supplied_tuple: bool, move m: Module,
+priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, move m: Module,
     move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     // Ordered instance tests consume the callable and its scalar hierarchy,
     // not just the typing markers in the parameter annotations.
@@ -1998,13 +2025,14 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, s
             let _ = m.bases.remove("complex")
         }
     }
+    let annotations = m.supplied_tuple && tuple_annotation_body(m, body)
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
-    if supplied_tuple { require(c.needs_tuple_ops)? }
+    if c.module.supplied_tuple && !annotations { require(c.needs_tuple_ops && c.module.typing_names.len() == 1)? }
     if c.needs_tuple_ops {
         if !p.root_failure.reason.is_empty() { fail p.root_failure.clone() }
-        if !supplied_tuple { p.validate_sequence()? }
+        if !c.module.supplied_tuple { p.validate_sequence()? }
     }
     if !c.alias_scalars.is_empty() {
         if p.cli { p.require_intrinsic("builtins")? }

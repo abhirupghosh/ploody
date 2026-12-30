@@ -150,6 +150,10 @@ fn Context.revealed(c: Context, v: Value, depth: u64 = 0) -> str fails { Unsuppo
         }
         return std.text.join(names, " | ")
     }
+    if !c.diagnostics.cli && repeated_tuple(t) && c.module.class_order.contains(repeated_item(t)) {
+        let item = c.revealed(Value { typ: repeated_item(t), row: v.row, col: v.col, end_row: v.end_row }, depth + 1)?
+        return "builtins.tuple[$item, ...]"
+    }
     if t.starts_with("tuple[") && !repeated_tuple(t) && !t.contains(" | ") && !t.contains("Mapping[") {
         if t == "tuple[()]" { return t }
         let fields = tuple_fields(t)
@@ -479,6 +483,10 @@ priv fn infer_bound(m: Module, prior: str, actual: str, ordered: bool = false) -
     require(actual != "<error>" && !actual.contains(" | ") && !actual.starts_with("Literal["))?
     if prior.is_empty() || prior == actual { return actual.clone() }
     require(!m.is_dynamic(prior) && !m.is_dynamic(actual))?
+    if m.supplied_tuple && prior.starts_with("tuple[") && actual.starts_with("tuple[") {
+        // Gradual compatibility is not a least upper bound.
+        require(!tuple_fields(prior).contains("Any") && !tuple_fields(actual).contains("Any"))?
+    }
     if m.subtype(actual, prior) { return prior.clone() }
     if m.subtype(prior, actual) { return actual.clone() }
     require(m.bases.contains(prior) && m.bases.contains(actual))?
@@ -4855,6 +4863,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
     if digit(atom.byte(0)) {
         // The lexer keeps identifiers separate. Only an adjacent suffix is imaginary.
         if l.peek() == "j" || l.peek() == "J" {
+            require(!c.module.supplied_tuple)?
             require(l.tokens[l.pos].row == row && l.tokens[l.pos].col == col + atom.len())?
             l.pos = l.pos + 1
             typ = "complex"

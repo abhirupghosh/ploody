@@ -759,6 +759,55 @@ def broken(fn: Callable[Pack, int], **named: Pack.kwargs) -> None: ...
                 self.assertIn(bad, self.list_oracle(source))
                 self.check(source, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_scalar_generic_signatures(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        builtins = (unit / "fixtures/bool.pyi").read_text()
+        (self.cwd / "stubs/typing.pyi").unlink()
+        self.write("tmp/builtins.pyi", builtins)
+        prefix = "from typing import TypeVar as Slot, Generic\n"
+        method = """class Channel(Generic[Item]):
+    def put(self,
+            arg: Item) -> None:
+        return None
+"""
+        function = "def echo(\n    arg: Item\n) -> Item: return arg\n"
+        identity = """class Channel(Generic[Item]):
+    def echo(self, arg: Item
+    ) -> Item: return arg
+"""
+        for direction in ("covariant", "contravariant"):
+            decl = prefix + f"Item = Slot('Item', {direction}=True)\n"
+            for body in (method, function, identity, method.replace("put", "__init__"),
+                         "def send(\n    a: Item, b: Item,\n    c: Item\n) -> None: pass\n",
+                         "def __private(arg: Item) -> None: pass\n",
+                         "def __post_init__(arg: Item) -> None: pass\n",
+                         method.replace("arg: Item", "arg:\n                Item")):
+                with self.subTest(direction=direction, body=body):
+                    program = decl + body
+                    errors = self.oracle(program, typing)
+                    self.check(program, "".join(line + "\n" for line in errors))
+        bad = prefix + "Item = Slot('Item', covariant=True)\n" + method
+        self.check(bad + "int(1)\n", unknown=True)
+        for marker in ("Generic", "TypeVar"):
+            errors = self.oracle(bad, typing.replace(marker + " = 0", ""))
+            self.assertIn(f'has no attribute "{marker}"', "\n".join(errors))
+            self.check(bad, unknown=True)
+        self.write("tmp/typing.pyi", typing)
+        for name, provider, old, new in (
+            ("typing", typing, "TypeVar = 0", "TypeVar = 1"),
+            ("typing", typing, "Generic = 0", "Generic = TypeVar('Generic')"),
+            ("builtins", builtins, "bool(int)", "bool(str)"),
+            ("builtins", builtins, "tuple(Generic[T])", "tuple(Generic[int])"),
+            ("builtins", builtins, "from typing import", "import _typeshed\nfrom typing import"),
+        ):
+            with self.subTest(provider=name, change=new):
+                self.assertIn(old, provider)
+                self.write(f"tmp/{name}.pyi", provider.replace(old, new))
+                self.check(bad, unknown=True)
+                self.write(f"tmp/{name}.pyi", provider)
+
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
     def test_supplied_plain_protocol(self):
         unit = Path(SOURCE, "test-data/unit/lib-stub")

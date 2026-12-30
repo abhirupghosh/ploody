@@ -604,6 +604,32 @@ test "a repeated tuple accepts exactly the compatible fixed fields, not vice ver
     assert m.subtype("tuple[Any, ...]", "tuple[int, int]")
 }
 
+test "directional signatures use parameter rows and return annotation positions" {
+    let src = "from typing import Generic, TypeVar\nOut = TypeVar('Out', covariant=True)\nIn = TypeVar('In', contravariant=True)\n"
+    let method = "class Box(Generic[Out]):\n    def send(self,\n             value:\n                 Out) -> None: pass\n"
+    let function = "def echo(\n    value: In\n) -> In: return value\n"
+    let want = "m.py:6:18: error: Cannot use a covariant type variable as a parameter  [misc]\n"
+    want.push("m.py:10:6: error: Cannot use a contravariant type variable as return type  [misc]\n")
+    assert render_source("$src$method$function", "m.py", true, false)? == want
+    let clean = "class Sink(Generic[In]):\n    def put(self, value: In) -> None: pass\n"
+    assert render_source("$src$clean", "m.py", true, false)? == ""
+    for tail in ["int(1)\n", "def bad(x): # type: (Out) -> None\n    pass\n"] {
+        let refused = try render_source("$src$method$tail", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "variance errors deduplicate per line and precede unbound return errors" {
+    let src = "from typing import TypeVar\nT = TypeVar('T', covariant=True)\nS = TypeVar('S', contravariant=True)\n"
+    src.push("def send(\n    a: T, b: T,\n    c: T\n) -> None: pass\n")
+    src.push("def make(\n    n: int\n) -> S: raise ValueError()\n")
+    let want = "m.py:5:8: error: Cannot use a covariant type variable as a parameter  [misc]\n"
+    want.push("m.py:6:8: error: Cannot use a covariant type variable as a parameter  [misc]\n")
+    want.push("m.py:10:6: error: Cannot use a contravariant type variable as return type  [misc]\n")
+    want.push("m.py:10:6: error: A function returning TypeVar should receive at least one argument containing the same TypeVar  [type-var]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "variance follows the declaring base after swapping parameters" {
     let m = new_module()
     m.bases.insert("Pair", ["Pair", "object"])

@@ -206,6 +206,15 @@ fn validate_ordered_dict(src: str) fails { Unsupported } {
 @derive(Copy)
 struct InterfaceNeeds { generic: bool, string_addition: bool = false, scalar_only: bool = false }
 
+priv fn typing_markers(src: str) -> Set<str> fails { Unsupported } {
+    let d = new_diagnostics("", "", false)
+    let markers = Set.new<str>()
+    for line in contract_lines(src, mut d)? {
+        if line.indent == 0 && matches_line(line, "${line.peek()} = 0") { let _ = markers.insert(line.peek().clone()) }
+    }
+    markers
+}
+
 fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, needs_contract: InterfaceNeeds) -> Set<str> fails { Unsupported } {
     if needs_contract.generic {
         let exports = contract_module("typing", src,
@@ -219,9 +228,16 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
             if name == "@module" { continue }
             require(exports.contains(name) && " ClassVar Generic Generator TypeVar ParamSpec Protocol overload Any Literal Final TYPE_CHECKING Callable Optional Union ".contains(" $name "))?
         }
-        // A scalar provider with no _typeshed imports can prove the
-        // nominal overload domain independently of the sequence contracts.
+        // A scalar provider without _typeshed imports can prove nominal
+        // signatures independently of sequence operations.
         if protocols.is_empty() {
+            if names.contains("TypeVar") {
+                require(!needs_contract.string_addition)?
+                for name in names.items_view() { require(name == "Generic" || name == "TypeVar")? }
+                let markers = typing_markers(src)?
+                require(markers.contains("TypeVar") && markers.contains("Generic"))?
+                return validate_builtins(markers, Map.new<str, Header>(), builtins, true)?
+            }
             require(names.contains("overload") && !needs_contract.string_addition)?
             for name in names.items_view() {
                 require(" overload @module Any Union Optional ".contains(" $name "))?
@@ -243,11 +259,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         }
         if packs {
             require(!needs_contract.string_addition)?
-            let d = new_diagnostics("", "", false)
-            let markers = Set.new<str>()
-            for line in contract_lines(src, mut d)? {
-                if line.indent == 0 && matches_line(line, "${line.peek()} = 0") { let _ = markers.insert(line.peek().clone()) }
-            }
+            let markers = typing_markers(src)?
             for name in ["Generic", "TypeVarTuple", "Unpack"] {
                 if names.contains(name) { require(markers.contains(name))? }
             }
@@ -327,7 +339,7 @@ fn validate_interface(src: str, names: Set<str>, builtins: str, protocols: str, 
         // typing slot. No marker or synthetic class stands in for the target.
         require(!env.symbols.contains("List"))?
         if !needs_contract.scalar_only { env.sequence_contract()? }
-        classes = env.validate_builtins(builtins, needs_contract.scalar_only)?
+        classes = validate_builtins(env.markers, env.classes, builtins, needs_contract.scalar_only)?
     }
     // Annotation hooks and the static import guard only. A marker does
     // not prove factory, decorator, class layout or member semantics.
@@ -469,7 +481,7 @@ priv fn BuiltinInterface.method(mut env: BuiltinInterface, owner: str, mut l: Li
     require(env.methods.insert(key))?
 }
 
-priv fn Interface.validate_builtins(typing: Interface, src: str, scalar_only: bool) -> Set<str> fails { Unsupported } {
+priv fn validate_builtins(markers: Set<str>, classes: Map<str, Header>, src: str, scalar_only: bool) -> Set<str> fails { Unsupported } {
     let d = new_diagnostics("", "", false)
     let lines = contract_lines(src, mut d)?
     require(!d.has_errors && d.ignores.len() == 0)?
@@ -497,8 +509,8 @@ priv fn Interface.validate_builtins(typing: Interface, src: str, scalar_only: bo
                     let name = l.name()?
                     require(" TypeVar Generic Iterable Iterator Sequence overload ".contains(" $name "))?
                     if name == "overload" || name == "Generic" || name == "TypeVar" {
-                        require(typing.markers.contains(name))?
-                    } else { require(typing.classes.contains(name))? }
+                        require(markers.contains(name))?
+                    } else { require(classes.contains(name))? }
                     require(name != env.variable && env.imports.insert(name.clone()))?
                     if !l.accept(",") || (grouped && l.peek() == ")") { break }
                 }

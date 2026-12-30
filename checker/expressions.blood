@@ -3116,6 +3116,8 @@ priv fn attribute_type(c: Context, receiver: str, member: str, shared_only: bool
         let typ = c.module.attributes.get("$owner@$member") ?? ""
         require(typ != "<pending>")?
         if !typ.is_empty() {
+            // Without receiver-specific flow facts the declaration may be stale.
+            require(!c.narrowed_fields.contains("${c.scope}:$owner@$member"))?
             require(!c.module.descriptor_fields.contains("$owner@$member"))?
             require(!shared_only || c.module.class_vars.contains("$owner@$member"))?
             let result = c.module.specialize(receiver, owner, typ)

@@ -277,8 +277,8 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
     } else if !access.via_class && !descriptor && !access.temporary {
-        // A strict subtype would narrow later reads of this particular instance.
-        require(v.typ == expected)?
+        if generic && c.module.supplied_generic { require(v.typ == expected)? }
+        if v.typ != expected { let _ = c.narrowed_fields.insert("${c.scope}:$owner@$member") }
     } else if access.via_class {
         // Narrow the written class expression, not the inherited declaration.
         require(concrete_member_type(c.module, v.typ))?
@@ -3844,9 +3844,8 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 let got = c.diagnostics.contrast(v.typ, expected)
                 let want = c.diagnostics.contrast(expected, v.typ)
                 c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
-            } else if !c.scope.is_empty() {
-                // An instance write can narrow subsequent reads on this receiver.
-                require(v.typ == expected)?
+            } else if !c.scope.is_empty() && v.typ != expected {
+                let _ = c.narrowed_fields.insert("${c.scope}:${stmt.attribute}")
             }
             continue
         }

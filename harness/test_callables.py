@@ -31,6 +31,21 @@ class Callables(unittest.TestCase):
             if reference is not None and os.getenv("VERIFY_MYPY") == "1":
                 self.assertEqual(run(MYPY, *FLAGS), (int(": error:" in reference), reference, ""))
 
+    def test_instance_writes_without_stale_reads(self):
+        for annotation in ("object", "int | str"):
+            source = f"""class B:
+    def f(self, n: int) -> int: return n
+class C(B):
+    x: {annotation}
+    def __init__(self, peer: C) -> None:
+"""
+            for values in (("1",), ("1", '"x"'), ('"x"', "1")):
+                writes = "".join(f"        self.x = {value}\n" for value in values)
+                with self.subTest(annotation=annotation, values=values):
+                    self.check(source + writes)
+                    self.check(source + writes + "        super().f(1)\n")
+                    self.check(source + writes + "        super().f(self.x)\n", None)
+
     def test_super_after_instance_write(self):
         for annotation in ("object", "int | str", "ClassVar[object]"):
             source = f"""from typing import ClassVar

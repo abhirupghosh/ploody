@@ -1079,7 +1079,9 @@ priv fn handler_local(c: Context, mut locals: Set<str>, name: str) fails { Unsup
 // Remove subclasses covered by another arm, retaining source order for
 // unrelated classes. Nested tuples and arbitrary class expressions refuse.
 priv fn caught_type(mut c: Context, mut header: Line) -> str fails { Unsupported } {
-    let tuple = header.accept("(")
+    let start = header.pos
+    let grouped = header.accept("(")
+    let tuple = false
     let arms = Vec.new<str>()
     let valid = true
     loop {
@@ -1087,11 +1089,15 @@ priv fn caught_type(mut c: Context, mut header: Line) -> str fails { Unsupported
         handler_class(c, name, header.row)?
         if !c.module.subtype(name, "BaseException") { valid = false }
         if !arms.contains(name) { arms.push(name.clone()) }
-        if !tuple || !header.accept(",") || header.peek() == ")" { break }
+        if !grouped || !header.accept(",") { break }
+        tuple = true
+        if header.peek() == ")" { break }
     }
-    if tuple { require(header.accept(")"))? }
+    if grouped { require(header.accept(")"))? }
     if !valid {
-        let token = header.tokens[1].clone()
+        // Parentheses belong to the expression only when a comma forms a tuple.
+        let index = if grouped && !tuple { start + 1 } else { start }
+        let token = header.tokens[index].clone()
         c.diagnostics.error(token.row, token.col, "Exception type must be derived from BaseException (or be a tuple of exception classes)", "misc")
         return ""
     }

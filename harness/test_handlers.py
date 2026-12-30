@@ -48,6 +48,21 @@ def check() -> None:
      'main.py:10:17: error: Incompatible types in assignment (expression has type "Peer | Child", variable has type "Peer")  [assignment]\n'
      'main.py:11:12: error: Exception type must be derived from BaseException (or be a tuple of exception classes)  [misc]\n')
 
+    def test_grouped_class_and_tuple_spans(self):
+        self.check("""try: pass
+except (object) as single: pass
+except (object,) as one: pass
+except (object, BaseException) as pair: pass
+except object as bare: pass
+""", "".join(
+            f"main.py:{row}:{column}: error: Exception type must be derived from "
+            "BaseException (or be a tuple of exception classes)  [misc]\n"
+            for row, column in enumerate((9, 8, 8, 8), 2)
+        ))
+        self.check("try: pass\nexcept (BaseException) as caught: pass", "")
+        for nested in ("((object))", "((object,))", "(BaseException, (object,))"):
+            self.check(f"try: pass\nexcept {nested} as caught: pass")
+
     def test_binding(self):
         source = """class Fault(BaseException): pass
 try:

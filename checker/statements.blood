@@ -284,6 +284,33 @@ priv fn fresh_local(c: Context, name: str) -> str fails { Unsupported } {
     key
 }
 
+// Flat unpacking of fresh literals has no aliasing or RHS name reads.
+priv fn empty_targets(l: Line) -> u64 {
+    let tokens = l.tokens
+    if tokens.len() < 4 || (tokens[1].value != "=" && tokens[1].value != ",") { return 0 }
+    let count: u64 = 0
+    let pos: u64 = 0
+    loop {
+        if pos + 1 >= tokens.len() || !identifier(tokens[pos].value) { return 0 }
+        count = count + 1
+        pos = pos + 2
+        if tokens[pos - 1].value == "=" { break }
+        if tokens[pos - 1].value != "," { return 0 }
+    }
+    for i in 0..count {
+        if pos + 1 >= tokens.len() { return 0 }
+        let open = tokens[pos].value
+        let close = tokens[pos + 1].value
+        if !(open == "[" && close == "]") && !(open == "{" && close == "}") { return 0 }
+        pos = pos + 2
+        if i + 1 < count {
+            if pos >= tokens.len() || tokens[pos].value != "," { return 0 }
+            pos = pos + 1
+        }
+    }
+    if pos == tokens.len() { count } else { 0 }
+}
+
 priv fn chain_target(l: Line, pos: u64) -> bool {
     let tokens = l.tokens
     pos + 1 < tokens.len() && tokens[pos + 1].value == "=" && identifier(tokens[pos].value)
@@ -2113,6 +2140,10 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     pos = pos + 2
                 }
             }
+        } else if tokens.len() > 1 && tokens[1].value == "," {
+            for i in 0..empty_targets(stmt.line) {
+                let _ = assignments.insert("${stmt.scope}:${tokens[2 * i].value}")
+            }
         } else if tokens.len() > 2 && tokens[0].value == "(" {
             let _ = assignments.insert("${stmt.scope}:${tokens[1].value}")
         }
@@ -2326,6 +2357,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             require(l.peek().is_empty() && !c.terminating_call)?
             continue
         }
+        let partial_count = empty_targets(l)
         let augmented = l.tokens.len() >= 3 && l.tokens[1].value == "+="
         if stmt.ordered && !stmt.guard && !writes_flag && !augmented && l.peek() != "pass" && l.peek() != "yield" && !is_call(l) {
             // A read-only subscript cannot rebind a guarded variable.
@@ -2538,17 +2570,21 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                     }
                 }
             }
-        } else if !stmt.conditional && l.tokens.len() == 4 &&
-            l.tokens[1].value == "=" && ((l.tokens[2].value == "[" && l.tokens[3].value == "]") ||
-            (l.tokens[2].value == "{" && l.tokens[3].value == "}")) &&
-            l.annotation.is_empty() && !c.vars.contains("${c.scope}:${l.tokens[0].value}") {
-            let name = l.name()?
-            let key = "${c.scope}:$name"
-            require(!c.module.stub && name != "_" && !typing_binding(c.module, name))?
-            require(!c.scope.is_empty() || !name.starts_with("__"))?
-            require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
-            require(!c.partials.contains(key) && !c.class_info.contains(key) && !attempt.protected && !attempt.handler)?
-            c.partials.insert(key, PartialContainer { name, row: l.row, col: l.tokens[0].col, mapping: l.tokens[2].value == "{" })
+        } else if !stmt.conditional && l.annotation.is_empty() && partial_count > 0 &&
+            (l.tokens[1].value == "," || !c.vars.contains("${c.scope}:${l.tokens[0].value}")) {
+            require(!c.module.stub && !attempt.protected && !attempt.handler)?
+            let rhs = 2 * partial_count
+            for i in 0..partial_count {
+                let target = l.tokens[2 * i]
+                let name = target.value.clone()
+                let key = "${c.scope}:$name"
+                require(name != "_" && !typing_binding(c.module, name))?
+                require(!c.scope.is_empty() || !name.starts_with("__"))?
+                require(!c.module.aliases.contains(name) && !c.module.bases.contains(name) && !c.module.functions.contains(name))?
+                require(!c.vars.contains(key) && !c.partials.contains(key) && !c.class_info.contains(key))?
+                let mapping = l.tokens[rhs + 3 * i].value == "{"
+                c.partials.insert(key, PartialContainer { name, row: target.row, col: target.col, mapping })
+            }
             continue
         } else if l.tokens.len() >= 4 && l.tokens[1].value == "[" && c.partials.contains("${c.scope}:${l.peek()}") {
             partial_write(mut l, mut c)?

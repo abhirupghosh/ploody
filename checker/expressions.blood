@@ -1867,8 +1867,8 @@ priv fn dict_index(mut l: Line, mut c: Context, typ: str, depth: u64, statement:
     }
     let name = c.diagnostics.display(typ)
     let code = if statement && l.peek() == "=" { "typeddict-unknown-key" } else { "typeddict-item" }
+    c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
     if !c.diagnostics.ignored(row, code) {
-        c.diagnostics.error(row, col, "TypedDict \"$name\" has no key \"$key\"", code)
         let hint = spelling_hint(options, key)?
         if !hint.is_empty() { c.diagnostics.add(Diagnostic { row, col, msg: "Did you mean $hint?" }) }
     }
@@ -2214,10 +2214,12 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         }
         require((diagnose || c.module.excluded.contains(atom)) && atom == name && target == name && !c.module.known(atom) && !c.module.bases.contains(atom) && !c.module.functions.contains(atom))?
         require(!c.assignments.contains(":$atom") && !builtin_name(atom))?
+        // Dotted imports bind their root even when only the full path was indexed.
+        for alias in c.module.aliases.keys_view() { require(!alias.starts_with("$atom."))? }
         c.diagnostics.error(row, col, "Name \"$atom\" is not defined", "name-defined")
         return "<error>"
     }
-    require(!binding.class_receiver && binding.current != "<unbound>")?
+    require(!binding.class_receiver && binding.current != "<unbound>" && binding.current != "<deleted>")?
     binding.current.clone()
 }
 
@@ -2599,8 +2601,17 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
-        let typ = if op == "-" && concrete_set(left.typ) {
+        let typ = if left.typ == "<deleted>" {
+            require(orderable(right.typ))?
+            c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
+            "<error>"
+        } else if op == "-" && concrete_set(left.typ) {
             set_result(mut c, left, right, op)?
+        } else if op == "+" && left.typ == "None" && right.typ == "str" {
+            require(!left.void_call)?
+            c.needs_scalar_addition = true
+            c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for + (\"None\")", "operator")
+            "<error>"
         } else if !orderable(left.typ) || !orderable(right.typ) {
             binary_result(mut c, left, right, op)?
         } else if op == "-" && left.typ == "str" && right.typ == "str" {
@@ -2610,9 +2621,12 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             "str"
         } else {
             if left.typ == "str" || right.typ == "str" {
-                require(op == "-")?
+                if op == "+" {
+                    require(right.typ == "str" && left.typ != "float")?
+                    c.needs_scalar_addition = true
+                }
                 let at = if left.typ == "str" { left } else { right }
-                let msg = "Unsupported operand types for - (\"${left.typ}\" and \"${right.typ}\")"
+                let msg = "Unsupported operand types for $op (\"${left.typ}\" and \"${right.typ}\")"
                 c.diagnostics.range_error(at.row, at.col, at.end_row, msg, "operator")
             }
             numeric_result(left.typ, right.typ)
@@ -3589,11 +3603,204 @@ priv fn forwarded_target(mut l: Line, c: Context, target: str) -> str fails { Un
     origin
 }
 
+struct BraceField {
+    key: str, member: str, conversion: str, presentation: str, numeric: bool = false
+}
+
+// Delimiter errors take precedence over invalid fields, even earlier ones.
+priv fn brace_targets(s: str, mut targets: Vec<str>) -> str fails { Unsupported } {
+    let i: u64 = 0
+    let start: u64 = 0
+    let level: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        i = i + 1
+        if b != 123 && b != 125 { continue }
+        if level == 0 && i < s.len() && s.byte(i) == b {
+            i = i + 1
+        } else if b == 123 {
+            if level == 0 { start = i }
+            level = level + 1
+        } else if level == 0 {
+            return "Invalid conversion specifier in format string: unexpected }"
+        } else {
+            level = level - 1
+            if level == 0 {
+                require(targets.len() < 256)?
+                targets.push(s[start..i - 1].clone())
+            }
+        }
+    }
+    if level != 0 { return "Invalid conversion specifier in format string: unmatched {" }
+    ""
+}
+
+priv fn presentation(mut field: BraceField, spec: str) fails { Unsupported } {
+    let i: u64 = 0
+    if spec.len() >= 2 && "<>=^".contains(spec[1..2]) { i = 2 }
+    else if !spec.is_empty() && "<>=^".contains(spec[0..1]) { i = 1 }
+    for choices in ["+- ", "#", "0"] {
+        if i < spec.len() && choices.contains(spec[i..i + 1]) {
+            field.numeric = true
+            i = i + 1
+        }
+    }
+    while i < spec.len() && digit(spec.byte(i)) { i = i + 1 }
+    if i < spec.len() && ",_".contains(spec[i..i + 1]) { i = i + 1 }
+    if i < spec.len() && spec.byte(i) == 46 {
+        i = i + 1
+        require(i < spec.len() && digit(spec.byte(i)))?
+        while i < spec.len() && digit(spec.byte(i)) { i = i + 1 }
+    }
+    if i < spec.len() {
+        // Character presentation needs a separate single-character proof.
+        require(i + 1 == spec.len() && spec[i..i + 1] != "c")?
+        field.presentation = spec[i..i + 1].clone()
+    }
+}
+
+priv fn brace_fields(s: str, nested: bool, mut fields: Vec<BraceField>) -> str fails { Unsupported } {
+    let targets = Vec.new<str>()
+    let error = brace_targets(s, mut targets)?
+    if !error.is_empty() { return error }
+    for target in targets {
+        require(fields.len() < 256)?
+        for b in 0..target.len() { require(target.byte(b) >= 32 && target.byte(b) < 127)? }
+        let i: u64 = 0
+        while i < target.len() && !".[:!".contains(target[i..i + 1]) { i = i + 1 }
+        let key = target[0..i].clone()
+        if key.contains("{") || key.contains("}") { return "Conversion value must not contain { or }" }
+        if !key.is_empty() && !identifier(key) {
+            require(key.len() <= 16 && (key.len() == 1 || !key.starts_with("0")))?
+            for j in 0..key.len() { require(digit(key.byte(j)))? }
+        }
+        let member = ""
+        if i < target.len() && target.byte(i) == 46 {
+            i = i + 1
+            let start = i
+            while i < target.len() && !":!".contains(target[i..i + 1]) { i = i + 1 }
+            member = target[start..i].clone()
+            require(identifier(member) && !member.starts_with("_"))?
+        }
+        let conversion = ""
+        if i < target.len() && target.byte(i) == 33 {
+            i = i + 1
+            if i == target.len() || target.byte(i) == 58 {
+                return "Invalid conversion specifier in format string"
+            }
+            conversion = target[i..i + 1].clone()
+            i = i + 1
+            if i < target.len() && target.byte(i) != 58 { return "Invalid conversion specifier in format string" }
+        }
+        let field = BraceField { key, member, conversion, presentation: "" }
+        if i < target.len() {
+            require(target.byte(i) == 58)?
+            let spec = target[i + 1..target.len()].clone()
+            if spec.contains("{") || spec.contains("}") {
+                if nested { return "Formatting nesting must be at most two levels deep" }
+                fields.push(move field)
+                let problem = brace_fields(spec, true, mut fields)?
+                if !problem.is_empty() { return problem }
+                continue
+            }
+            presentation(mut field, spec)?
+        }
+        fields.push(move field)
+    }
+    ""
+}
+
+priv fn format_problem(mut c: Context, site: Value, message: str, code: str = "str-format") {
+    c.diagnostics.range_error(site.row, site.col, site.end_row, message, code, true)
+}
+
+priv fn check_brace_field(mut c: Context, site: Value, field: BraceField, typ: str) fails { Unsupported } {
+    let actual = typ.clone()
+    if !field.member.is_empty() && !actual.is_empty() {
+        require(actual == "int" || actual == "str" || actual == "float")?
+        let _ = c.missing_format_members.insert("$actual.${field.member}")
+        format_problem(mut c, site, "\"$actual\" has no attribute \"${field.member}\"", "attr-defined")
+        actual = ""
+    }
+    let code = field.presentation.clone()
+    let expected = ""
+    if !code.is_empty() {
+        if "bdoxX".contains(code) { expected = "int" }
+        else if "eEfFgGn%".contains(code) { expected = "int | float" }
+        else if !"sra".contains(code) { format_problem(mut c, site, "Unsupported format character \"$code\"") }
+    }
+    let conv = field.conversion.clone()
+    if !conv.is_empty() {
+        if !"rsa".contains(conv) {
+            format_problem(mut c, site, "Invalid conversion type \"$conv\", must be one of \"r\", \"s\" or \"a\"")
+        }
+        actual = "str"
+    }
+    if !expected.is_empty() && !actual.is_empty() {
+        if actual != "int" && actual != "bool" && !(expected != "int" && actual == "float") {
+            format_problem(mut c, site, "Incompatible types in string interpolation (expression has type \"$actual\", placeholder has type \"$expected\")")
+        }
+    } else if field.numeric && ((!code.is_empty() && "sra".contains(code)) ||
+        (code.is_empty() && actual == "str")) {
+        format_problem(mut c, site, "Numeric flags are only allowed for numeric types")
+    }
+}
+
+priv fn check_braces(mut c: Context, site: Value, template: str, args: Vec<Argument>) fails { Unsupported } {
+    c.uses_str_format = true
+    let bindings = Map.new<str, str>()
+    for i in 0..args.len() {
+        let arg = args[i]
+        require(" int bool str float ".contains(" ${arg.value.typ} "))?
+        bindings.insert(if arg.keyword.is_empty() { "$i" } else { arg.keyword.clone() }, arg.value.typ.clone())
+    }
+    let fields = Vec.new<BraceField>()
+    let problem = brace_fields(template, false, mut fields)?
+    if !problem.is_empty() {
+        format_problem(mut c, site, problem)
+        return
+    }
+    let manual = false
+    let auto: u64 = 0
+    for i in 0..fields.len() {
+        if fields[i].key.is_empty() {
+            fields[i].key = "$auto"
+            auto = auto + 1
+        } else if digit(fields[i].key.byte(0)) { manual = true }
+    }
+    if manual && auto != 0 {
+        format_problem(mut c, site, "Cannot combine automatic field numbering and manual field specification")
+        return
+    }
+    let used = Set.new<str>()
+    for field in fields {
+        let key = field.key.clone()
+        if bindings.contains(key) { let _ = used.insert(key) }
+        else {
+            let label = if digit(key.byte(0)) { "positional format specifier $key" } else { "named format specifier \"$key\"" }
+            format_problem(mut c, site, "Cannot find replacement for $label")
+        }
+    }
+    if used.len() < args.len() { format_problem(mut c, site, "Not all arguments converted during string formatting") }
+    for field in fields { check_brace_field(mut c, site, field, bindings.get(field.key) ?? "")? }
+}
+
 priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, context: str) -> Value fails { Unsupported } {
     require(depth < 64)?
     if starts_string(l) {
+        let first = l.pos
         let text = string_value(mut l, mut c)?
+        let after = l.pos
         if string_suffix(l) || !l.accept(".") { return text }
+        if l.accept("format") {
+            require(!text.literal.is_empty() && l.accept("("))?
+            let template = ""
+            for i in first..after { template.push(l.tokens[i].decoded) }
+            let args = call_arguments(mut l, mut c, depth, "")?
+            let site = Value { typ: "str", row: text.row, col: text.col, end_row: l.tokens[l.pos - 1].row, method_result: true }
+            check_braces(mut c, site, template, args)?
+            return site
+        }
         require(l.accept("join") && l.accept("("))?
         return string_join(mut l, mut c, depth, text.row, text.col)?
     }
@@ -3686,6 +3893,9 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
+        if c.scope.is_empty() && local.current == "<deleted>" && name == atom && (l.peek() == "+" || l.peek() == "-") {
+            return Value { typ: "<deleted>", row, col, end_row: row, name }
+        }
         if local.class_receiver {
             require(!revealing && l.accept("("))?
             let receiver = local.declared.clone()
@@ -3790,6 +4000,12 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                 typ = check_write(mut c, receiver, arg, row, col, end_row)?
                 return Value { typ, row, col, end_row }
             }
+            if c.scope.is_empty() && !c.module.stub && " int bool float bytes str ".contains(" $receiver ") &&
+                !parts[1].starts_with("_") && l.peek().is_empty() && depth == 0 && revealing {
+                c.needs_closed_scalars = true
+                c.diagnostics.error(row, col, "\"$receiver\" has no attribute \"${parts[1]}\"", "attr-defined")
+                return Value { typ: "<error>", row, col, end_row: l.tokens[l.pos - 1].row }
+            }
             typ = attribute_type(c, receiver, parts[1])?
             if local.parameter && c.vars.lookup("${c.scope}:$name") is .Some(field) {
                 require(field.declared == typ)?
@@ -3807,6 +4023,15 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             require(!c.vars.contains("${c.scope}:$atom") && !c.assignments.contains("${c.scope}:$atom"))?
         }
         let target = if dynamic_member { "*" } else { c.module.resolve_name(name) }
+        if c.scope.is_empty() && name != atom && target == name && !c.module.aliases.contains(atom) &&
+            !c.module.bases.contains(atom) && !c.module.functions.contains(atom) &&
+            !c.class_info.contains(":$atom") && !c.partials.contains(":$atom") &&
+            atom != "reveal_type" && atom != "reveal_locals" && l.peek() == "(" {
+            // An unresolved receiver is a name error, not a second call error.
+            let root = c.variable(atom, atom, c.module.resolve_name(atom), row, col, true)?
+            require(root == "<error>" && l.accept("(") && l.accept(")"))?
+            return Value { typ: root, row, col, end_row: l.tokens[l.pos - 1].row }
+        }
         let owner = c.module.private_members.get(name) ?? ""
         if !dynamic_member && !owner.is_empty() {
             let parts = name.split(".")

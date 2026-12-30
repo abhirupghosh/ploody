@@ -1,0 +1,123 @@
+namespace checker
+
+// Reserve mypy 1.20.2 Options attributes and ini_config_types. Unimplemented
+// settings must not be mistaken for misspellings and reported as errors.
+priv fn reserved_option(key: str) -> bool {
+    let word = " $key "
+    for group in [
+        " abs_custom_typeshed_dir allow_empty_bodies allow_redefinition allow_redefinition_new ",
+        " allow_redefinition_old allow_untyped_globals always_false always_true apply_changes bazel ",
+        " build_per_module_cache build_type cache_dir cache_fine_grained cache_map ",
+        " check_untyped_defs clone_for_module color_output compare_stable compile_glob config_file ",
+        " custom_typeshed_dir custom_typing_module debug_cache debug_serialize dep_import_options ",
+        " deprecated_calls_exclude disable_bytearray_promotion disable_error_code ",
+        " disable_expression_cache disable_memoryview_promotion disabled_error_codes ",
+        " disallow_any_decorated disallow_any_explicit disallow_any_expr disallow_any_generics ",
+        " disallow_any_unimported disallow_incomplete_defs disallow_subclassing_any ",
+        " disallow_untyped_calls disallow_untyped_decorators disallow_untyped_defs dump_build_stats ",
+        " dump_deps dump_graph dump_inference_stats dump_type_stats enable_error_code ",
+        " enable_incomplete_feature enabled_error_codes error_summary exclude exclude_gitignore ",
+        " explicit_package_bases export_ref_info export_types extra_checks fast_exit ",
+        " fast_module_lookup files fine_grained_incremental fixed_format_cache follow_imports ",
+        " follow_imports_for_stubs follow_untyped_imports hide_error_codes ignore_errors ",
+        " ignore_missing_imports ignore_missing_imports_per_module implicit_optional ",
+        " implicit_reexport include_docstrings incremental inspections install_types junit_format ",
+        " junit_xml line_checking_stats local_partial_types logical_deps many_errors_threshold ",
+        " modules mypy_path mypyc mypyc_annotation_file mypyc_skip_c_generation namespace_packages ",
+        " native_parser no_silence_site_packages no_site_packages non_interactive num_workers ",
+        " old_type_inference output package_root packages pdb per_module_options platform plugins ",
+        " pos_only_special_methods preserve_asts pretty process_error_codes ",
+        " process_incomplete_features process_strict_bytes python_executable python_version ",
+        " quickstart_file raise_exceptions report_deprecated_as_note report_dirs ",
+        " reveal_verbose_types scripts_are_modules select_options_affecting_cache ",
+        " semantic_analysis_only shadow_file show_absolute_path show_column_numbers ",
+        " show_error_code_links show_error_context show_error_end show_traceback ",
+        " skip_cache_mtime_checks skip_version_check snapshot sqlite_cache strict strict_bytes ",
+        " strict_concatenate strict_equality strict_equality_for_none strict_optional test_env ",
+        " timing_stats transform_source untyped_calls_exclude unused_configs use_builtins_fixtures ",
+        " use_fine_grained_cache use_star_unpack verbosity warn_incomplete_stub warn_no_return ",
+        " warn_redundant_casts warn_return_any warn_unreachable warn_unused_configs ",
+        " warn_unused_ignores ",
+    ] {
+        if group.contains(word) { return true }
+    }
+    false
+}
+
+priv fn unknown_option(key: str) -> bool {
+    if key.starts_with("no__") || key.starts_with("_") || key.starts_with("x_") || key.ends_with("_report") { return false }
+    if key.starts_with("no_") && reserved_option(key[3..key.len()]) { return false }
+    if key.starts_with("allow") && reserved_option("dis$key") { return false }
+    if key.starts_with("disallow") && reserved_option(key[3..key.len()]) { return false }
+    if key.starts_with("show_") && reserved_option("hide_${key[5..key.len()]}") { return false }
+    !reserved_option(key)
+}
+
+priv fn boolean_option(value: str) -> bool fails { Unsupported } {
+    let v = std.text.ascii_lower_str(value)
+    if v == "true" || v == "yes" || v == "on" || v == "1" { return true }
+    require(v == "false" || v == "no" || v == "off" || v == "0")?
+    false
+}
+
+fn inline_config(text: str, row: u64, mut d: Diagnostics) fails { Unsupported } {
+    require(text.len() <= 4096)?
+    let entries = Vec.new<str>()
+    let entry = ""
+    let in_quote = false
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        require(ch < 128)?
+        if ch == 34 { in_quote = !in_quote }
+        else if ch == 44 && !in_quote {
+            entries.push(entry.trim())
+            entry = ""
+        } else { entry.push(text[i..i + 1]) }
+    }
+    if !in_quote && !entry.is_empty() { entries.push(entry.trim()) }
+
+    let order = Vec.new<str>()
+    let values = Map.new<str, str>()
+    for item in entries {
+        let name = item.clone()
+        let value = "True"
+        if item.contains("=") {
+            let pair = std.text.split_once(item, "=") ?? { fail Unsupported {} }
+            name = pair.before.trim()
+            value = pair.after.trim()
+        }
+        let key = std.text.ascii_lower_str(name.replace("-", "_"))
+        require(!key.is_empty())?
+        // mypy extracts this one key before the INI parser folds case.
+        if key == "python_version" { require(name.replace("-", "_") == key)? }
+        if !values.contains(key) { order.push(key.clone()) }
+        values.insert(key.clone(), value.clone())
+    }
+    if values.contains("python_version") {
+        d.error(row, 1, "python_version not supported in inline configuration", "misc")
+    }
+    if in_quote { d.error(row, 1, "Unterminated quote in configuration comment", "misc") }
+    let strict = false
+    for key in order {
+        let value = values.get(key) ?? { fail Unsupported {} }
+        if key == "python_version" { continue }
+        if key == "strict" { strict = boolean_option(value)? }
+        else if key == "warn_unused_ignores" || key == "no_warn_unused_ignores" {
+            d.warn_ignores = boolean_option(value)? == (key == "warn_unused_ignores")
+        } else if key == "enable_error_code" || key == "disable_error_code" {
+            require(!value.is_empty())?
+            for code in value.split(",") { require(code.trim() == "name-defined")? }
+            if key == "enable_error_code" { d.enable_names = true }
+            else { d.disable_names = true }
+        } else if key == "always_true" || key == "always_false" {
+            // Name truthiness has no effect in a file without statements.
+            d.requires_empty_body = true
+        } else {
+            require(unknown_option(key))?
+            d.error(row, 1, "Unrecognized option: $key = $value", "misc")
+        }
+    }
+    if strict {
+        d.error(row, 1, "Setting \"strict\" not supported in inline configuration: specify it in a configuration file instead, or set individual inline flags (see \"mypy -h\" for the list of flags enabled in strict mode)", "misc")
+    }
+}

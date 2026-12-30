@@ -145,3 +145,36 @@ and run `python3.12 harness/score.py ../ploody-baseline/check --seed 806698ef`.
   exits mismatch. Signals and five-second timeouts are separate outcomes.
   Negative controls reject silent success on a missing import or a skipped
   error. Infrastructure failures abort; no missing result is a pass.
+
+## Separate unreachable-warning supplement
+
+This does **not** revise any score above. On [0dc7fb1](https://github.com/abhirupghosh/ploody/commit/0dc7fb1f59cf4098a2fa7fae77ce697b67dcf393)
+(Blood 0.0.23 generic release, Clang 18.1.8, Ubuntu 22.04 x86-64),
+**7 of 263** previously unadapted nodes matched, all with errors. Of the
+240 native executions, 233 explicitly refused and none mismatched, crashed
+or timed out. The other 23 get no credit: 19 target Python 3.10 rather than
+the fixture mode's 3.9 and four require an external typeshed stub. Neither
+dropping the stub nor ignoring the target would be an equivalent replay.
+
+[Summary](unreachable/summary.json) · [Per-ID evidence](unreachable/nodes.json.gz)
+
+Use the two full captures from **Regenerate independently** above, before
+running any baseline comparison. Use a fresh output directory. To repeat
+only the native side against published inputs, run the last command alone.
+
+```sh
+python3.12 "$s/unreachable.py" ./check "$out/original.json" "$out/sanitized.json" "$out/warnings"
+python3.12 -m unittest discover -s "$s"
+python3.12 "$s/audit.py" "$s/unreachable" --binary ./check
+```
+
+Both captures must select the same pinned set of full pytest IDs by the
+sole `# flags: --warn-unreachable` directive. Every ID must be an option
+exclusion in the revised archive, disjoint from all 5,264 frozen executions.
+All are single-step: extra or missing steps invalidate the replay. Check
+both passing mypy runs against each other, raw ordered diagnostics against
+fixture expectations, and expected streams and status against frozen evidence.
+Only the normal answer-blanked files go to the isolated checker, with
+`--fixture --warn-unreachable`. The adapter pins the sorted IDs and the
+executed input manifest (full options and file hashes by ID) as SHA-256 of
+`json.dumps(value, sort_keys=True).encode()`, not the checker answers.

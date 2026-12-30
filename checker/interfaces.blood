@@ -1763,6 +1763,20 @@ priv fn StubContract.usable_import(m: StubContract, identity: str) -> bool {
     }
 }
 
+priv fn sequence_builtins(builtins: str) fails { Unsupported } {
+    let _ = contract_module("builtins", builtins,
+        "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
+}
+
+// A tuple name alone does not prove Iterable[str]. Require the covariant
+// Sequence chain, including its iterator and protocol dependencies.
+fn validate_sequence_interface(typing: str, builtins: str, protocols: str) fails { Unsupported } {
+    let _ = contract_module("typing", typing,
+        "TypeVar Generic Protocol Any Iterable Iterator Sequence Mapping Tuple Union Optional overload Type Self Generator Awaitable Coroutine final reveal_type", true)?
+    let _ = contract_module("_typeshed", protocols, "Protocol TypeVar Iterable SupportsKeysAndGetItem")?
+    sequence_builtins(builtins)?
+}
+
 // Numeric interpolation needs real SupportsInt/SupportsFloat protocols,
 // not merely same-named exports. Keep the proof local to this operation.
 fn format_providers(src: str, builtins: str, protocols: str) -> Set<str> fails { Unsupported } {
@@ -1782,8 +1796,7 @@ fn format_providers(src: str, builtins: str, protocols: str) -> Set<str> fails {
     let scalar = try contract_module("builtins", builtins,
         "_typeshed TypeVar Generic Iterator Sequence Mapping Iterable Tuple Union object type int bool float str bytes function ellipsis list dict tuple", true, true)
     if scalar.is_err() {
-        let _ = contract_module("builtins", builtins,
-            "_typeshed TypeVar Generic Iterator Sequence Iterable Optional overload Tuple Type Self object type int bool float str bytes function ellipsis list dict tuple slice", true, false, true)?
+        sequence_builtins(builtins)?
     }
     let _ = proved.insert("tuple")
     proved

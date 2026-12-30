@@ -93,6 +93,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     container_fields: Set<str> = Set.new<str>(),
     import_defaults: Map<str, str> = Map.new<str, str>(),
     // Class annotations see earlier class bindings, not instance writes in __init__.

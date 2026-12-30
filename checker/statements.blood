@@ -186,6 +186,14 @@ priv fn validate_annotation(c: Context, typ: str, owner: str = "", row: u64 = 0,
     }
 }
 
+priv fn check_slot(mut c: Context, l: Line, receiver: str, member: str) {
+    let names = c.module.layouts.get(receiver) ?? { return }
+    if !names.contains("__dict__") && !names.contains(member) {
+        c.diagnostics.error(l.row, l.tokens[0].col,
+            "Trying to assign name \"$member\" that is not in \"__slots__\" of type \"${c.diagnostics.module_name}.$receiver\"", "misc")
+    }
+}
+
 @derive(Copy)
 struct WriteAccess { via_class: bool = false, temporary: bool = false }
 
@@ -197,6 +205,23 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
             owner = base.clone()
             break
         }
+    }
+    let layout = c.module.layouts.contains(receiver)
+    if layout && owner.is_empty() {
+        // A slot reserves storage; it does not declare an attribute.
+        require(!access.via_class && !access.temporary && !member.starts_with("__"))?
+        let options: Vec<str> = ["__slots__", "__init__"]
+        for base in c.module.bases.get(receiver) ?? Vec.new<str>() {
+            require(!c.module.functions.contains("$base@$member"))?
+            for key in c.module.attributes.keys_view() {
+                if key.starts_with("$base@") { options.push(key.split("@")[1].clone()) }
+            }
+        }
+        require(spelling_hint(options, member)?.is_empty())?
+        let v = expression(mut l, mut c, 0)?
+        require(!v.void_call && l.peek().is_empty())?
+        c.diagnostics.error(l.row, l.tokens[0].col, "\"$receiver\" has no attribute \"$member\"", "attr-defined")
+        return
     }
     let expected = c.module.attributes.get("$owner@$member") ?? { fail Unsupported {} }
     require(!c.module.final_fields.contains("$owner@$member"))?
@@ -216,7 +241,8 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
     } else if c.module.properties.contains("$owner@$member") {
         let display = c.diagnostics.display(owner)
         c.diagnostics.error(l.row, l.tokens[0].col, "Property \"$member\" defined in \"$display\" is read-only", "misc")
-    } else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
+    } else if layout { check_slot(mut c, l, receiver, member) }
+    else { require(generic || c.module.protocols.contains(owner) || expected.starts_with("dict[") || member == "__hash__")? }
     let v = expression(mut l, mut c, 0, expected)?
     require(!v.void_call)?
     if !c.module.subtype(v.typ, expected) {
@@ -2388,14 +2414,15 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             if !c.scope.is_empty() && l.tokens[3].value == ":" { validate_annotation(c, expected)? }
             let v = expression(mut l, mut c, 0, expected)?
             require(!v.void_call && l.peek().is_empty())?
+            if stmt.reassign_final {
+                let name = stmt.attribute.split("@")[1].clone()
+                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
+            }
+            if !c.scope.is_empty() { check_slot(mut c, l, c.scope, stmt.attribute.split("@")[1]) }
             if expected == "<pending>" {
                 require(stmt.inferred)?
                 c.module.attributes.insert(stmt.attribute.clone(), v.typ.clone())
                 continue
-            }
-            if stmt.reassign_final {
-                let name = stmt.attribute.split("@")[1].clone()
-                c.diagnostics.error(l.row, l.tokens[0].col, "Cannot assign to final attribute \"$name\"", "misc")
             }
             if !c.module.subtype(v.typ, expected) {
                 let got = c.diagnostics.contrast(v.typ, expected)

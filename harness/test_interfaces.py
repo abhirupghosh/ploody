@@ -341,6 +341,26 @@ class str:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_closure_provider_boundaries(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        read = "def outer(x: int) -> None:\n    def inner() -> int: return x\n"
+        write = ("def outer(x: int) -> None:\n    def inner() -> None:\n"
+                 "        nonlocal x\n        x = 1\n")
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        for src in (read, write):
+            self.check(src, self.list_oracle(src))
+            for other in ("1 + 2\n", "abs(1)\n", "def other() -> None:\n    1 + 2\n"):
+                self.assertIn(": error:", self.list_oracle(other + src))
+                self.check(other + src, unknown=True)
+        self.write("tmp/builtins.pyi", (unit / "lib-stub/builtins.pyi").read_text())
+        for sign in ("+", "-"):
+            src = write.replace("x = 1", f"x = {sign}1")
+            self.assertIn(": error:", self.list_oracle(src))
+            self.check(src, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_tuple_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         for name in ("typing", "_typeshed"):

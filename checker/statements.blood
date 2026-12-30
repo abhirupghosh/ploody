@@ -3185,8 +3185,8 @@ priv fn closure_atom(mut l: Line, m: Module, s: ClosureScope, owners: Map<str, s
         return
     }
     let _ = l.take()?
-    if m.bases.contains(name) {
-        require(!m.functions.contains(name) && m.bases.lookup(name) is .Some(bases) && bases.len() == 2 && bases[1] == "object")?
+    if m.bases.lookup(name) is .Some(bases) {
+        require(!m.functions.contains(name) && bases.len() == 2 && bases[1] == "object")?
         require(l.accept("(") && l.accept(")"))?
         return
     }
@@ -3199,12 +3199,13 @@ priv fn closure_atom(mut l: Line, m: Module, s: ClosureScope, owners: Map<str, s
     captures.insert("${s.key}:$name", owner)
 }
 
-priv fn bind_closure(m: Module, body: Vec<Statement>, root: str, mut captures: Map<str, str>) fails { Unsupported } {
+priv fn bind_closure(m: Module, body: Vec<Statement>, root: str, mut captures: Map<str, str>, mut scopes: Set<str>) fails { Unsupported } {
     let owners = Map.new<str, str>()
     let key = root.clone()
     let start = captures.len()
     while !key.is_empty() {
         let s = closure_scope(m, body, key)?
+        let _ = scopes.insert(key.clone())
         require(!owners.contains(s.child))?
         if !s.writer.is_empty() {
             let owner = owners.get(s.writer) ?? { fail Unsupported {} }
@@ -3287,6 +3288,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
     bind_upper_bounds(mut m)?
     bind_classes(mut m, body, mut bound_variables, mut diagnostics)?
     let captures = Map.new<str, str>()
+    let closure_scopes = Set.new<str>()
     let scopes = m.functions.keys()
     for scope in scopes {
         if m.newtypes.contains(scope) {
@@ -3299,7 +3301,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
             let child = m.functions.get(sig.local_key) ?? { fail Unsupported {} }
             let isolated = try isolated_suite(m, body, scope, sig)
             if !sig.local_first || !child.local_key.is_empty() || isolated.is_err() {
-                bind_closure(m, body, scope, mut captures)?
+                bind_closure(m, body, scope, mut captures, mut closure_scopes)?
             }
         }
         let class_owner = scope.split("@")[0].clone()
@@ -3646,6 +3648,17 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         }
     }
     let c = Context { module: m, vars, diagnostics, assignments, warn, captures }
+    // A supplied interface need not define ordinary builtins or integer
+    // operators. The closure grammar proves neither unrelated suites nor
+    // the unary protocols used by signed literals.
+    if !closure_scopes.is_empty() {
+        for stmt in body {
+            if !closure_scopes.contains(stmt.scope) { c.needs_intrinsic_builtins = true }
+            for token in stmt.line.tokens {
+                if token.value == "+" || token.value == "-" { c.needs_intrinsic_builtins = true }
+            }
+        }
+    }
     for name in c.module.newtypes.items_view() {
         let order = c.module.bases.get(name) ?? { fail Unsupported {} }
         require_builtin(c, order[1])?

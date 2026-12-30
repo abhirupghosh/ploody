@@ -1092,7 +1092,12 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. A return-only variable or an unbound
+distinct variables infer independently. For two positional arguments whose
+classes each combine two local single-inheritance chains (all with inline
+`pass` bodies), incomparable shared bases are ranked by MRO length. Ties
+use the earlier base of the first argument. Ambiguous keyword calls and
+more complex multiple inheritance remain unsupported.
+A return-only variable or an unbound
 bare variable annotation gets a diagnostic, not an inferred argument.
 A value constraint such as `TypeVar("T", int, str)` promotes a matching
 subtype to the declared choice. This path accepts two to eight unrelated
@@ -1171,8 +1176,14 @@ base variance, covariant inputs (except constructors) and contravariant
 returns. Mutable fields containing a variant parameter, unbound or duplicate
 parameters, nested applications, raw generic annotations and unresolved
 constructor arguments are unsupported rather than erased to `Any`.
-Multiple inheritance involving a generic base and incompatible overrides
-also stop the check rather than guessing diagnostics.
+A local class can also introduce parameters after a plain local base
+(`class Child(Base, Generic[T])`). For ordinary local method overrides,
+the checker compares required positional and keyword-only arguments
+contravariantly and returns covariantly after projecting the base signature.
+Moving a required positional argument behind `*` produces a signature error.
+Incompatible generic overrides with defaults, variadics, implicit annotations
+or method-specific type variables and multiple inheritance involving a
+generic base remain unsupported.
 
 Do not rely on the marker as a proof of equivalence outside the measured cases.
 The parser is not a syntax validator. It assumes ordinary ASCII names, spaces,

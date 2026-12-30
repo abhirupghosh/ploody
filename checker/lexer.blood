@@ -682,6 +682,25 @@ priv fn union_arm(mut arms: Vec<str>, typ: str, signature: bool = false) fails {
     }
 }
 
+fn Line.pack_start(l: Line, aliases: Map<str, str>) -> bool {
+    if l.peek() != "[" || l.pos + 1 >= l.tokens.len() { return false }
+    let first = l.tokens[l.pos + 1].value
+    first == "*" || (aliases.get(first) ?? "") == "@typing.Unpack"
+}
+
+priv fn Line.unpack_start(mut l: Line, aliases: Map<str, str>) -> bool fails { Unsupported } {
+    if l.accept("*") { return false }
+    require((aliases.get(l.name()?) ?? "") == "@typing.Unpack" && l.accept("["))?
+    true
+}
+
+fn Line.unpack_variable(mut l: Line, aliases: Map<str, str>) -> str fails { Unsupported } {
+    let wrapped = l.unpack_start(aliases)?
+    let key = aliases.get(l.name()?) ?? ""
+    require(key.starts_with("~") && (!wrapped || l.accept("]")))?
+    key
+}
+
 fn Line.class_arguments(mut l: Line) -> Vec<str> fails { Unsupported } {
     require(l.accept("["))?
     let args = Vec.new<str>()
@@ -727,7 +746,7 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
             require(depth == 0)?
             let params = l.name()?
             require(l.accept(","))?
-            let result = l.name()?
+            let result = if l.accept("None") { "None" } else { l.name()? }
             require(l.accept("]") && l.peek() != "|")?
             return "#forward[$params, $result]"
         }
@@ -791,6 +810,18 @@ priv fn Line.annotation_atom(mut l: Line, aliases: Map<str, str>, depth: u64, si
             let item = l.annotation_type(aliases, depth + 1)?
             require(item.starts_with("!type[") && !item.contains(" | ") && l.accept("]"))?
             return "!$name[$item]"
+        }
+        if l.pack_start(aliases) {
+            l.pos = l.pos + 1
+            let wrapped = l.unpack_start(aliases)?
+            require(l.accept("tuple") && !aliases.contains("tuple"))?
+            let shape = l.tuple_type()?
+            require((!wrapped || l.accept("]")) && l.accept("]"))?
+            return "!$name[*$shape]"
+        }
+        if l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == "(" {
+            require(l.accept("[") && l.accept("(") && l.accept(")") && l.accept("]"))?
+            return "!$name[*tuple[()]]"
         }
         let args = l.class_arguments()?
         return "!${name}[${std.text.join(args, ", ")}]"

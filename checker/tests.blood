@@ -1,5 +1,31 @@
 namespace checker
 
+test "module assignment chains retain concrete exports and reject changing identity" {
+    let src = "copy = other = library\nlast = copy\nreveal_type(last.item)\nother = second\nreveal_type(other.item)\n"
+    for tail in ["", "last = 1\n", "last.unknown\n", "if bool():\n    copy = second\n"] {
+        let m = new_module()
+        let d = new_diagnostics("main.py", "main", true)
+        let body = declarations("$src$tail", mut m, mut d)?
+        for name in ["library", "second"] {
+            m.module_ids.insert(name.clone(), "package.$name")
+            m.module_rows.insert(name.clone(), 0)
+            m.aliases.insert(name.clone(), "@module")
+        }
+        m.aliases.insert("library.item", "package.library:item")
+        m.values.insert("library.item", Binding { declared: "str", current: "str" })
+        if tail.is_empty() {
+            let c = check_body(m, body, d, false)?
+            let expected = "main.py:3:13: note: Revealed type is \"str\"\n"
+            expected.push("main.py:4:1: error: Cannot assign multiple modules to name \"other\" without explicit \"types.ModuleType\" annotation  [misc]\n")
+            expected.push("main.py:5:13: note: Revealed type is \"str\"\n")
+            assert c.diagnostics.render() == expected
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "functional TypedDict errors use the call, field or type position" {
     let prefix = "from typing import TypedDict as Row\n"
     let clean = "Good = Row('Good', {'id': int})\n"

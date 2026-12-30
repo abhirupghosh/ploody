@@ -107,6 +107,8 @@ fn Module.bind(mut m: Module, e: Exports, name: str, alias: str) fails { Unsuppo
 fn Module.bind_module(mut m: Module, e: Exports, alias: str, direct: bool = false) fails { Unsupported } {
     m.link(e)?
     m.bind_name(alias, "@module")?
+    require((m.module_ids.get(alias) ?? e.id.clone()) == e.id)?
+    m.module_ids.insert(alias.clone(), e.id.clone())
     for name in e.names.keys_view() {
         // A cyclic namespace must not recursively expand a.b.a.b...
         if direct && name.contains(".") { continue }
@@ -204,6 +206,9 @@ priv fn Module.export_aliases(m: Module, id: str, mut e: Exports, direct: bool) 
         let key = m.aliases.get(alias) ?? { fail Unsupported {} }
         if key.starts_with("@abc") || key == "abc:ABC" { continue }
         if key.starts_with("type[") || key.contains(" | ") || m.bases.contains(key) { key = m.external(id, key) }
+        if m.module_ids.lookup(alias) is .Some(identity) {
+            e.module_ids.insert(alias.clone(), identity.clone())
+        }
         e.names.insert(alias.clone(), key.clone())
     }
 }
@@ -314,6 +319,7 @@ struct Exports {
     tuple_bases: Map<str, str>,
     class_vars: Set<str>, properties: Set<str>, final_classes: Set<str>, disjoint_classes: Set<str>,
     explicit: bool, public_names: Set<str>,
+    module_ids: Map<str, str> = Map.new<str, str>(),
     id: str, hidden: Set<str>, path: str, names: Map<str, str>, bases: Map<str, Vec<str>>,
     attributes: Map<str, str>, functions: Map<str, Signature>, values: Map<str, Binding>
 }

@@ -257,6 +257,27 @@ class str:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_tuple_provider_dependencies(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"tmp/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/tuple.pyi").read_text()
+        program = """from typing import Tuple
+bad: int = 's'
+def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
+    return (parts + parts)[3:1:-1]
+"""
+        self.write("tmp/builtins.pyi", stub)
+        self.check(program, 'main:2: error: Incompatible types in assignment (expression has type "str", variable has type "int")\n')
+        for old, new in (("__add__", "__radd__"), ("__rmul__", "scale"),
+                         ("x: slice", "x: int"), ("n: int", "n: str"),
+                         ("covariant=True", "contravariant=True")):
+            with self.subTest(old=old):
+                self.assertIn(old, stub)
+                self.write("tmp/builtins.pyi", stub.replace(old, new))
+                self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_format_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
@@ -278,6 +299,42 @@ class str:
                 self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
                 self.check(program, unknown=True)
                 self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_dict_overload_contract(self):
+        unit = Path(SOURCE, "test-data/unit")
+        files = {"builtins": (unit / "fixtures/dict.pyi").read_text()}
+        for name in ("typing", "_typeshed"):
+            files[name] = (unit / f"lib-stub/{name}.pyi").read_text()
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        src = """from typing import Dict as Lookup
+labels = [('pear', 4), ('kiwi', 3)]
+counts = dict(labels, plum='many')  # type: Lookup[str, int]
+codes = [(7, 'ref')]
+dict(codes, name='label')
+attrs = dict(total=2, count=4)
+attrs.unavailable
+"""
+        expected = ('main:3: error: Argument "plum" to "dict" has incompatible type "str"; expected "int"\n'
+                    'main:5: error: Keyword argument only valid with "str" key type in call to "dict"\n'
+                    'main:7: error: "dict[str, int]" has no attribute "unavailable"\n')
+        self.check(src, expected)
+        self.assertEqual(self.list_oracle(src), expected)
+        for name, old, new in (
+            ("builtins", "**kwargs: VT", "**kwargs: KT"),
+            ("builtins", "Tuple[KT, VT]", "Tuple[VT, KT]"),
+            ("builtins", "class list(Sequence[T])", "class list(Sequence[int])"),
+            ("typing", "Sequence(Iterable[T_co])", "Sequence(Iterable[T])"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", files[name])
+        for member in ("keys", "update", "get", "getz"):
+            self.check(src.replace("unavailable", member), unknown=True)
 
     def list_interfaces(self, typing=SEQUENCES, builtins=BUILTINS):
         self.write("tmp/typing.pyi", typing)
@@ -562,6 +619,33 @@ reveal_type(accept(arg))
             with self.subTest(marker=marker):
                 self.write("tmp/typing.pyi", files["typing"].replace(f"{marker} = 0", ""))
                 self.check(program, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_star_import_checks_overload_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        self.write("tmp/api.pyi", """from typing import overload
+@overload
+def choose(*items: int) -> int: ...
+@overload
+def choose(*items: int) -> str: ...
+""")
+        main = "from api import *\n"
+        for provider, dependency in (("dict", "Union"), ("tuple", "Type")):
+            with self.subTest(provider=provider):
+                src = (unit / f"fixtures/{provider}.pyi").read_text()
+                self.write("tmp/builtins.pyi", src)
+                self.check(main, "tmp/api.pyi:5: error: Overloaded function signature 2 will never be "
+                                 "matched: signature 1's parameter type(s) are the same or broader\n")
+                self.check(main + "1 * 2\n", unknown=True)
+                self.write("tmp/builtins.pyi", src.replace("bool(int)", "bool(str)"))
+                self.check(main, unknown=True)
+                self.write("tmp/builtins.pyi", src)
+                typing = (unit / "lib-stub/typing.pyi").read_text()
+                self.write("tmp/typing.pyi", typing.replace(f"{dependency} = 0", ""))
+                self.check(main, unknown=True)
+                (self.cwd / "tmp/typing.pyi").unlink()
 
     def test_supplied_overloads(self):
         typing = """overload = 0
@@ -1030,6 +1114,40 @@ def send(x: Contra) -> Contra: return x
         for dest, name in files.items():
             self.write(dest, (unit / name).read_text())
         stub = (self.cwd / "tmp/typing.pyi").read_text()
+        construction = """from typing import TypedDict
+class Part(TypedDict):
+    count: int
+class Parcel(TypedDict, total=False):
+    part: Part
+def send(parcel: Parcel) -> None: pass
+"""
+        for body in (
+            "p: Parcel = dict()\np = dict(part={'count': 3})\nsend(dict(part=Part(count=2)))",
+            "p = Parcel(dict(part=dict(count='bad')))\nreveal_type(p)",
+            "send(parcel=dict(part={'count': 'bad'}))\np: Part = dict(extra=0)",
+            "label = 'count'\np = Part({'other': 2, label: 1})\nreveal_type(p)",
+            "def read(label: str) -> Part:\n    return {label: 1}",
+        ):
+            with self.subTest(body=body):
+                program = construction + body + "\n"
+                expected = self.oracle(program, stub)
+                self.check(program, "".join(line + "\n" for line in expected))
+        for shadow, diagnostic in (
+            ("def dict() -> int: return 1\np: Parcel = dict()", "Incompatible types in assignment"),
+            ("def send_local(dict: int) -> Parcel: return dict()", "not callable"),
+        ):
+            with self.subTest(shadow=shadow):
+                program = construction + shadow + "\n"
+                self.assertIn(diagnostic, "\n".join(self.oracle(program, stub)))
+                self.check(program, unknown=True)
+        for tail in (
+            "p: Parcel = dict(**{})", "p = Parcel(dict(*()))",
+            "p: Parcel = dict({'part': {'count': 1}})",
+            "p: Parcel = dict(part=dict(count=1)).copy()",
+            "p = Part({missing: 1})", "p = Part({**{}})",
+        ):
+            with self.subTest(tail=tail):
+                self.check(construction + "prior: Part = dict()\n" + tail + "\n", unknown=True)
         self.write("tmp/rows.py", "from typing import TypedDict\nclass Payload(TypedDict):\n    id: int\n")
         self.write("tmp/events.py", """from typing import TypedDict
 Event = TypedDict("Event", {"event-id": int, "label": str}, total=False)

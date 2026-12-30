@@ -96,6 +96,7 @@ struct ClassSpec {
 }
 
 struct Module {
+    class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     named_records: bool = false,
     layouts: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),

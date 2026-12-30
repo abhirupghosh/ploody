@@ -443,6 +443,41 @@ main.py:10:28: error: Incompatible default for parameter "x" (default has type "
 main.py:11:24: error: Incompatible default for parameter "x" (default has type "type[A]", parameter has type "type[B]")  [assignment]
 """)
 
+    def test_class_callbacks(self):
+        prefix = """from typing import Callable, Type
+class Base: pass
+class Build(Base):
+    def __init__(self, n: int, label: str = '') -> None: pass
+class Child(Build): pass
+ctor: Type[Child]
+ok: Callable[[bool], Base] = Child
+also: Callable[[str], Base] = ctor
+"""
+        self.check(prefix)
+        self.check(prefix + """wrong: Callable[[str], Base] = Child
+short: Callable[[], Base] = Child
+result: Callable[..., Child] = Base
+other: Type[Base]
+bad: Callable[..., Child] = other
+reverse: Type[Base] = ok
+""", """main.py:9:32: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Callable[[str], Base]")  [assignment]
+main.py:10:29: error: Incompatible types in assignment (expression has type "type[Child]", variable has type "Callable[[], Base]")  [assignment]
+main.py:11:32: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "Callable[..., Child]")  [assignment]
+main.py:13:29: error: Incompatible types in assignment (expression has type "type[Base]", variable has type "Callable[..., Child]")  [assignment]
+main.py:14:23: error: Incompatible types in assignment (expression has type "Callable[[bool], Base]", variable has type "type[Base]")  [assignment]
+""")
+        self.check(prefix + """factory: Callable[..., Base]
+factory = Child
+reveal_type(factory)
+exact: Type[Child] = factory
+""", 'main.py:11:13: note: Revealed type is "def (n: int, label: str =) -> main.Child"\n')
+        for tail in (
+            "later: Callable[[], Base] = Future\nclass Future(Base): pass",
+            "class K:\n    def __init__(self, *, key: int) -> None: pass\nf: Callable[[], K] = K",
+        ):
+            with self.subTest(tail=tail):
+                self.check(prefix + "bad: int = 'x'\n" + tail + "\n", None)
+
     def test_class_defaults_fail_atomically(self):
         prefix = """from __future__ import annotations
 class A: pass

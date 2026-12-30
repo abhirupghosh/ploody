@@ -1882,6 +1882,7 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                             (direct[0] == "object" || plain_chains.contains(direct[0])) {
                             let _ = plain_chains.insert(name.clone())
                         }
+                        m.class_rows.insert(name.clone(), row)
                         m.class_order.push(name.clone())
                         m.bases.insert(name.clone(), move direct)
                     }

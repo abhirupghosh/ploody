@@ -2461,6 +2461,37 @@ priv fn bare_class(mut l: Line, c: Context, close: str) -> str fails { Unsupport
     ""
 }
 
+fn callback_assignment(mut l: Line, mut c: Context, expected: str) -> Value fails { Unsupported } {
+    let start = l.pos
+    let typ = bare_class(mut l, c, "")?
+    if typ.is_empty() { return expression(mut l, mut c, 0, expected)? }
+    let token = l.tokens[start].clone()
+    let projected = typ[5..typ.len() - 1].clone()
+    require((c.module.class_rows.get(projected) ?? { fail Unsupported {} }) < token.row)?
+    Value { typ, projected, name: token.value.clone(), row: token.row, col: token.col, end_row: l.tokens[l.pos - 1].row }
+}
+
+// Type[T] promises only the result in mypy's ordinary subtype relation.
+// A concrete class expression also exposes its bound constructor parameters.
+fn class_callback(m: Module, v: Value) -> str fails { Unsupported } {
+    require(!v.typ.contains(" | ") && m.known(v.typ))?
+    let cls = v.typ[5..v.typ.len() - 1].clone()
+    if v.projected.is_empty() { return "Callable[..., $cls]" }
+    require(v.projected == cls)?
+    let order = m.bases.get(cls) ?? { fail Unsupported {} }
+    for base in order {
+        require(base == "object" || (m.class_rows.contains(base) && m.parameters(base).is_empty()))?
+    }
+    let owner = constructor_key(m, cls)?
+    let sig = m.functions.get(owner) ?? { fail Unsupported {} }
+    require(!sig.allocator && sig.variants.is_empty() && sig.variables.is_empty() && !sig.conditional)?
+    for p in sig.params {
+        require(!p.keyword_only && !p.variadic && !p.index_input && liftable_slot(m, p.typ))?
+    }
+    sig.result = cls
+    sig.callback_type(owner != "object")
+}
+
 priv fn mapping_key(mut l: Line, mut c: Context, depth: u64, expected: str, close: str) -> Value fails { Unsupported } {
     if expected.starts_with("type[") {
         let start = l.pos
@@ -4657,10 +4688,13 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         }
         if (c.module.supplied_mapping || c.module.supplied_generic) && l.peek() == "(" && name != "reveal_type" {
             let callee = c.module.resolve_name(name)
+            // Closed scalar providers share the nullary constructor, not conversions.
+            let nullary = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == ")"
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
                 callee == "@typing.no_type_check_decorator" || !c.stored_target(name).is_empty() ||
                 (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
-                (c.module.supplied_generic && c.module.bases.contains(callee) && !" int float bool str bytes ".contains(" $callee ")))?
+                (c.module.supplied_generic && c.module.bases.contains(callee) &&
+                    (nullary || !" int float bool str bytes ".contains(" $callee "))))?
         }
         let local = c.vars.get("${c.scope}:$atom") ?? Binding { declared: "", current: "" }
         if c.scope.is_empty() && local.current == "<deleted>" && name == atom && (l.peek() == "+" || l.peek() == "-") {

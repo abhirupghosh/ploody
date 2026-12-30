@@ -535,6 +535,51 @@ Product(1, price='bad')
         self.check(src, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_class_callback_providers(self):
+        root = Path(SOURCE, "test-data/unit/lib-stub")
+        files = {n: (root / f"{n}.pyi").read_text() for n in ("builtins", "typing", "_typeshed")}
+        for name, stub in files.items():
+            self.write(f"tmp/{name}.pyi", stub)
+        source = """from typing import Callable, Type
+class Parent: pass
+class Item(Parent):
+    def __init__(self, n: int) -> None: pass
+cls: Type[Item]
+build: Callable[[bool], Parent] = Item
+factory: Callable[..., Parent]
+factory = cls
+"""
+        self.check(source)
+        self.assertEqual(self.list_oracle(source), "")
+        source += """bad: Callable[[], Item] = Item
+if int():
+    cls = build
+"""
+        expected = ('main:9: error: Incompatible types in assignment (expression has type '
+                    '"type[Item]", variable has type "Callable[[], Item]")\n'
+                    'main:11: error: Incompatible types in assignment (expression has type '
+                    '"Callable[[bool], Parent]", variable has type "type[Item]")\n')
+        self.check(source, expected)
+        self.assertEqual(self.list_oracle(source), expected)
+        for name, old, new in (
+            ("typing", "Type = 0", "class Type: pass"),
+            ("typing", "Callable = 0", "class Callable: pass"),
+            ("builtins", "bool(int)", "bool(str)"),
+            ("builtins", "__init__(self) -> None", "__init__(self, x: int) -> None"),
+            ("_typeshed", "-> _VT_co", "-> _KT"),
+        ):
+            with self.subTest(name=name, new=new):
+                self.assertIn(old, files[name])
+                self.write(f"tmp/{name}.pyi", files[name].replace(old, new, 1))
+                self.check(source, unknown=True)
+                oracle = self.list_oracle(source)
+                if name == "builtins":
+                    self.assertIn("main:6:" if old == "bool(int)" else "main:10:", oracle)
+                else:
+                    self.assertEqual(oracle, expected)
+                self.write(f"tmp/{name}.pyi", files[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_forwarding_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/paramspec.pyi").read_text()}

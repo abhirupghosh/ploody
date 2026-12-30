@@ -842,7 +842,13 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         let v = if l.peek() == "lambda" {
             require((fresh || !declared.is_empty()) && !conditional && !name.contains("."))?
             lambda_value(mut l, mut c, 0, binding.declared)?
+        } else if binding.declared.starts_with("Callable[") {
+            callback_assignment(mut l, mut c, binding.declared)?
         } else { expression(mut l, mut c, 0, binding.declared)? }
+        let source_type = if binding.declared.starts_with("Callable[") && v.typ.starts_with("type[") {
+            if !c.module.supplied_generic { c.needs_intrinsic_builtins = true }
+            class_callback(c.module, v)?
+        } else { v.typ.clone() }
         if shared_member {
             require(!v.literal.is_empty() && v.typ == binding.declared && " int bool str ".contains(" ${v.typ} "))?
         }
@@ -862,7 +868,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
         // Loop back-edges and exceptions can re-enter with an earlier value.
         if stable_writes && declared.is_empty() && !binding.current.is_empty() {
             require(!binding.optional && binding.current == binding.declared)?
-            if c.module.subtype(v.typ, binding.declared) { require(v.typ == binding.current)? }
+            if c.module.subtype(source_type, binding.declared) { require(v.typ == binding.current)? }
         }
         if binding.discard || (name == "_" && !c.scope.is_empty() && binding.current.is_empty()) {
             binding = Binding { declared: v.typ.clone(), current: v.typ.clone(), discard: true }
@@ -873,7 +879,7 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             binding.current = v.typ.clone()
             if v.typ == "None" { binding.optional = true }
             else { binding.declared = v.typ.clone() }
-        } else if !(binding.optional && v.typ == "None") && !c.module.subtype(v.typ, binding.declared) {
+        } else if !(binding.optional && v.typ == "None") && !c.module.subtype(source_type, binding.declared) {
             let got = c.diagnostics.contrast(v.typ, binding.declared)
             let want = c.diagnostics.contrast(binding.declared, v.typ)
             if binding.optional { want.push(" | None") }
@@ -883,7 +889,10 @@ priv fn assignment(mut l: Line, mut c: Context, conditional: bool, stable_writes
             binding.current = v.typ.clone()
         } else if declared.is_empty() && v.typ != "<error>" {
             // Rebinding to a bare class narrows to its constructor callable.
-            require(!v.typ.starts_with("type[") || v.name.is_empty())?
+            if v.typ.starts_with("type[") && binding.declared.starts_with("Callable[") {
+                require(!conditional && !stable_writes && !binding.optional)?
+                binding.projected = v.projected.clone()
+            } else { require(!v.typ.starts_with("type[") || v.name.is_empty())? }
             if conditional {
                 require(!binding.optional)?
                 binding.current = binding.declared.clone()
@@ -2402,15 +2411,19 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
 
 // Only a complete annotation can exempt brackets from the subscription guard.
 // The assignment pass still validates each arm in the declaring namespace.
-priv fn bare_union_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
+priv fn bare_provider_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
     if line.tokens.len() < 4 || !identifier(line.tokens[0].value) ||
         line.tokens[1].value != ":" || line.tokens[3].value != "[" { return false }
     let binding = m.aliases.get(line.tokens[2].value) ?? ""
-    if binding != "@typing.Optional" && binding != "@typing.Union" { return false }
+    let class_slot = binding == "@typing.Type" || binding == "@typing.Callable"
+    if !class_slot && binding != "@typing.Optional" && binding != "@typing.Union" { return false }
     let annotation = line.clone()
     annotation.pos = 2
     let typ = annotation.annotation_type(m.aliases)?
-    annotation.peek().is_empty() && !typ.contains("[")
+    if class_slot && annotation.accept("=") {
+        return identifier(annotation.peek()) && annotation.pos + 1 == line.tokens.len()
+    }
+    annotation.peek().is_empty() && (class_slot || !typ.contains("["))
 }
 
 // Mypy skips expression checking after an exit, but syntax and name
@@ -2945,7 +2958,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
             let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
-            let union_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_union_annotation(m, stmt.line)?
+            let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_provider_annotation(m, stmt.line)?
             let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
                 (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This
@@ -2956,7 +2969,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
                 if pack_header && (token.value == "[" || token.value == "*") { continue }
                 if token.value == "*" && tokens[0].value == "from" && m.resolved { continue }
                 if m.supplied_generic {
-                    if (union_annotation || class_header) && token.value == "[" { continue }
+                    if (provider_annotation || class_header) && token.value == "[" { continue }
                     require(!" [ { += -= ~ & | ^ << >> in with yield ".contains(" ${token.value} "))?
                 }
                 require(token.fields.is_empty() && !" + - * ** / // % < <= > >= != == for raise try ".contains(" ${token.value} "))?

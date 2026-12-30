@@ -230,6 +230,19 @@ class SharedRoots(unittest.TestCase):
         proc = subprocess.run(args, env=ENV, cwd=self.cwd, text=True, capture_output=True, timeout=15)
         return proc.returncode, proc.stdout, proc.stderr
 
+    def test_implicit_builtins_failure_is_atomic(self):
+        self.write("main.py", "def f(x: int, y: str) -> None: pass\nf(1, y='x')\n")
+        self.write("other.py", "pass\n")
+        self.check()
+        self.write(self.lib / "builtins.pyi", LIBRARY["builtins.pyi"] + "broken =\n")
+        self.check(None)
+        if os.getenv("VERIFY_MYPY") == "1":
+            code, out, _ = self.run_tool(MYPY, *FLAGS, "--custom-typeshed-dir", "reduced",
+                                         "--no-incremental", "--cache-dir=/dev/null", "main.py")
+            self.assertEqual(code, 2)
+            self.assertIn("builtins.pyi:", out)
+            self.assertIn("Invalid syntax", out)
+
     def check(self, expected="", *, reverse=False, extra=(), platform=None):
         clients = ["main.py", "other.py"]
         if reverse:

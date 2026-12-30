@@ -123,6 +123,8 @@ struct Module {
     // Direct names during declaration; inclusive C3 orders after linking.
     attributes: Map<str, str>, bases: Map<str, Vec<str>>, functions: Map<str, Signature>,
     class_order: Vec<str>, aliases: Map<str, str>, missing: Map<u64, Vec<str>>, values: Map<str, Binding>,
+    module_ids: Map<str, str> = Map.new<str, str>(),
+    module_rows: Map<str, u64> = Map.new<str, u64>(),
     hidden: Set<str>, private_members: Map<str, str>,
     explicit: bool = false, public_names: Set<str>, excluded: Set<str>,
     special: Map<str, str> = Map.new<str, str>(),

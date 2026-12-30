@@ -573,6 +573,12 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
                 if exports.hidden.contains(edge.member) {
                     d.private_access(edge.row, edge.col, target, edge.member)
                 }
+                if exports.module_ids.lookup(edge.member) is .Some(identity) {
+                    let child = p.done.get(identity) ?? { fail Unsupported {} }
+                    m.bind_module(child, edge.alias)?
+                    m.module_rows.insert(edge.alias.clone(), edge.row)
+                    return
+                }
                 m.link(exports)?
                 m.bind(exports, edge.member, edge.alias)?
                 return
@@ -604,7 +610,47 @@ fn Project.resolve(mut p: Project, edge: Import, mut m: Module, mut d: Diagnosti
         deferred.push(move child)
         return
     }
+    // A child imported from its own package remains accessible even
+    // without the explicit same-name re-export required for other stub names.
+    if m.stub && !edge.member.is_empty() && target.starts_with("${d.module_name}.") {
+        let _ = m.hidden.remove(edge.alias)
+    }
+    if edge.alias.contains(".") {
+        // Only a plain dotted import introduces the package root.
+        let prefix = ""
+        for part in target.split(".") {
+            prefix = dotted(prefix, part)
+            if prefix == target { break }
+            let parent = p.done.get(prefix) ?? { fail Unsupported {} }
+            m.bind_module(parent, prefix)?
+            m.module_rows.insert(prefix.clone(), edge.row)
+        }
+    }
     m.bind_module(p.done.get(target) ?? { fail Unsupported {} }, edge.alias)?
+    m.module_rows.insert(edge.alias.clone(), edge.row)
+}
+
+// A from-import can load a child without introducing its parent locally.
+// Attach it only to names that independently bind that parent.
+priv fn Project.attach_children(p: Project, edges: Vec<Import>, mut m: Module) fails { Unsupported } {
+    if m.module_ids.is_empty() || m.stub { return }
+    for edge in edges {
+        if edge.alias.starts_with("#") { continue }
+        let target = m.module_ids.get(edge.alias) ?? edge.target.clone()
+        if !target.contains(".") { continue }
+        let parent = ""
+        for part in target.split(".") {
+            let id = dotted(parent, part)
+            if !parent.is_empty() && p.done.lookup(id) is .Some(child) {
+                for alias in m.module_ids.keys() {
+                    if (m.module_ids.get(alias) ?? "") != parent { continue }
+                    let path = dotted(alias, part)
+                    if !m.aliases.contains(path) { m.bind_module(child, path)? }
+                }
+            }
+            parent = move id
+        }
+    }
 }
 
 fn Project.ensure(mut p: Project, id: str, package_name: str, path: str) -> u64 needs { std.sys.Fs } fails { Unsupported } {
@@ -1485,6 +1531,7 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         loaded.reverse()
         for child in loaded { children.push(child) }
     }
+    p.attach_children(edges, mut m)?
     children.reverse()
     // Report explicit dependency failures first, but never check a body
     // against intrinsic bindings replaced by a supplied interface.
@@ -1599,6 +1646,12 @@ fn Project.visit(mut p: Project, id: str, package_name: str, path: str) needs { 
         if low == index { p.component(id)? }
         return
     }
+    p.check_resolved(id, path, index, move m, move body, move diagnostics)?
+}
+
+// Keep the body-checking context off the recursive import traversal's stack.
+priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, move m: Module,
+    move body: Vec<Statement>, move diagnostics: Diagnostics) needs { std.sys.Fs } fails { Unsupported } {
     let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
         e => fail e.context("unsupported class or function signature")
     }

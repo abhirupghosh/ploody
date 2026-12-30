@@ -4203,10 +4203,11 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         if c.scope.is_empty() && name != atom && target == name && !c.module.aliases.contains(atom) &&
             !c.module.bases.contains(atom) && !c.module.functions.contains(atom) &&
             !c.class_info.contains(":$atom") && !c.partials.contains(":$atom") &&
-            atom != "reveal_type" && atom != "reveal_locals" && l.peek() == "(" {
+            atom != "reveal_type" && atom != "reveal_locals" && (l.peek() == "(" ||
+                (depth == 0 && l.tokens.len() == 3 && l.peek().is_empty())) {
             // An unresolved receiver is a name error, not a second call error.
             let root = c.variable(atom, atom, c.module.resolve_name(atom), row, col, true)?
-            require(root == "<error>" && l.accept("(") && l.accept(")"))?
+            require(root == "<error>" && (l.peek().is_empty() || (l.accept("(") && l.accept(")"))))?
             return Value { typ: root, row, col, end_row: l.tokens[l.pos - 1].row }
         }
         let owner = c.module.private_members.get(name) ?? ""

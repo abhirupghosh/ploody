@@ -26,6 +26,18 @@ test "module assignment chains retain concrete exports and reject changing ident
     }
 }
 
+test "source wildcard proof separates forwarding from local rebinding" {
+    for source in ["from leaf import field as label\n", "label = 4\n", "from leaf import *\nlabel = 4\n",
+        "label = 4\nfrom leaf import *\n", "from leaf import label\nlabel = 4\n"] {
+        let m = new_module()
+        let d = new_diagnostics("main.py", "main", true)
+        let _ = declarations(source, mut m, mut d)?
+        assert m.forwards_only == (source == "from leaf import field as label\n")
+        assert m.scalar_source == (source == "label = 4\n")
+        assert m.import_prefix == !source.starts_with("label = 4\nfrom")
+    }
+}
+
 test "direct module aliases only admit type-preserving literal writes" {
     for rhs in ["2", "True", "\"bad\""] {
         let m = new_module()

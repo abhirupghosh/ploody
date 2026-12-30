@@ -96,7 +96,7 @@ struct ClassSpec {
 }
 
 struct Module {
-    newtypes: Set<str> = Set.new<str>(),
+    forwards_only: bool = false, scalar_source: bool = false, import_prefix: bool = false,
     class_rows: Map<str, u64> = Map.new<str, u64>(),
     data_signatures: Map<str, Signature> = Map.new<str, Signature>(),
     record_imports: Set<str> = Set.new<str>(),
@@ -109,6 +109,7 @@ struct Module {
     descriptor_fields: Set<str> = Set.new<str>(),
     final_fields: Set<str> = Set.new<str>(),
     protocols: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    newtypes: Set<str> = Set.new<str>(),
     invalid_factories: Vec<u64> = [],
     constraints: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
     nominal_pairs: Set<str> = Set.new<str>(),

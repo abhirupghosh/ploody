@@ -4348,7 +4348,8 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
                     let member = l.name()?
                     require(!member.starts_with("__"))?
                     if !l.accept("(") {
-                        let field = instance_read(mut c, typ, member, row, col, true)?
+                        let shared_only = !c.module.container_fields.contains("$typ@$member")
+                        let field = instance_read(mut c, typ, member, row, col, shared_only)?
                         return Value { typ: field, row, col, end_row: l.tokens[l.pos - 1].row }
                     }
                     let method = method_target(c.module, typ, member)?

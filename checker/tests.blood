@@ -448,6 +448,44 @@ test "parallel empty literals have independent partial types" {
     assert late.is_err()
 }
 
+test "partial field assignments enforce slots but mutations do not rebind" {
+    let body = "    def __init__(self) -> None:\n        self.items = []\n        self.items.append(1)\n        self.values = {}\n        self.values[1] = 'x'\n"
+    let expected = "main.py:4:9: error: Trying to assign name \"items\" that is not in \"__slots__\" of type \"main.Box\"  [misc]\n"
+    expected.push("main.py:6:9: error: Trying to assign name \"values\" that is not in \"__slots__\" of type \"main.Box\"  [misc]\n")
+    assert render_source("class Box:\n    __slots__ = ()\n$body", "main.py", true, false)? == expected
+    assert render_source("class Box:\n    __slots__ = ('items', 'values')\n$body", "main.py", true, false)? == ""
+}
+
+test "empty fields infer only from direct writes in the declaring scope" {
+    let src = "class Bucket:\n    shared = []\n    def __init__(this) -> None:\n        this.labels = {}\n        this.names = []\n        this.items = []\n"
+    src.push("        if bool():\n            this.names = [1]\n            this.labels[2] = 'ok'\n")
+    src.push("    def add(this) -> None:\n        this.items.append(1)\n        this.shared.append('a')\n")
+    let m = new_module()
+    let d = new_diagnostics("m.py", "m", true)
+    let body = declarations(src, mut m, mut d)?
+    let c = check_body(m, body, d, false)?
+    assert c.partials.len() == 0
+    assert (c.module.attributes.get("Bucket@shared") ?? "") == "list[Any]"
+    assert (c.module.attributes.get("Bucket@items") ?? "") == "list[Any]"
+    assert (c.module.attributes.get("Bucket@names") ?? "") == "list[int]"
+    assert (c.module.attributes.get("Bucket@labels") ?? "") == "dict[int, str]"
+    let expected = "m.py:2:5: error: Need type annotation for \"shared\" (hint: \"shared: list[<type>] = ...\")  [var-annotated]\n"
+    expected.push("m.py:6:9: error: Need type annotation for \"items\" (hint: \"items: list[<type>] = ...\")  [var-annotated]\n")
+    assert c.diagnostics.render() == expected
+}
+
+test "field append checks the first inferred element and refuses early reads" {
+    let src = "class Bag:\n    items = []\n    items.append(1)\n    def fill(me) -> None:\n        me.data = []\n"
+    assert render_source("${src}        me.data.append('ok')\n", "m.py", true, false)? == ""
+    let bad = "        me.data.append('ok')\n        me.data.append(1)\n"
+    let error = "m.py:7:24: error: Argument 1 to \"append\" of \"list\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n"
+    assert render_source("$src$bad", "m.py", true, false)? == error
+    for tail in ["        reveal_type(me.data)\n", "        me.data.append(None)\n", "        other = me\n        other.data = [1]\n"] {
+        let result = try render_source("$src$tail", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
 test "partial lists keep independent bindings and report the original declaration" {
     let m = new_module()
     let d = new_diagnostics("m.py", "m", true)

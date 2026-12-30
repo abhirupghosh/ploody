@@ -875,6 +875,43 @@ priv fn import_facade(lines: Vec<Line>, start: u64, mut m: Module) -> Vec<Statem
     body
 }
 
+// Reserve empty fields without exposing an inferred type before the first
+// write. Only the actual first parameter can supply receiver evidence.
+priv fn container_statement(mut l: Line, block: Block, mut m: Module, mut body: Vec<Statement>) -> bool fails { Unsupported } {
+    if block.owner.is_empty() || m.stub { return false }
+    let bare = block.scope.is_empty()
+    let pos: u64 = if bare { 1 } else { 3 }
+    if l.tokens.len() <= pos || !identifier(l.peek()) { return false }
+    if !bare && l.tokens[1].value != "." { return false }
+    let op = l.tokens[pos].value
+    if op != "=" && op != "." && op != "[" { return false }
+    let member = l.tokens[pos - 1].value.clone()
+    let key = "${block.owner}@$member"
+    let origin = !m.attributes.contains(key)
+    if origin {
+        if op != "=" || l.tokens.len() != pos + 3 { return false }
+        let open = l.tokens[pos + 1].value
+        if open != "[" && open != "{" { return false }
+        require(l.tokens[pos + 2].value == (if open == "[" { "]" } else { "}" }))?
+    } else if !m.container_fields.contains(key) { return false }
+    if !bare {
+        let sig = m.functions.get(block.scope) ?? { fail Unsupported {} }
+        if sig.params.is_empty() || sig.params[0].name != l.peek() { return false }
+        require(!sig.class_method && !sig.allocator && !sig.class_object_self)?
+    } else if !origin { require(m.class_binding_rows.contains(key))? }
+    require(identifier(member) && !member.starts_with("__") && l.annotation.is_empty())?
+    require(!block.iteration && !block.protected && !block.handler && !block.ordered)?
+    if origin {
+        require(!block.conditional && !m.functions.contains(key))?
+        let _ = m.container_fields.insert(key.clone())
+        if bare { m.class_binding_rows.insert(key.clone(), l.row) }
+        m.attributes.insert(key.clone(), "<pending>")
+    }
+    l.pos = pos
+    body.push(Statement { line: l.clone(), scope: block.scope.clone(), conditional: block.conditional, container_field: key, inferred: origin })
+    true
+}
+
 priv fn shared_field_type(mut l: Line, m: Module, owner: str) -> str fails { Unsupported } {
     let form = l.name()?
     require((m.aliases.get(form) ?? "") == "@typing.ClassVar")?
@@ -1600,6 +1637,8 @@ fn declarations(src: str, mut m: Module, mut d: Diagnostics, target: Target = Ta
                     require(!m.class_binding_rows.contains("${context.owner}@${token.value}"))?
                 }
                 body.push(Statement { line: l, scope: "", conditional: context.conditional, class_call: key })
+            } else if container_statement(mut l, context, mut m, mut body)? {
+                continue
             } else if in_class && head != "pass" {
                 let member = l.name()?
                 let key = "${context.owner}@$member"

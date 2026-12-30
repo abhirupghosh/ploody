@@ -970,6 +970,18 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     require(!bound_method || !named || (!sig.declaration_only && iteration_method(target.split("@")[1])) || copy_method(target.split("@")[1]) || target.ends_with("@__format__") || sig.variadic() || specialized || sig.class_method || !sig.variants.is_empty())?
     let offset: u64 = if (bound_method && !unbound) || (constructor && key != "object") { 1 } else { 0 }
+    if constructor && c.module.supplied_generic && target.contains("[") && !c.module.pack_class(class_head(target)) {
+        require(sig.variants.is_empty() && !sig.slots(offset, named).flexible)?
+        // The positional arity path skips argument checks. Never publish
+        // just the arity error when mypy would also reject a supplied slot.
+        for i in offset..sig.params.len() {
+            let expected = sig.params[i].typ.clone()
+            require(c.module.class_argument(expected))?
+            if args.len() + offset != sig.params.len() && i - offset < args.len() {
+                require(c.module.subtype(args[i - offset].value.typ, expected))?
+            }
+        }
+    }
     if !sig.variants.is_empty() {
         require(c.module.text_subclasses.is_empty())?
         for v in mut sig.variants {
@@ -1931,7 +1943,7 @@ priv fn whole_call(l: Line) -> bool {
     false
 }
 
-priv fn literal_context(m: Module, expected: str) -> str {
+priv fn literal_context(m: Module, expected: str) -> str fails { Unsupported } {
     if !expected.contains(" | ") { return expected.clone() }
     let arms = expected.split(" | ")
     let kept = Vec.new<str>()
@@ -1945,6 +1957,18 @@ priv fn literal_context(m: Module, expected: str) -> str {
         } else { false }
         if redundant { continue }
         kept.push(arm.clone())
+    }
+    // Inference simplifies the call context, not the declared type used
+    // by subsequent assignments and reveals.
+    if m.supplied_generic {
+        let unique = Set.new<str>()
+        for arm in kept { let _ = unique.insert(arm.clone()) }
+        if unique.len() == 1 { return kept[0].clone() }
+        if unique.contains("Literal[True]") && unique.contains("Literal[False]") {
+            require(unique.len() == 2)?
+            return "bool"
+        }
+        require(unique.len() == kept.len())?
     }
     std.text.join(kept, " | ")
 }
@@ -2932,7 +2956,7 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
             return container_literal(mut l, mut c, depth, expected)?
         }
         let value = if expected.contains("Literal[") && whole_call(l) {
-            primary(mut l, mut c, depth, diagnose, literal_context(c.module, expected))?
+            primary(mut l, mut c, depth, diagnose, literal_context(c.module, expected)?)?
         } else { parse_value(mut l, mut c, depth, diagnose)? }
         // A wider contextual union can change inference on the right operand.
         if value.set_union && (concrete_set(expected) || expected.starts_with("typing:AbstractSet[")) {

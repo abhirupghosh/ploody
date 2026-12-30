@@ -2,6 +2,7 @@ namespace checker
 
 struct Alternative { typ: str, literal: str = "" }
 struct Value {
+    folded: str = "", provider_result: bool = false, signed_operand: bool = false,
     projected: str = "", named_constructor: bool = false, bound_receiver: str = "",
     self_instance: bool = false, method_result: bool = false, set_union: bool = false,
     typ: str, row: u64, col: u64, end_row: u64, literal: str = "",
@@ -420,7 +421,7 @@ fn Context.type_error(mut c: Context, v: Value, expected: str, msg: str, code: s
         require(!" int bool float complex str bytes ".contains(" ${v.typ} "))?
     }
     let before = c.diagnostics.entries.len()
-    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code)
+    c.diagnostics.range_error(v.row, v.col, v.end_row, msg, code, code == "arg-type")
     if before == c.diagnostics.entries.len() { return }
     if c.module.protocols.contains(expected) {
         protocol_notes(c.module, mut c.diagnostics, v, expected)
@@ -781,6 +782,13 @@ priv fn constructor_key(m: Module, target: str) -> str fails { Unsupported } {
     fail Unsupported {}
 }
 
+priv fn supplied_abs(signature: str) -> Signature fails { Unsupported } {
+    require(!signature.is_empty())?
+    let fields = signature.split(":")
+    let parts = fields[1].split("->")
+    Signature { params: [Param { name: fields[0].clone(), typ: parts[0].clone() }], result: parts[1].clone() }
+}
+
 priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64, col: u64, end_row: u64, check_partial: bool = false, receiver: str = "", context: str = "", anonymous: bool = false, unpacked_sources: u64 = 0, unbound: bool = false, wrapper: str = "") -> str fails { Unsupported } {
     let named = !args.is_empty() && !args[args.len() - 1].keyword.is_empty()
     if target == "*" {
@@ -813,6 +821,14 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     if target.starts_with("@copy.") {
         return copy_call(mut c, target.split(".")[1], args, row, col, end_row)?
+    }
+    let early_abs = target == "abs" && c.scope.is_empty() && !c.arithmetic.intrinsic &&
+        c.module.functions.lookup(target) is .Some(local) && row < local.row
+    let provider_abs = target == "abs" && (early_abs || !c.module.functions.contains(target)) &&
+        !constructor && c.arithmetic.methods.contains("abs")
+    if provider_abs {
+        require(!c.module.aliases.contains(target) && !c.module.excluded.contains(target))?
+        require(!c.assignments.contains(":$target") && !c.assignments.contains("${c.scope}:$target"))?
     }
     if target == "print" && !constructor && !c.module.functions.contains(target) {
         check_builtin(c, target)?
@@ -867,9 +883,14 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
                 }
                 return if character { "int" } else { "str" }
             }
-            if target == "abs" && !constructor {
+            if target == "abs" && !constructor && !provider_abs {
                 check_builtin(c, target)?
                 require(!c.module.excluded.contains(target))?
+                if !c.arithmetic.intrinsic {
+                    require(c.arithmetic.closed && arg != "<error>")?
+                    c.diagnostics.error(row, col, "Name \"abs\" is not defined", "name-defined")
+                    return "<error>"
+                }
                 return unary_result(mut c, arg, "abs", row, col, end_row)?
             }
             if target == "@index" || target == "float" || target == "int" {
@@ -923,7 +944,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         }
         key = constructor_key(c.module, key)?
     }
-    let sig = if target == "@timeit:timeit" {
+    let sig = if provider_abs {
+        let signature = supplied_abs(c.arithmetic.methods.get("abs") ?? "")?
+        if named { require(args.len() == 1 && args[0].keyword == signature.params[0].name)? }
+        signature
+    } else if target == "@timeit:timeit" {
         // Don't infer a callable object from its nominal type, or invent
         // diagnostics for unmodeled slots (notably globals).
         let signature = timeit_signature()
@@ -1024,7 +1049,7 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     let destination = if anonymous { "" } else { " for \"$name\"" }
     let slots = sig.slots(offset, named)
     let generated = c.module.data_signatures.contains(target)
-    let check_types = generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
+    let check_types = early_abs || provider_abs || generated || c.module.newtypes.contains(key) || !c.module.record_imports.is_empty() || unpacked_sources != 0 || check_partial || named || slots.flexible || args.len() + offset == sig.params.len()
     let solutions = Map.new<str, str>()
     let bound = Set.new<u64>()
     let unexpected = false
@@ -1087,6 +1112,8 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
         let v = args[i].value.clone()
         v.contextualize(expected)
         if !c.module.subtype(v.typ, expected) {
+            // An invalid sign can turn the argument into Any before binding.
+            require(!provider_abs || !v.signed_operand)?
             let actual = c.diagnostics.contrast(v.typ, expected)
             let want = c.diagnostics.contrast(expected, v.typ)
             if sig.params[index].index_input {
@@ -1221,6 +1248,11 @@ priv fn Context.call(mut c: Context, target: str, args: Vec<Argument>, row: u64,
     }
     for i in 0..required.len() {
         c.keyword_error(row, col, end_row, "Missing named argument \"${required[i]}\"$destination", target, !anonymous && i == 0)
+    }
+    // At the same location mypy publishes arity errors before the name error.
+    if early_abs && !provider_abs {
+        require(c.arithmetic.closed && col == 1)?
+        c.diagnostics.error(row, col, "Name \"abs\" is used before definition", "used-before-def")
     }
     if infer_class {
         let types = Vec.new<str>()
@@ -3320,6 +3352,7 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
         require((a == "str" || a == "pathlib:Path") && (b == "str" || b == "pathlib:Path"))?
         return "pathlib:Path"
     }
+    if orderable(a) || orderable(b) || a == "complex" || b == "complex" { require(c.arithmetic.intrinsic)? }
     require(op != "%" || a != "str")?
     if a == "complex" || b == "complex" {
         require(op == "+" || op == "-" || op == "*" || op == "/" || op == "**")?
@@ -3368,6 +3401,69 @@ priv fn binary_result(mut c: Context, left: Value, right: Value, op: str) -> str
     c.call(target, [arg], left.row, left.col, right.end_row, true, receiver)?
 }
 
+priv fn folded_arithmetic(left: Value, right: Value, op: str) -> str {
+    let a = left.folded.clone()
+    let b = right.folded.clone()
+    if a.is_empty() || b.is_empty() { return "" }
+    if a == "str" || b == "str" {
+        if op == "+" && a == b { return "str" }
+        let count = if a == "str" { b } else { a }
+        if op == "*" && (count == "int" || count == "bool") { return "str" }
+        return ""
+    }
+    numeric_result(a, b)
+}
+
+priv fn scalar_method(provider: Arithmetic, owner: str, name: str) -> str {
+    if provider.methods.lookup("$owner.$name") is .Some(sig) { return sig.clone() }
+    if owner == "bool" { return provider.methods.get("int.$name") ?? "" }
+    ""
+}
+
+priv fn provider_binary(mut c: Context, left: Value, right: Value, op: str) -> str fails { Unsupported } {
+    let a = left.typ.clone()
+    let b = right.typ.clone()
+    require(c.arithmetic.closed && (c.arithmetic.has_bool || (a != "bool" && b != "bool")))?
+    let stem = binary_stem(op)?
+    let forward = scalar_method(c.arithmetic, a, "__${stem}__")
+    let reverse = if a == b { "" } else { scalar_method(c.arithmetic, b, "__r${stem}__") }
+    // A strict subclass can override the left candidate with its reflected method.
+    let priority = a == "int" && b == "bool" && c.arithmetic.methods.contains("bool.__r${stem}__")
+    if priority {
+        let parts = reverse.split("->")
+        if c.module.subtype(a, parts[0]) { return parts[1].clone() }
+    }
+    if !forward.is_empty() {
+        let parts = forward.split("->")
+        let accepts = c.module.subtype(b, parts[0])
+        let own_bool = a == "bool" && c.arithmetic.methods.contains("bool.__${stem}__") &&
+            !c.arithmetic.methods.contains("int.__${stem}__")
+        let scalar = if a == "bool" && !own_bool { "int" } else { a }
+        if accepts {
+            require(parts[1] == scalar)?
+            return parts[1].clone()
+        }
+        // With no reflected candidate mypy reports the rejected argument
+        // but still uses the sole declaration's return type for recovery.
+        if reverse.is_empty() && (b == "None" || orderable(b)) {
+            require(parts[0] == scalar || parts[0].contains(" | "))?
+            c.diagnostics.range_error(right.row, right.col, right.end_row,
+                "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator", true)
+            return parts[1].clone()
+        }
+    }
+    if !reverse.is_empty() {
+        let parts = reverse.split("->")
+        if c.module.subtype(a, parts[0]) { return parts[1].clone() }
+        require(forward.is_empty() && a == "None")?
+        c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported operand types for $op (\"$a\" and \"$b\")", "operator")
+        return parts[1].clone()
+    }
+    require(forward.is_empty() && orderable(a) && orderable(b))?
+    c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for $op (\"$a\")", "operator")
+    "<error>"
+}
+
 priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Value fails { Unsupported } {
     let start = l.pos
     let left = primary(mut l, mut c, depth, revealing)?
@@ -3390,6 +3486,12 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             continue
         }
         require(!left.void_call && !right.void_call)?
+        let folded = folded_arithmetic(left, right, op)
+        if !c.arithmetic.intrinsic && (a != "None" || b != "None") {
+            let typ = provider_binary(mut c, left, right, op)?
+            left = Value { typ, folded, provider_result: true, row: left.row, col: left.col, end_row: right.end_row }
+            continue
+        }
         let text = a == "str" || b == "str"
         let count = if a == "str" { b } else { a }
         let typ = if text { "str" } else { numeric_result(a, b) }
@@ -3401,7 +3503,7 @@ priv fn product(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> Val
             // Mypy retains a sole candidate's result even after an argument error.
             if (text && count == "float") || (a == "None" && b == "None") { typ = "<error>" }
         }
-        left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+        left = Value { typ, folded, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
     }
     left
 }
@@ -3476,6 +3578,8 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
         if op != "+" && op != "-" { break }
         l.pos = l.pos + 1
         let right = product(mut l, mut c, depth, revealing)?
+        let folded = folded_arithmetic(left, right, op)
+        let provider_result = false
         let typ = if left.typ == "<deleted>" {
             require(orderable(right.typ))?
             c.diagnostics.error(left.row, left.col, "Trying to read deleted variable \"${left.name}\"", "misc")
@@ -3494,6 +3598,11 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             "<error>"
         } else if !orderable(left.typ) || !orderable(right.typ) {
             binary_result(mut c, left, right, op)?
+        } else if !c.arithmetic.intrinsic && (op != "+" || left.typ == right.typ ||
+            (left.typ != "str" && right.typ != "str") ||
+            scalar_method(c.arithmetic, left.typ, "__add__").contains(" | ")) {
+            provider_result = true
+            provider_binary(mut c, left, right, op)?
         } else if op == "-" && left.typ == "str" && right.typ == "str" {
             c.diagnostics.range_error(left.row, left.col, left.end_row, "Unsupported left operand type for - (\"str\")", "operator")
             "<error>"
@@ -3517,7 +3626,10 @@ priv fn sum_value(mut l: Line, mut c: Context, depth: u64, revealing: bool) -> V
             }
             numeric_result(left.typ, right.typ)
         }
-        left = Value { typ, row: l.tokens[start].row, col: l.tokens[start].col, end_row: right.end_row }
+        // Keep provider diagnostics and reveals anchored to the same left operand.
+        let row = if provider_result { left.row } else { l.tokens[start].row }
+        let col = if provider_result { left.col } else { l.tokens[start].col }
+        left = Value { typ, folded, provider_result, row, col, end_row: right.end_row }
     }
     left
 }
@@ -4006,7 +4118,7 @@ priv fn string_value(mut l: Line, mut c: Context, static_only: bool = false) -> 
         l.pos = l.pos + 1
     }
     let literal = if !formatted { string_repr(decoded) } else { "" }
-    Value { typ: "str", row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
+    Value { typ: "str", folded: if formatted { "" } else { "str" }, row, col, end_row: l.tokens[l.pos - 1].end_row, literal }
 }
 
 priv fn invalid_string_index(mut c: Context, row: u64, col: u64, end_row: u64, actual: str) {
@@ -4421,7 +4533,8 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
                 literal = if literal.starts_with("-") { literal[1..literal.len()].clone() } else { "-$literal" }
             }
         }
-        return Value { typ, literal, row, col, end_row }
+        let folded = if !operand.folded.is_empty() && (typ == "int" || typ == "float") { typ.clone() } else { "" }
+        return Value { typ, literal, folded, signed_operand: true, row, col, end_row }
     }
     let value = atom_value(mut l, mut c, depth, revealing, context)?
     if value.typ.starts_with("tuple[") && l.peek() == "[" {
@@ -5362,5 +5475,6 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
         typ = "<error>"
         literal = ""
     }
-    Value { typ, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call, projected }
+    let folded = if orderable(typ) && (digit(atom.byte(0)) || atom == "True" || atom == "False") { typ.clone() } else { "" }
+    Value { typ, folded, row, col, end_row: l.tokens[l.pos - 1].end_row, literal, void_call, callback_call, projected }
 }

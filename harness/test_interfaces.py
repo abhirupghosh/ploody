@@ -1429,6 +1429,134 @@ bad: str = choose("x")
         self.write("tmp/builtins.pyi", supplied.replace("class int:", "class int:\n    label: str"))
         self.check(program, unknown=True)
 
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_scalar_union_operands(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed", "mypy_extensions"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        stub = (unit / "fixtures/dict.pyi").read_text()
+        self.write("tmp/builtins.pyi", stub)
+        for op in ("+", "-"):
+            for source in (
+                f"x = 1{op}2\n",
+                f"from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n    cb(1{op}2)\n",
+                f"x = 1 {op} 2\nreveal_type(x)\n",
+                f"x = 1 {op} 1.0\nreveal_type(x)\n",
+            ):
+                self.check(source, self.list_oracle(source))
+        for arms in ("int, complex", "bool, complex", "str, complex", "int, str", "int, float, complex"):
+            self.write("tmp/builtins.pyi", stub.replace("int, complex", arms))
+            for op in ("+", "-"):
+                for source in (
+                    f"from typing import Callable\ndef use(cb: Callable[[int], int]) -> None:\n    cb(1{op}2)\n",
+                    f"x = 1 {op} 's'\nreveal_type(x)\n",
+                    f"reveal_type(1 {op} 's')\n",
+                ):
+                    self.check(source, self.list_oracle(source))
+        product = stub.replace("__sub__", "__mul__")
+        self.write("tmp/builtins.pyi", product.replace("Union[int, complex]", "int"))
+        source = "reveal_type(1 * None)\n"
+        self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", product)
+        for source in (
+            "reveal_type((1 * None) + 1)\n",
+            "def f(a: int) -> None:\n    reveal_type(a * None)\n",
+            "x = 1 * None\nx = 'a'\nreveal_type(x)\n",
+            "def f() -> str:\n    return 1 * None\n",
+            "x = 1 * 's'\nreveal_type(x)\n",
+        ):
+            self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", stub.replace("int, complex", "str, bool"))
+        source = "reveal_type((1 + 2) + 1)\n"
+        self.check(source, self.list_oracle(source))
+        overlap = product.replace("int, complex", "str, bool").replace(
+            "class str: pass", "class str:\n    def __rmul__(self, x: int) -> str: pass")
+        self.write("tmp/builtins.pyi", overlap)
+        self.check("x = 1 * None\n", unknown=True)
+        minimal = (unit / "lib-stub/builtins.pyi").read_text()
+        self.write("tmp/builtins.pyi", minimal.replace("__add__", "__mul__"))
+        for expr in ("(1 * None) + 1", "((1 * None)) - 2", "(1 * 2) + 1"):
+            source = f"reveal_type({expr})\n"
+            self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", minimal.replace("__add__", "__sub__"))
+        for left in ("1", "True"):
+            source = f"reveal_type(({left} - 's') - 1)\n"
+            self.check(source, self.list_oracle(source))
+        changed = minimal.replace("class int:", "class int:\n    def __mul__(self, other: int) -> str: pass")
+        self.write("tmp/builtins.pyi", changed)
+        for source in ("x = 1 * None\n", "x = 1 * None\nreveal_type(x)\n", "reveal_type(1 * None)\n"):
+            self.check(source, self.list_oracle(source))
+        own = minimal.replace("class bool(int): pass",
+                              "class bool(int):\n    def __sub__(self, other: bool) -> bool: pass")
+        self.write("tmp/builtins.pyi", own)
+        for source in ("x = True - 's'\nreveal_type(x)\n", "x = True - True\nreveal_type(x)\n"):
+            self.check(source, self.list_oracle(source))
+        for invalid in (
+            stub.replace("Union[int, complex]", "Union[int, T]"),
+            stub.replace("Optional, Union,", "Optional,"),
+            stub + "\nUnion = int\n",
+            stub.replace("class complex: pass", ""),
+        ):
+            self.write("tmp/builtins.pyi", invalid)
+            self.check("x = 1 + 2\n", unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_scalar_arithmetic_providers(self):
+        unit = Path(SOURCE, "test-data/unit")
+        for name in ("typing", "_typeshed", "builtins"):
+            self.write(f"stubs/{name}.pyi", (unit / f"lib-stub/{name}.pyi").read_text())
+        simple = (unit / "lib-stub/builtins.pyi").read_text()
+        for provider in ("minimal", "tuple", "paramspec", "primitives"):
+            stub = simple if provider == "minimal" else (unit / f"fixtures/{provider}.pyi").read_text()
+            self.write("tmp/builtins.pyi", stub)
+            for source in (
+                "x = 1 * 'x'\nreveal_type(x)\n",
+                "def f(n: int) -> int: return n\nf('') - f('')\n",
+                "x = None * None\n", "abs(1)\ndef abs(x: int) -> int: return x\n",
+                "x = 1 * 2\nreveal_type(x)\n", "x = 1 - 2\nx = 'a'\n",
+                "x = 1.0 + 2.0\ny: str = x\n", "x = 'a' + 'b'\ny: int = x\n",
+                "def f() -> None:\n    x = 1 * 2\n    reveal_type(x)\n",
+                "1 + 2\n", "x = 1 - 2\n", "x = 1 * 2\n", "x = 'a' + 'b'\n",
+                "x = 1.0 + 2.0\n", "abs(1)\n", "x: str = abs(1)\n",
+                "def f() -> int: return 1 - 2\n",
+                "def f(x: int) -> None: pass\nf(1 * 2)\n",
+                "def abs(x: int) -> int: return x\nabs(1)\n",
+                "x: int = ''\nabs(1)\n", "abs(1)\nx: int = ''\n",
+            ):
+                with self.subTest(provider=provider, source=source):
+                    self.check(source, self.list_oracle(source))
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        for expr in ("-1 - 1", "-1 + 1", "1 - -1", "-1 * 1", "+1 + 2"):
+            source = f"x = {expr}\nreveal_type(x)\ny: str = x\n"
+            self.check(source, self.list_oracle(source))
+        for stub, source in (
+            (simple, "abs(1, 2)\ndef abs(x: int) -> int: return x\n"),
+            (simple, "abs(1, 2)\ndef abs(x: str) -> str: return x\n"),
+            (simple + "def abs(x: str) -> str: ...\n", "abs(1, 2)\n"),
+            (simple + "def abs(x: int) -> int: ...\n", "abs(x=1)\ndef abs(x: str) -> str: return x\n"),
+            (simple + "def abs(x: str) -> str: ...\n", "reveal_type(abs(1))\ndef abs(x: int) -> int: return x\n"),
+            (simple.replace("class bool(int): pass", "class bool(int):\n    def __radd__(self, x: str) -> bool: ..."),
+             "x = 1 + True\nreveal_type(x)\n"),
+            ((unit / "fixtures/tuple.pyi").read_text(), "x = 1 - 2\nx = x + 1\nreveal_type(x)\n"),
+            ((unit / "fixtures/primitives.pyi").read_text(), "x = None * 1\n"),
+            ((unit / "fixtures/float.pyi").read_text(), "x = 2 * 'a'\ny = 1 * 2.0\n"),
+            ((unit / "fixtures/ops.pyi").read_text(), "x = 1 - 2\ny = 1 + 2.0\n"),
+            (simple + "def abs(x: int) -> str: ...\n", "reveal_type(abs(1))\n"),
+            (simple.replace("class bool(int): pass", "class bool(int):\n    def __radd__(self, x: int) -> bool: ..."),
+             "reveal_type(1 + True)\nx = 1 + True\nreveal_type(x)\n"),
+        ):
+            self.write("tmp/builtins.pyi", stub)
+            self.check(source, self.list_oracle(source))
+        for stub, source in (
+            (simple.replace("other: int", "other: str"), "1 + 2"),
+            (simple.replace("-> int:", "-> str:"), "1 + 2"),
+            (simple + "def abs(x: int, y: int) -> str: ...\n", "abs(1)"),
+            (simple + "abs: int\n", "abs(1)\ndef abs(x: int) -> int: return x"),
+            (simple.replace("class int:", "class int:\n    def __mul__(self, x: int) -> str: ..."), "x = 1 * 2"),
+        ):
+            self.write("tmp/builtins.pyi", stub)
+            self.check("bad: str = 1\n" + source + "\n", unknown=True)
+
     def test_markers_do_not_prove_operations(self):
         self.check("from typing import Tuple\nx: Tuple[int, str]", unknown=True)
         for name in ("TypeVar", "overload", "TypedDict", "Mapping", "Generator"):

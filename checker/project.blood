@@ -9,6 +9,7 @@ struct PendingStub {
 }
 
 struct Project {
+    arithmetic: Arithmetic = Arithmetic {},
     bound_handlers: bool = false,
     verified_override: bool = false,
     single_entry: bool = false, method_provider: bool = false,
@@ -1158,7 +1159,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
             for edge in edges {
                 let name = edge.alias.split(".")[0].clone()
                 require(name != "__debug__" && edge.member != "*")?
-                let identity = if edge.target == "typing" && " Generic Sequence Mapping Iterable ".contains(" ${edge.member} ") {
+                let identity = if edge.target == "typing" && " Generic Sequence Mapping Iterable Union ".contains(" ${edge.member} ") {
                     "typing:${edge.member}"
                 } else { "" }
                 provider_name(mut ids, name, identity)
@@ -1177,7 +1178,7 @@ priv fn provider_suite(lines: Vec<Line>, mut pos: u64, member: bool, mut ids: Ma
                         let identity = ids.get(l.peek()) ?? ""
                         builtin_stub_type(mut l)?
                         if !bases.is_empty() || l.peek() == "," {
-                            require(!identity.is_empty() && bases.insert(identity.clone()))?
+                            require(!identity.is_empty() && identity != "typing:Union" && bases.insert(identity.clone()))?
                         }
                         if !l.accept(",") { break }
                     }
@@ -1234,6 +1235,133 @@ test "builtin bases compare identities without leaking conditional or member bin
     let ids = Map.new<str, str>()
     provider_suite(lines, mut pos, false, mut ids)?
     assert pos == lines.len()
+}
+
+priv fn scalar_signature(mut l: Line, ids: Map<str, str>, operand: bool = false) -> str fails { Unsupported } {
+    let _ = l.name()?
+    require(l.accept(":"))?
+    let arg = l.type_name()?
+    if operand && arg == "Union" {
+        require((ids.get(arg) ?? "") == "typing:Union" && l.accept("["))?
+        let arms = Vec.new<str>()
+        loop {
+            let arm = l.type_name()?
+            require(" int float complex bool str ".contains(" $arm ") && (ids.get(arm) ?? "") == "class:$arm")?
+            arms.push(move arm)
+            if !l.accept(",") { break }
+        }
+        require(arms.len() >= 2 && l.accept("]"))?
+        arg = std.text.join(arms, " | ")
+    } else {
+        require(" int str float bool ".contains(" $arg "))?
+    }
+    require(l.accept(")") && l.accept("->"))?
+    let result = l.type_name()?
+    require(l.accept(":") && (l.accept("pass") || l.accept("...")) && l.peek().is_empty())?
+    require(" int str float bool ".contains(" $result "))?
+    require(ids.contains("bool") || (arg != "bool" && result != "bool"))?
+    "$arg->$result"
+}
+
+// Keep only single-argument signatures on scalar classes without dynamic
+// bases. Absence proves a missing method only after checking the entire suite.
+priv fn Project.scalar_arithmetic(p: Project, move lines: Vec<Line>, ids: Map<str, str>) -> Arithmetic needs { std.sys.Fs } fails { Unsupported } {
+    for name in ["object", "int", "str", "float"] {
+        require((ids.get(name) ?? "") == "class:$name")?
+    }
+    let uses_union = false
+    let has_bool = ids.contains("bool")
+    require(!has_bool || (ids.get("bool") ?? "") == "class:bool")?
+    let methods = Map.new<str, str>()
+    let owner = ""
+    for l in move lines {
+        let key = ""
+        if l.indent == 0 {
+            owner = ""
+            require(l.peek() != "if" && l.peek() != "@")?
+            if l.accept("class") {
+                let name = l.name()?
+                if !" object int bool str float ".contains(" $name ") { continue }
+                owner = name
+                if owner == "bool" { require(l.accept("(") && l.accept("int") && l.accept(")"))? }
+                require(l.accept(":"))?
+                continue
+            }
+            if !l.accept("def") || !l.accept("abs") { continue }
+            require(!methods.contains("abs") && l.accept("("))?
+            let param = l.peek()
+            let signature = scalar_signature(mut l, ids) ?? ""
+            methods.insert("abs", if signature.is_empty() { "" } else { "$param:$signature" })
+            continue
+        } else {
+            if owner.is_empty() { continue }
+            require(l.accept("def"))?
+            let name = l.name()?
+            require(name != "__iadd__")?
+            if !" __add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ ".contains(" $name ") { continue }
+            require(owner != "object")?
+            key = "$owner.$name"
+            require(l.accept("(") && l.accept("self") && l.accept(","))?
+        }
+        require(!methods.contains(key))?
+        let signature = scalar_signature(mut l, ids, true)?
+        if signature.contains(" | ") { uses_union = true }
+        methods.insert(key, signature)
+    }
+    if uses_union {
+        // Overlapping reflected declarations can invalidate the provider
+        // itself. Compare nominal arms, not numeric call-site promotions.
+        for stem in ["add", "sub", "mul"] {
+            let forward = methods.get("int.__${stem}__") ?? ""
+            if !forward.contains(" | ") { continue }
+            let parts = forward.split("->")
+            let arms = parts[0].split(" | ")
+            for owner in ["bool", "str", "float"] {
+                let reverse = methods.get("$owner.__r${stem}__") ?? ""
+                if reverse.is_empty() { continue }
+                let reflected = reverse.split("->")
+                if owner == "bool" && methods.lookup("int.__r${stem}__") is .Some(base) {
+                    require(base.split("->")[1] == reflected[1])?
+                }
+                if arms.contains(owner) || (owner == "bool" && arms.contains("int")) {
+                    require(reflected[0] == "int" && reflected[1] == parts[1])?
+                }
+            }
+        }
+        let names = Set.new<str>()
+        let _ = names.insert("Union")
+        let _ = p.validate_typing(names, false, false)?
+    }
+    if (ids.contains("abs") && !methods.contains("abs")) || ids.contains("__getattr__") {
+        methods.insert("abs", "")
+    }
+    Arithmetic { closed: true, has_bool, methods }
+}
+
+// Classify the selected provider once, independently of annotation imports.
+// An unknown contract must not prevent unrelated expressions from checking.
+priv fn Project.arithmetic_contract(p: Project) -> Arithmetic needs { std.sys.Fs } fails { Unsupported } {
+    if p.interface_path("builtins")?.is_empty() { return Arithmetic { intrinsic: true } }
+    require(!p.cli)?
+    let d = new_diagnostics("", "builtins", true)
+    let lines = logical_lines(p.interface_dependency("builtins")?, mut d, LineOptions { contract: true })?
+    require(!lines.is_empty() && lines[0].indent == 0 && !d.has_errors && d.ignores.is_empty())?
+    let ids = Map.new<str, str>()
+    let pos: u64 = 0
+    provider_suite(lines, mut pos, false, mut ids)?
+    require(pos == lines.len())?
+    let scalar = p.scalar_arithmetic(move lines, ids) ?? Arithmetic {}
+    if scalar.closed { return scalar }
+    let numeric = try p.validate_typing(Set.new<str>(), false, true, true)
+    if numeric.is_ok() {
+        let methods = Map.new<str, str>()
+        methods.insert("int.__add__", "int->int")
+        methods.insert("int.__rmul__", "int->int")
+        methods.insert("float.__add__", "float->float")
+        methods.insert("str.__add__", "str->str")
+        return Arithmetic { closed: true, has_bool: true, methods }
+    }
+    scalar
 }
 
 // Syntax validation alone does not prove a handler class or that calls
@@ -2055,7 +2183,7 @@ priv fn Project.check_resolved(mut p: Project, id: str, path: str, index: u64, m
             m.restrict_scalars(classes)
         }
     }
-    let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable)? } catch {
+    let c = try { check_body(m, body, diagnostics, p.warn, p.check_untyped, p.warn_unreachable, p.arithmetic)? } catch {
         e => fail e.context("unsupported class or function signature")
     }
     if c.module.supplied_tuple && !annotations { require(c.needs_tuple_ops && c.module.typing_names.len() == 1)? }
@@ -2196,7 +2324,7 @@ priv fn Project.check_stub(p: Project, stub: PendingStub, table: Map<str, Export
         m.link(table.get(name) ?? { fail Unsupported {} })?
     }
     let index = p.indices.get(stub.id) ?? { fail Unsupported {} }
-    let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped)?
+    let c = check_body(m, stub.body.clone(), p.reports[index].diagnostics.clone(), p.warn, p.check_untyped, false, p.arithmetic)?
     require(!c.needs_literal_mapping && !c.needs_tuple_ops && !c.uses_star_args && !c.uses_str_format && !c.needs_intrinsic_builtins && !c.needs_closed_scalars && !c.needs_scalar_addition && !c.needs_string_addition && c.diagnostics.entries.is_empty())?
     c.exports(stub.id, stub.path)?
 }
@@ -2352,6 +2480,7 @@ priv fn check_project(paths: Vec<str>, cli: bool, warn: bool, check_untyped: boo
     let stub_root = std.path.join(entries[0].root, "stubs")
     let p = Project { target: Target { platform: platform.clone() }, roots, dependencies: dependencies.clone(), stub_root, cli, warn, check_untyped, warn_unreachable, reports: [], indices: Map.new<str, u64>(), active: Set.new<str>(), done: Map.new<str, Exports>() }
     p.single_entry = paths.len() == 1
+    p.arithmetic = p.arithmetic_contract() ?? Arithmetic {}
     // Apply the same restrictions to every consumer, independent of DFS
     // order. Preserve the first explicit dependency error for callers that
     // never reach a supplied binding.

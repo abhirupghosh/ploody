@@ -362,6 +362,51 @@ def flip(parts: Tuple[str, int]) -> Tuple[int, str]:
                 self.check(program, unknown=True)
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_supplied_tuple_annotations(self):
+        unit = Path(SOURCE, "test-data/unit")
+        typing = (unit / "lib-stub/typing.pyi").read_text()
+        self.write("tmp/_typeshed.pyi", (unit / "lib-stub/_typeshed.pyi").read_text())
+        self.write("tmp/builtins.pyi", (unit / "fixtures/tuple.pyi").read_text())
+        prefix = """from typing import Tuple, TypeVar
+class Base: pass
+class Print(Base): pass
+fixed: Tuple[Print, Print]
+many: Tuple[Base, ...]
+"""
+        join = """T = TypeVar("T")
+def combine(a: T, b: T) -> T: ...
+"""
+        for tail in (
+            "pair: Tuple[Base, Base]\npair = fixed\n",
+            "fixed = many\nreveal_type(many)\n",
+            join + "reveal_type(combine(fixed, many))\nreveal_type(combine(many, fixed))\n",
+            "def empty(x: Tuple[()]) -> None: pass\nempty(())\nempty((1,))\n",
+            "def take(*args: Print) -> None:\n    args = many\n",
+        ):
+            with self.subTest(tail=tail):
+                src = prefix + tail
+                expected = self.oracle(src, typing, allow_empty_bodies=True)
+                self.check(src, "".join(line + "\n" for line in expected))
+
+        bad = prefix + "fixed = many\n"
+        for tail in (
+            "x: Tuple[int, ...] = (1, 's')",
+            "x: Tuple[int] = ('s',)",
+            "many = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 's')",
+            "many = fixed", "y = len(many)", "y = str(1)", "y = 1 + 2",
+            "x: Tuple[Missing, ...]", "x = 1j",
+            "def values() -> Tuple[int, ...]: return (1,2,3,4,5,6,7,8,9,10,'s')",
+        ):
+            with self.subTest(tail=tail):
+                self.check(bad + tail + "\n", unknown=True)
+        gradual = prefix.replace("import Tuple", "import Any, Tuple") + join
+        self.check(gradual + "x: Tuple[Any, ...]\nreveal_type(combine(fixed, x))\n", unknown=True)
+        self.check(gradual + "d: Any\nfixed = (d, d)\nreveal_type(fixed)\n", unknown=True)
+        for marker in ("Tuple", "TypeVar"):
+            self.write("tmp/typing.pyi", typing.replace(marker + " = 0", marker + " = 1"))
+            self.check(bad, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_format_provider_dependencies(self):
         unit = Path(SOURCE, "test-data/unit")
         files = {"builtins": (unit / "fixtures/primitives.pyi").read_text()}
@@ -1605,6 +1650,38 @@ reveal_type(Token("ok"))
         self.write("tmp/typing.pyi", typing)
         self.write("tmp/builtins.pyi", (unit / "builtins.pyi").read_text().replace("bool(int)", "bool(str)"))
         self.check(clean, unknown=True)
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout and suite dependencies")
+    def test_implicit_generator_providers(self):
+        unit = Path(SOURCE, "test-data/unit/lib-stub")
+        typing = (unit / "typing.pyi").read_text()
+        dynamic = "from typing import Any\ndef source() -> Any: yield\ndef other() -> Any: yield from source()\n"
+        invalid = "def f() -> int:\n    yield 1\n    yield missing\n"
+        completion = "def f() -> object:\n    yield 1\n    return 2\n"
+        for program in (dynamic, invalid, completion):
+            self.check(program, unknown=True)  # markers alone
+        for name in ("builtins", "_typeshed"):
+            self.write(f"stubs/{name}.pyi", (unit / f"{name}.pyi").read_text())
+        for program in (dynamic, invalid, completion):
+            expected = self.oracle(program, typing)
+            self.check(program, "".join(line + "\n" for line in expected))
+        self.check(dynamic.replace("yield from source()", "yield from 1"), unknown=True)
+        for old, new in (("contravariant=True", "covariant=True"),
+                         ("Generator(Iterator[T_co]", "Generator(Iterator[R_co]"),
+                         ("Any = object()", "Any = 0"),
+                         ("class Generator(", "class Different(")):
+            self.assertIn(old, typing)
+            self.write("tmp/typing.pyi", typing.replace(old, new))
+            for program in (dynamic, invalid, completion):
+                self.check(program, unknown=True)
+        self.write("tmp/typing.pyi", typing)
+        (self.cwd / "stubs/_typeshed.pyi").unlink()
+        self.write("stubs/abc.pyi", (unit / "abc.pyi").read_text())
+        builtins = (unit.parent / "fixtures/for.pyi").read_text()
+        self.write("tmp/builtins.pyi", builtins)
+        self.check(completion, "main:3: error: No return value expected\n")
+        self.write("tmp/builtins.pyi", builtins.replace("class int:", "class int(str):"))
+        self.check(invalid, unknown=True)
 
     def test_source_class_var(self):
         (self.cwd / "stubs/typing.pyi").unlink()

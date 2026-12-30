@@ -429,7 +429,16 @@ unconstrained invariant TypeVar preserves the signature of a fully annotated
 ordinary function or instance method. Both bodies are checked. Calls on a
 fresh local instance such as `Service().send("ok")` bind the receiver too.
 This does not implement general decorators, variadic forwarding or overloaded
-function values. Lambdas and narrowing by reassignment remain unsupported.
+function values. Narrowing by reassignment remains unsupported.
+
+A fixed positional `Callable` can supply lambda parameter types at declaration,
+in a return statement or as an argument to a non-generic function. For example,
+`inc: Callable[[int], int] = lambda x: x + 1` checks both the body and calls
+like `inc(2)`. Immediate calls such as `(lambda a, b: a + b)(1, 2)` infer
+parameters from positional arguments instead. A fresh assignment can infer a
+zero-argument lambda returning an int, float, bool or str. Bodies are limited
+to scalar literals, stable names and simple arithmetic. Unresolved parameters,
+defaults, variadics, nested lambdas and uncertain captures remain unsupported.
 
 Calling an ordinary variable holding a `bool`, `int`, `float`, `str`, `bytes`,
 list, tuple or dictionary can report `"..." not callable` after checking
@@ -1077,7 +1086,12 @@ For generic functions, declare an unconstrained module-level
 in a parameter annotation binds it for that function's body and return type.
 Each call infers fresh types, including through imports and stubs. Repeated
 parameters use a common supertype (for example, `int` and `str` give `object`);
-distinct variables infer independently. A return-only variable or an unbound
+distinct variables infer independently. For two positional arguments whose
+classes each combine two local single-inheritance chains (all with inline
+`pass` bodies), incomparable shared bases are ranked by MRO length. Ties
+use the earlier base of the first argument. Ambiguous keyword calls and
+more complex multiple inheritance remain unsupported.
+A return-only variable or an unbound
 bare variable annotation gets a diagnostic, not an inferred argument.
 A value constraint such as `TypeVar("T", int, str)` promotes a matching
 subtype to the declared choice. This path accepts two to eight unrelated

@@ -270,6 +270,37 @@ test "ellipsis functions still validate defaults and positional names" {
     assert nonvoid.is_err()
 }
 
+test "immediate lambda arguments use the outer scope before parameter binding" {
+    let src = "n: str = 'hello'\ns: str = (lambda n: n)(n)\ni: int = (lambda n, m: n + m)(2, 3)\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    let refused = try render_source("${src}z = (lambda x: x)(1, 2)\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "contextual lambda slots shadow only the body and invoke as positional callbacks" {
+    let src = "from typing import Callable\nx: str = 'outer'\n"
+    src.push("f: Callable[[int], int] = lambda x: x + 1\ns: str = x\ni: int = f(2)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("f('bad')\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:6:3: error: Argument 1 has incompatible type \"str\"; expected \"int\"  [arg-type]\n"
+    let refused = try render_source("${src}g: Callable[[int], int] = lambda y=0: y\n", "m.py", true, false)
+    assert refused.is_err()
+}
+
+test "lambda result is checked inside the body and at the callback boundary" {
+    let src = "from typing import Callable\nf: Callable[[str], str] = lambda x: 1\n"
+    let expected = "m.py:2:27: error: Incompatible types in assignment (expression has type \"Callable[[str], int]\", variable has type \"Callable[[str], str]\")  [assignment]\n"
+    expected.push("m.py:2:37: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "inferred nullary lambdas retain their scalar result and check operators" {
+    let src = "make = lambda: 7\nn: int = make()\n"
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("bad = lambda: 2 + 'x'\n")
+    assert render_source(src, "m.py", true, false)? == "m.py:3:19: error: Unsupported operand types for + (\"int\" and \"str\")  [operator]\n"
+}
+
 test "closed type aliases expand before annotation and assignment checking" {
     let src = "from typing import Union as Either\nEmpty = type(None)\nText = Either[str]\nLabel = Text\n"
     src.push("value: Either[Label, Empty]\nreveal_type(value)\n")
@@ -307,6 +338,36 @@ test "nullable callback slots preserve argument and return variance" {
     assert render_source(src, "m.py", true, false)? == "m.py:6:8: error: Argument 1 to \"reject\" has incompatible type \"Callable[[int | None], str | None]\"; expected \"Callable[[int], str]\"  [arg-type]\n"
     let unknown = try render_source("${src}other: Callable[[], Optional[Unknown]]\n", "m.py", true, false)
     assert unknown.is_err()
+}
+
+test "a constructor binds its own pack and bound calls reuse positional slots" {
+    let src = "from typing import Generic, TypeVarTuple as Pack, Unpack\nP = Pack('P')\n"
+    src.push("class Channel(Generic[*P]):\n    def __init__(self, *items: *P) -> None: ...\n")
+    src.push("    def send(self, *data: Unpack[P]) -> None: ...\n")
+    src.push("a = Channel(1, 'text', False)\nb = Channel()\n")
+    assert render_source("${src}a.send(True, 's', False)\nb.send()\n", "m.py", true, false)? == ""
+    src.push("reveal_type(a)\nreveal_type(b.send)\na.send(1)\nb.send(1)\na.send(True, 't', 1)\n")
+    let expected = "m.py:8:13: note: Revealed type is \"m.Channel[int, str, bool]\"\n"
+    expected.push("m.py:9:13: note: Revealed type is \"def ()\"\n")
+    expected.push("m.py:10:1: error: Too few arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:11:1: error: Too many arguments for \"send\" of \"Channel\"  [call-arg]\n")
+    expected.push("m.py:12:19: error: Argument 3 to \"send\" of \"Channel\" has incompatible type \"int\"; expected \"bool\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["x: Channel[P]", "x: Channel[*P]", "x: Channel[Unpack[int]]", "x: Channel[*tuple[Missing, ...]]", "a.send(data=2)", "class D(Channel[int]): pass"] {
+        let refused = try render_source("$src$tail\n", "m.py", true, false)
+        assert refused.is_err()
+    }
+}
+
+test "unpacking a repeated tuple does not replace fixed or empty packs" {
+    let src = "from typing import Generic, TypeVarTuple, Unpack as U\nP = TypeVarTuple('P')\n"
+    src.push("class Port(Generic[U[P]]):\n    def emit(self, *xs: U[P]) -> None: pass\n")
+    src.push("a: Port[U[tuple[bytes, ...]]]\nb: Port[*tuple[int, str]]\nc: Port[()]\n")
+    src.push("reveal_type(b.emit)\nreveal_type(a.emit)\nreveal_type(c.emit)\n")
+    let expected = "main:8: note: Revealed type is \"def (builtins.int, builtins.str)\"\n"
+    expected.push("main:9: note: Revealed type is \"def (*xs: builtins.bytes)\"\n")
+    expected.push("main:10: note: Revealed type is \"def ()\"\n")
+    assert render_source(src, "m.py", false, false)? == expected
 }
 
 test "generic identity decorators preserve named arguments and bound receivers" {
@@ -525,6 +586,46 @@ test "nested calls inherit literal expectations but operands and later calls do 
     assert render_source(src, "m.py", true, false)? == want
 }
 
+test "forwarding binds each call" {
+    let src = "from typing import Callable, ParamSpec, TypeVar\n"
+    src.push("Shape = ParamSpec(\"Shape\")\n")
+    src.push("R = TypeVar(\"R\")\n")
+    src.push("def relay(fn: Callable[Shape, R], *a: Shape.args, **kw: Shape.kwargs) -> R:\n")
+    src.push("    return fn(*a, **kw)\n")
+    src.push("def parse(count: int, /, *, text: str = \"\") -> str: return text\n")
+    src.push("def size(item: str) -> int: return 2\n")
+    src.push("reveal_type(relay(parse, 2))\n")
+    src.push("reveal_type(relay(size, \"abc\"))\n")
+    src.push("relay(parse, \"oops\", text=2)\n")
+    src.push("relay(size)\n")
+    let want = "m.py:8:13: note: Revealed type is \"str\"\n"
+    want.push("m.py:9:13: note: Revealed type is \"int\"\n")
+    want.push("m.py:10:14: error: Argument 2 to \"relay\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    want.push("m.py:10:27: error: Argument \"text\" to \"relay\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    want.push("m.py:11:1: error: Missing positional argument \"item\" in call to \"relay\"  [call-arg]\n")
+    assert render_source(src, "m.py", true, false)? == want
+    for tail in ["relay(parse, text='no')", "relay(size, *('x',))", "relay(relay, size, 'x')", "relay(size, item='x', extra=1)"] {
+        let result = try render_source("$src$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
+}
+
+test "invalid parameter pairs" {
+    let src = "from typing import Callable, ParamSpec\n"
+    src.push("Shape = ParamSpec(\"Shape\")\n")
+    src.push("def partial(fn: Callable[Shape, int], *pos: Shape.args) -> int: ...\n")
+    src.push("def extra(fn: Callable[Shape, str], *a: Shape.args, x: int, **k: Shape.kwargs) -> None: ...\n")
+    src.push("def broken(fn: Callable[Shape, int], *args: str, **kw: int) -> int:\n")
+    src.push("    fn(*args, **kw)\n")
+    src.push("    return 2\n")
+    let want = "m.py:3: error: ParamSpec must have \"*args\" typed as \"Shape.args\" and \"**kwargs\" typed as \"Shape.kwargs\"  [valid-type]\n"
+    want.push("m.py:3:1: error: Missing return statement  [empty-body]\n")
+    want.push("m.py:4: error: Arguments not allowed after ParamSpec.args  [valid-type]\n")
+    want.push("m.py:6:9: error: Argument 1 has incompatible type \"*tuple[str, ...]\"; expected \"Shape.args\"  [arg-type]\n")
+    want.push("m.py:6:17: error: Argument 2 has incompatible type \"**dict[str, int]\"; expected \"Shape.kwargs\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == want
+}
+
 test "forwarded parameter slots are solved independently on every call" {
     let src = "from typing import Callable, ParamSpec, TypeVar\nP = ParamSpec('P')\nT = TypeVar('T')\n"
     src.push("def keep(f: Callable[P, T]) -> Callable[P, T]: return f\n")
@@ -568,6 +669,23 @@ test "upper bounds check each call without promoting a subtype" {
     want.push("m.py:5:1: error: Value of type variable \"N\" of \"keep\" cannot be \"str\"  [type-var]\n")
     want.push("m.py:6:13: note: Revealed type is \"int\"\n")
     assert render_source(src, "m.py", true, false)? == want
+}
+
+test "repeated variable joins prefer deeper ancestors and break ties by first argument" {
+    let src = "from typing import TypeVar\nT = TypeVar('T')\nclass L: pass\nclass R: pass\nclass Mid(R): pass\n"
+    src.push("class X(Mid, L): pass\nclass Y(L, R): pass\nclass Z(L, Mid): pass\n")
+    src.push("def pick(a: T, b: T) -> T: pass\ndef take(x: L) -> None: pass\n")
+    let calls = "take(pick(X(), Y()))\ntake(pick(Y(), X()))\ntake(pick(Z(), X()))\n"
+    let first = "Argument 1 to \"take\" has incompatible type \"R\"; expected \"L\""
+    let last = "Argument 1 to \"take\" has incompatible type \"Mid\"; expected \"L\""
+    assert render_source("$src$calls", "m.py", false, false)? == "main:11: error: $first\nmain:13: error: $last\n"
+    let want = "m.py:9:1: error: Missing return statement  [empty-body]\n"
+    want.push("m.py:11:6: error: $first  [arg-type]\nm.py:13:6: error: $last  [arg-type]\n")
+    assert render_source("$src$calls", "m.py", true, false)? == want
+    for tail in ["pick(b=X(), a=Y())", "class Bad(L, L): pass", "class Deep(X, Y): pass", "class Rich(L, R):\n    field: int"] {
+        let result = try render_source("$src$calls$tail\n", "m.py", true, false)
+        assert result.is_err()
+    }
 }
 
 test "generic solutions belong to calls, not declarations" {
@@ -958,6 +1076,32 @@ test "reject unsupported inputs instead of claiming clean" {
     for src in ["import user_module", "def f():", "class C:\npass", "x = [1]", "x = bad()", "x = 1 # type: ignore[", "x = '", "from typing import List, UnsupportedType", "x = 1 ** 1", "x = int({}, 2)"] {
         let attempt = try render_source(src, "main.py", true, false)
         assert attempt.is_err()
+    }
+}
+
+test "generated constructors preserve defaults and move keyword-only fields last" {
+    let src = "from dataclasses import dataclass, field\n@dataclass\nclass Ticket:\n"
+    src.push("    priority: int = field(kw_only=True)\n    title: str\n    count: int = 1\n")
+    src.push("    cached: bool = field(init=False, default=True)\nitem = Ticket('new', priority=2)\n")
+    assert render_source(src, "m.py", true, false)? == ""
+    src.push("reveal_type(Ticket)\nreveal_type(item.cached)\nTicket('bug')\nTicket(3, priority='x')\n")
+    let expected = "m.py:9:13: note: Revealed type is \"def (title: str, count: int =, *, priority: int) -> m.Ticket\"\n"
+    expected.push("m.py:10:13: note: Revealed type is \"bool\"\n")
+    expected.push("m.py:11:1: error: Missing named argument \"priority\" for \"Ticket\"  [call-arg]\n")
+    expected.push("m.py:12:8: error: Argument 1 to \"Ticket\" has incompatible type \"int\"; expected \"str\"  [arg-type]\n")
+    expected.push("m.py:12:20: error: Argument \"priority\" to \"Ticket\" has incompatible type \"str\"; expected \"int\"  [arg-type]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+}
+
+test "dataclass defaults report at the declaration or field call" {
+    let src = "from dataclasses import dataclass, field\n@dataclass()\nclass Data:\n    x: int = field(default='x')\n    y: str\n"
+    let expected = "m.py:4:14: error: Incompatible types in assignment (expression has type \"str\", variable has type \"int\")  [assignment]\n"
+    expected.push("m.py:5:5: error: Attributes without a default cannot follow attributes with one  [misc]\n")
+    assert render_source(src, "m.py", true, false)? == expected
+    for tail in ["    x: int", "    z: int = field(default_factory=int)", "    z: int = field(init=True, init=False)",
+                 "    def __init__(self) -> None: pass", "field = 1", "reveal_type(Data)\nint(1)"] {
+        let rejected = try render_source("$src$tail\n", "m.py", true, false)
+        assert rejected.is_err()
     }
 }
 

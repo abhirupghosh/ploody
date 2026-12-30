@@ -51,6 +51,84 @@ class Modules(unittest.TestCase):
                 "main.py": f"import provider\nreveal_type(provider.other)\n{action}\n",
             }, unsupported=True)
 
+    def test_package_identity(self):
+        files = {"orchard/__init__.py": "size = 10",
+                 "orchard/tree/__init__.py": "size = 'large'",
+                 "orchard/tree/leaf.py": "size = 1.5",
+                 "orchard/other.py": "size = True"}
+        for source, expected in [
+            ("import orchard.tree.leaf\nreveal_type(orchard.size)\n"
+             "reveal_type(orchard.tree.size)\nreveal_type(orchard.tree.leaf.size)\nleaf.size",
+             'main.py:2:13: note: Revealed type is "int"\n'
+             'main.py:3:13: note: Revealed type is "str"\n'
+             'main.py:4:13: note: Revealed type is "float"\n'
+             'main.py:5:1: error: Name "leaf" is not defined  [name-defined]\n'),
+            ("import orchard.tree.leaf as node\nreveal_type(node.size)\norchard.size",
+             'main.py:2:13: note: Revealed type is "float"\n'
+             'main.py:3:1: error: Name "orchard" is not defined  [name-defined]\n'),
+            ("from orchard.tree import leaf\nimport orchard as root\nreveal_type(root.tree.leaf.size)",
+             'main.py:3:13: note: Revealed type is "float"\n'),
+            ("import orchard.tree.leaf as node\ncopy = another = node\nlast = copy\n"
+             "reveal_type(last.size)\nimport orchard.other as peer\ncopy = peer\nreveal_type(copy.size)",
+             'main.py:4:13: note: Revealed type is "float"\n'
+             'main.py:6:1: error: Cannot assign multiple modules to name "copy" without explicit '
+             '"types.ModuleType" annotation  [misc]\n'
+             'main.py:7:13: note: Revealed type is "float"\n'),
+        ]:
+            with self.subTest(source=source):
+                self.project({**files, "main.py": source}, expected, oracle=True)
+        self.project({**files, "main.py": "import orchard.tree.leaf\nreveal_type(orchard.size)\norchard.other.size"},
+                     unsupported=True, oracle=True, reference='main.py:2:13: note: Revealed type is "int"\n'
+                     'main.py:3:1: error: Module has no attribute "other"  [attr-defined]\n')
+
+    def test_shared_module_writes_preserve_fallback(self):
+        for result in ("int", "str", "object"):
+            provider = f"known: int\ndef __getattr__(key: str) -> {result}: ...\n"
+            for writer in ("a", "b"):
+                source = ("import provider as a\nimport provider as b\n"
+                          f"{writer}.known = 2\nreveal_type(a.missing)\nreveal_type(b.missing)\n")
+                self.project({"main.py": source, "provider.pyi": provider},
+                             f'main.py:4:13: note: Revealed type is "{result}"\n'
+                             f'main.py:5:13: note: Revealed type is "{result}"\n', oracle=True)
+
+    def test_shared_module_scalar_writes(self):
+        prefix = "import provider as a\nimport provider as b\n"
+        for writer in ("a", "b"):
+            for typ, value in (("int", "2"), ("str", "'text'"), ("bool", "True")):
+                source = (prefix + f"{writer}.known = {value}\n"
+                          "reveal_type(a.known)\nreveal_type(b.known)")
+                self.project({"main.py": source, "provider.pyi": f"known: {typ}"},
+                             f'main.py:4:13: note: Revealed type is "{typ}"\n'
+                             f'main.py:5:13: note: Revealed type is "{typ}"\n', oracle=True)
+            for typ, value, narrowed in (("object", "2", "int"), ("int", "True", "bool")):
+                source = (prefix + f"reveal_type(a.known)\n{writer}.known = {value}\n"
+                          "reveal_type(a.known)\nreveal_type(b.known)")
+                self.project({"main.py": source, "provider.pyi": f"known: {typ}"},
+                             unsupported=True, oracle=True,
+                             reference=f'main.py:3:13: note: Revealed type is "{typ}"\n'
+                             f'main.py:5:13: note: Revealed type is "{narrowed}"\n'
+                             f'main.py:6:13: note: Revealed type is "{narrowed}"\n')
+
+    def test_module_alias_writes_refuse_atomically(self):
+        for writer in ("origin", "view"):
+            source = ("import origin\nview = origin\nreveal_type(view.field)\n"
+                      f"{writer}.field = 1\nreveal_type(origin.field)\nreveal_type(view.field)")
+            self.project({"main.py": source, "origin.py": "field: object = 0"},
+                         unsupported=True, oracle=True,
+                         reference='main.py:3:13: note: Revealed type is "object"\n'
+                         'main.py:5:13: note: Revealed type is "int"\n'
+                         'main.py:6:13: note: Revealed type is "int"\n')
+
+    def test_child_stub_identity(self):
+        files = {"forest/__init__.pyi": "from . import tree",
+                 "forest/tree.pyi": "class Branch:\n    color: str"}
+        self.project({**files, "main.py": "from forest import tree as t\nb = t.Branch()\nreveal_type(b.color)"},
+                     'main.py:3:13: note: Revealed type is "str"\n', oracle=True)
+        self.project({**files, "forest/__init__.pyi": "from .tree import Branch",
+                      "main.py": "from forest import Branch"},
+                     'main.py:1:1: error: Module "forest" does not explicitly export attribute "Branch"  [attr-defined]\n',
+                     oracle=True)
+
     def test_import_fallback_atomic(self):
         files = {
             "first.py": 'x: int = "bad"\n',
@@ -986,8 +1064,37 @@ main.py:6:17: note: Revealed type is "object"
 main.py:7:12: error: Incompatible return value type (got "int | None", expected "int")  [return-value]
 """)
 
+    def test_typed_dict_mutations(self):
+        self.typed_project("""from models import Entry
+from typing import Literal, TypedDict
+class Patch(TypedDict):
+    id: int
+x: Entry
+patch: Patch
+x.update(patch)
+x.update({"id": "oops"})
+key: Literal["opt"]
+reveal_type(x.pop(key))
+reveal_type(x.pop("name"))
+x.pop("other")
+del x["opt"]
+x.unavailable(42)
+""", """main.py:8:17: error: Incompatible types (expression has type "str", TypedDict item "id" has type "int")  [typeddict-item]
+main.py:10:13: note: Revealed type is "int"
+main.py:11:13: note: Revealed type is "str"
+main.py:11:19: error: Key "name" of TypedDict "Entry" cannot be deleted  [misc]
+main.py:12:7: error: TypedDict "Entry" has no key "other"  [typeddict-item]
+main.py:14:1: error: "Entry" has no attribute "unavailable"  [attr-defined]
+""")
+        for tail in ("x.keys()", "x.copy()", "x.pop('opt', 0)", "x.setdefault('opt', 1)",
+                     "x.update({'opt': int(1)})", "x.update({'id': 1, 'id': 2})"):
+            with self.subTest(tail=tail):
+                self.typed_project("from models import Entry\nx: Entry\nx.clear()\n" + tail + "\n",
+                                   'main.py:3:1: error: "Entry" has no attribute "clear"  [attr-defined]\n',
+                                   unsupported=True)
+
     def test_typed_dict_unsupported(self):
-        for tail in ["key: str = 'id'\ny = x.get(key)", "y = {**x}", "del x['opt']"]:
+        for tail in ["key: str = 'id'\ny = x.get(key)", "y = {**x}", "x.pop('opt', 1)"]:
             with self.subTest(tail=tail):
                 self.typed_project("""from models import Entry
 x: Entry = {}

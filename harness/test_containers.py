@@ -71,6 +71,57 @@ class Containers(unittest.TestCase):
         ))
         self.check("xs: tuple[int, ...]\nys = (*xs, 1)\n", None, rejected_oracle="")
 
+    def test_fixed_tuple_arithmetic(self):
+        self.check("""a = (False, 'x') + (4,)
+b = 3 * ('x', False)
+c = (4, 'x') * -2
+d: tuple[str, int] = ('q',) + (42,)
+reveal_type(a)
+reveal_type(b)
+reveal_type(c)
+reveal_type(d)
+reveal_type((a + b)[-3])
+reveal_type((b * 0)[:])
+""", """main.py:5:13: note: Revealed type is "tuple[bool, str, int]"
+main.py:6:13: note: Revealed type is "tuple[str, bool, str, bool, str, bool]"
+main.py:7:13: note: Revealed type is "tuple[()]"
+main.py:8:13: note: Revealed type is "tuple[str, int]"
+main.py:9:13: note: Revealed type is "bool"
+main.py:10:13: note: Revealed type is "tuple[()]"
+""")
+
+    def test_fixed_tuple_selection(self):
+        self.check("""a = ('a', 2)
+b = (False, "b")
+c = a + b * 2
+bad: str = c[2]
+reveal_type(c[-3::-2])
+reveal_type(c[1:6:2])
+reveal_type(c[9:13])
+reveal_type(c[-3:1:-2])
+reveal_type(c[::0])
+reveal_type(c[-7])
+i = 1
+reveal_type(c[i])
+""", """main.py:4:12: error: Incompatible types in assignment (expression has type "bool", variable has type "str")  [assignment]
+main.py:5:13: note: Revealed type is "tuple[str, int]"
+main.py:6:13: note: Revealed type is "tuple[int, str, str]"
+main.py:7:13: note: Revealed type is "tuple[()]"
+main.py:8:13: note: Revealed type is "tuple[str]"
+main.py:9:13: note: Revealed type is "Any"
+main.py:9:15: error: Ambiguous slice of a variadic tuple  [misc]
+main.py:10:13: error: Tuple index out of range  [misc]
+main.py:10:13: note: Revealed type is "Any"
+main.py:12:13: note: Revealed type is "str | int"
+""")
+
+    def test_fixed_tuple_refusal(self):
+        prefix = "bad: int = 's'\npair = ('left', 8)\nn = 2\n"
+        for tail in ("pair * n", "n * pair", "pair[n:]", "pair[:n]", "pair[::n]",
+                     "pair * 1000000000", "pair + n", "pair['key']", "pair * 1.5"):
+            with self.subTest(tail=tail):
+                self.check(prefix + "result = " + tail + "\n", None)
+
     def test_named_tuple_fields_and_binding(self):
         header = """from typing import NamedTuple
 class Parcel(NamedTuple):
@@ -600,6 +651,45 @@ reveal_type(Store().xs)
 """, None, rejected_oracle="""main.py:4:24: error: Argument 1 to "append" of "list" has incompatible type "str"; expected "int"  [arg-type]
 main.py:6:13: note: Revealed type is "list[int]"
 """)
+
+    def test_dict_pairs_and_keywords(self):
+        self.check("""reveal_type(dict([('shop', 5)], sale=False))
+reveal_type(dict(hi=1, there='a'))
+""", '''main.py:1:13: note: Revealed type is "dict[str, int]"
+main.py:2:13: note: Revealed type is "dict[str, object]"
+''')
+        self.check("""from typing import Dict
+pairs = [('tea', 9), ('coffee', 4)]
+stock = dict(pairs, soda=0, juice=True)
+mixed = dict(pairs, note='low')
+reveal_type(stock)
+reveal_type(mixed)
+prices = dict(pairs, lemon='none')  # type: Dict[str, int]
+flags: dict[str, bool] = dict([('ok', 1), (4, False)], log='yes')
+names: dict[int, str] = dict(one=2, two='x')
+empty = dict([], first='ready')
+reveal_type(empty)
+""", '''main.py:5:13: note: Revealed type is "dict[str, int]"
+main.py:6:13: note: Revealed type is "dict[str, object]"
+main.py:7:28: error: Argument "lemon" to "dict" has incompatible type "str"; expected "int"  [arg-type]
+main.py:8:32: error: List item 0 has incompatible type "tuple[str, int]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:43: error: List item 1 has incompatible type "tuple[int, bool]"; expected "tuple[str, bool]"  [list-item]
+main.py:8:60: error: Argument "log" to "dict" has incompatible type "str"; expected "bool"  [arg-type]
+main.py:9:34: error: Dict entry 0 has incompatible type "str": "int"; expected "int": "str"  [dict-item]
+main.py:9:41: error: Dict entry 1 has incompatible type "str": "str"; expected "int": "str"  [dict-item]
+main.py:11:13: note: Revealed type is "dict[str, str]"
+''')
+        self.check("rows = [('a', True)]\nflags: dict[str, int] = dict(rows, more=3)\n")
+        for source in (
+            "rows = [(8, 'id')]\nids = dict(rows, extra='id')",
+            "dict = 2\nlabels = dict(label='a')",
+            "labels = dict([('a', 1)], **{'b': 2})",
+            "labels = dict([('a', 1), ('b', None)])",
+            "labels = dict([('a', 1)], tag=1, tag=2)",
+            "labels = dict([('a', 1)], tag=1)\nclass Late: ...\nunknown = {x for x in labels}",
+        ):
+            with self.subTest(source=source):
+                self.check("bad: str = 2\n" + source + "\n", None)
 
     def test_partial_dict_scope_isolation(self):
         self.check('''data = {}

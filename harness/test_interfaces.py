@@ -1339,6 +1339,61 @@ reveal_type(Row())
                      alt_lib_path=str(self.cwd / "tmp")).errors
 
     @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
+    def test_sequence_annotation_contracts(self):
+        unit = Path(SOURCE, "test-data/unit")
+        providers = {
+            "typing": (unit / "lib-stub/typing.pyi").read_text(),
+            "_typeshed": (unit / "lib-stub/_typeshed.pyi").read_text(),
+            "builtins": (unit / "fixtures/tuple.pyi").read_text(),
+        }
+        (self.cwd / "stubs/typing.pyi").unlink()
+        for name, source in providers.items():
+            self.write(f"tmp/{name}.pyi", source)
+        src = """from typing import Generic, TypeVar, Literal as L, Union as U
+T = TypeVar('T')
+class Parent(Generic[T]):
+    value: T
+class Child(Parent[T]): pass
+class A: pass
+class B(A): pass
+item: Child[B]
+a: A
+item.value = a
+tag: L[1, 2]
+def echo(v: T) -> T: return v
+good: U[int, L['yes']] = echo('yes')
+bad: U[int, L['yes']] = echo('no')
+"""
+        clean = src.replace("a: A", "a: B").replace("echo('no')", "echo('yes')")
+        self.assertEqual(self.oracle(clean, providers["typing"]), [])
+        self.check(clean)
+        output = "".join(line + "\n" for line in self.oracle(src, providers["typing"]))
+        self.assertIn('variable has type "B"', output)
+        self.assertIn('Argument 1 to "echo"', output)
+        self.check(src, output)
+        for tail in ("item[0]", "other: Child[A, B]", "other: Child[Missing]",
+                     "other: Child[B] = Child[B]()", "x: U[int, str] = A()",
+                     "x: U[int, str] = echo('a')[0]", "x: U[int, str] = echo",
+                     "x: U[int, str] = echo('a', 'b')",
+                     "other: Child[A]\nother.value = B()\nreveal_type(other.value)"):
+            with self.subTest(tail=tail):
+                self.check(src + tail + "\n", unknown=True)
+        for name, old, new in (
+            ("typing", "Literal = 0", "Literal = 1"),
+            ("typing", "Generic = 0", "Generic = 1"),
+            ("typing", "Union = 0", ""),
+            ("typing", "Self = 0", ""),
+            ("_typeshed", "SupportsKeysAndGetItem", "Other"),
+            ("builtins", "bool(int)", "bool(str)"),
+            ("builtins", "tuple(Sequence[_Tco]", "tuple(Sequence[_T]"),
+        ):
+            with self.subTest(name=name, old=old):
+                self.assertIn(old, providers[name])
+                self.write(f"tmp/{name}.pyi", providers[name].replace(old, new))
+                self.check(src, unknown=True)
+                self.write(f"tmp/{name}.pyi", providers[name])
+
+    @unittest.skipUnless(SOURCE, "requires pinned mypy checkout")
     def test_newtype_provider(self):
         lib = Path(SOURCE, "test-data/unit/lib-stub")
         typing = (lib / "typing.pyi").read_text()

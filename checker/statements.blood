@@ -276,6 +276,9 @@ priv fn restricted_write(mut l: Line, mut c: Context, receiver: str, member: str
         let got = c.diagnostics.contrast(v.typ, expected)
         let want = c.diagnostics.contrast(expected, v.typ)
         c.type_error(v, expected, "Incompatible types in assignment (expression has type \"$got\", variable has type \"$want\")", "assignment")?
+    } else if generic && c.module.supplied_generic {
+        // A strict subtype would narrow later reads of this particular instance.
+        require(v.typ == expected)?
     } else if access.via_class {
         // Narrow the written class expression, not the inherited declaration.
         require(concrete_member_type(c.module, v.typ))?
@@ -2497,17 +2500,38 @@ priv fn bind_upper_bounds(mut m: Module) fails { Unsupported } {
     }
 }
 
-// Only a complete annotation can exempt brackets from the subscription guard.
-// The assignment pass still validates each arm in the declaring namespace.
-priv fn bare_provider_annotation(m: Module, line: Line) -> bool fails { Unsupported } {
+// Only a direct unary call can inherit the union context here. The
+// expression pass still checks the argument and solves the type variable.
+priv fn union_initializer(m: Module, mut line: Line) -> bool fails { Unsupported } {
+    let name = line.name()?
+    let sig = m.functions.get(name) ?? { return false }
+    if m.bases.contains(name) || m.newtypes.contains(name) || sig.row >= line.row ||
+        !sig.variants.is_empty() || sig.params.len() != 1 || !type_variable(sig.result) ||
+        sig.params[0].typ != sig.result || sig.params[0].variadic || sig.params[0].keyword_only ||
+        m.constraints.contains(sig.result) || m.upper_bounds.contains(sig.result) { return false }
+    if !line.accept("(") || !quoted(line.peek()) { return false }
+    let _ = line.literal_value()?
+    line.accept(")") && line.peek().is_empty()
+}
+
+// Exempt only parsed annotation brackets, never runtime subscriptions.
+priv fn provider_annotation_allowed(m: Module, line: Line) -> bool fails { Unsupported } {
     if line.tokens.len() < 4 || !identifier(line.tokens[0].value) ||
         line.tokens[1].value != ":" || line.tokens[3].value != "[" { return false }
     let binding = m.aliases.get(line.tokens[2].value) ?? ""
     let class_slot = binding == "@typing.Type" || binding == "@typing.Callable"
-    if !class_slot && binding != "@typing.Optional" && binding != "@typing.Union" { return false }
     let annotation = line.clone()
     annotation.pos = 2
+    let head = annotation.peek()
+    let applied_class = !m.parameters(head).is_empty() && !m.pack_class(head)
+    if !class_slot && !applied_class && binding != "@typing.Optional" && binding != "@typing.Union" && binding != "@typing.Literal" { return false }
     let typ = annotation.annotation_type(m.aliases)?
+    if applied_class || binding == "@typing.Literal" {
+        return annotation.peek().is_empty() && !m.resolve_name(typ).is_empty()
+    }
+    if binding == "@typing.Union" && annotation.accept("=") {
+        return typ.contains(" | ") && union_initializer(m, mut annotation)?
+    }
     if class_slot && annotation.accept("=") {
         return identifier(annotation.peek()) && annotation.pos + 1 == line.tokens.len()
     }
@@ -3107,7 +3131,7 @@ priv fn check_body(move m: Module, move body: Vec<Statement>, move diagnostics: 
         // A resolved star import is not a multiplication expression.
         if m.supplied_mapping || m.supplied_generic {
             let forwarding = m.functions.lookup(stmt.scope) is .Some(fn_sig) && !fn_sig.callback_spec.is_empty()
-            let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && bare_provider_annotation(m, stmt.line)?
+            let provider_annotation = m.supplied_generic && stmt.scope.is_empty() && provider_annotation_allowed(m, stmt.line)?
             let pack_header = tokens.len() > 2 && ((tokens[0].value == "class" && m.pack_class(tokens[1].value)) ||
                 (tokens[1].value == ":" && m.pack_class(tokens[2].value) && tokens[tokens.len() - 1].value == "]"))
             // bind_classes already checked arity and type arguments. This

@@ -1911,6 +1911,28 @@ test "scalar overrides specialize the declaring field without changing construct
     }
 }
 
+test "supplied annotations admit type applications but not runtime subscriptions" {
+    let src = "from typing import Generic, TypeVar, Literal, Union\nT = TypeVar('T')\n"
+    src.push("class Box(Generic[T]):\n    item: T\nclass A: pass\nclass B(A): pass\n")
+    src.push("box: Box[A]\nkey: Literal['ok']\ndef echo(x: T) -> T: return x\n")
+    src.push("bad: Union[int, Literal['ok']] = echo('no')\n")
+    for suffix in ["", "box[0]\n", "other: Box[A] = Box[A]()\n", "other: Box[A, B]\n",
+        "x: Union[int, str] = echo('x')[0]\n", "x: Union[int, str] = A()\n",
+        "box.item = B()\nreveal_type(box.item)\n"] {
+        let m = new_module()
+        let d = new_diagnostics("m.py", "m", true)
+        let body = declarations("$src$suffix", mut m, mut d)?
+        m.supplied_generic = true
+        if suffix.is_empty() {
+            let c = check_body(m, body, d, false)?
+            assert c.diagnostics.render() == "m.py:10:39: error: Argument 1 to \"echo\" has incompatible type \"Literal['no']\"; expected \"int | Literal['ok']\"  [arg-type]\n"
+        } else {
+            let refused = try check_body(m, body, d, false)
+            assert refused.is_err()
+        }
+    }
+}
+
 test "supplied overloads split optional arguments without admitting subscriptions" {
     let src = "from typing import overload, Optional as Maybe\n"
     src.push("@overload\ndef read(x: None) -> str: ...\n@overload\ndef read(x: int) -> int: ...\n")

@@ -513,6 +513,35 @@ main.py:19:1: error: Unexpected keyword argument "z"  [call-arg]
 main.py:20:7: error: Argument 1 has incompatible type "str"; expected "int"  [arg-type]
 ''')
 
+    def test_captured_constructor_uses_declared_callback(self):
+        for cls in ("B", "Child"):
+            for params in ("...", "[bool]"):
+                errors = "" if params == "..." else '''main.py:9:10: error: Argument 1 has incompatible type "int"; expected "bool"  [arg-type]
+main.py:10:10: error: Argument 1 has incompatible type "str"; expected "bool"  [arg-type]
+main.py:11:5: error: Too few arguments  [call-arg]
+main.py:12:5: error: Unexpected keyword argument "x"  [call-arg]
+'''
+                with self.subTest(cls=cls, params=params):
+                    self.check(f"""from typing import Callable
+class A: pass
+class B(A):
+    def __init__(self, x: int) -> None: pass
+class Child(B): pass
+make: Callable[{params}, A]
+make = {cls}
+def run() -> None:
+    make(1)
+    make("bad")
+    make()
+    make(x=1)
+    b: B = make(True)
+    alias = make
+    c: B = alias(True)
+ok: {cls} = make(x=1)
+""", errors + '''main.py:13:12: error: Incompatible types in assignment (expression has type "A", variable has type "B")  [assignment]
+main.py:15:12: error: Incompatible types in assignment (expression has type "A", variable has type "B")  [assignment]
+''')
+
     def test_class_defaults_fail_atomically(self):
         prefix = """from __future__ import annotations
 class A: pass

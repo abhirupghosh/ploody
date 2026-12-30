@@ -2790,6 +2790,13 @@ fn expression(mut l: Line, mut c: Context, depth: u64, expected: str = "", diagn
     }
 }
 
+// A deferred function body cannot rely on the module's flow narrowing.
+priv fn Context.captured_callback(c: Context, name: str) -> bool {
+    if c.scope.is_empty() || c.vars.contains("${c.scope}:$name") { return false }
+    let binding = c.vars.get(":$name") ?? { return false }
+    binding.declared.starts_with("Callable[") && binding.current.starts_with("type[")
+}
+
 fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64, col: u64, diagnose: bool) -> str fails { Unsupported } {
     // Reading a tested flag can expose Literal[True/False] or an unreachable path.
     for flag in c.truth_guards { require(name != flag)? }
@@ -2827,6 +2834,7 @@ fn Context.variable(mut c: Context, atom: str, name: str, target: str, row: u64,
         return "<error>"
     }
     require(!binding.class_receiver && binding.current != "<unbound>" && binding.current != "<deleted>")?
+    if c.captured_callback(name) { return binding.declared.clone() }
     binding.current.clone()
 }
 
@@ -4310,6 +4318,7 @@ priv fn primary(mut l: Line, mut c: Context, depth: u64, revealing: bool, contex
 }
 
 priv fn Context.stored_target(c: Context, name: str) -> str {
+    if c.captured_callback(name) { return "" }
     let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return "" }
     binding.projected.clone()
 }
@@ -4317,6 +4326,7 @@ priv fn Context.stored_target(c: Context, name: str) -> str {
 // Inference into a fresh alias erases the constructor's diagnostic name,
 // while narrowing a declared callable preserves it.
 priv fn Context.named_constructor(c: Context, name: str) -> bool {
+    if c.captured_callback(name) { return false }
     let binding = c.vars.get("${c.scope}:$name") ?? c.vars.get(":$name") ?? { return false }
     binding.named_constructor
 }
@@ -4725,6 +4735,7 @@ priv fn atom_value(mut l: Line, mut c: Context, depth: u64, revealing: bool, con
             let nullary = l.pos + 1 < l.tokens.len() && l.tokens[l.pos + 1].value == ")"
             require(c.module.typed_dicts.contains(callee) || c.module.functions.contains(callee) ||
                 callee == "@typing.no_type_check_decorator" || !c.stored_target(name).is_empty() ||
+                (c.module.supplied_generic && c.captured_callback(name)) ||
                 (callee.starts_with("typing:_") && c.module.bases.contains(callee)) ||
                 (c.module.supplied_generic && c.module.bases.contains(callee) &&
                     (nullary || !" int float bool str bytes ".contains(" $callee "))))?
